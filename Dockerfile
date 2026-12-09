@@ -12,8 +12,8 @@
 # pinned by tag and by its multi-arch index digest, so bump the two together.
 # ARGs declared before the first FROM are global, and each stage that reads one
 # redeclares it.
-ARG NODE_VERSION=22.23.5
-ARG NODE_DIGEST=sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
+ARG NODE_VERSION=22.24.0
+ARG NODE_DIGEST=sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 # ── Stage 1: build ───────────────────────────────────────────────────────────
 # Its output is JavaScript and a tarball, identical on every platform, so it
