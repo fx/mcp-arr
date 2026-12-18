@@ -204,6 +204,15 @@ const fieldsByKey = {
   trackNumber: "trackNumber",
 };
 
+/** Whether a value sits where Lidarr's track file writes its audio as formatted text. */
+function isFormattedAudio(key, parent, container) {
+  return (
+    container === "mediaInfo" &&
+    "audioCodec" in parent &&
+    (key === "audioBitRate" || key === "audioBits" || key === "audioSampleRate")
+  );
+}
+
 /**
  * Whether a key takes only words: a type or a status a music metadata source
  * writes, which is one of the words listed for it or is text, and is never a
@@ -375,15 +384,6 @@ export function identifyingFieldOf(key, parent, container) {
   }
   // A release's format; a custom format's `format` elsewhere is its id.
   if (key === "format" && "foreignReleaseId" in parent) {
-    return "text";
-  }
-  // A music file's audio as Lidarr formats it, `320 kbps` or `44.1kHz`;
-  // the raw numbers a file's tags hold are judged as tags.
-  if (
-    container === "mediaInfo" &&
-    "audioCodec" in parent &&
-    (key === "audioBitRate" || key === "audioBits" || key === "audioSampleRate")
-  ) {
     return "text";
   }
   // An image's extension, taken from the address its source gave it.
@@ -1973,6 +1973,12 @@ export function classifyValue(key, parent, container, value, application = undef
       return elementFields[field];
     }
     return field;
+  }
+  // A music file's audio as Lidarr formats it, `320 kbps` or `44.1kHz`, is
+  // text whatever its shape; a number in the same place is a measure, as the
+  // raw numbers a file's tags hold are.
+  if (typeof value === "string" && isFormattedAudio(key, parent, container)) {
+    return "text";
   }
   if (typeof value !== "string" || (isStructuralShape(value) && !isWordOnly(key, parent))) {
     return undefined;

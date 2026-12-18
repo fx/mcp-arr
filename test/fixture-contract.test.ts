@@ -2055,3 +2055,73 @@ describe("an open-ended field a music source, a file, or an operator fills", () 
     expect(sanitizeAs("lidarr", body)).toEqual(body);
   });
 });
+
+describe("a music file's audio, as its tags hold it and as Lidarr formats it", () => {
+  it("keeps the measures a tag block holds, and replaces the formatted text", () => {
+    const tags = {
+      audioTags: {
+        mediaInfo: {
+          audioCodec: "FLAC",
+          audioBitrate: 900,
+          audioBits: 16,
+          audioSampleRate: 44_100,
+          audioChannels: 2,
+        },
+      },
+    };
+    const formatted = {
+      trackFile: {
+        mediaInfo: {
+          audioCodec: "FLAC",
+          audioChannels: 2,
+          audioBitRate: "320 kbps",
+          audioBits: "16bit",
+          audioSampleRate: "44.1kHz",
+        },
+      },
+    };
+    const [writtenTags, writtenFormatted] = sanitizeAs("lidarr", [tags, formatted]) as [
+      typeof tags,
+      typeof formatted,
+    ];
+    // Every measure a file's media information holds is kept as it was. The
+    // codec name is no member of the model a tag block holds
+    // (`MediaInfoModel` writes `audioFormat`), so it fails closed there.
+    expect(writtenTags.audioTags.mediaInfo).toEqual({
+      audioCodec: expect.stringMatching(/^Example text \d+$/u),
+      audioBitrate: 900,
+      audioBits: 16,
+      audioSampleRate: 44_100,
+      audioChannels: 2,
+    });
+    expect(writtenFormatted.trackFile.mediaInfo).toEqual({
+      audioCodec: "FLAC",
+      audioChannels: 2,
+      audioBitRate: expect.stringMatching(/^Example text \d+$/u),
+      audioBits: expect.stringMatching(/^Example text \d+$/u),
+      audioSampleRate: expect.stringMatching(/^Example text \d+$/u),
+    });
+    expect(() =>
+      validateSanitizedValue([writtenTags, writtenFormatted], "body", undefined, {
+        application: "lidarr",
+      }),
+    ).not.toThrow();
+    // The measures alone, beside the members the model has, round-trip unchanged.
+    const measures = [
+      {
+        audioTags: {
+          mediaInfo: {
+            audioBitrate: 900,
+            audioBits: 16,
+            audioSampleRate: 44_100,
+            audioChannels: 2,
+          },
+        },
+      },
+    ];
+    expect(() =>
+      validateSanitizedValue(measures, "body", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+    expect(sanitizeAs("lidarr", measures)).toEqual(measures);
+  });
+});
