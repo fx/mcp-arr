@@ -6,4 +6,5 @@ export declare function createSanitizer(
 ): {
   readonly sanitize: (value: unknown) => unknown;
   readonly replacements: ReadonlyMap<string, string>;
+  readonly keyReplacements: ReadonlyMap<string, string>;
 };

@@ -65,6 +65,7 @@ const profileEntrySchema = z.strictObject({
   name: z.string().min(1),
   allowed: z.boolean().optional(),
   score: z.number().optional(),
+  delayMinutes: z.number().optional(),
 });
 
 const recordBaseShape = {

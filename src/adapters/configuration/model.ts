@@ -126,6 +126,8 @@ export interface ProfileEntry {
   readonly name: string;
   readonly allowed?: boolean | undefined;
   readonly score?: number | undefined;
+  /** How long a release over this entry's protocol is held, where a delay profile lists one. */
+  readonly delayMinutes?: number | undefined;
 }
 
 /** One flat resource: a tag, root folder, path mapping, or list exclusion. */

@@ -947,6 +947,86 @@ describe("fixture capture procedure", () => {
     expect(fields?.[9]?.value).toBe("********");
   });
 
+  it("renames a key that is not a field's name inside a provider field's value", async () => {
+    // A provider field's value is redacted rather than judged field by field,
+    // and the keys of an object it holds are text the instance chose too.
+    const fixtureRoot = await temporaryFixtureRoot();
+    const url = await startStub({
+      "/api/v3/system/status": sonarrStatus,
+      "/api/v3/indexer": {
+        body: JSON.stringify([
+          {
+            id: 3,
+            name: "Example Indexer",
+            implementation: "Newznab",
+            fields: [
+              {
+                order: 0,
+                name: "additionalParameters",
+                value: { "Private Track.mp3": "PrivateValue", nested: { "Private/Path": [1] } },
+              },
+            ],
+          },
+        ]),
+      },
+    });
+
+    const { code, stderr } = await runCapture(url, [
+      "--application",
+      "sonarr",
+      "--route",
+      "indexer",
+      "--fixture-root",
+      fixtureRoot,
+    ]);
+
+    expect(code, stderr).toBe(0);
+    expect(stderr).not.toMatch(/private/iu);
+    const written = await readFile(
+      path.join(fixtureRoot, "sonarr/v3/4.0.19.2979/indexer.json"),
+      "utf8",
+    );
+    expect(written).not.toMatch(/private/iu);
+    expect(
+      (JSON.parse(written) as { body: Array<{ fields: Array<{ value: unknown }> }> }).body[0]
+        ?.fields[0]?.value,
+    ).toEqual({ exampleKey1: expect.any(String), exampleKey2: { exampleKey3: [0] } });
+  });
+
+  it("completes a capture whose tags hold an object shaped like a provider field", async () => {
+    // Lidarr cannot be stubbed until its fixtures are recorded, so a body
+    // labelled Sonarr carries the tag block; its rules are every application's.
+    const fixtureRoot = await temporaryFixtureRoot();
+    const url = await startStub({
+      "/api/v3/system/status": sonarrStatus,
+      "/api/v3/episodefile": {
+        body: JSON.stringify([
+          {
+            id: 1,
+            audioTags: { title: "A Song", extra: [{ name: "Comment", value: 123_456_789 }] },
+          },
+        ]),
+      },
+    });
+
+    const { code, stderr } = await runCapture(url, [
+      "--application",
+      "sonarr",
+      "--route",
+      "episodefile",
+      "--fixture-root",
+      fixtureRoot,
+    ]);
+
+    expect(code, stderr).toBe(0);
+    const written = await readFile(
+      path.join(fixtureRoot, fixturePathFor("sonarr", "episodefile")),
+      "utf8",
+    );
+    expect(written).not.toContain("123456789");
+    expect(written).not.toContain("Comment");
+  });
+
   it("writes nothing when the sanitized body still fails a fixture screen", async () => {
     const fixtureRoot = await temporaryFixtureRoot();
     const url = await startStub({

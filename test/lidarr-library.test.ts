@@ -426,6 +426,65 @@ describe("lidarr lookup", () => {
   });
 });
 
+describe("lidarr lookup while its metadata service is failing", () => {
+  const term = "lidarr:00000000-0000-4000-8000-000000000001";
+  const metadataFailure = () =>
+    jsonResponse(
+      {
+        message: "Search for 'example' failed. Unable to communicate with LidarrAPI.",
+        description: "SkyHookException: example trace",
+      },
+      503,
+    );
+
+  /** Answers one lookup from its captured body, narrowed to the id, and fails the other. */
+  const failing = (failed: "artist" | "album", found: readonly unknown[]) => (call: UpstreamCall) =>
+    call.url.pathname.endsWith(`/${failed}/lookup`) ? metadataFailure() : jsonResponse(found);
+
+  it("keeps an artist found by its id when the album lookup fails, and says so", async () => {
+    const [artist] = body<UpstreamRecord[]>("artist/lookup");
+    const { outcome } = await run(
+      { view: "lookup", detail: "summary", term, paging: paging() },
+      failing("album", [artist]),
+    );
+    const ok = expectOk(outcome);
+    expect(lookupResults(ok.data).map((result) => result.ref?.kind)).toEqual(["artist_lookup"]);
+    expect(ok.warnings).toEqual([
+      "lidarr: the request to album/lookup failed because the instance's metadata service is unavailable (status 503); only the other lookup's match is reported",
+    ]);
+    expect(JSON.stringify(ok)).not.toContain("SkyHook");
+  });
+
+  it("keeps an album found by its id when the artist lookup fails, and says so", async () => {
+    const [album] = body<UpstreamRecord[]>("album/lookup");
+    const { outcome } = await run(
+      { view: "lookup", detail: "summary", term, paging: paging() },
+      failing("artist", [album]),
+    );
+    const ok = expectOk(outcome);
+    expect(lookupResults(ok.data).map((result) => result.ref?.kind)).toEqual(["album_lookup"]);
+    expect(ok.warnings).toHaveLength(1);
+    expect(ok.warnings[0]).toContain("artist/lookup");
+  });
+
+  it("reports the failure when the id was found by neither lookup", async () => {
+    const { outcome } = await run(
+      { view: "lookup", detail: "summary", term, paging: paging() },
+      failing("album", []),
+    );
+    expect(outcome.status === "error" ? outcome.error.code : "ok").toBe("metadata_unavailable");
+  });
+
+  it("reports the failure for a name, whatever the other lookup found", async () => {
+    const [artist] = body<UpstreamRecord[]>("artist/lookup");
+    const { outcome } = await run(
+      { view: "lookup", detail: "summary", term: "example", paging: paging() },
+      failing("album", [artist]),
+    );
+    expect(outcome.status === "error" ? outcome.error.code : "ok").toBe("metadata_unavailable");
+  });
+});
+
 describe("lidarr views no other application serves", () => {
   it("refuses a music view on Sonarr and a television view on Lidarr before sending anything", async () => {
     const lidarr = await run({ view: "series", detail: "summary", paging: paging() });

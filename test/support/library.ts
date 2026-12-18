@@ -5,8 +5,10 @@ import type {
   MediaItem,
   WantedItem,
 } from "../../src/adapters/library/model.js";
+import { isMediaApplication } from "../../src/adapters/library/model.js";
 import type { LibraryPaging } from "../../src/adapters/library/requests.js";
 import type { LibraryViewData } from "../../src/adapters/library/service.js";
+import { mediaApplicationProfiles } from "../../src/adapters/media-application.js";
 import { type ApplicationId, describeApplication } from "../../src/applications.js";
 import { createUpstreamClient, type UpstreamClient } from "../../src/http/client.js";
 import {
@@ -63,6 +65,10 @@ export function libraryHarness(
     apiBasePath: describeApplication(application).apiBasePath,
     apiKey: testApiKeys[application],
     timeoutMs: options.timeoutMs,
+    // The condition the registry gives the same application's client.
+    metadataFailure: isMediaApplication(application)
+      ? mediaApplicationProfiles[application].metadataFailure
+      : undefined,
     fetch: async (url, init) => {
       const call = { url: new URL(url), init };
       calls.push(call);

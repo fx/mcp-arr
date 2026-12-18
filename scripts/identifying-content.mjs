@@ -46,6 +46,9 @@ const externalIdBases = {
 
 const maxStandInOrdinal = 9_999;
 
+/** Where a catalog id written as a number starts; the id is the base plus an ordinal. */
+const catalogIdBase = 800_000;
+
 /**
  * A field whose stand-in has room for more than {@link maxStandInOrdinal}
  * distinct values: a MusicBrainz id's twelve digits, since one artist route
@@ -140,12 +143,40 @@ const fieldsByKey = {
   cleanName: "cleanTitle",
   // Text that describes a recording, a release, or the people behind one.
   disambiguation: "text",
-  catalogNumber: "text",
   mediumFormat: "text",
   releaseHash: "text",
   instrument: "text",
-  allMusicId: "text",
   country: "texts",
+  // A catalog's id for a release or a recording, whether written as a
+  // number or as text, digits alone included: a tagged file's catalog
+  // number and an artist's AllMusic id, which Lidarr 3.1.6.5079 carries, and
+  // the barcodes, ISRCs, and Amazon ids a music metadata source may add.
+  catalogNumber: "catalogId",
+  allMusicId: "catalogId",
+  barcode: "catalogId",
+  isrc: "catalogId",
+  amazonId: "catalogId",
+  isrcs: "catalogIds",
+  // What a music metadata source, a parsed release, or a retagged file says,
+  // open-ended whatever shape it takes: an artist's type and aliases, a
+  // release's subgroup and its links, a command's exception, and a tag's
+  // old and new values.
+  artistType: "text",
+  aliases: "texts",
+  subGroup: "text",
+  commentUrl: "text",
+  downloadUrl: "text",
+  infoUrl: "text",
+  magnetUrl: "text",
+  nzbInfoUrl: "text",
+  exception: "text",
+  oldValue: "text",
+  newValue: "text",
+  // A release's torrent hash is its download's id, as `torrentInfoHash` is.
+  infoHash: "downloadId",
+  // The files a history event moved a download's file from and to.
+  sourcePath: "path",
+  destinationPath: "path",
   remoteCover: "artwork",
   folder: "path",
   // A MusicBrainz id names one entity wherever it appears, under any key.
@@ -172,6 +203,140 @@ const fieldsByKey = {
   // Written as text, and on a vinyl release holding the side it is on.
   trackNumber: "trackNumber",
 };
+
+/** Whether a value sits where Lidarr's track file writes its audio as formatted text. */
+function isFormattedAudio(key, parent, container) {
+  return (
+    container === "mediaInfo" &&
+    "audioCodec" in parent &&
+    (key === "audioBitRate" || key === "audioBits" || key === "audioSampleRate")
+  );
+}
+
+/**
+ * Whether a key takes only words: a type or a status a music metadata source
+ * writes, which is one of the words listed for it or is text, and is never a
+ * shape — a number, a date — that would otherwise pass as structure.
+ */
+function isWordOnly(key, parent) {
+  return (
+    key === "albumType" ||
+    key === "secondaryTypes" ||
+    (key === "status" && "foreignReleaseId" in parent)
+  );
+}
+
+/** Whether a key is a field's name, as the applications' resources name theirs: an identifier. */
+export function isFieldName(key) {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/u.test(key);
+}
+
+/**
+ * Where a key's value sits, for a message: a key that is not a field's name
+ * is the instance's own text, and a message never repeats it.
+ */
+export function locationOf(location, key) {
+  return isFieldName(key) ? `${location}.${key}` : `${location}.<key>`;
+}
+
+/**
+ * Whether an object is a dynamically described provider field: a `{ name,
+ * value }` pair whose value is whatever the operator configured. Outside a
+ * file's tags only; a tag shaped like one is the file's.
+ */
+export function isProviderField(value) {
+  return typeof value.name === "string" && Object.hasOwn(value, "value");
+}
+
+/**
+ * Whether an object is one entry of a key-value list setting, as the
+ * applications serialize a `KeyValuePair`: its two keys are the schema's,
+ * and only what they hold is the operator's.
+ */
+export function isKeyValuePair(value) {
+  const keys = Object.keys(value);
+  return keys.length === 2 && keys.includes("key") && keys.includes("value");
+}
+
+/**
+ * The one form a key takes inside a provider field's value, whose keys the
+ * operator chose rather than the application's schema: the capture's own
+ * stand-in, whatever the key spelled.
+ */
+export function isKeyStandIn(key) {
+  return /^exampleKey\d+$/u.test(key);
+}
+
+/**
+ * A file's own tag block — the title, names, ids, label, comment, lyrics,
+ * and whatever else its tags hold, as Lidarr's `ParsedTrackInfo` carries
+ * them under `audioTags`. Its content is the file's, never the
+ * application's, so inside it every value fails closed: a field a family
+ * names keeps that family (a title, a MusicBrainz id, a catalog id, a fact),
+ * the members below are judged as anywhere else at their exact place and
+ * nowhere else, and every other string or number — digits, a date, or any
+ * other shape included, at any depth — is identifying text.
+ */
+const tagBlockKey = "audioTags";
+
+/**
+ * The members of a tag block judged as anywhere else, each by its exact path
+ * from the block: the disc's place and the track numbers on it, as a
+ * release's own counts are; the bit rate, channels, bit depth, and sample
+ * rate of the file's `MediaInfoModel`, as every media file's are; and the
+ * application's reading of the file's quality, `QualityModel`, whose
+ * `Quality` serializes its id and name and whose `Revision` its version,
+ * real, and repack flag.
+ */
+const tagBlockStructuralPaths = [
+  ["discNumber"],
+  ["discCount"],
+  ["trackNumbers"],
+  ["mediaInfo", "audioBitrate"],
+  ["mediaInfo", "audioChannels"],
+  ["mediaInfo", "audioBits"],
+  ["mediaInfo", "audioSampleRate"],
+  ["quality", "quality", "id"],
+  ["quality", "quality", "name"],
+  ["quality", "revision", "version"],
+  ["quality", "revision", "real"],
+  ["quality", "revision", "isRepack"],
+];
+
+/**
+ * Whether a path in a tag block is one of the members above, compared key by
+ * key: keys are the file's text, and one holding a dot is one key, never two.
+ */
+const isTagBlockStructuralPath = (tagPath) =>
+  tagBlockStructuralPaths.some(
+    (member) =>
+      member.length === tagPath.length && member.every((key, index) => key === tagPath[index]),
+  );
+
+/**
+ * Where a key's value sits inside a tag block — its path of keys from the
+ * block, a list's items sitting where the list does — or `undefined`
+ * outside one, given where its object sits.
+ */
+export function insideTagBlock(tagPath, key) {
+  if (tagPath === undefined) {
+    return key === tagBlockKey ? [] : undefined;
+  }
+  return [...tagPath, key];
+}
+
+/**
+ * How a leaf a tag block holds is treated, given its path in the block and
+ * how it would be treated anywhere else: as that field where a family names
+ * it, as anywhere else at one of the exact paths above, and otherwise as
+ * identifying text, whatever its shape.
+ */
+export function tagBlockFieldOf(field, tagPath, value) {
+  if (field !== undefined || isTagBlockStructuralPath(tagPath)) {
+    return field;
+  }
+  return typeof value === "string" || typeof value === "number" ? "text" : undefined;
+}
 
 /** The keys that make an object a track, an album, or a release, whose `duration` places it. */
 const durationParents = [
@@ -221,6 +386,14 @@ export function identifyingFieldOf(key, parent, container) {
   if (key === "format" && "foreignReleaseId" in parent) {
     return "text";
   }
+  // An image's extension, taken from the address its source gave it.
+  if (key === "extension" && "coverType" in parent) {
+    return "text";
+  }
+  // A release profile's terms, which an operator wrote.
+  if ((key === "required" || key === "ignored") && "indexerId" in parent && "enabled" in parent) {
+    return "texts";
+  }
   // How long a track, an album, a release, or a tagged file runs places it;
   // a command's own duration does not.
   if (
@@ -267,9 +440,13 @@ function nameFieldOf(parent, container) {
   ) {
     return "profileName";
   }
-  // An import candidate is named by its file.
-  if ("folderName" in parent) {
+  // An import candidate is named by its file, a music one beside its release.
+  if ("folderName" in parent || "albumReleaseId" in parent) {
     return "path";
+  }
+  // A root folder and a delay profile, each named by an operator.
+  if ("defaultQualityProfileId" in parent || "bypassIfHighestQuality" in parent) {
+    return "text";
   }
   // A quality group inside a profile is labelled by whoever made the group.
   if ("allowed" in parent && "items" in parent && !("quality" in parent)) {
@@ -441,6 +618,8 @@ const standInForms = {
   "externalId:tadbId": /^60\d{4}$/u,
   "externalId:discogsId": /^70\d{4}$/u,
   musicBrainzId: /^00000000-0000-4000-8000-\d{12}$/u,
+  catalogId: /^example-catalog-\d+$/u,
+  catalogIdNumber: /^80\d{4}$/u,
   imdbId: /^tt000\d{4}$/u,
   trailer: /^example-trailer-\d+$/u,
   artwork: /^\/media\/example\/artwork-\d+$/u,
@@ -479,6 +658,7 @@ const elementFields = {
   messages: "message",
   musicBrainzIds: "musicBrainzId",
   texts: "text",
+  catalogIds: "catalogId",
 };
 
 /** The fields whose values are facts a stand-in cannot be told apart from; see the fact screen. */
@@ -548,10 +728,22 @@ export function isNeutralIdentifyingValue(
       return standInForms.profileName.test(text) || profileVocabulary.has(text, application);
     case "profileGroup":
       return standInForms.profileGroup.test(text) || profileGroupVocabulary.has(text, application);
+    case "catalogId":
+      // A number takes a numeric stand-in, and text a textual one, so digits
+      // written as text are never mistaken for a stand-in.
+      return typeof value === "number"
+        ? standInForms.catalogIdNumber.test(text)
+        : standInForms.catalogId.test(text);
     case "text":
-      // Text no field names can only have been written by a capture.
+      // Text no field names is held to the forms a capture writes for text
+      // and for nothing else: its own stand-in, the one it writes for text a
+      // screen refused, or a path where the text was one. Another family's
+      // form — an IMDb id's, a MusicBrainz id's, a catalog id's, a numeric
+      // id's range — would let that family's real value pass as text.
       return (
-        text === overviewStandIn || Object.values(standInForms).some((form) => form.test(text))
+        typeof value === "string" &&
+        !isNumericText(text) &&
+        (standInForms.text.test(text) || standInForms.path.test(text))
       );
     default:
       return standInForms[field]?.test(text) === true;
@@ -1782,7 +1974,13 @@ export function classifyValue(key, parent, container, value, application = undef
     }
     return field;
   }
-  if (typeof value !== "string" || isStructuralShape(value)) {
+  // A music file's audio as Lidarr formats it, `320 kbps` or `44.1kHz`, is
+  // text whatever its shape; a number in the same place is a measure, as the
+  // raw numbers a file's tags hold are.
+  if (typeof value === "string" && isFormattedAudio(key, parent, container)) {
+    return "text";
+  }
+  if (typeof value !== "string" || (isStructuralShape(value) && !isWordOnly(key, parent))) {
     return undefined;
   }
   const rules = structuralRulesByKey.get(key) ?? [];
@@ -1888,6 +2086,15 @@ export const contextualFieldProbes = [
   { field: "texts", key: "label", parent: { foreignReleaseId: "" } },
   { field: "text", key: "label", parent: { year: 0 }, container: "audioTags" },
   { field: "text", key: "format", parent: { foreignReleaseId: "" } },
+  { field: "text", key: "audioBitRate", parent: { audioCodec: "" }, container: "mediaInfo" },
+  { field: "text", key: "audioBits", parent: { audioCodec: "" }, container: "mediaInfo" },
+  { field: "text", key: "audioSampleRate", parent: { audioCodec: "" }, container: "mediaInfo" },
+  { field: "text", key: "extension", parent: { coverType: "cover" } },
+  { field: "texts", key: "required", parent: { indexerId: 0, enabled: true } },
+  { field: "texts", key: "ignored", parent: { indexerId: 0, enabled: true } },
+  { field: "path", key: "name", parent: { albumReleaseId: 0 } },
+  { field: "text", key: "name", parent: { defaultQualityProfileId: 0 } },
+  { field: "text", key: "name", parent: { bypassIfHighestQuality: false } },
 ];
 
 /**
@@ -2031,6 +2238,8 @@ export function createIdentifyingNeutralizer(options = {}) {
         return `example-download-${n}`;
       case "imdbId":
         return `tt${String(n).padStart(7, "0")}`;
+      case "catalogId":
+        return typeof value === "number" ? catalogIdBase + n : `example-catalog-${n}`;
       case "musicBrainzId":
         return `${musicBrainzIdPrefix}${String(n).padStart(12, "0")}`;
       case "trailer":
@@ -2090,9 +2299,13 @@ export function createIdentifyingNeutralizer(options = {}) {
           ? value
           : text(field, value);
       case "text":
-        // A stand-in this capture already wrote, such as a language's name, stays.
+        // A text stand-in this capture already wrote stays.
         if (isNeutralIdentifyingValue("text", value)) {
           return value;
+        }
+        // A number where text belongs says nothing a fixture needs but its type.
+        if (typeof value === "number") {
+          return 0;
         }
         // Unrecognized text keeps the one shape code may read from it: a path.
         return typeof value === "string" && /^(?:[\\/]|[a-z]:[\\/])/iu.test(value)
@@ -2196,7 +2409,7 @@ export function validateShiftedFacts(value, location, context = {}) {
   if (isRecord(value)) {
     for (const [key, child] of Object.entries(value)) {
       const field = context.fact ?? factOf(identifyingFieldOf(key, value, context.key));
-      validateShiftedFacts(child, `${location}.${key}`, {
+      validateShiftedFacts(child, locationOf(location, key), {
         key,
         fact: field,
         application: context.application,
