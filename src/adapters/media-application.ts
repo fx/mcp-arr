@@ -1,5 +1,6 @@
 import { type MediaApplication, mediaApplicationIds } from "../applications.js";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../http/client.js";
+import type { MonitorSelection } from "../tools/schemas/library.js";
 import type { AddMediaRequest } from "./library/changes.js";
 import type {
   CommandWorkflow,
@@ -38,6 +39,12 @@ import * as sonarr from "./library/sonarr.js";
  * Where a difference is a payload shape rather than a name, the profile carries
  * the function that builds it, so no builder branches and the table stays
  * exhaustive.
+ *
+ * A library route each application's own read module already declares is
+ * taken from that module's route table rather than written again, so each
+ * route string exists once. The direction is deliberate: this module imports
+ * the read modules for their readers, so a read module importing this one
+ * back would be a cycle, and its route table would be read before it exists.
  */
 
 /** The library record a row is filed under: a Sonarr series or a Radarr movie. */
@@ -158,7 +165,7 @@ export interface MediaApplicationProfile {
    * than quietly collapsed into "monitored", which would add a record under a
    * rule the caller did not ask for.
    */
-  readonly monitorSelections: readonly string[];
+  readonly monitorSelections: readonly MonitorSelection[];
   /** The `addOptions` an add payload carries. Search-on-add is never defaulted. */
   readonly addOptions: (request: AddMediaRequest) => UpstreamBody;
   /**
@@ -178,17 +185,21 @@ export interface MediaApplicationProfile {
 
 const series: MediaRecordProfile = {
   kind: "series",
-  route: "series",
+  route: sonarr.sonarrRoutes.series,
   field: "seriesId",
   resource: "series",
   fileCount: "episodeFileCount",
 };
 
-const episode: MediaChildProfile = { kind: "episode", route: "episode", field: "episodeId" };
+const episode: MediaChildProfile = {
+  kind: "episode",
+  route: sonarr.sonarrRoutes.episode,
+  field: "episodeId",
+};
 
 const movie: MediaRecordProfile = {
   kind: "movie",
-  route: "movie",
+  route: radarr.radarrRoutes.movie,
   field: "movieId",
   resource: "movie",
   fileCount: "movieFileCount",
@@ -199,10 +210,10 @@ const sonarrProfile = {
   recordRoutes: { series: series.route, season: series.route, episode: episode.route },
   record: series,
   child: episode,
-  file: { kind: "episode_file", route: "episodefile", field: "episodeFileId" },
+  file: { kind: "episode_file", route: sonarr.sonarrRoutes.episodeFile, field: "episodeFileId" },
   lookup: {
     kind: "series_lookup",
-    route: "series/lookup",
+    route: sonarr.sonarrRoutes.seriesLookup,
     term: (metadataId) => `tvdb:${metadataId}`,
     metadataIdField: "tvdbId",
   },
@@ -242,12 +253,12 @@ const sonarrProfile = {
 
 const radarrProfile = {
   application: "radarr",
-  recordRoutes: { movie: movie.route, collection: "collection" },
+  recordRoutes: { movie: movie.route, collection: radarr.radarrRoutes.collection },
   record: movie,
-  file: { kind: "movie_file", route: "moviefile", field: "movieFileId" },
+  file: { kind: "movie_file", route: radarr.radarrRoutes.movieFile, field: "movieFileId" },
   lookup: {
     kind: "movie_lookup",
-    route: "movie/lookup",
+    route: radarr.radarrRoutes.movieLookup,
     term: (metadataId) => `tmdb:${metadataId}`,
     metadataIdField: "tmdbId",
   },

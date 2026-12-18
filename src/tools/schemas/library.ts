@@ -122,6 +122,9 @@ export const libraryQueryInputSchema = variantUnion(
  */
 export const monitorSelectionSchema = z.enum(["none", "all", "future", "missing", "existing"]);
 
+/** One normalized monitor selection; each application's profile names the ones it models. */
+export type MonitorSelection = z.infer<typeof monitorSelectionSchema>;
+
 const tagSelection = z.array(configurationReferenceSchema).max(maxBulkItems);
 
 /**
