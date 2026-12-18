@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createManualClock } from "../src/state/clock.js";
 import { createDownloadClaims } from "../src/state/download-claims.js";
+import { ownsDownloads, type TitleKind } from "../src/tools/media/kinds.js";
 import type { FixResult, StatusResult } from "../src/tools/media/schemas.js";
 import { callMediaTool, createMediaContext, noMediaDefaults } from "./support/media.js";
 import { type ActivityInstances, createActivityInstances } from "./support/media-activity.js";
@@ -19,10 +20,12 @@ import { allApplicationsEnvironment } from "./support/tool-context.js";
  */
 vi.mock("../src/tools/media/kinds.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/tools/media/kinds.js")>();
+  const downloadKindFor = { ...actual.downloadKindFor, sonarr: "movie" } as const;
   return {
     ...actual,
-    downloadKindFor: { ...actual.downloadKindFor, sonarr: "movie" },
-    ownsDownloads: (kind: string) => kind !== "series",
+    downloadKindFor,
+    // The real gate, over the test-only table.
+    ownsDownloads: (kind: TitleKind) => actual.ownsDownloads(kind, downloadKindFor),
   };
 });
 
@@ -47,6 +50,11 @@ function sonarrRoutes(): string[] {
 }
 
 describe("a kind that does not own its application's downloads", () => {
+  it("is what the gate says of the test-only table, which is the real gate", () => {
+    expect(ownsDownloads("series")).toBe(false);
+    expect(ownsDownloads("movie")).toBe(true);
+  });
+
   it("lists none of them in one title's status", async () => {
     const { content } = await callMediaTool<StatusResult>("media_status", context(), {
       kind: "series",

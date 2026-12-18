@@ -397,8 +397,11 @@ export const downloadKindFor: Readonly<Record<MediaApplication, TitleKind>> = {
  * library identifier: another kind's identifiers number a different record,
  * and the same number would name someone else's download or import.
  */
-export function ownsDownloads(kind: TitleKind): boolean {
-  return downloadKindFor[kindProfiles[kind].application] === kind;
+export function ownsDownloads(
+  kind: TitleKind,
+  table: Readonly<Record<MediaApplication, TitleKind>> = downloadKindFor,
+): boolean {
+  return table[kindProfiles[kind].application] === kind;
 }
 
 /**

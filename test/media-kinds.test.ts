@@ -36,6 +36,7 @@ import {
   kindProfiles,
   kindsServedElsewhere,
   misplacedDownloadKinds,
+  ownsDownloads,
   type TitleKind,
   titleKinds,
 } from "../src/tools/media/kinds.js";
@@ -713,6 +714,16 @@ describe("several kinds on one application", () => {
         kindProfiles[kind].application,
       );
     }
+  });
+
+  it("match a kind's titles to queue and history rows only where it owns them", () => {
+    expect(titleKinds.map((kind) => ownsDownloads(kind))).toEqual([true, true]);
+    // Sonarr's downloads reported as movies: the series kind owns none of them,
+    // and the movie kind owns only radarr's, since its own application is radarr.
+    const elsewhere = { sonarr: "movie", radarr: "movie" } as const;
+    expect(ownsDownloads("series", elsewhere)).toBe(false);
+    expect(ownsDownloads("movie", elsewhere)).toBe(true);
+    expect(ownsDownloads("movie", { sonarr: "series", radarr: "series" })).toBe(false);
   });
 
   it("refuse a kind whose record or lookup another application owns", () => {
