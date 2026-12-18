@@ -73,6 +73,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Reprocessing MUST return new candidate references bound to the corrected mapping and current rejection set.
 - Reprocessing MUST NOT be reported as completed import.
 - Candidates with blocking rejections MUST NOT be eligible for execution.
+- A row an application adds to a scan only as context for validating a group, as Lidarr adds an album's tracks already in the library, MUST be shown as context and MUST NOT be selected, reprocessed, imported, or counted as an omitted candidate or as a source, while still informing whether the group is complete.
 - Where an application validates and executes an import by group, as Lidarr does by album, reprocessing and execution MUST group a submission the way the application does, across every inspection its candidates came from, MUST NOT send a reprocessing or an execution in which the application would identify a group against only one of several mappings — for Lidarr, one album's rows naming different releases — MUST NOT send a reprocessing or an execution of a group whose rows come from more than one source — more than one tracked download, or a tracked download together with library context — since Lidarr applies one download's transfer policy and history to every file of the group; and MUST validate each complete group exactly as it will be sent before executing it; inspection MUST present candidates in those same groups and MUST mark such a group as not executable until a corrective reprocessing that maps every row of the group to the one mapping the caller chose, which MUST be allowed, clears it.
 - A correction the application would discard MUST be refused as unsupported before any request, including a Lidarr track-mapping correction.
 
@@ -97,8 +98,14 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Every tracked-download import MUST be presented as potentially source-consuming unless the adapter can prove otherwise from current state.
 - Import results MUST preserve per-file success, failure, and outcome-unknown state.
 - A request MUST NOT ask an application to replace every existing file of the record it imports into; where the application defaults to that, the server MUST send the non-destructive value explicitly on every scan, reprocessing, and import.
-- Where an application's import command does not re-validate the mapping it is given, execution MUST refuse unless the mapping a fresh reprocessing returned is, element for element, the mapping the command will send.
+- Where an application's import command does not re-validate the mapping it is given, execution MUST refuse unless the mapping a fresh reprocessing returned for the rows the command will carry is, element for element, the mapping the command will send; context rows the reprocessing returns are not part of that comparison.
 - A plan MUST disclose every effect an import may have that its request does not name: a switch of the album's selected release, a rewrite of the files' tags, and the replacement of any file the library already holds for a mapped track.
+
+#### Scenario: Import the missing tracks of a partly held album
+
+- **GIVEN** a Lidarr download holds tracks 3 to 5 of an album whose tracks 1 and 2 are already in the library
+- **WHEN** the caller inspects the download and imports its candidates
+- **THEN** tracks 1 and 2 are shown as context only, and the import of tracks 3 to 5 is validated and sent without them
 
 #### Scenario: Import an album whose reprocessing changed its tracks
 
