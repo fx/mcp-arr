@@ -1710,6 +1710,47 @@ describe("a file's own tag block", () => {
     }
   });
 
+  it("never takes a key holding dots for a path of a tag block's members", () => {
+    // Each dotted key spells one of the members a tag block judges as
+    // anywhere else; as one key, it is neither that member nor a field's name.
+    const spelled: ReadonlyArray<readonly [string, unknown]> = [
+      ["discNumber.x", 12_345],
+      ["mediaInfo.audioBitrate", 98_765],
+      ["mediaInfo.audioChannels", 54_321],
+      ["mediaInfo.audioBits", 24_680],
+      ["mediaInfo.audioSampleRate", 13_579],
+      ["quality.quality.id", 11_223],
+      ["quality.quality.name", "Private Name"],
+      ["quality.revision.version", 44_556],
+      ["quality.revision.real", 77_889],
+    ];
+    for (const [key, value] of spelled) {
+      for (const tags of [
+        { [key]: value },
+        { mediaInfo: { [key]: value } },
+        { quality: { [key]: value } },
+        { extra: { inner: { [key]: value } } },
+      ]) {
+        for (const application of fixtureApplications) {
+          const body = [{ audioTags: tags }];
+          const label = `${application} ${JSON.stringify(body)}`;
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            label,
+          ).toThrow("is not allowed");
+          const written = sanitizeAs(application, body);
+          const text = JSON.stringify(written);
+          expect(text, label).not.toContain(key);
+          expect(text, label).not.toContain(JSON.stringify(value));
+          expect(text, label).toContain("exampleKey1");
+          expect(() =>
+            validateSanitizedValue(written, "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    }
+  });
+
   it("keeps what a tag block counts or measures, and its quality, as structure", () => {
     const body = [
       {

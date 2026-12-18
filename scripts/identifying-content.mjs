@@ -218,20 +218,30 @@ const tagBlockKey = "audioTags";
  * `Quality` serializes its id and name and whose `Revision` its version,
  * real, and repack flag.
  */
-const tagBlockStructuralPaths = new Set([
-  "discNumber",
-  "discCount",
-  "trackNumbers",
-  "mediaInfo.audioBitrate",
-  "mediaInfo.audioChannels",
-  "mediaInfo.audioBits",
-  "mediaInfo.audioSampleRate",
-  "quality.quality.id",
-  "quality.quality.name",
-  "quality.revision.version",
-  "quality.revision.real",
-  "quality.revision.isRepack",
-]);
+const tagBlockStructuralPaths = [
+  ["discNumber"],
+  ["discCount"],
+  ["trackNumbers"],
+  ["mediaInfo", "audioBitrate"],
+  ["mediaInfo", "audioChannels"],
+  ["mediaInfo", "audioBits"],
+  ["mediaInfo", "audioSampleRate"],
+  ["quality", "quality", "id"],
+  ["quality", "quality", "name"],
+  ["quality", "revision", "version"],
+  ["quality", "revision", "real"],
+  ["quality", "revision", "isRepack"],
+];
+
+/**
+ * Whether a path in a tag block is one of the members above, compared key by
+ * key: keys are the file's text, and one holding a dot is one key, never two.
+ */
+const isTagBlockStructuralPath = (tagPath) =>
+  tagBlockStructuralPaths.some(
+    (member) =>
+      member.length === tagPath.length && member.every((key, index) => key === tagPath[index]),
+  );
 
 /**
  * Where a key's value sits inside a tag block — its path of keys from the
@@ -252,7 +262,7 @@ export function insideTagBlock(tagPath, key) {
  * identifying text, whatever its shape.
  */
 export function tagBlockFieldOf(field, tagPath, value) {
-  if (field !== undefined || tagBlockStructuralPaths.has(tagPath.join("."))) {
+  if (field !== undefined || isTagBlockStructuralPath(tagPath)) {
     return field;
   }
   return typeof value === "string" || typeof value === "number" ? "text" : undefined;
