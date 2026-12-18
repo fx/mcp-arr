@@ -6,7 +6,7 @@ Extend the `arr` toolset's acquisition, queue, and import tools to Lidarr: inter
 
 **Spec:** [Acquisition and Import](../specs/acquisition-and-import/)
 **Status:** draft
-**Depends On:** 0039
+**Depends On:** 0036, 0039
 
 ## Motivation
 
@@ -50,6 +50,7 @@ Additionally:
 [Acquisition and Import](../specs/acquisition-and-import/) owns release search, grab, automatic search, and manual import, and [Activity Management](../specs/activity-management/) owns queue resolution and history and blocklist changes, including the Lidarr requirements this change adds to each. Their scenarios are this change's acceptance criteria and are not restated here. What implementing them requires of this change:
 
 - **Support lists extended deliberately.** `arr_release_search`, `arr_release_grab`, `arr_search_start`, `arr_queue_resolve`, `arr_activity_change`, `arr_import_inspect`, and `arr_import_execute` MUST name Lidarr in their written-out support lists for exactly the variants below.
+- **Job tools.** This is one of the two changes that first start a Lidarr command. Whichever of [0040](./0040-lidarr-library-mutations.md) and [0041](./0041-lidarr-acquisition-and-import.md) lands first MUST extend the support lists of `arr_job_get` and `arr_job_cancel` to Lidarr, as [Activity Management — Commands and Jobs](../specs/activity-management/#commands-and-jobs) and [Tool Contracts — Job Projection](../specs/tool-contracts/#job-projection) require, with tests over a captured `command` body and the job contract's queued, running, terminal, failed, unknown, and not-cancellable outcomes; the other finds them extended. [0039](./0039-lidarr-library-and-activity-reads.md) deliberately leaves both unextended, since it starts no command.
 - **Profile completed.** Each not-served member [0039](./0039-lidarr-library-and-activity-reads.md) left in Lidarr's profile for these operations MUST be replaced by Lidarr's builder: the search commands, the queue include flags already present, the manual-import row's record fields (`artistId`, `albumId`, `albumReleaseId`, `trackIds`), and the import command body.
 - **Variants.** Release search gains `lidarr_album` (an album reference) and `lidarr_artist` (an artist reference). `arr_search_start` gains `lidarr_album` (bulk album references, to `AlbumSearch`) and `lidarr_artist` (one artist reference, to `ArtistSearch`), and its `missing` and `cutoff_unmet` targets accept `lidarr`. Every other existing variant is unchanged.
 - **Monitored-only searches.** `MissingAlbumSearch` and `CutoffUnmetAlbumSearch` search monitored albums only, so `monitoredOnly: false` for Lidarr MUST be refused as `unsupported_capability` rather than ignored.
@@ -65,7 +66,7 @@ Additionally:
 - **History and blocklist.** `mark_history_failed` and `remove_blocklist_record` compile to Lidarr's `history/failed/{id}` and `blocklist/{id}`, with the same disclosures as for Sonarr.
 - **Import inspection.** A queue reference scans `manualimport?downloadId=&replaceExistingFiles=false&filterExistingFiles=…`; a library context of an artist scans the artist's folder by the path the library record holds, never a caller path, since Lidarr refuses an artist id on its own. Candidates carry the artist, album, album release, and tracks they map to, quality, release group, audio tags reduced to the fields the candidate model already publishes, and structured rejections; Lidarr sends no languages or custom formats, and their absence is not an error. Candidates are grouped by album release.
 - **Corrections.** A reprocess may correct a group's artist, album, or release, its quality, or its release group, and is always sent for the whole group with `replaceExistingFiles: false`. A correction naming tracks is refused as `unsupported_capability`, because Lidarr discards it.
-- **Execution.** Immediately before sending, the server reprocesses the selected group exactly as selected, refuses on any blocking rejection, and refuses unless the track ids and release the reprocess returned for every row equal, element for element, those the command will carry. The `ManualImport` command is then built from those rows with `replaceExistingFiles: false` and `importMode` from the caller. The plan discloses: that the album's selected release may switch to the imported release; that the application may rewrite the imported files' audio tags, according to its own settings; that any track the library already has a file for, by the library's own track records read in the plan, has that file replaced; and that the import may consume the source, as every tracked-download import does.
+- **Execution.** Immediately before sending, the server reprocesses the selected group exactly as selected, refuses on any blocking rejection, and refuses unless the track ids and release the reprocess returned for every row equal, element for element, those the command will carry. The `ManualImport` command is then built from those rows with `replaceExistingFiles: false` and `importMode` from the caller. The pre-send reprocess and comparison, the constant replace value, and the command builder live together in the import adapter as the only function that sends a Lidarr `ManualImport`, so every path that imports into Lidarr — this tool and [0042](./0042-music-media-kinds.md)'s `media_fix` — goes through the same guard. The plan discloses: that the album's selected release may switch to the imported release; that the application may rewrite the imported files' audio tags, according to its own settings; that any track the library already has a file for, by the library's own track records read in the plan, has that file replaced; and that the import may consume the source, as every tracked-download import does.
 
 ### Decisions
 
@@ -103,6 +104,7 @@ Additionally:
   - [ ] Capture `manualimport` by download id and by artist folder, and extend inspection with album-group candidates and the track-correction refusal
   - [ ] Extend execution with whole-group selection, the pre-send reprocess, the track-id and release equality guard, the explicit `replaceExistingFiles: false`, and the four disclosures, tested through the mutation matrix
   - [ ] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
+  - [ ] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0040](./0040-lidarr-library-mutations.md) has not already, with their tests
 - [ ] Amend [Acquisition and Import](../specs/acquisition-and-import/) and [Activity Management](../specs/activity-management/) with their Lidarr requirements and changelog rows
 
 ## Open Questions

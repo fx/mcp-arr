@@ -6,7 +6,7 @@ Extend `arr_library_change` to Lidarr: add an artist, or add one album, from a l
 
 **Spec:** [Library Management](../specs/library-management/)
 **Status:** draft
-**Depends On:** 0039
+**Depends On:** 0036, 0039
 
 ## Motivation
 
@@ -18,7 +18,7 @@ Lidarr's library writes differ from Sonarr's in ways a caller cannot see and a w
 - **Monitoring applied late.** `addOptions.monitor` and `albumsToMonitor` are applied after the artist's first refresh, about ten seconds later. `monitor: "none"` with no `albumsToMonitor` unmonitors every album, the one just added included. A non-empty `albumsToMonitor` takes precedence over `monitor`.
 - **A second profile.** Every artist carries a metadata profile that decides which album types and release statuses its library holds. An add without one fails.
 - **Side effects the request does not name.** `POST /album` removes any import-list exclusion of that album and its artist. An artist `PUT` queues a move job on every edit. Deleting an album without an exclusion leaves it to return at the artist's next refresh. Deleting a track file always deletes it from disk.
-- **Metadata re-fetched on add.** Lidarr re-reads the artist or album from its metadata service on every add, so an add fails when that service does, which [0039](./0039-lidarr-library-and-activity-reads.md) reports as `metadata_unavailable`.
+- **Metadata re-fetched on add.** Lidarr re-reads the artist or album from its metadata service on every add, so an add fails when that service does. [0039](./0039-lidarr-library-and-activity-reads.md) reports such a failure as `metadata_unavailable` when Lidarr's 503 names its metadata service, and any other 503 as `unexpected_response`.
 
 ## Requirements
 
@@ -48,6 +48,7 @@ Additionally:
 [Library Management — Lookup and Add](../specs/library-management/#lookup-and-add), [Monitoring and Bulk Editing](../specs/library-management/#monitoring-and-bulk-editing), [Deletion Effects](../specs/library-management/#deletion-effects), [Media File Operations](../specs/library-management/#media-file-operations), and [Application-Specific Extensions](../specs/library-management/#application-specific-extensions) own the behavior, including the Lidarr requirements this change adds to them. Their scenarios are this change's acceptance criteria and are not restated here. What implementing them requires of this change:
 
 - **Support lists extended deliberately.** `add_media`, `set_monitoring`, `edit_media`, `delete_media`, `delete_file`, `rename`, and `move_media` MUST name Lidarr in their written-out support lists. `update_file_metadata` MUST NOT: Lidarr's track-file editor is not extended here, and a caller naming Lidarr for it is refused as `unsupported_capability`.
+- **Job tools.** This is one of the two changes that first start a Lidarr command. Whichever of [0040](./0040-lidarr-library-mutations.md) and [0041](./0041-lidarr-acquisition-and-import.md) lands first MUST extend the support lists of `arr_job_get` and `arr_job_cancel` to Lidarr, as [Activity Management — Commands and Jobs](../specs/activity-management/#commands-and-jobs) and [Tool Contracts — Job Projection](../specs/tool-contracts/#job-projection) require, with tests over a captured `command` body and the job contract's queued, running, terminal, failed, unknown, and not-cancellable outcomes; the other finds them extended. [0039](./0039-lidarr-library-and-activity-reads.md) deliberately leaves both unextended, since it starts no command.
 - **Profile completed for these intents.** Each not-served member [0039](./0039-lidarr-library-and-activity-reads.md) left in Lidarr's profile for an intent above MUST be replaced by Lidarr's builder, and no other.
 - **Published variants.** The values Lidarr alone accepts — the `latest` and `first` monitoring selections, `monitorNewItems`, and the metadata-profile pointer — MUST be published on the existing intents and described in their generated variant documentation as accepted only for Lidarr, so the published schema admits nothing no variant accepts for some application, as [Tool Contracts — Stable Typed Surface](../specs/tool-contracts/#stable-typed-surface) requires.
 - **Plans disclose every effect.** A plan MUST disclose: for an album add, the artist it also adds when the artist is new, with that artist's monitoring, and that any import-list exclusion of the album or its artist is removed; for any add, that the application re-reads metadata from its metadata service and the add fails if that service does; for an artist edit, the move job the application queues; for an album deletion without an exclusion, that the album returns at the artist's next refresh; for a track-file deletion, that the file is deleted from disk.
@@ -96,11 +97,12 @@ Additionally:
 
 - [ ] Add artists and albums
   - [ ] Replace Lidarr's not-served add member with the artist and album payload builders, publish the Lidarr-only monitoring values, `monitorNewItems`, and the metadata-profile pointer with their variant documentation, and extend `add_media`'s support list
-  - [ ] Test every payload against a loopback stub, the `albumsToMonitor` rule, duplicate refusal, `metadata_unavailable` on add, plan disclosure of the nested artist and the exclusion removal, and the plan/apply, stale-plan, retry, partial-failure, and redaction matrix
+  - [ ] Test every payload against a loopback stub, the `albumsToMonitor` rule, duplicate refusal, `metadata_unavailable` on an add whose 503 names the metadata service and `unexpected_response` on any other 503, plan disclosure of the nested artist and the exclusion removal, and the plan/apply, stale-plan, retry, partial-failure, and redaction matrix
 - [ ] Monitor, edit, move, and delete
   - [ ] Replace Lidarr's not-served monitoring, edit, move, deletion, track-file deletion, and rename members with builders, extend the six intents' support lists, and capture any read-only route the plans read that is not yet recorded
   - [ ] Test each intent's request and disclosure — explicit deletion flags, the album-refresh caveat, the queued move on edit, on-disk track-file deletion, cross-album bulk refusal — through the same matrix
   - [ ] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
+  - [ ] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0041](./0041-lidarr-acquisition-and-import.md) has not already, with their tests
 - [ ] Amend [Library Management](../specs/library-management/) with its Lidarr requirements and a changelog row
 
 ## Open Questions

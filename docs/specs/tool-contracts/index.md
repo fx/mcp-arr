@@ -148,6 +148,7 @@ This parity is about the argument schema only. Cross-property correlations discl
 
 - Tool execution errors MUST use stable error codes for invalid input, unconfigured application, unsupported capability, unavailable application, upstream authentication, upstream rejection, rate limit, timeout, stale reference, stale plan, conflict, partial failure, unexpected response, not found, deployment configuration, and metadata unavailable.
 - A response that an application's own description identifies as the failure of a metadata service it depends on, from an instance that is reachable and authenticated the request, MUST be reported as `metadata_unavailable`, MUST be recoverable, and its remediation MUST say to retry later and name any lookup that application can still answer without that service.
+- A response with the same status that the application's description does not identify as a metadata-service failure MUST keep the code it would otherwise have, so no other failure is reported as `metadata_unavailable`.
 - A failure that only the operator can correct, because the deployment's configuration does not determine a choice the call needs, MUST be reported as `deployment_configuration`, and its remediation MUST say that the operator has to act and name what to change: the environment variable, or the setting on the instance.
 - Recoverable tool errors MUST include a safe remediation hint.
 - An error result's text summary MUST carry the stable error code and the remediation hint, because a caller may see only the summary when a call reports failure.
