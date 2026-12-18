@@ -31,15 +31,12 @@ const scannedDirectories = ["src/adapters", "src/tools"] as const;
 const excludedDirectories = ["src/tools/media"] as const;
 
 /**
- * The modules allowed to compare an application to a name: the declaration of
- * the set, the profiles that describe each member, and the library model that
- * derives the set's list and guard.
+ * The modules allowed to compare an application to a name: only the profiles
+ * that describe each member. The declaration of the set lies outside the
+ * scanned directories, and everything derived from it — the library model's
+ * list and guard among them — derives without naming a member.
  */
-const allowedFiles = [
-  "src/applications.ts",
-  "src/adapters/media-application.ts",
-  "src/adapters/library/model.ts",
-] as const;
+const allowedFiles = ["src/adapters/media-application.ts"] as const;
 
 /**
  * A comparison of anything to one of the media application names, with the
@@ -126,9 +123,12 @@ describe("media application generality", () => {
     expect(files.every((file) => file.endsWith(".ts"))).toBe(true);
   });
 
-  it("lists only modules that exist in its allow-list", async () => {
+  it("allows only modules it scans", async () => {
+    // An allow-list entry the scan never reaches exempts nothing, and only
+    // hides that the list has drifted from the code it describes.
+    const files = await scannedFiles();
     for (const file of allowedFiles) {
-      await expect(readFile(path.join(repositoryRoot, file), "utf8")).resolves.toBeTypeOf("string");
+      expect(files).toContain(file);
     }
   });
 
