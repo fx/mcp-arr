@@ -1,9 +1,9 @@
 import type { LookupResult } from "../../adapters/library/model.js";
-import { runLibraryQuery } from "../../adapters/library/service.js";
+import { runLookupQuery } from "../../adapters/library/service.js";
 import { maxPageSize } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError, mediaErrorForCode } from "./errors.js";
-import { kindRoutes, type TitleKind, titleKinds } from "./kinds.js";
+import { kindProfiles, type TitleKind, titleKinds } from "./kinds.js";
 import { configuredKinds, kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import type { FindResult, FoundTitle } from "./schemas.js";
@@ -20,9 +20,9 @@ type KindSearch =
   | { readonly ok: true; readonly titles: readonly FoundTitle[] }
   | { readonly ok: false; readonly error: MediaError };
 
-/** The metadata identifier a lookup result carries for its kind. */
-function metadataId(result: LookupResult): number | undefined {
-  const id = result.application === "sonarr" ? result.sonarr.tvdbId : result.radarr.tmdbId;
+/** The metadata identifier a lookup result carries for its kind, where it is a usable one. */
+function metadataId(kind: TitleKind, result: LookupResult): number | undefined {
+  const id = kindProfiles[kind].identity.of(result);
   return id !== undefined && Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
@@ -41,7 +41,7 @@ function foundTitle(
   kind: TitleKind,
   result: LookupResult,
 ): FoundTitle | undefined {
-  const id = metadataId(result);
+  const id = metadataId(kind, result);
   const title = publishedText(context, result.title);
   if (id === undefined || title === undefined) {
     return undefined;
@@ -74,7 +74,7 @@ async function searchKind(
   if (!served.ok) {
     return served;
   }
-  const outcome = await runLibraryQuery(kindRoutes[kind].application, served.adapter.client, {
+  const outcome = await runLookupQuery(kindProfiles[kind].lookup, served.adapter.client, {
     view: "lookup",
     term: text,
     detail: "summary",

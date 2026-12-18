@@ -6,6 +6,12 @@ import {
 } from "../applications.js";
 import { defaultUpstreamTimeoutMs } from "../http/client.js";
 import { describeBaseUrlProblem, normalizeBaseUrl } from "./base-url.js";
+import {
+  kindSettings,
+  type MediaDefaultSetting,
+  type TitleKind,
+  titleKinds,
+} from "./media-kinds.js";
 
 export type EnvironmentRecord = Readonly<Record<string, string | undefined>>;
 
@@ -69,31 +75,56 @@ const allToolsetsAlias = "all";
  */
 const defaultToolsets: readonly ToolsetName[] = ["media"];
 
+/** A setting's name as a variable spells it: `rootFolder` is `ROOT_FOLDER`. */
+function variableWord(name: string): string {
+  return name.replace(/[A-Z]/gu, (letter) => `_${letter}`).toUpperCase();
+}
+
+/** The variable one kind's setting is read from: `ARR_MCP_MEDIA_<KIND>_<SETTING>`. */
+export function mediaDefaultVariable(kind: TitleKind, setting: MediaDefaultSetting): string {
+  return `ARR_MCP_MEDIA_${variableWord(kind)}_${variableWord(setting)}`;
+}
+
 /**
- * The deployment defaults the `media` toolset adds new titles with, one
- * quality profile and one root folder per kind of title.
+ * The settings each kind declares, as any table of them reads: each kind may
+ * name a different subset, and every reader below takes one.
  */
-export const mediaDefaultVariables = {
-  movie: {
-    qualityProfile: "ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE",
-    rootFolder: "ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER",
-  },
-  series: {
-    qualityProfile: "ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE",
-    rootFolder: "ARR_MCP_MEDIA_SERIES_ROOT_FOLDER",
-  },
-} as const;
+export type KindSettingsTable = Readonly<Record<TitleKind, readonly MediaDefaultSetting[]>>;
 
-export type MediaDefaultKind = keyof typeof mediaDefaultVariables;
-export type MediaDefaultSetting = keyof (typeof mediaDefaultVariables)[MediaDefaultKind];
+/** Every variable a settings table names, in the order its kinds and settings are declared. */
+export function mediaDefaultVariableNamesFor(table: KindSettingsTable): readonly string[] {
+  return titleKinds.flatMap((kind) =>
+    table[kind].map((setting) => mediaDefaultVariable(kind, setting)),
+  );
+}
 
-/** Every `media` default variable, in a fixed order authored here. */
-export const mediaDefaultVariableNames: readonly string[] = [
-  mediaDefaultVariables.movie.qualityProfile,
-  mediaDefaultVariables.movie.rootFolder,
-  mediaDefaultVariables.series.qualityProfile,
-  mediaDefaultVariables.series.rootFolder,
-];
+/**
+ * Every `media` default variable: one per setting each kind names in
+ * {@link kindSettings}, in the order the kinds and their settings are declared.
+ */
+export const mediaDefaultVariableNames: readonly string[] =
+  mediaDefaultVariableNamesFor(kindSettings);
+
+/**
+ * Each kind's defaults, read through `read` from the variable of every setting
+ * the table declares for it, and from nothing else.
+ */
+export function readMediaDefaults(
+  read: (variable: string) => string | undefined,
+  table: KindSettingsTable,
+): MediaDefaults {
+  return Object.fromEntries(
+    titleKinds.map((kind) => [
+      kind,
+      Object.fromEntries(
+        table[kind].flatMap((setting) => {
+          const value = read(mediaDefaultVariable(kind, setting));
+          return value === undefined ? [] : [[setting, value]];
+        }),
+      ),
+    ]),
+  ) as Record<TitleKind, MediaKindDefaults>;
+}
 
 /**
  * The variable that publishes `media_remove`. It is a `media` setting like the
@@ -139,18 +170,16 @@ export type TransportConfiguration =
 export type HttpTransportConfiguration = Extract<TransportConfiguration, { readonly kind: "http" }>;
 
 /**
- * One kind's configured defaults. Each is a name or path as the operator wrote
- * it, and each is resolved against the instance only when a title is added, so
- * an instance that is unreachable at startup cannot stop the server starting.
+ * One kind's configured defaults, one per setting it names. Each is a name or
+ * path as the operator wrote it, and each is resolved against the instance
+ * only when a title is added, so an instance that is unreachable at startup
+ * cannot stop the server starting.
  */
-export interface MediaKindDefaults {
-  /** The quality profile name new titles of this kind are added with. */
-  readonly qualityProfile?: string | undefined;
-  /** The root folder path new titles of this kind are added under. */
-  readonly rootFolder?: string | undefined;
-}
+export type MediaKindDefaults = {
+  readonly [TSetting in MediaDefaultSetting]?: string | undefined;
+};
 
-export type MediaDefaults = Readonly<Record<MediaDefaultKind, MediaKindDefaults>>;
+export type MediaDefaults = Readonly<Record<TitleKind, MediaKindDefaults>>;
 
 export interface ToolsetSelection {
   /** Never empty, and always in {@link toolsetNames} order. */
@@ -482,15 +511,7 @@ function parseToolsets(env: EnvironmentRecord, problems: string[]): ToolsetSelec
     }
     return state.kind === "value" ? state.value : undefined;
   };
-  const kindDefaults = (kind: MediaDefaultKind): MediaKindDefaults => {
-    const qualityProfile = read(mediaDefaultVariables[kind].qualityProfile);
-    const rootFolder = read(mediaDefaultVariables[kind].rootFolder);
-    return {
-      ...(qualityProfile === undefined ? {} : { qualityProfile }),
-      ...(rootFolder === undefined ? {} : { rootFolder }),
-    };
-  };
-  const media = { movie: kindDefaults("movie"), series: kindDefaults("series") };
+  const media = readMediaDefaults(read, kindSettings);
   const allowRemove = parseAllowRemove(env, problems);
   return {
     names,

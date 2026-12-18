@@ -1,8 +1,9 @@
+import type { MediaApplication } from "../../adapters/library/model.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import { toolErrorCodeForUpstreamKind } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError } from "./errors.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 
 export type KindAdapter =
   | {
@@ -23,23 +24,39 @@ export type KindAdapter =
  * whichever route happened to answer first.
  */
 export async function kindAdapter(context: MediaContext, kind: TitleKind): Promise<KindAdapter> {
-  const adapter = context.registry.adapter(kindRoutes[kind].application);
+  const served = await applicationAdapter(context, kindProfiles[kind].application);
+  return served.ok ? served : { ok: false, error: served.error(kind) };
+}
+
+/**
+ * The adapter of one application, probed once for every kind it serves; a
+ * failure is stated for whichever kind asks, in that kind's own words.
+ */
+export async function applicationAdapter(
+  context: MediaContext,
+  application: MediaApplication,
+): Promise<
+  | Extract<KindAdapter, { readonly ok: true }>
+  | { readonly ok: false; error(kind: TitleKind): MediaError }
+> {
+  const adapter = context.registry.adapter(application);
   if (adapter === undefined) {
-    return { ok: false, error: mediaError(kind, "unconfigured_application") };
+    return { ok: false, error: (kind) => mediaError(kind, "unconfigured_application") };
   }
   const capability = await adapter.probe();
   switch (capability.status) {
     case "available":
       return { ok: true, adapter, version: capability.version };
     case "unsupported":
-      return { ok: false, error: mediaError(kind, "unsupported_capability") };
+      return { ok: false, error: (kind) => mediaError(kind, "unsupported_capability") };
     case "unavailable":
       return {
         ok: false,
-        error: mediaError(
-          kind,
-          toolErrorCodeForUpstreamKind(capability.failure.kind, "server_composed"),
-        ),
+        error: (kind) =>
+          mediaError(
+            kind,
+            toolErrorCodeForUpstreamKind(capability.failure.kind, "server_composed"),
+          ),
       };
   }
 }
@@ -47,6 +64,6 @@ export async function kindAdapter(context: MediaContext, kind: TitleKind): Promi
 /** The kinds this deployment serves, in {@link titleKinds} order. */
 export function configuredKinds(context: MediaContext, kinds: readonly TitleKind[]): TitleKind[] {
   return kinds.filter(
-    (kind) => context.registry.adapter(kindRoutes[kind].application) !== undefined,
+    (kind) => context.registry.adapter(kindProfiles[kind].application) !== undefined,
   );
 }

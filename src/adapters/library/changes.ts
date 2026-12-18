@@ -6,6 +6,8 @@ import {
   kindsOf,
   mediaApplicationProfiles,
   perMediaApplication,
+  type TitleRecordKind,
+  titleRecordOf,
 } from "../media-application.js";
 import {
   type ConfigurationPointerKind,
@@ -103,8 +105,10 @@ export interface LookupCandidate {
 }
 
 export interface AddMediaRequest {
-  readonly rootFolderPath: string;
-  readonly qualityProfileId: number;
+  /** Absent to leave the candidate's own, for a caller that does not choose one. */
+  readonly rootFolderPath?: string | undefined;
+  /** Absent to leave the candidate's own, for a caller that does not choose one. */
+  readonly qualityProfileId?: number | undefined;
   /**
    * The tags to write over the candidate's own, or `undefined` to keep the
    * tags the lookup proposed. An explicit empty list clears them.
@@ -394,8 +398,10 @@ export function addMediaPayload(
   return {
     ...candidate.resource,
     id: 0,
-    rootFolderPath: request.rootFolderPath,
-    qualityProfileId: request.qualityProfileId,
+    ...(request.rootFolderPath === undefined ? {} : { rootFolderPath: request.rootFolderPath }),
+    ...(request.qualityProfileId === undefined
+      ? {}
+      : { qualityProfileId: request.qualityProfileId }),
     monitored: request.monitor !== "none",
     ...(request.tagIds === undefined ? {} : { tags: [...request.tagIds] }),
     addOptions: mediaApplicationProfiles[application].addOptions(request),
@@ -403,7 +409,8 @@ export function addMediaPayload(
 }
 
 /**
- * Creates one library record and confirms what came back.
+ * Creates one of the application's own top-level records and confirms what
+ * came back.
  *
  * A create is confirmed by the record the instance returns, so the answer is
  * held to actually being one: an empty body is reported as unconfirmed, and a
@@ -411,12 +418,27 @@ export function addMediaPayload(
  * rather than a success. Neither is treated as a failure, because the request
  * was sent and may well have been accepted.
  */
-export async function createMedia(
+export function createMedia(
   client: UpstreamClient,
   application: MediaApplication,
   payload: UpstreamBody,
 ): Promise<UpstreamResource | undefined> {
-  const route = mediaApplicationProfiles[application].record.route;
+  return createRecord(client, titleRecordOf[application], payload);
+}
+
+/**
+ * Creates one title of a record kind, on that kind's own route through the
+ * application that owns it, and confirms what came back as {@link createMedia}
+ * does. Only a title's own record kind is accepted: a season is created with
+ * its series, never on its own.
+ */
+export async function createRecord(
+  client: UpstreamClient,
+  kind: TitleRecordKind,
+  payload: UpstreamBody,
+): Promise<UpstreamResource | undefined> {
+  const application = recordApplications[kind];
+  const route = recordRoutes[kind];
   const body = await client.post(route, payload);
   if (body === undefined) {
     return undefined;
