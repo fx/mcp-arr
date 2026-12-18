@@ -47,7 +47,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_library_query` MUST support metadata lookup without adding the result.
 - `arr_library_change` MUST support adding a Sonarr series or Radarr movie from a lookup result with explicit root, quality profile, monitoring, and application-specific options.
 - `arr_library_change` MUST support adding a Lidarr artist, or one Lidarr album, from a lookup result with explicit root, quality profile, metadata profile, monitoring, and new-album monitoring.
-- A Lidarr album add MUST leave that album monitored after the application has applied its add options, MUST NOT monitor any other album an artist it adds already has, and MUST leave whether that artist monitors albums the metadata source reports later to the caller's explicit choice.
+- A Lidarr album add MUST leave that album, and an artist it adds, monitored after the application has applied its add options, MUST NOT monitor any other album an artist it adds already has, and MUST leave whether that artist monitors albums the metadata source reports later to the caller's explicit choice.
 - A Lidarr album add of an album Lidarr holds no record of, whose artist is already in the library, MUST add the album under that artist and MUST NOT change the artist, and its plan MUST disclose that the add's root folder and profiles are not applied.
 - A Lidarr album add of an album Lidarr already holds a record of, monitored or not, MUST be refused as `conflict` with a remediation pointing to setting its monitoring.
 - A write that adds an album under a Lidarr artist already in the library, sets an album's or artist's monitoring, or writes an artist record MUST first confirm the artist's record no longer carries the add options Lidarr applies after an added artist's first scan, MUST otherwise be refused as `conflict` with nothing written, and MUST keep that state in the plan's read set; an artist record it writes MUST NOT carry add options.
@@ -59,7 +59,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 - **GIVEN** an album whose artist is not in the Lidarr library
 - **WHEN** the caller applies an album add
-- **THEN** the artist is added with only that album monitored and, unless the caller chose otherwise, new albums unmonitored, and the plan disclosed the artist it adds and that any import-list exclusion of the album or artist is removed
+- **THEN** the artist is added monitored with only that album monitored and, unless the caller chose otherwise, new albums unmonitored, and the plan disclosed the artist it adds and that any import-list exclusion of the album or artist is removed
 
 #### Scenario: Add without automatic search
 

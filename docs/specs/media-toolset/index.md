@@ -216,7 +216,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 - **GIVEN** an album whose artist is not in the library
 - **WHEN** a caller adds the album
-- **THEN** the album and its artist are added, only that album is monitored, a search for it is started, and the album is still monitored after the application's first refresh of the artist
+- **THEN** the album and its artist are added, the artist and only that album are monitored, a search for it is started, and both are still monitored after the application's first refresh of the artist
 
 #### Scenario: Add a second album of the same artist
 
@@ -348,6 +348,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - `media_remove` MUST accept a title's kind and id and an optional `delete_files` flag that defaults to `false`.
 - It MUST remove the title from the library, MUST delete the title's files only when `delete_files` is `true`, and MUST NOT exclude the title from future additions.
 - Removing an album MUST stop the library monitoring it and MUST NOT delete its record, which the application would re-create; it MUST delete the album's files only when `delete_files` is `true`.
+- Where removal deletes a title's files and takes it out of the library in separate requests, the files MUST be deleted first, and a deletion that fails, wholly or in part, MUST leave the title in the library and fail the call, so a retry still finds the title and finishes both.
 - Removing a title that is not in the library, including one another call removed in the meantime, MUST succeed with the outcome `not_in_library` and change nothing.
 - The result MUST carry the title, exactly one outcome, `removed` or `not_in_library`, and whether files were deleted.
 
