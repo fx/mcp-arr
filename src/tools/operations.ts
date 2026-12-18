@@ -6,7 +6,6 @@ import type {
 import { meetsMinimumVersion } from "../adapters/version.js";
 import type { ApplicationId, MediaApplication } from "../applications.js";
 import type { PlanRecord, PreconditionRead } from "../state/plans.js";
-import type { UnsettledRequest } from "../state/title-locks.js";
 import type { WorkflowState } from "../state/workflow.js";
 import {
   releaseGrabHandler,
@@ -98,18 +97,6 @@ export interface OperationPlan {
   readonly warnings?: readonly string[];
 }
 
-/**
- * A write whose outcome is unknown, as the operation that sent it describes
- * it: each request whose answer was lost, with the claims of exactly the
- * titles it touched, the items resting on it, and how a later call can
- * establish what it did by reading upstream, sending nothing.
- */
-export interface UnsettledWrite {
-  readonly requests: readonly UnsettledRequest[];
-  /** Whether any other request of the call was answered and took effect. */
-  readonly acknowledged: boolean;
-}
-
 export type OperationOutcome =
   | {
       readonly status: "ok";
@@ -156,8 +143,13 @@ export type OperationOutcome =
        * and {@link outcomeUnknown} disagree, the unknown outcome wins.
        */
       readonly unattempted?: ToolError;
-      /** Set beside {@link outcomeUnknown} by an operation that takes claims. */
-      readonly unsettled?: UnsettledWrite;
+      /**
+       * Set beside {@link outcomeUnknown} by an operation that takes claims:
+       * the claims of exactly the titles the requests whose outcome is unknown
+       * were sent for, which stay held back while those requests could still
+       * be landing.
+       */
+      readonly unsettledClaims?: readonly string[];
     }
   | {
       readonly status: "error";
@@ -173,9 +165,9 @@ export type OperationOutcome =
       readonly items?: readonly ItemOutcome[];
       /**
        * Set by an operation that takes claims when the failure leaves what it
-       * sent unknown.
+       * sent unknown: the claims of the titles it was sent for.
        */
-      readonly unsettled?: UnsettledWrite;
+      readonly unsettledClaims?: readonly string[];
     };
 
 /**

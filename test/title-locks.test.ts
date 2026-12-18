@@ -95,33 +95,20 @@ describe("title locks", () => {
     expect(titleLockKey("movie", 603)).toBe("movie:603");
   });
 
-  it("holds a title back only while an unsettled request touching it is pending", () => {
+  it("holds titles back until a time, and lets the hold lapse on its own", () => {
     const locks = createTitleLocks();
-    const verify = async () => ({ status: "unknown" as const, evidence: "" });
-    locks.markUnsettled(
-      "apl_one",
-      1_000,
-      [
-        { claims: ["artist:a"], items: [{ reference: "med_1", warnings: [] }], verify },
-        { claims: ["artist:b"], items: [{ reference: "med_2", warnings: [] }], verify },
-      ],
-      true,
-    );
+    locks.holdUntil(["artist:a", "artist:b"], 1_000);
+    locks.holdUntil(["artist:b"], 2_000);
 
-    expect(locks.unsettledFor(["artist:a"]).map((entry) => entry.receipt)).toEqual(["apl_one"]);
-    expect(locks.unsettledFor(["artist:c"])).toEqual([]);
+    expect(locks.heldUntil(["artist:a"], 0)).toBe(1_000);
+    expect(locks.heldUntil(["artist:a", "artist:b", "artist:c"], 0)).toBe(2_000);
+    expect(locks.heldUntil(["artist:c"], 0)).toBeUndefined();
+    // A later hold never shortens an earlier, longer one.
+    locks.holdUntil(["artist:b"], 1_500);
+    expect(locks.heldUntil(["artist:b"], 0)).toBe(2_000);
 
-    const entry = locks.unsettledEntry("apl_one");
-    const first = entry?.requests[0];
-    if (first !== undefined) {
-      first.status = "applied";
-    }
-    // Artist a's request settled; artist b's has not.
-    expect(locks.unsettledFor(["artist:a"])).toEqual([]);
-    expect(locks.unsettledFor(["artist:b"]).map((held) => held.receipt)).toEqual(["apl_one"]);
-
-    locks.clearUnsettled("apl_one");
-    expect(locks.unsettledFor(["artist:b"])).toEqual([]);
-    expect(locks.unsettledEntry("apl_one")).toBeUndefined();
+    expect(locks.heldUntil(["artist:a"], 1_000)).toBeUndefined();
+    expect(locks.heldUntil(["artist:b"], 1_999)).toBe(2_000);
+    expect(locks.heldUntil(["artist:b"], 2_000)).toBeUndefined();
   });
 });

@@ -43,12 +43,6 @@ export interface ApplyRecord {
    * partial failure the caller repeated it to see.
    */
   readonly items?: readonly ItemOutcome[] | undefined;
-  /**
-   * What a reconciliation observed upstream that settled this record, in a
-   * sentence this project wrote: a repeat is answered from the record, and a
-   * record settled after its answer was lost has to say what established it.
-   */
-  readonly evidence?: string | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -170,15 +164,8 @@ export type ApplyReconciliation =
        * actually did replaces them; one that cannot leaves them as they were.
        */
       readonly items?: readonly ItemOutcome[] | undefined;
-      /** What upstream showed that established it. */
-      readonly evidence?: string | undefined;
     }
-  | {
-      readonly status: "failed";
-      readonly error: ToolError;
-      /** What upstream showed that established it. */
-      readonly evidence?: string | undefined;
-    }
+  | { readonly status: "failed"; readonly error: ToolError }
   /** Upstream could not answer either; the record stays outcome-unknown. */
   | { readonly status: "indeterminate" };
 
@@ -386,7 +373,6 @@ export function createApplyRecordStore(references: ReferenceStore, clock: Clock)
             outcome.status === "succeeded"
               ? (outcome.items ?? current.record.items)
               : current.record.items,
-          evidence: outcome.evidence,
         }),
       };
     },
