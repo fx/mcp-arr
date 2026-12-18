@@ -147,7 +147,7 @@ The applications that own a media library — Sonarr and Radarr today — differ
 
 #### Scenario: Add an application that is not yet described
 
-- **GIVEN** a fourth application is added to the declared set of media applications and no description of it is written
+- **GIVEN** a new application is added to the declared set of media applications and no description of it is written
 - **WHEN** the project is built
 - **THEN** the build fails at every place that is exhaustive over the set, and no tool can route the new application to another application's routes, fields, or vocabulary
 
