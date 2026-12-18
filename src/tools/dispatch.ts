@@ -300,11 +300,13 @@ async function readPreconditions(
       readonly warnings: readonly string[];
       /** The reader's own resolved state, handed to the handler unchanged. */
       readonly validated: unknown;
+      /** The claims the reader's decision rests on. */
+      readonly claims: readonly string[];
     }
   | { readonly ok: false; readonly error: ToolError }
 > {
   if (operation.readPreconditions === undefined) {
-    return { ok: true, observations: [], warnings: [], validated: undefined };
+    return { ok: true, observations: [], warnings: [], validated: undefined, claims: [] };
   }
 
   let read: Awaited<ReturnType<typeof operation.readPreconditions>>;
@@ -322,6 +324,7 @@ async function readPreconditions(
     observations: read.observations,
     warnings: read.warnings ?? [],
     validated: read.validated,
+    claims: read.claims ?? [],
   };
 }
 
@@ -549,7 +552,8 @@ async function runApply(
   // the same title reads what this one left rather than what both found.
   const reader = options.operation.claims;
   if (reader === undefined) {
-    return validateAndApply(options, invocation, claim);
+    // Holding nothing, it is never told it should have held something.
+    return validateAndApply(options, invocation, claim) as Promise<OperationRun>;
   }
   let keys: readonly string[];
   try {
@@ -559,23 +563,56 @@ async function runApply(
       errorOutcome(options.application, toolErrorForThrown(error, invocation.application)),
     );
   }
-  return options.context.state.titleLocks.runAll(keys, () =>
-    validateAndApply(options, invocation, claim),
+
+  // The keys are read before they are held, so the title they name can change
+  // in between: an album's lookup can name another artist by the time it is
+  // read again. The read taken under the claims says which titles it decided
+  // on, and one the call does not hold is taken and read again — once, because
+  // a title that keeps changing under a call is not one it can act on.
+  for (let attempt = 0; attempt < maxClaimAttempts; attempt += 1) {
+    const held = keys;
+    const run = await options.context.state.titleLocks.runAll(held, () =>
+      validateAndApply(options, invocation, claim, held),
+    );
+    if (!("unheld" in run)) {
+      return run;
+    }
+    keys = run.unheld;
+  }
+  return runFor(
+    errorOutcome(
+      options.application,
+      createToolError({
+        code: "conflict",
+        message: `${options.application}: the titles this change depends on changed while it was being validated, and nothing was sent`,
+        application: options.application,
+      }),
+    ),
   );
 }
+
+/** How many times an apply takes its claims: the first time, and once more if the titles moved. */
+const maxClaimAttempts = 2;
 
 /**
  * Runs apply mode from its current-state validation on: validate, claim the
  * receipt, then send.
+ *
+ * Given the claims the call holds, a read whose decision rests on a title not
+ * among them sends nothing and answers with the claims it needs instead.
  */
 async function validateAndApply(
   options: RunOptions,
   invocation: OperationInvocation,
   claim: BeginApplyInput,
-): Promise<OperationRun> {
+  held?: readonly string[],
+): Promise<OperationRun | { readonly unheld: readonly string[] }> {
   const preconditions = await readPreconditions(options.operation, invocation);
   if (!preconditions.ok) {
     return runFor(errorOutcome(options.application, preconditions.error));
+  }
+  if (held !== undefined && preconditions.claims.some((key) => !held.includes(key))) {
+    return { unheld: [...new Set([...held, ...preconditions.claims])] };
   }
 
   const plan = options.plan;

@@ -559,6 +559,92 @@ describe("one writer per artist", () => {
   });
 });
 
+describe("an album add whose artist changes between the claim and the read", () => {
+  /** The recorded candidate of `newAlbum`, nesting the artist of another recorded candidate. */
+  async function versions(): Promise<readonly Record<string, unknown>[][]> {
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Record<string, unknown>[];
+    const artistOf = (album: string) =>
+      recorded.find((record) => record.foreignAlbumId === album)?.artist;
+    // Each set names the album's artist differently: an unobserved state, a
+    // metadata source whose answer moved between two reads.
+    return [newAlbumArtist, otherNewAlbum, "00000000-0000-4000-8000-000000000011"].map(
+      (source, index) =>
+        recorded.map((record) =>
+          record.foreignAlbumId === newAlbum && index > 0
+            ? { ...record, artist: artistOf(source) }
+            : record,
+        ),
+    );
+  }
+
+  /** A context whose title locks record every set of claims an apply takes. */
+  function recordingContext(): { context: ToolContext; held: string[][] } {
+    // The same state the references were minted into, with its locks watched.
+    const state = context.state;
+    const held: string[][] = [];
+    const titleLocks = {
+      ...state.titleLocks,
+      run: state.titleLocks.run,
+      runAll<TResult>(keys: readonly string[], action: () => Promise<TResult>) {
+        held.push([...keys].sort());
+        return state.titleLocks.runAll(keys, action);
+      },
+      get size() {
+        return state.titleLocks.size;
+      },
+    };
+    return {
+      context: createTestToolContext({
+        environment: lidarrInstanceEnvironment(lidarr),
+        state: { ...state, titleLocks },
+      }),
+      held,
+    };
+  }
+
+  it("takes the claim of the artist the read found, and adds under that one", async () => {
+    const args = await addArgs(newAlbum, "album");
+    const [first, second] = await versions();
+    if (first === undefined || second === undefined) {
+      throw new Error("Expected two versions");
+    }
+    lidarr.queueAlbumCandidates([first, second]);
+    const recording = recordingContext();
+
+    const result = await change(args, recording.context);
+
+    expect(result.status).toBe("ok");
+    const moved = String(
+      (
+        second.find((record) => record.foreignAlbumId === newAlbum)?.artist as {
+          foreignArtistId: string;
+        }
+      ).foreignArtistId,
+    );
+    expect(recording.held).toEqual([
+      [`artist:${newAlbumArtist}`],
+      [`artist:${newAlbumArtist}`, `artist:${moved}`].sort(),
+    ]);
+    const posted = sent("POST", "album");
+    expect(posted).toHaveLength(1);
+    expect(bodyOf(posted[0]).artist).toMatchObject({ foreignArtistId: moved });
+  });
+
+  it("refuses as conflict, sending nothing, when the artist changes again", async () => {
+    const args = await addArgs(newAlbum, "album");
+    lidarr.queueAlbumCandidates(await versions());
+    const recording = recordingContext();
+    const before = lidarr.requests.length;
+
+    const result = await change(args, recording.context);
+
+    expect(errorCode(result)).toBe("conflict");
+    expect(recording.held).toHaveLength(2);
+    expect(writesSince(before)).toEqual([]);
+  });
+});
+
 describe("the settled-artist guard", () => {
   /** The recorded artist with add options put back on it: an unobserved state. */
   function pending(): void {
@@ -595,6 +681,71 @@ describe("the settled-artist guard", () => {
     }
     for (const write of writesSince(before)) {
       expect(JSON.stringify(write.body ?? {}), write.route).not.toContain("addOptions");
+    }
+  });
+
+  it("refuses deletions, a move, renames, and a track-file deletion while the artist is pending", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const { rootFolder } = await configuration();
+    const [file] = await view({ view: "track_files", artist: artist.reference });
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    if (held !== undefined) {
+      held.path = "/media/example/elsewhere/example-3";
+    }
+    pending();
+    const before = lidarr.requests.length;
+
+    const attempts: Record<string, unknown>[] = [
+      {
+        intent: "delete_media",
+        mode: "apply",
+        items: [artist.reference],
+        deleteFiles: false,
+        addImportListExclusion: false,
+      },
+      {
+        intent: "delete_media",
+        mode: "apply",
+        items: [album.reference],
+        deleteFiles: false,
+        addImportListExclusion: true,
+      },
+      { intent: "delete_file", mode: "apply", files: [file?.reference] },
+      { intent: "move_media", mode: "apply", media: artist.reference, rootFolder },
+      { intent: "rename", mode: "apply", media: artist.reference },
+      { intent: "rename", mode: "apply", media: album.reference },
+    ];
+    for (const args of attempts) {
+      const result = await change(args);
+      const code = outcome(result).error?.code ?? result.applications[0]?.items?.[0]?.error?.code;
+      expect(code, `${String(args.intent)} ${JSON.stringify(args.items ?? args.media)}`).toBe(
+        "conflict",
+      );
+    }
+    expect(writesSince(before)).toEqual([]);
+    // Not even the rename preview is read for a pending artist.
+    expect(sent("GET", "rename")).toEqual([]);
+
+    lidarr.settle(Number(recordedArtist));
+    const planned = await change({
+      intent: "move_media",
+      mode: "plan",
+      media: artist.reference,
+      rootFolder,
+    });
+    expect(planned.mutation?.readSet?.map((entry) => entry.key)).toContain(
+      `settled:artist:${recordedArtist}`,
+    );
+    // Applied after the artist is pending again, the plan is refused.
+    pending();
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(errorCode(applied)).toBe("conflict");
+    expect(writesSince(before)).toEqual([]);
+
+    lidarr.settle(Number(recordedArtist));
+    for (const args of attempts.slice(2)) {
+      expect((await change(args)).status, String(args.intent)).toBe("ok");
     }
   });
 

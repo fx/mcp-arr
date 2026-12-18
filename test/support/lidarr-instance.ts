@@ -63,6 +63,12 @@ export interface LidarrInstance {
   rearm(artistId: number, addOptions?: Json): void;
   /** Replaces the album lookup's recorded candidates. */
   replaceAlbumCandidates(candidates: readonly Json[]): void;
+  /**
+   * Answers each of the next album lookups with the next of these candidate
+   * sets, and every later one with the last: a metadata source whose answer
+   * changes between two reads of one album.
+   */
+  queueAlbumCandidates(sets: readonly (readonly Json[])[]): void;
   /** The rename proposals `rename` answers with, filtered as Lidarr filters them. */
   proposeRenames(proposals: readonly Json[]): void;
   /** The command records `command` and `command/{id}` answer with. */
@@ -125,6 +131,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let albumCandidates = await recordedList("album/lookup");
   let commands = await recordedList("command");
   let renames = await recordedList("rename");
+  let queuedAlbumCandidates: Json[][] = [];
   const configuration = new Map<string, unknown>(
     await Promise.all(
       ["system/status", "rootfolder", "qualityprofile", "metadataprofile", "tag"].map(
@@ -417,9 +424,14 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       case "artist/lookup":
         send(response, 200, artistLookup(query.get("term")));
         return;
-      case "album/lookup":
+      case "album/lookup": {
+        const next = queuedAlbumCandidates.shift();
+        if (next !== undefined) {
+          albumCandidates = next;
+        }
         send(response, 200, albumLookup(query.get("term")));
         return;
+      }
       case "album": {
         const ids = query.getAll("albumIds").map(Number);
         const artistId = query.get("artistId");
@@ -557,6 +569,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     replaceAlbumCandidates(candidates) {
       albumCandidates = candidates.map((candidate) => structuredClone(candidate));
+    },
+    queueAlbumCandidates(sets) {
+      queuedAlbumCandidates = sets.map((set) => set.map((candidate) => structuredClone(candidate)));
     },
     proposeRenames(proposals) {
       renames = proposals.map((proposal) => structuredClone(proposal));

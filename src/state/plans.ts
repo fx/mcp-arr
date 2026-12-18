@@ -57,6 +57,13 @@ export type PreconditionRead =
        * fingerprints of {@link observations}.
        */
       readonly validated?: unknown;
+      /**
+       * The per-title claims what this read decided rests on, where the
+       * operation takes any: an apply that does not hold every one of them
+       * read a title some other apply may be writing to, and the dispatcher
+       * takes them and reads again rather than act on it.
+       */
+      readonly claims?: readonly string[];
     }
   | { readonly status: "blocked"; readonly error: ToolError };
 
