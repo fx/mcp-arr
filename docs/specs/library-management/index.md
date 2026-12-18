@@ -85,7 +85,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - A deletion plan MUST distinguish database-record removal, physical file removal, import-list exclusion, and follow-on list behavior.
 - The server MUST NOT default physical-file deletion to true.
 - A Lidarr album deletion plan that does not add an import-list exclusion MUST disclose that the album returns at its artist's next refresh.
-- Where an application deletes a record's files only after answering the request that removes the record, as Lidarr does for artists and albums, the plan, result, and receipt MUST report file deletion as requested and unconfirmed and MUST NOT report the files deleted.
+- Where a deletion asks for physical file deletion and the application deletes a record's files only after answering the request that removes the record, as Lidarr does for artists and albums, the plan, result, and receipt MUST report file deletion as requested and unconfirmed and MUST NOT report the files deleted; a deletion that does not ask for file deletion MUST report none requested.
 - A plan MUST disclose every effect the application performs that its request does not name, including a move the application queues on every Lidarr artist edit.
 
 #### Scenario: Remove a series but preserve files
