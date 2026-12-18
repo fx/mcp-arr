@@ -2891,6 +2891,8 @@ function requestsSettlement(
 
 const startedCommandSchema = z.array(
   z.looseObject({
+    id: upstreamId,
+    status: upstreamText,
     name: upstreamText,
     queued: upstreamText,
     started: upstreamText,
@@ -2932,7 +2934,7 @@ function commandSettlement(
             application,
             route,
           );
-          const ours = commands.some((command) => {
+          const ours = commands.find((command) => {
             const at = Date.parse(command.queued ?? command.started ?? "");
             return (
               command.name === name &&
@@ -2943,10 +2945,12 @@ function commandSettlement(
               )
             );
           });
-          return ours
+          return ours !== undefined
             ? {
                 status: "applied",
                 evidence: `a later re-read found the ${name} command it started`,
+                // The name this server sent, never the one upstream echoed.
+                command: { name, upstreamId: String(ours.id), state: ours.status ?? undefined },
               }
             : {
                 status: "absent",

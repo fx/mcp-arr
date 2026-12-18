@@ -714,6 +714,7 @@ async function settlePending(
       if (verified.status === "applied") {
         state.status = "applied";
         state.evidence = verified.evidence;
+        state.command = verified.command;
       } else if (
         verified.status === "absent" &&
         entry.landsBy !== undefined &&
@@ -737,6 +738,9 @@ async function settlePending(
         state.request.items.map((item) => [item.reference, { state, item }] as const),
       ),
     );
+    // A started command a read found is followed through the job an answered
+    // start would have projected for it.
+    const started = applied.find((state) => state.command !== undefined)?.command;
     await applies.reconcile(entry.receipt, async (record) => {
       const failure =
         record.error ??
@@ -750,9 +754,19 @@ async function settlePending(
       if (applied.length === 0 && !entry.acknowledged) {
         return { status: "failed", error: failure, evidence };
       }
+      const job =
+        started === undefined
+          ? undefined
+          : options.context.state.jobs.project({
+              application: record.application,
+              command: { name: started.name, upstreamId: started.upstreamId },
+              observation: { state: started.state },
+              cancellation: { supported: false },
+            }).reference;
       return {
         status: "succeeded",
         evidence,
+        ...(job === undefined ? {} : { job }),
         items: record.items?.map((item) => {
           const settled = outcomes.get(item.reference);
           if (settled === undefined) {

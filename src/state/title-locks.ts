@@ -42,6 +42,13 @@ export interface WriteVerification {
   readonly status: "applied" | "absent" | "unknown";
   /** What was read, in a sentence this project wrote, for the receipt to keep. */
   readonly evidence: string;
+  /**
+   * The command a write that starts one was found to have started, so the
+   * settled receipt can name the job an answered start would have.
+   */
+  readonly command?:
+    | { readonly name: string; readonly upstreamId: string; readonly state?: string | undefined }
+    | undefined;
 }
 
 /**
@@ -66,6 +73,8 @@ export interface UnsettledRequestState {
   /** `pending` until a read settles it; only a pending request holds its titles back. */
   status: "pending" | "applied" | "failed";
   evidence?: string | undefined;
+  /** The command a read found the request to have started. */
+  command?: WriteVerification["command"];
 }
 
 /**

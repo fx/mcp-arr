@@ -1163,6 +1163,34 @@ describe("one writer per artist", () => {
     expect(settled.ok && settled.record.items?.map((item) => item.status)).toEqual(["ok", "error"]);
   });
 
+  it("follows a lost move settled by reading through the job of the command it started", async () => {
+    const artist = await artistRecord();
+    const { rootFolder } = await configuration();
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    if (held !== undefined) {
+      held.path = "/media/example/elsewhere/example-3";
+    }
+    const args = { intent: "move_media", mode: "apply", media: artist.reference, rootFolder };
+    // The instance starts the command and the answer is lost.
+    lidarr.loseWriteAnswers(/^command$/u);
+    const lost = await change(args);
+    lidarr.loseWriteAnswers(false);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(lost.mutation?.job).toBeUndefined();
+
+    const repeated = await change(args);
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+    const job = repeated.mutation?.job;
+    expect(job).toMatch(/^job_/u);
+    // The job is the command this move started, as an answered start's is.
+    const read = await call(findToolDefinition("arr_job_get") as ToolDefinition, { job });
+    expect(read.applications[0]?.data).toMatchObject({
+      application: "lidarr",
+      command: { name: "MoveArtist", upstreamId: "95001" },
+    });
+    expect(sent("POST", "command")).toHaveLength(1);
+  });
+
   it("settles a lost move only by a command this dispatch started", async () => {
     const artist = await artistRecord();
     const { rootFolder } = await configuration();
