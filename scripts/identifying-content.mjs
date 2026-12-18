@@ -203,43 +203,56 @@ export function locationOf(location, key) {
  * them under `audioTags`. Its content is the file's, never the
  * application's, so inside it every value fails closed: a field a family
  * names keeps that family (a title, a MusicBrainz id, a catalog id, a fact),
- * a few keys are structural by what they count or measure, and every other
- * string or number — digits, a date, or any other shape included — is
- * identifying text. A quality inside it is the application's reading of the
- * file and is judged as anywhere else.
+ * the members below are judged as anywhere else at their exact place and
+ * nowhere else, and every other string or number — digits, a date, or any
+ * other shape included, at any depth — is identifying text.
  */
 const tagBlockKey = "audioTags";
 
-const tagBlockExits = new Set(["quality"]);
-
 /**
- * The keys a tag block holds that count or measure rather than describe: a
- * disc's place and the track numbers on it, as a release's own counts are,
- * and the bit rate, channels, bit depth, and sample rate of the file's
- * `MediaInfoModel`, as every media file's are.
+ * The members of a tag block judged as anywhere else, each by its exact path
+ * from the block: the disc's place and the track numbers on it, as a
+ * release's own counts are; the bit rate, channels, bit depth, and sample
+ * rate of the file's `MediaInfoModel`, as every media file's are; and the
+ * application's reading of the file's quality, `QualityModel`, whose
+ * `Quality` serializes its id and name and whose `Revision` its version,
+ * real, and repack flag.
  */
-const tagBlockStructuralKeys = new Set([
+const tagBlockStructuralPaths = new Set([
   "discNumber",
   "discCount",
   "trackNumbers",
-  "audioBitrate",
-  "audioChannels",
-  "audioBits",
-  "audioSampleRate",
+  "mediaInfo.audioBitrate",
+  "mediaInfo.audioChannels",
+  "mediaInfo.audioBits",
+  "mediaInfo.audioSampleRate",
+  "quality.quality.id",
+  "quality.quality.name",
+  "quality.revision.version",
+  "quality.revision.real",
+  "quality.revision.isRepack",
 ]);
 
-/** Whether a key's value sits inside a tag block, given whether its object does. */
-export function insideTagBlock(withinTags, key) {
-  return (withinTags === true || key === tagBlockKey) && !tagBlockExits.has(key);
+/**
+ * Where a key's value sits inside a tag block — its path of keys from the
+ * block, a list's items sitting where the list does — or `undefined`
+ * outside one, given where its object sits.
+ */
+export function insideTagBlock(tagPath, key) {
+  if (tagPath === undefined) {
+    return key === tagBlockKey ? [] : undefined;
+  }
+  return [...tagPath, key];
 }
 
 /**
- * How a leaf a tag block holds is treated, given how it would be treated
- * anywhere else: as that field where one names it, structural where its key
- * counts or measures, and otherwise as identifying text, whatever its shape.
+ * How a leaf a tag block holds is treated, given its path in the block and
+ * how it would be treated anywhere else: as that field where a family names
+ * it, as anywhere else at one of the exact paths above, and otherwise as
+ * identifying text, whatever its shape.
  */
-export function tagBlockFieldOf(field, key, value) {
-  if (field !== undefined || tagBlockStructuralKeys.has(key)) {
+export function tagBlockFieldOf(field, tagPath, value) {
+  if (field !== undefined || tagBlockStructuralPaths.has(tagPath.join("."))) {
     return field;
   }
   return typeof value === "string" || typeof value === "number" ? "text" : undefined;

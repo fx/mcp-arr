@@ -1646,6 +1646,10 @@ describe("a file's own tag block", () => {
     ["encoded", "2019-03-01"],
     ["playCount", 42],
     ["extra", { note: "123456", rating: 7 }],
+    // A `quality` is the application's only at its exact place, with only
+    // the members its model serializes.
+    ["extra", { quality: { comment: "12345678" } }],
+    ["extra", { quality: { quality: { id: 6, name: "FLAC" } } }],
   ];
   const tagged = (key: string, value: unknown) => [
     { audioTags: { [key]: value } },
@@ -1679,6 +1683,32 @@ describe("a file's own tag block", () => {
       }
     });
   }
+
+  it("refuses and replaces a member a tag block's quality or media information does not have", () => {
+    // Each beside members that are kept, with the one value that must go.
+    const mixed: ReadonlyArray<readonly [Record<string, unknown>, unknown]> = [
+      [{ quality: { quality: { id: 6, name: "FLAC" }, comment: "12345678" } }, "12345678"],
+      [{ quality: { quality: { id: 6, name: "FLAC" }, encodedBy: 1234 } }, 1234],
+      [{ quality: { quality: { id: 6, name: "FLAC", note: "Private Text" } } }, "Private Text"],
+      [{ quality: { revision: { version: 1, note: 77 } } }, 77],
+      [{ mediaInfo: { audioBitrate: 900, encoderSettings: "-V0 --private" } }, "-V0 --private"],
+    ];
+    for (const [tags, removed] of mixed) {
+      for (const application of fixtureApplications) {
+        const body = [{ audioTags: tags }];
+        const label = `${application} ${JSON.stringify(body)}`;
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          label,
+        ).toThrow("Identifying text is not neutralized");
+        const written = sanitizeAs(application, body);
+        expect(JSON.stringify(written), label).not.toContain(JSON.stringify(removed));
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    }
+  });
 
   it("keeps what a tag block counts or measures, and its quality, as structure", () => {
     const body = [

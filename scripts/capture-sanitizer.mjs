@@ -243,7 +243,8 @@ export function createSanitizer(screen, fail, application) {
       // A number is structural unless a named field holds it, however deeply,
       // or a file's own tags hold it.
       const named = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
-      const field = context.tags ? tagBlockFieldOf(named, context.key, value) : named;
+      const field =
+        context.tags !== undefined ? tagBlockFieldOf(named, context.tags, value) : named;
       return field === undefined ? value : identifying.neutralize(field, value);
     }
     if (typeof value === "string" && context.classified !== true) {
@@ -257,7 +258,8 @@ export function createSanitizer(screen, fail, application) {
         application,
       );
       // Inside a file's own tags, no shape and no listed word is structure.
-      const field = context.tags ? tagBlockFieldOf(classified, context.key, value) : classified;
+      const field =
+        context.tags !== undefined ? tagBlockFieldOf(classified, context.tags, value) : classified;
       if (field !== undefined) {
         return identifying.neutralize(field, value);
       }
