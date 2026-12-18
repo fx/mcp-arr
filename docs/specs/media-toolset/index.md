@@ -49,19 +49,15 @@ The toolset exists to be the smallest surface that manages a library across the 
 - **WHEN** a caller lists tools
 - **THEN** the response is at most 12 000 bytes, and every input property it publishes is one this specification names
 
-### Media Identity
+### Kinds
 
-- A movie MUST be identified by `kind: "movie"` and its TMDB id, and a series by `kind: "series"` and its TVDB id.
-- Every `media` tool that acts on a title MUST accept that pair as its only identification of the title.
-- Every title a `media` tool returns MUST carry its kind and id, so any result can be passed to any other `media` tool without translation.
-- A `media` tool MUST NOT require a value that an earlier call minted, and an id MUST remain valid across server restarts.
+A kind of title is the `media` toolset's unit of vocabulary: `movie` and `series` today. Everything a `media` tool decides about a title, it decides from the kind.
+
+- The kinds MUST be `movie` and `series`, and every `media` tool that accepts or returns a kind MUST accept or return exactly the declared kinds.
+- Each kind MUST be declared once, and that declaration MUST name the one application that serves it, the library record a title of it becomes, the metadata lookup that answers for it, the unit the library counts and searches for it, how a download's parts are labelled, the deployment-default settings a new title of it needs, and the words a result uses for it.
+- Several kinds MAY be served by one application; a kind MUST NOT be served by more than one.
+- A `media` tool MUST decide what to do with a title from its kind's declaration alone, never from which application answered, so a kind added later is served by its own declaration or not at all.
 - A kind whose application is not configured MUST be refused with `unconfigured_application` and a remediation naming the kind rather than the application.
-
-#### Scenario: Identity survives a restart
-
-- **GIVEN** a caller found a series and received its kind and id
-- **WHEN** the server restarts and the caller passes that pair to `media_status`
-- **THEN** the series' status is returned, with no stale-reference error
 
 #### Scenario: Ask for a kind the deployment does not serve
 
@@ -69,8 +65,22 @@ The toolset exists to be the smallest surface that manages a library across the 
 - **WHEN** a caller adds a series
 - **THEN** the call fails with `unconfigured_application`, and the remediation says TV series are not available here without naming an application
 
+### Media Identity
+
+- Each kind MUST be identified by `kind` and the identifier its metadata source gives a title: a movie by `kind: "movie"` and its TMDB id, a series by `kind: "series"` and its TVDB id.
+- Every `media` tool that acts on a title MUST accept that pair as its only identification of the title.
+- Every title a `media` tool returns MUST carry its kind and id, so any result can be passed to any other `media` tool without translation.
+- A `media` tool MUST NOT require a value that an earlier call minted, and an id MUST remain valid across server restarts.
+
+#### Scenario: Identity survives a restart
+
+- **GIVEN** a caller found a series and received its kind and id
+- **WHEN** the server restarts and the caller passes that pair to `media_status`
+- **THEN** the series' status is returned, with no stale-reference error
+
 ### Deployment Defaults
 
+- Each kind's declaration names the settings a new title of it needs — a quality profile and a root folder for both kinds today — and each setting MUST be read from the variable `ARR_MCP_MEDIA_<KIND>_<SETTING>`, with the kind and the setting written in upper case as the table shows, and from nothing else.
 - The quality profile and root folder used for a new title MUST come from these environment variables, read once at startup:
 
   | Variable | Meaning |
@@ -104,7 +114,7 @@ Setting any of these variables while the `media` toolset is not selected, or set
 
 ### Resolution
 
-A caller asks for a resolution, never for a quality profile. The server turns one into the other.
+A caller asks for a resolution, never for a quality profile. The server turns one into the other. Resolution is the axis on which both of today's kinds measure quality; a kind's declaration names the axis its profiles are chosen on.
 
 - The accepted resolutions MUST be `480p`, `576p`, `720p`, `1080p`, and `2160p`.
 - A quality profile's resolution MUST be the resolution of its cutoff quality, or of the highest-resolution quality in its cutoff group. A profile whose cutoff has no known resolution has no resolution, and MUST NOT be chosen by resolution.
@@ -309,7 +319,7 @@ flowchart LR
   client --> prowlarr[Prowlarr]
 ```
 
-Kind selects the application: movies go to Radarr and series to Sonarr. Prowlarr is never addressed by a `media` tool directly; its indexer status may inform an explanation that search sources are failing.
+Kind selects the application: movies go to Radarr and series to Sonarr. Each kind is declared once, as [Kinds](#kinds) requires, and the declaration carries everything a tool decides from it: the application, the lookup and the library record, the identifier a title is named by, the unit the library counts and searches — a movie is its own unit, a series is counted and searched by episode — how a download's parts are labelled, the monitoring choice an add accepts, the axis a quality profile is chosen on, the deployment-default settings a new title needs, and the words a result uses. Where a decision is a name, the declaration holds the name; where it is a shape, such as reading a title's units from the library, it holds the function. The tools read the declaration of the kind they were given and never ask which application answered. The one table that runs the other way — which kind a download of a given application is reported as — is exhaustive over the applications, so an application described below the toolset but not placed in a kind fails to compile rather than being reported as the wrong kind. Prowlarr is never addressed by a `media` tool directly; its indexer status may inform an explanation that search sources are failing.
 
 ### Download States
 
@@ -359,6 +369,7 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 - Choosing a specific release, manual import with corrections, history and blocklist editing, configuration observation, and library edits other than add and remove are `arr` toolset features only.
 - Media results are bounded by the fixed limits above. Projections, detail levels, and paging are `arr` toolset features only.
 - Adding a title always starts a search for it, and adding never chooses monitoring finer than all or future episodes. A caller who needs anything else uses the `arr` toolset.
+- A kind is a declaration, and the toolset has two. Serving another kind of media is a change to this specification that declares the kind, states its identity, its units, its monitoring choice, its quality axis, and its settings, and re-measures the listing against [Minimal Footprint](#minimal-footprint).
 
 ## Open Questions
 
@@ -383,3 +394,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-11-07 | Accepted the import remedy's residual race after the final library check | [0032-media-toolset-activity](../../changes/0032-media-toolset-activity.md) |
 | 2026-11-08 | `media_find` refuses search text that is only whitespace and ignores surrounding whitespace | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-11-08 | What a title lacks, and what a movie, series, or season search covers, are the monitored, released media only; one named episode is searched monitored or not | [0032-media-toolset-activity](../../changes/0032-media-toolset-activity.md) |
+| 2026-12-18 | Kinds made a declared contract: one declaration per kind names its application, record, lookup, unit, labels, settings, and words, tools decide from the kind alone, identity is each kind's metadata identifier, and default variables follow `ARR_MCP_MEDIA_<KIND>_<SETTING>` | [0037-media-toolset-kind-profiles](../../changes/0037-media-toolset-kind-profiles.md) |

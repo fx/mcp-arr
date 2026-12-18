@@ -23,6 +23,8 @@ A corrected fixture is the failing test for the defect it exposes, so each chang
 
 Changes 0030 through 0033 make the server deployable as a remote service and give it a second, minimal toolset. 0030 is independent of the other three: either toolset runs over either transport. 0031 and 0032 build the `media` toolset as an opt-in. 0033 is the only breaking change of the four: after a live sweep, it makes `media` the default.
 
+Changes 0036 and 0037 are a behavior-preserving refactor: no published byte, fixture, or request changes. They replace the conditions that choose between Sonarr and Radarr with one declaration of the media application set and one exhaustive description per application (0036, the adapters and `arr` handlers) and per kind of title (0037, the `media` toolset), so that a third media application cannot be routed down another's path and compile. They come before any change that adds one.
+
 | # | Change | Spec | Status | Depends On |
 |---|--------|------|--------|------------|
 | 0001 | [Project Foundation](changes/0001-project-foundation.md) | [Architecture](specs/architecture/) | complete | — |
@@ -60,3 +62,5 @@ Changes 0030 through 0033 make the server deployable as a remote service and giv
 | 0033 | [Media as the Default Toolset](changes/0033-media-default-toolset.md) | [Tool Contracts](specs/tool-contracts/) | complete | 0031, 0032 |
 | 0034 | [Container Image](changes/0034-container-image.md) | [Architecture](specs/architecture/) | complete | 0030 |
 | 0035 | [Fixtures at Newer Versions](changes/0035-fixtures-at-newer-versions.md) | [Architecture](specs/architecture/) | complete | — |
+| 0036 | [Media Application Profiles](changes/0036-media-application-profiles.md) | [Architecture](specs/architecture/) | draft | — |
+| 0037 | [Media Toolset Kind Profiles](changes/0037-media-toolset-kind-profiles.md) | [Media Toolset](specs/media-toolset/) | draft | 0036 |
