@@ -194,6 +194,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Adding a title already in the library MUST succeed with the outcome `already_in_library`, MUST NOT change the existing record, and MUST NOT start a search, including when the title was added by another call between this call's check and its add.
 - An album add MUST leave the album monitored and MUST NOT monitor any other album; where it adds the album's artist, that artist MUST monitor neither its existing albums nor albums the metadata source later reports.
 - An add of an album whose artist is in the library MUST be decided by what the application holds of the album: no record, and the album is added monitored under that artist and searched for, nothing about the artist changes, and the outcome is `added`; an unmonitored record, as the next requirement states; a monitored record, and the album is already in the library, so the outcome is `already_in_library` and nothing is sent.
+- Before an album add whose artist is in the library sends anything, and before removing an album, `media_add` and `media_remove` MUST confirm that the application has finished applying the monitoring choices it records when an artist is added; until it has, the call MUST fail with `conflict`, which is recoverable, and send nothing, because those choices set the monitoring of every album the artist has and would undo the call after it reported success.
 - An add of an album the application holds unmonitored MUST monitor it and search for it, change nothing else, and report `added`; where the album's artist is not monitored, the result MUST warn that the album will not be searched for again until it is.
 - An id the metadata source does not know MUST fail with `not_found`.
 - The result MUST carry the title, exactly one outcome, `added` or `already_in_library`, and the resolution of the profile the title now has when that profile has one.
@@ -222,6 +223,12 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - **GIVEN** an earlier add of one album created its artist, the application holds no record of another album of that artist, and `ARR_MCP_MEDIA_ALBUM_ROOT_FOLDER` now names a folder the instance does not have
 - **WHEN** a caller adds the second album
 - **THEN** the second album is added monitored under the existing artist and searched for, no deployment default is consulted, and the artist's folder, profiles, and monitoring are unchanged
+
+#### Scenario: Add a second album before the first add has settled
+
+- **GIVEN** an add of one album created its artist moments ago, and the application has not yet applied that artist's initial monitoring choices
+- **WHEN** a caller adds another album of the same artist
+- **THEN** the call fails with `conflict` and nothing is sent, and the same call once the application has applied them adds the album and leaves it monitored
 
 #### Scenario: Follow an artist's new albums
 
@@ -446,4 +453,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-11-08 | `media_find` refuses search text that is only whitespace and ignores surrounding whitespace | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-11-08 | What a title lacks, and what a movie, series, or season search covers, are the monitored, released media only; one named episode is searched monitored or not | [0032-media-toolset-activity](../../changes/0032-media-toolset-activity.md) |
 | 2026-12-18 | Kinds made a declared contract: one declaration per kind names its application, record, lookup, unit, labels, settings, and words, tools decide from the kind alone, identity is each kind's metadata identifier, and default variables follow `ARR_MCP_MEDIA_<KIND>_<SETTING>` | [0037-media-toolset-kind-profiles](../../changes/0037-media-toolset-kind-profiles.md) |
-| 2026-12-18 | Artist and album kinds served by Lidarr: MusicBrainz identity, album membership as monitoring, metadata-profile defaults, resolution refused for kinds with no quality axis, find by id, the one-album add and adds of further albums under an existing artist, the album as the unit, re-validation before an import whose command validates nothing, and the listing cap raised to 13 500 bytes | [0042-music-media-kinds](../../changes/0042-music-media-kinds.md) |
+| 2026-12-18 | Artist and album kinds served by Lidarr: MusicBrainz identity, album membership as monitoring, metadata-profile defaults, resolution refused for kinds with no quality axis, find by id, the one-album add and adds of further albums under an existing artist once its initial add has settled, the album as the unit, re-validation before an import whose command validates nothing, and the listing cap raised to 13 500 bytes | [0042-music-media-kinds](../../changes/0042-music-media-kinds.md) |
