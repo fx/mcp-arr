@@ -990,7 +990,7 @@ describe("fixture capture procedure", () => {
     expect(
       (JSON.parse(written) as { body: Array<{ fields: Array<{ value: unknown }> }> }).body[0]
         ?.fields[0]?.value,
-    ).toEqual({ exampleKey1: expect.any(String), exampleKey2: { exampleKey3: [1] } });
+    ).toEqual({ exampleKey1: expect.any(String), exampleKey2: { exampleKey3: [0] } });
   });
 
   it("completes a capture whose tags hold an object shaped like a provider field", async () => {

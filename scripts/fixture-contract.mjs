@@ -611,7 +611,7 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
   if (isRecord(value)) {
     // Inside a provider field's value every key is the operator's, so each
     // must be the capture's stand-in, save a key-value entry's own two keys.
-    const dictionaryKeys = context.dictionary === true && !isKeyValuePair(value);
+    const dictionaryKeys = context.dictionary !== undefined && !isKeyValuePair(value);
     for (const [key, child] of Object.entries(value)) {
       // Where the key sits, naming it only if it is a field's name and not
       // an operator's: a message never repeats text an instance chose.
@@ -653,10 +653,14 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
         fact,
         // A file's own tags pass their context to every descendant.
         tags: insideTagBlock(context.tags, key),
-        // So does a provider field's value, whose keys the operator chose.
+        // So does a provider field's value, whose keys the operator chose:
+        // `value` for the value itself, `object` inside an object it holds.
         dictionary:
-          context.dictionary === true ||
-          (key === "value" && context.tags === undefined && isProviderField(value)),
+          context.dictionary !== undefined
+            ? "object"
+            : key === "value" && context.tags === undefined && isProviderField(value)
+              ? "value"
+              : undefined,
         application,
       });
       if (covered && !isNeutralIdentifyingValue(field, child, legacy, application)) {
@@ -684,6 +688,11 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     }
     return;
   }
+  if (typeof value === "number" && context.dictionary === "object" && value !== 0) {
+    // Inside an object a provider field's value holds, a number is the
+    // operator's whatever its renamed key once said.
+    throw new Error(`Identifying text is not neutralized at ${location}`);
+  }
   if (typeof value === "number" && context.classified !== true) {
     // A number is structural unless a named field holds it, however deeply,
     // or a file's own tags hold it.
@@ -706,6 +715,18 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
       context.tags === undefined &&
       isListedWord(context.key, context.parent ?? {}, context.container, value, application),
   });
+  // Inside an object a provider field's value holds, text is a stand-in, or
+  // says a credential is unset or set, and nothing else, digits included.
+  if (context.dictionary === "object") {
+    if (
+      value.trim() !== "" &&
+      !/^\*+$/u.test(value.trim()) &&
+      !isNeutralIdentifyingValue("text", value)
+    ) {
+      throw new Error(`Identifying text is not neutralized at ${location}`);
+    }
+    return;
+  }
   // Every string is identifying unless a rule recognizes it as structure,
   // wherever it sits — under a key, in a list of lists, or at the root — and
   // it is judged after the screens above, so a credential or a host is

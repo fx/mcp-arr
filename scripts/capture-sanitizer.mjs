@@ -159,19 +159,28 @@ export function createSanitizer(screen, fail, application) {
     return Object.fromEntries(entries);
   };
 
-  const redact = (value) => {
+  /**
+   * A provider field's value, redacted. Its own number, or a list of them —
+   * a category, an id the schema selects — is kept as the setting's state;
+   * inside an object it holds, everything is the operator's: every key is
+   * renamed however it is spelled, a key-value entry keeping its own two,
+   * and every number is zeroed, since a renamed key no longer says what it
+   * held.
+   */
+  const redact = (value, insideObject = false) => {
     if (Array.isArray(value)) {
-      return value.map(redact);
+      return value.map((item) => redact(item, insideObject));
     }
     if (typeof value === "object" && value !== null) {
-      // Every key a provider field's value holds is the operator's, however
-      // it is spelled, and is renamed; a key-value entry keeps its own two.
       const pair = isKeyValuePair(value);
       return objectOf(
         value,
-        (_key, child) => redact(child),
+        (_key, child) => redact(child, true),
         () => (pair ? "keep" : "rename"),
       );
+    }
+    if (typeof value === "number") {
+      return insideObject ? 0 : value;
     }
     if (typeof value !== "string" || statesRatherThanCarries(value)) {
       return value;

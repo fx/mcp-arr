@@ -1518,7 +1518,7 @@ describe("a key that is not a field's name, wherever a capture meets it", () => 
       expect(written, application).toMatchObject([
         {
           fields: [
-            { value: { exampleKey1: expect.any(String), exampleKey2: { exampleKey3: [1] } } },
+            { value: { exampleKey1: expect.any(String), exampleKey2: { exampleKey3: [0] } } },
           ],
         },
       ]);
@@ -1805,7 +1805,7 @@ describe("keys an operator or a file chose, inside an object shaped by the appli
               name: "additionalParameters",
               value: {
                 exampleKey1: expect.stringMatching(/^example-value-\d+$/u),
-                exampleKey2: { exampleKey3: 5 },
+                exampleKey2: { exampleKey3: 0 },
               },
             },
           ],
@@ -1814,6 +1814,38 @@ describe("keys an operator or a file chose, inside an object shaped by the appli
       expect(() =>
         validateSanitizedValue(written, "body", undefined, { application }),
       ).not.toThrow();
+    }
+  });
+
+  it("zeroes every number an object in a provider field's value holds, and keeps its own", () => {
+    for (const application of fixtureApplications) {
+      const body = withValue({ catalogNumber: 123_456_789, nested: { x: 42 } });
+      expect(
+        () => validateSanitizedValue(body, "body", undefined, { application }),
+        application,
+      ).toThrow("is not allowed");
+      const written = sanitizeAs(application, body);
+      expect(written, application).toMatchObject([
+        { fields: [{ value: { exampleKey1: 0, exampleKey2: { exampleKey3: 0 } } }] },
+      ]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+      // Renamed by hand, a number or digits inside such an object still fail.
+      for (const held of [{ exampleKey1: 123_456_789 }, { exampleKey1: "123456789" }]) {
+        expect(
+          () => validateSanitizedValue(withValue(held), "body", undefined, { application }),
+          `${application} ${JSON.stringify(held)}`,
+        ).toThrow("Identifying text is not neutralized");
+      }
+      // A setting's own number, or list of them, is its state and is kept.
+      for (const own of [7, [5030, 5040]]) {
+        const kept = withValue(own);
+        expect(() =>
+          validateSanitizedValue(kept, "body", undefined, { application }),
+        ).not.toThrow();
+        expect(sanitizeAs(application, kept)).toEqual(kept);
+      }
     }
   });
 
