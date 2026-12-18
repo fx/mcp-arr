@@ -5,7 +5,7 @@ import { isUpstreamError } from "../../http/errors.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import { mediaErrorFor } from "./errors.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 import type { RemoveOutcome, RemoveResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
 
@@ -41,7 +41,7 @@ async function removeTitleOnce(
   request: RemoveRequest,
 ): Promise<RemoveResult> {
   const { kind, id, deleteFiles } = request;
-  const route = kindRoutes[kind];
+  const route = kindProfiles[kind];
   const resolved = await resolveTitle(context, kind, id);
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };

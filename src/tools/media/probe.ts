@@ -2,7 +2,7 @@ import type { ApplicationAdapter } from "../../adapters/registry.js";
 import { toolErrorCodeForUpstreamKind } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError } from "./errors.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 
 export type KindAdapter =
   | {
@@ -23,7 +23,7 @@ export type KindAdapter =
  * whichever route happened to answer first.
  */
 export async function kindAdapter(context: MediaContext, kind: TitleKind): Promise<KindAdapter> {
-  const adapter = context.registry.adapter(kindRoutes[kind].application);
+  const adapter = context.registry.adapter(kindProfiles[kind].application);
   if (adapter === undefined) {
     return { ok: false, error: mediaError(kind, "unconfigured_application") };
   }
@@ -47,6 +47,6 @@ export async function kindAdapter(context: MediaContext, kind: TitleKind): Promi
 /** The kinds this deployment serves, in {@link titleKinds} order. */
 export function configuredKinds(context: MediaContext, kinds: readonly TitleKind[]): TitleKind[] {
   return kinds.filter(
-    (kind) => context.registry.adapter(kindRoutes[kind].application) !== undefined,
+    (kind) => context.registry.adapter(kindProfiles[kind].application) !== undefined,
   );
 }

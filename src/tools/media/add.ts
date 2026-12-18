@@ -19,16 +19,10 @@ import {
   mediaError,
   mediaErrorFor,
 } from "./errors.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
-import {
-  chooseProfile,
-  profileResolution,
-  type RatedProfile,
-  type Resolution,
-  rateProfile,
-} from "./resolution.js";
+import { chooseProfile, type RatedProfile, type Resolution, ratedOn } from "./resolution.js";
 import type { AddOutcome, AddResult, EpisodeChoice } from "./schemas.js";
 
 export interface AddRequest {
@@ -87,7 +81,7 @@ function readCandidate(
   kind: TitleKind,
   id: number,
 ): Promise<Read<LookupCandidate | undefined>> {
-  const route = kindRoutes[kind];
+  const route = kindProfiles[kind];
   return attempt(kind, () =>
     readLookupCandidate(adapter.client, route.application, route.lookup, id),
   );
@@ -111,7 +105,7 @@ async function existingResolution(
   candidate: LookupCandidate,
   profiles: readonly QualityProfileRecord[] | undefined,
 ): Promise<{ readonly resolution: Resolution | undefined; readonly warnings: readonly string[] }> {
-  const route = kindRoutes[kind];
+  const route = kindProfiles[kind];
   try {
     let profileId = profileIdOf(candidate.resource.qualityProfileId);
     if (profileId === undefined && candidate.existingId !== undefined) {
@@ -125,7 +119,7 @@ async function existingResolution(
     }
     const known = profiles ?? (await readQualityProfiles(adapter.client, route.application));
     const profile = known.find((candidateProfile) => candidateProfile.id === profileId);
-    const resolution = profile === undefined ? undefined : profileResolution(profile);
+    const resolution = profile === undefined ? undefined : route.qualityAxis(profile);
     return {
       resolution,
       warnings: profile === undefined ? [unreadResolutionWarning] : [],
@@ -175,7 +169,7 @@ function chooseDefaults(
     problems.push({ setting: "rootFolder", reason: folders.length === 0 ? "none" : "ambiguous" });
   }
 
-  const rated = profiles.map(rateProfile);
+  const rated = profiles.map(ratedOn(kindProfiles[request.kind].qualityAxis));
   const configured =
     defaults.qualityProfile === undefined
       ? undefined
@@ -263,7 +257,7 @@ export async function addTitle(context: MediaContext, request: AddRequest): Prom
  */
 async function settleAdd(context: MediaContext, request: AddRequest): Promise<AddResult> {
   const kind = request.kind;
-  const route = kindRoutes[kind];
+  const route = kindProfiles[kind];
   const served = await kindAdapter(context, kind);
   if (!served.ok) {
     return failed(served.error);
@@ -309,7 +303,7 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
     qualityProfileId: chosen.value.profile.profile.id,
     // No tags: the ones the lookup proposed are kept, like every other
     // setting this toolset does not choose.
-    monitor: kind === "series" ? (request.episodes ?? "all") : "all",
+    ...route.addOptions(request.episodes),
     searchOnAdd: true,
   });
   let created: Awaited<ReturnType<typeof createMedia>>;
@@ -332,5 +326,5 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
       : profiles.value.find((profile) => profile.id === createdProfileId);
   return createdProfile === undefined
     ? succeeded(request, candidate, "added", undefined, [unreadResolutionWarning])
-    : succeeded(request, candidate, "added", profileResolution(createdProfile));
+    : succeeded(request, candidate, "added", route.qualityAxis(createdProfile));
 }

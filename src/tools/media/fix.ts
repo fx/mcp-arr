@@ -1,7 +1,6 @@
 import { profileFor, readQueueForMedia } from "../../adapters/activity/media.js";
 import { compileQueueTransition } from "../../adapters/activity/transitions.js";
 import { type ImportFileRequest, submitManualImport } from "../../adapters/import/execute.js";
-import { readEpisodeStates } from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
@@ -9,10 +8,8 @@ import type { MediaContext } from "./context.js";
 import {
   classifyDownload,
   type Download,
-  downloadEpisodes,
+  downloadLabel,
   downloadReasons,
-  type EpisodeNumbers,
-  episodeNumbersOf,
   groupDownloads,
   importingOthers,
   judgeDownload,
@@ -27,9 +24,10 @@ import {
   mediaErrorForCode,
   notInLibraryError,
 } from "./errors.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 import { type FixedDownload, type FixResult, maxListedEntries } from "./schemas.js";
 import { resolveTitle } from "./titles.js";
+import { partsOf, type UnitParts } from "./units.js";
 
 /** The one sentence each outcome of a fix that did nothing is explained with. */
 export const fixReasons = {
@@ -93,7 +91,7 @@ async function startImport(
 ): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
-  const application = kindRoutes[kind].application;
+  const { application, units } = kindProfiles[kind];
   const episodeIds = [...new Set(files.flatMap((file) => file.approved?.episodeIds ?? []))];
   const attemptedAt = context.clock.now();
   let sent = false;
@@ -102,9 +100,12 @@ async function startImport(
   try {
     submission = await submitManualImport(adapter.client, application, files, "auto", {
       confirm: async () => {
-        gained = await libraryFileProblem(adapter, application, mediaId, [
-          ...(application === "radarr" ? [mediaId] : episodeIds),
-        ]);
+        gained = await libraryFileProblem(
+          adapter,
+          kind,
+          mediaId,
+          units.ofImport(mediaId, episodeIds),
+        );
         sent = gained === undefined;
         return sent;
       },
@@ -160,7 +161,7 @@ async function replace(
     }
     context.claims.markPending(key, {
       action: "replace",
-      application: kindRoutes[kind].application,
+      application: kindProfiles[kind].application,
       attemptedAt,
       mediaId,
       episodeIds: [],
@@ -200,7 +201,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     return none(fixReasons.tooManyFixes);
   }
 
-  const application = kindRoutes[kind].application;
+  const application = kindProfiles[kind].application;
   try {
     const fresh = await readQueueForMedia(
       adapter.client,
@@ -292,7 +293,7 @@ export async function fixTitle(context: MediaContext, request: FixRequest): Prom
     return { ...named, warnings: [], errors: [notInLibraryError(kind)] };
   }
   const adapter = resolved.adapter;
-  const application = kindRoutes[kind].application;
+  const { application, label, units } = kindProfiles[kind];
   await refreshPending(context, adapter);
 
   let downloads: Download[];
@@ -315,12 +316,12 @@ export async function fixTitle(context: MediaContext, request: FixRequest): Prom
   const considered = stuck.slice(0, maxListedEntries);
 
   const warnings: string[] = truncated ? [truncatedQueueWarning] : [];
-  let numbers: EpisodeNumbers | undefined;
-  if (kind === "series" && considered.length > 0) {
+  let parts: UnitParts | undefined;
+  if (label !== undefined && considered.length > 0) {
     try {
-      numbers = episodeNumbersOf(await readEpisodeStates(adapter.client, record.id));
+      parts = partsOf(await units.read(adapter.client, record));
     } catch {
-      numbers = undefined;
+      parts = undefined;
     }
   }
 
@@ -334,7 +335,7 @@ export async function fixTitle(context: MediaContext, request: FixRequest): Prom
   };
   const outcomes: FixedDownload[] = [];
   for (const download of considered) {
-    const episodes = kind === "series" ? downloadEpisodes(download, numbers, warnings) : undefined;
+    const episodes = downloadLabel(kind, download, parts, warnings);
     const outcome = await fixOne(scope, download);
     outcomes.push({
       ...(resolved.title === undefined ? {} : { title: resolved.title }),

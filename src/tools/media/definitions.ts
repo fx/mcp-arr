@@ -297,7 +297,7 @@ export const mediaToolDefinitions: readonly MediaToolDefinition[] = [
         kind: request.kind,
         id: request.id,
         resolution: request.resolution,
-        episodes: request.kind === "series" ? request.episodes : undefined,
+        episodes: "episodes" in request ? request.episodes : undefined,
       });
     },
     failure: addFailure,

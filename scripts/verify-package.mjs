@@ -117,6 +117,7 @@ const allowedFiles = [
   "dist/tools/media/search-again.js",
   "dist/tools/media/status.js",
   "dist/tools/media/titles.js",
+  "dist/tools/media/units.js",
   "dist/tools/names.js",
   "dist/tools/operations.js",
   "dist/tools/projection.js",

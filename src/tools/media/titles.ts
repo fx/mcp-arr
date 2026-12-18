@@ -2,7 +2,7 @@ import { type LibraryTitle, readLibraryTitleByExternalId } from "../../adapters/
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaErrorFor } from "./errors.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 
@@ -40,7 +40,7 @@ export async function resolveTitle(
   try {
     const record = await readLibraryTitleByExternalId(
       served.adapter.client,
-      kindRoutes[kind].application,
+      kindProfiles[kind].application,
       id,
     );
     const title = record?.title === undefined ? undefined : publishedText(context, record.title);

@@ -7,16 +7,9 @@ import {
 } from "../../adapters/activity/media.js";
 import type { HistoryEventType, HistoryRecord, QueueItem } from "../../adapters/activity/model.js";
 import { readQualityProfiles } from "../../adapters/library/changes.js";
-import type { CalendarEvent } from "../../adapters/library/model.js";
 import { defaultScanLimit } from "../../adapters/library/paging.js";
 import { runLibraryQuery } from "../../adapters/library/service.js";
-import {
-  type EpisodeState,
-  type LibraryTitle,
-  readEpisodeFileResolutions,
-  readEpisodeStates,
-  readLibraryTitles,
-} from "../../adapters/library/titles.js";
+import { type LibraryTitle, readLibraryTitles } from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamClient } from "../../http/client.js";
 import type { PendingAction } from "../../state/download-claims.js";
@@ -25,11 +18,8 @@ import type { MediaContext } from "./context.js";
 import {
   classifyDownload,
   type Download,
-  downloadEpisodes,
+  downloadLabel,
   downloadReasons,
-  type EpisodeNumbers,
-  episodeNumbersOf,
-  episodesLabel,
   groupDownloads,
   type ImportGuard,
   importingOthers,
@@ -46,10 +36,10 @@ import {
   mediaErrorFor,
   mediaErrorForCode,
 } from "./errors.js";
-import { kindRoutes, type TitleKind, titleKinds } from "./kinds.js";
+import { kindProfiles, type TitleKind, titleKinds } from "./kinds.js";
 import { configuredKinds, kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
-import { profileResolution, type Resolution, resolutionOf, resolutions } from "./resolution.js";
+import { type Resolution, resolutionOf, resolutions } from "./resolution.js";
 import {
   type DatedTitle,
   maxListedEntries,
@@ -57,6 +47,7 @@ import {
   type StatusResult,
 } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
+import { type NumberedPart, partsOf, type TitleUnit, type UnitParts } from "./units.js";
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -168,25 +159,14 @@ function isoDate(milliseconds: number): string {
 }
 
 /**
- * The earliest instant one calendar entry is due inside `[from, to]`, if any.
- *
- * Radarr returns a movie when any of its release dates falls on the days it was
- * asked for, and anchors the entry to the earliest of those. The overview's
- * window starts now rather than at midnight, so an anchor earlier the same day
- * has passed while a later release is still to come: every release date the
- * movie carries is a candidate, not only the anchor. An episode has one date.
+ * The earliest of a calendar entry's dates inside `[from, to]`, if any. Which
+ * dates an entry may be due on is its kind's to say.
  */
-function dueWithin(event: CalendarEvent, from: number, to: number): number | undefined {
-  const media = event.media;
-  const dates =
-    media.application === "radarr" && media.radarr.kind === "movie"
-      ? [
-          event.start,
-          media.radarr.releaseDates?.inCinemas,
-          media.radarr.releaseDates?.physicalRelease,
-          media.radarr.releaseDates?.digitalRelease,
-        ]
-      : [event.start];
+function dueWithin(
+  dates: readonly (string | undefined)[],
+  from: number,
+  to: number,
+): number | undefined {
   let best: number | undefined;
   for (const value of dates) {
     const at = value === undefined ? Number.NaN : Date.parse(value);
@@ -248,7 +228,7 @@ async function judgeListedImport(
     const rows = await readQueueForMedia(
       candidate.adapter.client,
       candidate.record.id,
-      profileFor(kindRoutes[candidate.kind].application),
+      profileFor(kindProfiles[candidate.kind].application),
       "summary",
     );
     siblings = { downloads: groupDownloads(rows.items), complete: !rows.truncated };
@@ -342,7 +322,8 @@ async function overviewOfKind(
   }
   const adapter = served.adapter;
   await refreshPending(context, adapter);
-  const application = kindRoutes[kind].application;
+  const declared = kindProfiles[kind];
+  const application = declared.application;
   const profile = profileFor(application);
   const now = context.clock.now();
   const warnings: string[] = [];
@@ -437,36 +418,20 @@ async function overviewOfKind(
       }));
 
     // One entry per title and day, at the earliest instant that day.
-    const due = new Map<
-      string,
-      {
-        record: LibraryTitle;
-        at: number;
-        episodes: { seasonNumber: number; episodeNumber: number }[];
-      }
-    >();
+    const due = new Map<string, { record: LibraryTitle; at: number; parts: NumberedPart[] }>();
     const items = calendar.data.view === "calendar" ? calendar.data.items : [];
     for (const event of items) {
-      const media = event.media;
-      const mediaId =
-        media.application === "sonarr" && media.sonarr.kind === "episode"
-          ? media.sonarr.seriesId
-          : media.application === "radarr"
-            ? Number(media.ref.id)
-            : undefined;
-      const record = recordOf(mediaId);
-      const at = dueWithin(event, now, now + upcomingWindowDays * day);
+      const record = recordOf(declared.recordOf(event.media));
+      const at = dueWithin(declared.dueDates(event), now, now + upcomingWindowDays * day);
       if (record?.externalId === undefined || at === undefined) {
         continue;
       }
       const key = `${record.id}\u0000${isoDate(at)}`;
-      const entry = due.get(key) ?? { record, at, episodes: [] };
+      const entry = due.get(key) ?? { record, at, parts: [] };
       entry.at = Math.min(entry.at, at);
-      if (media.application === "sonarr" && media.sonarr.kind === "episode") {
-        entry.episodes.push({
-          seasonNumber: media.sonarr.seasonNumber,
-          episodeNumber: media.sonarr.episodeNumber,
-        });
+      const part = declared.label?.ofEntry(event.media);
+      if (part !== undefined) {
+        entry.parts.push(part);
       }
       due.set(key, entry);
     }
@@ -475,8 +440,8 @@ async function overviewOfKind(
     }
     const upcoming = [...due.values()]
       .sort((left, right) => left.at - right.at)
-      .map(({ record, at, episodes }) => {
-        const label = episodesLabel(episodes);
+      .map(({ record, at, parts }) => {
+        const label = declared.label?.render(parts);
         return {
           ...namedTitle(kind, record.externalId as number, titleOf(record)),
           ...(label === undefined ? {} : { episodes: label }),
@@ -507,27 +472,36 @@ function provisionalJudgement(download: Download, claimed: PendingAction | undef
   return classified;
 }
 
-/** Labels for the series downloads a list reports, one episode read per series. */
-async function episodeNumbersFor(
+/** The key one title's parts are held under: its kind and its library record. */
+function partsKey(candidate: Candidate): string {
+  return `${candidate.kind}\u0000${candidate.record.id}`;
+}
+
+/**
+ * The parts the downloads a list reports are labelled with, one read of its
+ * units per title of a kind that labels them.
+ */
+async function labelPartsFor(
   candidates: readonly Candidate[],
-): Promise<ReadonlyMap<number, EpisodeNumbers | undefined>> {
-  const series = new Map<number, ApplicationAdapter>();
+): Promise<ReadonlyMap<string, UnitParts | undefined>> {
+  const labelled = new Map<string, Candidate>();
   for (const candidate of candidates) {
-    if (candidate.kind === "series") {
-      series.set(candidate.record.id, candidate.adapter);
+    if (kindProfiles[candidate.kind].label !== undefined) {
+      labelled.set(partsKey(candidate), candidate);
     }
   }
-  const numbers = new Map<number, EpisodeNumbers | undefined>();
+  const parts = new Map<string, UnitParts | undefined>();
   await Promise.all(
-    [...series].map(async ([seriesId, adapter]) => {
+    [...labelled].map(async ([key, candidate]) => {
       try {
-        numbers.set(seriesId, episodeNumbersOf(await readEpisodeStates(adapter.client, seriesId)));
+        const units = kindProfiles[candidate.kind].units;
+        parts.set(key, partsOf(await units.read(candidate.adapter.client, candidate.record)));
       } catch {
-        numbers.set(seriesId, undefined);
+        parts.set(key, undefined);
       }
     }),
   );
-  return numbers;
+  return parts;
 }
 
 /** The overview: every kind this deployment serves, each failing on its own. */
@@ -564,17 +538,19 @@ async function overview(context: MediaContext): Promise<StatusResult> {
 
   const ordered = [...candidates].sort(byReportingOrder);
   const listed = ordered.slice(0, maxListedEntries);
-  const numbers = await episodeNumbersFor(listed);
+  const parts = await labelPartsFor(listed);
   const downloads: ReportedDownload[] = [];
   for (const candidate of listed) {
     const judgement =
       candidate.judgement.state === "stuck" && candidate.judgement.remedy === "import"
         ? await judgeListedImport(context, candidate, warnings)
         : candidate.judgement;
-    const episodes =
-      candidate.kind === "series"
-        ? downloadEpisodes(candidate.download, numbers.get(candidate.record.id), warnings)
-        : undefined;
+    const episodes = downloadLabel(
+      candidate.kind,
+      candidate.download,
+      parts.get(partsKey(candidate)),
+      warnings,
+    );
     downloads.push(
       reportDownload(
         namedTitle(candidate.kind, candidate.externalId, candidate.title),
@@ -605,15 +581,6 @@ async function overview(context: MediaContext): Promise<StatusResult> {
     warnings: [...new Set(warnings)],
     errors: distinctErrors(errors),
   };
-}
-
-/** Whether an instant has passed, for a value that may not be one. */
-function passed(value: string | undefined, now: number): boolean | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  const at = Date.parse(value);
-  return Number.isNaN(at) ? undefined : at <= now;
 }
 
 /**
@@ -653,16 +620,17 @@ async function titleStatus(
   }
   const adapter = resolved.adapter;
   await refreshPending(context, adapter);
-  const application = kindRoutes[kind].application;
+  const declared = kindProfiles[kind];
+  const application = declared.application;
   const now = context.clock.now();
   const warnings: string[] = [];
 
   let rows: Awaited<ReturnType<typeof readQueueForMedia>>;
-  let episodes: readonly EpisodeState[] = [];
+  let units: readonly TitleUnit[];
   try {
-    [rows, episodes] = await Promise.all([
+    [rows, units] = await Promise.all([
       readQueueForMedia(adapter.client, record.id, profileFor(application), "summary"),
-      kind === "series" ? readEpisodeStates(adapter.client, record.id) : Promise.resolve([]),
+      declared.units.read(adapter.client, record),
     ]);
   } catch (error) {
     return {
@@ -684,7 +652,7 @@ async function titleStatus(
           warnings.push(unreadProfileWarning);
           return undefined;
         }
-        return profileResolution(profile);
+        return declared.qualityAxis(profile);
       } catch {
         warnings.push(unreadProfileWarning);
         return undefined;
@@ -692,14 +660,7 @@ async function titleStatus(
     })(),
     (async () => {
       try {
-        // A movie's one file is described by its own library record.
-        const pixels =
-          kind === "movie"
-            ? record.fileResolution === undefined
-              ? []
-              : [record.fileResolution]
-            : await readEpisodeFileResolutions(adapter.client, record.id);
-        return distinctResolutions(pixels);
+        return distinctResolutions(await declared.units.fileResolutions(adapter.client, record));
       } catch {
         warnings.push(unreadFilesWarning);
         return undefined;
@@ -707,36 +668,23 @@ async function titleStatus(
     })(),
   ]);
 
+  // Missing is what the library is after: a released unit it monitors that
+  // has no file.
   let have = 0;
   let missing = 0;
-  let nextDue: string | undefined;
-  if (kind === "movie") {
-    have = record.hasFile === true ? 1 : 0;
-    missing =
-      record.monitored === true && record.hasFile === false && record.isAvailable === true ? 1 : 0;
-    nextDue = earliestAfter(record.releaseDates, now);
-  } else {
-    // Missing is what the library is after: a released episode it monitors,
-    // of a series it monitors, that has no file.
-    for (const episode of episodes) {
-      if (episode.hasFile === true) {
-        have += 1;
-      } else if (
-        record.monitored === true &&
-        episode.monitored === true &&
-        episode.hasFile === false &&
-        passed(episode.airDateUtc, now) === true
-      ) {
-        missing += 1;
-      }
+  for (const unit of units) {
+    if (unit.hasFile === true) {
+      have += 1;
+    } else if (unit.monitored && unit.hasFile === false && unit.released(now)) {
+      missing += 1;
     }
-    nextDue = earliestAfter(
-      episodes.map((episode) => episode.airDateUtc),
-      now,
-    );
   }
+  const nextDue = earliestAfter(
+    units.flatMap((unit) => unit.dates),
+    now,
+  );
 
-  const numbers = episodeNumbersOf(episodes);
+  const parts = partsOf(units);
   const downloads = groupDownloads(rows.items);
   const reported: ReportedDownload[] = [];
   for (const download of downloads.slice(0, maxListedEntries)) {
@@ -754,7 +702,7 @@ async function titleStatus(
         namedTitle(kind, id, resolved.title),
         download,
         judgement,
-        kind === "series" ? downloadEpisodes(download, numbers, warnings) : undefined,
+        downloadLabel(kind, download, parts, warnings),
       ),
     );
   }
