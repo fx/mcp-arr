@@ -1,17 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { profileFor } from "../src/adapters/activity/media.js";
-import { recordApplications, recordRoutes } from "../src/adapters/library/changes.js";
+import {
+  lookupApplications,
+  recordApplications,
+  recordRoutes,
+} from "../src/adapters/library/changes.js";
 import {
   fileApplications,
   fileParentKinds,
   fileResourcePath,
 } from "../src/adapters/library/files.js";
-import { mediaLookupKinds, mediaRecordKinds } from "../src/adapters/library/model.js";
 import {
+  isMediaFileKind,
+  isMediaLookupKind,
+  mediaFileKinds,
+  mediaKinds,
+  mediaLookupKinds,
+  mediaRecordKinds,
+} from "../src/adapters/library/model.js";
+import {
+  episodesOf,
   kindFacts,
   kindOwners,
   kindsOf,
   mediaApplicationProfiles,
+  modelsSeasons,
   perMediaApplication,
 } from "../src/adapters/media-application.js";
 import { mediaApplicationIds } from "../src/applications.js";
@@ -135,5 +148,53 @@ describe("kindFacts", () => {
     expect(() => kindFacts(recordApplications, () => undefined)).toThrow(
       "media kind series is owned by a profile that does not describe it",
     );
+  });
+});
+
+describe("episodesOf and modelsSeasons", () => {
+  it("name the episodes and seasons only of an application whose records have them", () => {
+    expect(episodesOf(mediaApplicationProfiles.sonarr)?.kind).toBe("episode");
+    expect(episodesOf(mediaApplicationProfiles.sonarr.activity)?.kind).toBe("episode");
+    expect(episodesOf(mediaApplicationProfiles.radarr)).toBeUndefined();
+    expect(episodesOf(mediaApplicationProfiles.radarr.activity)).toBeUndefined();
+    expect(modelsSeasons(mediaApplicationProfiles.sonarr)).toBe(true);
+    expect(modelsSeasons(mediaApplicationProfiles.radarr)).toBe(false);
+  });
+
+  it("refuses children of any other kind, so they are never sent or read as episodes", () => {
+    const children = mediaRecordKinds.filter((kind) => kind !== "episode");
+    expect(children.length).toBeGreaterThan(0);
+    for (const kind of children) {
+      expect(episodesOf({ child: { kind, route: "child", field: "episodeId" } }), kind).toBe(
+        undefined,
+      );
+    }
+    expect(episodesOf({})).toBeUndefined();
+  });
+});
+
+describe("lookupApplications", () => {
+  it("is the inversion of the lookup kind each profile names", () => {
+    expect(lookupApplications).toEqual(
+      kindOwners(mediaLookupKinds, (profile) => [profile.lookup.kind]),
+    );
+    expect(lookupApplications).toEqual({ series_lookup: "sonarr", movie_lookup: "radarr" });
+  });
+});
+
+describe("kind membership", () => {
+  it("recognizes exactly the declared file and lookup kinds", () => {
+    for (const kind of mediaKinds) {
+      expect(isMediaFileKind(kind), kind).toBe(
+        (mediaFileKinds as readonly string[]).includes(kind),
+      );
+      expect(isMediaLookupKind(kind), kind).toBe(
+        (mediaLookupKinds as readonly string[]).includes(kind),
+      );
+    }
+    for (const other of [undefined, null, 3, "", "media", "episode_files"]) {
+      expect(isMediaFileKind(other)).toBe(false);
+      expect(isMediaLookupKind(other)).toBe(false);
+    }
   });
 });

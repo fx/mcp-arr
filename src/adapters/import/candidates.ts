@@ -20,7 +20,7 @@ import {
   upstreamId,
   upstreamText,
 } from "../library/parse.js";
-import { mediaApplicationProfiles } from "../media-application.js";
+import { episodesOf, mediaApplicationProfiles } from "../media-application.js";
 import {
   type ImportCandidate,
   type ImportQuality,
@@ -514,7 +514,7 @@ export function mapCandidate(
   const profile = mediaApplicationProfiles[application];
   const identity = fileIdentity(path);
   const mediaId = recordId(count(record[profile.record.resource]?.id));
-  const child = profile.child;
+  const child = episodesOf(profile);
   const episodeIds =
     child === undefined
       ? []

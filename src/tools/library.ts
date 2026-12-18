@@ -12,7 +12,7 @@ import type {
   WantedItem,
   WantedReason,
 } from "../adapters/library/model.js";
-import { mediaRefKey } from "../adapters/library/model.js";
+import { isMediaFileKind, mediaRefKey } from "../adapters/library/model.js";
 import { queryDigest } from "../adapters/library/paging.js";
 import type { LibraryQueryRequest } from "../adapters/library/requests.js";
 import { type LibraryViewData, runLibraryQuery } from "../adapters/library/service.js";
@@ -69,7 +69,7 @@ function list<TValue>(values: readonly TValue[] | undefined): TValue[] | undefin
  * ever being handed out as something a media mutation would accept.
  */
 function referenceKindFor(kind: MediaKind): "media" | "media_file" {
-  return kind === "episode_file" || kind === "movie_file" ? "media_file" : "media";
+  return isMediaFileKind(kind) ? "media_file" : "media";
 }
 
 /**

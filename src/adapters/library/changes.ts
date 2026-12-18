@@ -53,7 +53,7 @@ const configurationRoutes: Readonly<Record<ConfigurationPointerKind, string>> = 
  * exactly the candidate its reference names rather than searching for the
  * title again and hoping for the same result.
  */
-const lookupApplications: Readonly<Record<MediaLookupKind, MediaApplication>> = kindOwners(
+export const lookupApplications: Readonly<Record<MediaLookupKind, MediaApplication>> = kindOwners(
   mediaLookupKinds,
   (profile) => [profile.lookup.kind],
 );

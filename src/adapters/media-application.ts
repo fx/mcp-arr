@@ -359,6 +359,30 @@ export function kindFacts<TKind extends string, TFact>(
   ) as Record<TKind, TFact>;
 }
 
+/**
+ * The application's episodes, where its records have children and those
+ * children are episodes.
+ *
+ * Every read, association, and correction that speaks of episodes — an
+ * upstream `episodeId`, `episodes`, or `episodeIds`, or a result published as
+ * an episode — asks this rather than whether the records have children at all,
+ * so an application whose children are something else is refused there exactly
+ * as one with none is, instead of being sent or read as episodes.
+ */
+export function episodesOf(profile: {
+  readonly child?: MediaChildProfile | undefined;
+}): MediaChildProfile | undefined {
+  return profile.child?.kind === "episode" ? profile.child : undefined;
+}
+
+/**
+ * Whether the application keeps seasons: the part of a series a rename or a
+ * search can be narrowed to.
+ */
+export function modelsSeasons(profile: MediaApplicationProfile): boolean {
+  return profile.recordRoutes.season !== undefined;
+}
+
 /** One fact read from every profile, as a table over the declared set. */
 export function perMediaApplication<TValue>(
   read: (profile: MediaApplicationProfile) => TValue,

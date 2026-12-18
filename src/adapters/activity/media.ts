@@ -22,7 +22,11 @@ import {
   upstreamText,
 } from "../library/parse.js";
 import type { DetailLevel } from "../library/requests.js";
-import { type MediaActivityProfile, mediaApplicationProfiles } from "../media-application.js";
+import {
+  episodesOf,
+  type MediaActivityProfile,
+  mediaApplicationProfiles,
+} from "../media-application.js";
 import type {
   BlocklistRecord,
   DiskCondition,
@@ -189,10 +193,11 @@ function episodeAssociation(
   value: number | null | undefined,
 ): MediaRef | undefined {
   const id = count(value);
-  if (profile.child === undefined || id === undefined || id <= 0) {
+  const episodes = episodesOf(profile);
+  if (episodes === undefined || id === undefined || id <= 0) {
     return undefined;
   }
-  return mediaRef(profile.application, profile.child.kind, id);
+  return mediaRef(profile.application, episodes.kind, id);
 }
 
 /**

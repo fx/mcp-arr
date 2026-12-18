@@ -2,7 +2,11 @@ import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
 import { UpstreamError } from "../../http/errors.js";
 import { qualityResolution, qualitySchema } from "../activity/parse.js";
-import { type MediaApplicationProfile, mediaApplicationProfiles } from "../media-application.js";
+import {
+  episodesOf,
+  type MediaApplicationProfile,
+  mediaApplicationProfiles,
+} from "../media-application.js";
 import type { MediaApplication } from "./model.js";
 import {
   count,
@@ -42,16 +46,17 @@ import {
  */
 const seriesProfile = mediaApplicationProfiles.sonarr;
 
-const episodeRoute = childRoute(seriesProfile);
+const episodeRoute = episodesRoute(seriesProfile);
 
 const episodeFileRoute = seriesProfile.file.route;
 
-/** The route a record's children are read on; a profile without them has none. */
-function childRoute(profile: MediaApplicationProfile): string {
-  if (profile.child === undefined) {
-    throw new Error(`${profile.application} describes no children to read`);
+/** The route a record's episodes are read on; a profile without them has none. */
+function episodesRoute(profile: MediaApplicationProfile): string {
+  const episodes = episodesOf(profile);
+  if (episodes === undefined) {
+    throw new Error(`${profile.application} describes no episodes to read`);
   }
-  return profile.child.route;
+  return episodes.route;
 }
 
 const titleRecordSchema = z.object({

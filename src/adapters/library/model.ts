@@ -66,6 +66,16 @@ export type MediaLookupKind = (typeof mediaLookupKinds)[number];
 
 export type MediaKind = (typeof mediaKinds)[number];
 
+/** Whether a kind is one of the file kinds, read from their one declaration. */
+export function isMediaFileKind(kind: unknown): kind is MediaFileKind {
+  return mediaFileKinds.some((member) => member === kind);
+}
+
+/** Whether a kind is one of the lookup kinds, read from their one declaration. */
+export function isMediaLookupKind(kind: unknown): kind is MediaLookupKind {
+  return mediaLookupKinds.some((member) => member === kind);
+}
+
 /**
  * An application-qualified upstream identity.
  *
