@@ -37,7 +37,7 @@ Skipping or weakening any of these rules to land the PR MUST be treated as a bug
 
 Additionally:
 
-- No test or capture may write to a live instance. Request bodies are asserted against a loopback stub; any read-only route this change needs that [0039](./0039-lidarr-library-and-activity-reads.md) did not capture — the `rename` preview by artist and by album, for one — is captured at 3.1.6.5079 and registered.
+- No test or capture may write to a live instance. Request bodies are asserted against a loopback stub; any read-only route this change needs that [0039](./0039-lidarr-library-and-activity-reads.md) did not capture is captured at 3.1.6.5079 and registered, one fixture per route as 0039's Fixtures approach describes. The `rename` route is captured once, with `--query artistId=` for an artist whose files span more than one album; the album-scoped preview, `rename?artistId=&albumId=`, returns the same resource list and is covered by a test asserting the request it sends over that body.
 - A test MUST prove that every album add sends `albumsToMonitor` naming exactly that album and sends the album monitored, whatever monitoring the caller chose for a new artist, and that no add payload can send `monitor: "none"` with an empty `albumsToMonitor` unless the caller explicitly chose to monitor no album of an artist add.
 - A test MUST prove that every deletion query sends `deleteFiles` and `addImportListExclusion` explicitly, `false` included, as [REVIEW.md](../../REVIEW.md) requires of queue-delete flags.
 - A test MUST prove that every effect listed under Requirements below appears in the plan of the intent that causes it, and that a plan's read set observes every value its disclosure names.
@@ -99,7 +99,7 @@ Additionally:
   - [ ] Replace Lidarr's not-served add member with the artist and album payload builders, publish the Lidarr-only monitoring values, `monitorNewItems`, and the metadata-profile pointer with their variant documentation, and extend `add_media`'s support list
   - [ ] Test every payload against a loopback stub, the `albumsToMonitor` rule, duplicate refusal, `metadata_unavailable` on an add whose 503 names the metadata service and `unexpected_response` on any other 503, plan disclosure of the nested artist and the exclusion removal, and the plan/apply, stale-plan, retry, partial-failure, and redaction matrix
 - [ ] Monitor, edit, move, and delete
-  - [ ] Replace Lidarr's not-served monitoring, edit, move, deletion, track-file deletion, and rename members with builders, extend the six intents' support lists, and capture any read-only route the plans read that is not yet recorded
+  - [ ] Replace Lidarr's not-served monitoring, edit, move, deletion, track-file deletion, and rename members with builders, extend the six intents' support lists, and capture `rename` once with `--query artistId=`, and any other read-only route the plans read that is not yet recorded, one fixture per route
   - [ ] Test each intent's request and disclosure — explicit deletion flags, the album-refresh caveat, the queued move on edit, on-disk track-file deletion, cross-album bulk refusal — through the same matrix
   - [ ] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
   - [ ] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0041](./0041-lidarr-acquisition-and-import.md) has not already, with their tests

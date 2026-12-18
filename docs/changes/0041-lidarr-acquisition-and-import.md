@@ -38,7 +38,7 @@ Skipping or weakening any of these rules to land the PR MUST be treated as a bug
 
 Additionally:
 
-- The read routes this change parses — `release?albumId=` and `release?artistId=`, `manualimport` by download id and by artist folder, and `indexerflag` — MUST be captured at 3.1.6.5079 from whatever the instance holds and registered. Every write — a grab, a command, a queue delete, a reprocess, an import — is asserted against a loopback stub and never sent to a live instance. A state no live instance holds is classified by unit tests over inline rows shaped like the captured records, and the PR lists each one.
+- The read routes this change parses — `release`, `manualimport`, and `indexerflag` — MUST each be captured once at 3.1.6.5079 from whatever the instance holds and registered, one fixture per route as [0039](./0039-lidarr-library-and-activity-reads.md)'s Fixtures approach describes: `release` with `--query artistId=` for an artist with several monitored albums, since an artist search returns single-album and discography releases alike, its `albumId` variant covered by a test asserting the request it sends over that body; `manualimport` with `--query downloadId=` of a completed download when the instance's queue holds one, and otherwise with `--query folder=` naming an artist's own folder, its other variant covered the same way and the PR saying which was captured; and `indexerflag` with no query. Both `manualimport` variants carry `replaceExistingFiles=false` and the adapter's `filterExistingFiles`, as every scan this server sends does. Every write — a grab, a command, a queue delete, a reprocess, an import — is asserted against a loopback stub and never sent to a live instance. A state no live instance holds is classified by unit tests over inline rows shaped like the captured records, and the PR lists each one.
 - A test MUST prove `replaceExistingFiles: false` is sent explicitly on every manual-import scan, reprocess, and `ManualImport` command this server builds for Lidarr, and that no path can send `true` or omit it.
 - A test MUST prove that execution refuses, sending no command, when the track ids or the release a fresh reprocess returns for an album group differ in any element from those the command would send, and when the selection omits a candidate of that group the scan returned.
 - A test MUST prove that every queue delete sends all four flags explicitly, as [REVIEW.md](../../REVIEW.md) requires, and that a plan for a queue row whose download covers several albums lists every album the delete acts on.
@@ -96,12 +96,12 @@ Additionally:
 ## Tasks
 
 - [ ] Search, grab, and automatic search
-  - [ ] Capture `release` by album and by artist and `indexerflag`, add the `lidarr_album` and `lidarr_artist` release-search variants and grab support, and add the `lidarr_album` and `lidarr_artist` search-start targets and Lidarr's `missing` and `cutoff_unmet`, refusing `monitoredOnly: false`
+  - [ ] Capture `release` once with `--query artistId=` and `indexerflag`, cover the `albumId` variant by request assertion, add the `lidarr_album` and `lidarr_artist` release-search variants and grab support, and add the `lidarr_album` and `lidarr_artist` search-start targets and Lidarr's `missing` and `cutoff_unmet`, refusing `monitoredOnly: false`
   - [ ] Test search normalization over the fixtures, the never-RSS rule, grab, each command body, disclosures, and the mutation matrix
 - [ ] Queue, history, and blocklist changes
   - [ ] Extend queue resolution, `mark_history_failed`, and `remove_blocklist_record` to Lidarr with the four explicit flags and the multi-album disclosure, tested against a loopback stub through the mutation matrix
 - [ ] Guarded manual import
-  - [ ] Capture `manualimport` by download id and by artist folder, and extend inspection with album-group candidates and the track-correction refusal
+  - [ ] Capture `manualimport` once, from a download id or else an artist folder as the Testing Requirements state, cover the other variant by request assertion, and extend inspection with album-group candidates and the track-correction refusal
   - [ ] Extend execution with whole-group selection, the pre-send reprocess, the track-id and release equality guard, the explicit `replaceExistingFiles: false`, and the four disclosures, tested through the mutation matrix
   - [ ] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
   - [ ] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0040](./0040-lidarr-library-mutations.md) has not already, with their tests

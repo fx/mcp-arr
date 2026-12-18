@@ -41,6 +41,7 @@ Additionally:
 
 - Every Lidarr fixture MUST be captured from an instance reporting 3.1.6.5079, through `scripts/capture-fixture.mjs` and the vocabulary [0038](./0038-music-fixture-vocabulary.md) adds, and recorded as that minimum's fixture. Captures are reads only: no state may be induced on the instance to obtain a body. A state no live instance holds at capture time — a failed download, a pending release, an import-failed row — is classified by unit tests over inline rows shaped like the captured route's records, and the PR lists each such state, as [0032](./0032-media-toolset-activity.md) did.
 - The PR description and every committed file MUST be free of the capture instance's address, its API key, and anything naming the library it holds. The capture's screens enforce this for fixtures; the author checks it for prose.
+- At most one fixture MUST exist per route. A route read with more than one query MUST be captured once, from the variant the Fixtures table under Design names, and each other variant MUST be covered by a test that asserts the request that variant sends while serving the same captured body.
 - `test/applications.test.ts` MUST hold the Lidarr descriptor to the minimum-version fixture tuples, as it does for the other applications, and to membership of the declared media application set.
 - The `arr` listing MUST be re-measured over stdio and the ceiling in `test/tool-stdio.test.ts` raised to the new measurement plus a margin smaller than the smallest single `arr` tool's published payload schema, with the comment above it restating both numbers. The ceiling MUST NOT be raised by more than this change's measured growth plus that margin.
 - The `media` listing MUST be byte-identical to the previous commit's, with `media_remove` published, and the PR MUST record the diff: Lidarr is described below the `media` toolset, not served by it, until [0042](./0042-music-media-kinds.md).
@@ -72,7 +73,22 @@ What implementing them requires of this change:
 ### Approach
 
 - **Descriptor and environment.** Add `describe("lidarr", "v1", "3.1.6.5079")` to `src/applications.ts`, `lidarr` to `applicationIds`, and `"lidarr"` to `mediaApplicationIds`. `LIDARR_URL` and `LIDARR_API_KEY` follow from the descriptor; add them to `test/support/spawned-stdio.ts`, `scripts/verify-package.mjs`'s filter, and the README's configuration section. Approve the minimum's routes in `scripts/fixture-contract.mjs` as a new per-application record with `apiVersion: "v1"` and `minimum: "3.1.6.5079"`.
-- **Fixtures.** Capture, at 3.1.6.5079, every route this change reads: `system/status`; `artist`, `album?artistId=`, `track?albumId=`, `trackfile?artistId=` and `trackfile?albumId=`, `wanted/missing`, `wanted/cutoff`, `calendar`, `artist/lookup` and `album/lookup` both by name and by `lidarr:` id; `queue`, `queue/status`, `queue/details`, `history`, `history/artist`, `blocklist`, `health`, `command`, `diskspace`; and the configuration routes in the domain table below. Register each in `test/fixture-contract.test.ts`. A route whose record shape an adapter maps is captured while the instance holds at least one such record.
+- **Fixtures.** Capture, at 3.1.6.5079, one fixture per route this change reads, as [Architecture — Testing Contract](../specs/architecture/#testing-contract) allows one per application, version, and route. `scripts/capture-fixture.mjs` takes the route as `--route` and each query parameter as a repeatable `--query name=value`; the fixture's file name and endpoint are derived from the route alone, and the query is neither recorded nor named in any committed file, since a lookup term or a folder could name the library. Approve each route, without its query, in the Lidarr record in `scripts/fixture-contract.mjs`, and register each in `test/fixture-contract.test.ts`. A route whose record shape an adapter maps is captured while the instance holds at least one such record. Where the adapter sends one route with more than one query, every variant returns the same resource list, so the route is captured once, from the variant the table names because it exercises the richest shape, and every other variant is covered by a test that asserts the path and query that variant sends, on a loopback stub serving the same captured body through `fixtureBody(application, route)`:
+
+  | Route | Captured with | Other variants the adapter sends, covered by request assertions |
+  |---|---|---|
+  | `system/status`, `artist`, `queue/status`, `health`, `command`, `diskspace` | no query | — |
+  | `album` | `artistId` of an artist with several albums | `albumIds` |
+  | `track` | `albumId` of an album with several media or tracks | — |
+  | `trackfile` | `artistId` of an artist with files in more than one album | `albumId` |
+  | `wanted/missing`, `wanted/cutoff`, `history`, `blocklist` | the paging and include flags the adapter sends | — |
+  | `calendar` | a window holding at least one album release | — |
+  | `artist/lookup` | `term` set to a name whose results include an artist in the library and one that is not | `term` set to `lidarr:<id>` |
+  | `album/lookup` | `term` set to a name whose results include an album in the library and one that is not | `term` set to `lidarr:<id>` |
+  | `queue` | the include flags the adapter sends | — |
+  | `queue/details` | the filter the adapter sends | — |
+  | `history/artist` | `artistId` of an artist with history | — |
+  | configuration routes in the domain table below | no query | — |
 - **Profile.** Lidarr's `MediaApplicationProfile`:
   - Record `artist` at route `artist`; children as an ordered list of levels rather than one optional child — `album` (route `album`, filtered by `artistId` or `albumIds`) and beneath it `track` (route `track`, filtered by `albumId`) — with the album as the level monitoring and wanted state live at; file kind `track_file` at route `trackfile`. The two-level profile shape [0036](./0036-media-application-profiles.md) introduces becomes a list of levels, with Sonarr's `[episode]` and Radarr's `[]` expressing today's facts unchanged.
   - Lookup: `artist/lookup` and `album/lookup`, term prefix `lidarr:`, metadata identifier fields `foreignArtistId` and `foreignAlbumId`, typed as strings.
@@ -123,6 +139,9 @@ What implementing them requires of this change:
 - **Decision:** `lookup` reads both of Lidarr's lookups rather than its combined `search` route.
   - **Why:** The `media` toolset searches artists and albums as separate kinds, through the same adapter reads; using the two typed routes here means one set of fixtures and one parser serve both toolsets, and each result's kind comes from the route that returned it rather than from guessing at a combined entry.
   - **Alternatives considered:** The combined `search` route, rejected for the reasons above.
+- **Decision:** One fixture per route, captured from its richest query variant, with the other variants covered by request assertions.
+  - **Why:** The Testing Contract allows one fixture per application, version, and route, and the capture names a fixture by route alone. Every query variant this change sends returns the same resource list, so a second body would show no shape the first does not; what differs between variants is the request, and that is what their tests assert.
+  - **Alternatives considered:** Keying fixtures by query as well as route, rejected because no variant here returns a different shape, so it would widen the fixture contract for nothing.
 - **Decision:** References name Lidarr's library ids, not MusicBrainz ids.
   - **Why:** The arr layer's references name library records everywhere else, and the library id is what every Lidarr route takes. The MusicBrainz id is published as a namespaced extension and is what a lookup reference carries for an add.
   - **Alternatives considered:** MusicBrainz ids in references, rejected because every route would need a translation read first.
@@ -138,13 +157,13 @@ What implementing them requires of this change:
 ## Tasks
 
 - [ ] Declare Lidarr and record its minimum
-  - [ ] Capture the Lidarr 3.1.6.5079 fixtures this change reads, approve them in `scripts/fixture-contract.mjs`, and register them in `test/fixture-contract.test.ts`, listing in the PR every state no live instance held
+  - [ ] Capture the Lidarr 3.1.6.5079 fixtures this change reads, one per route from the variant the Fixtures table names, with `--route` and `--query`, approve each route in `scripts/fixture-contract.mjs`, and register them in `test/fixture-contract.test.ts`, listing in the PR every state no live instance held
   - [ ] Add the Lidarr descriptor, `lidarr` in `applicationIds` and the media application set, and the environment variables in `test/support/spawned-stdio.ts`, `scripts/verify-package.mjs`, and `README.md`, with `test/applications.test.ts` holding the descriptor to the fixtures
   - [ ] Write Lidarr's profile in full, generalize the profile's children into a list of levels with Sonarr and Radarr unchanged, and state the not-yet-served members and Lidarr's `downloadKindFor` entry as refused
   - [ ] Add `metadata_unavailable` with its policy and upstream mapping, chosen from the profile's body condition, with tests for a qualifying Lidarr 503, a non-qualifying Lidarr 503, and Sonarr's and Radarr's unchanged 503
   - [ ] Report Lidarr in `arr_capabilities`, and extend `arr_config_observe` with the `metadata_profiles` domain and Lidarr's routes, with tests over the fixtures for every domain and the adapter-side exclusion window
 - [ ] Read Lidarr's library
-  - [ ] Add the `artists`, `albums`, `tracks`, `track_files`, `missing_albums`, and `cutoff_unmet_albums` views and extend `calendar` and `lookup` to Lidarr, with namespaced extensions and string metadata ids, and tests over the fixtures for every view, the bounding filters, and lookup by name and by `lidarr:` id
+  - [ ] Add the `artists`, `albums`, `tracks`, `track_files`, `missing_albums`, and `cutoff_unmet_albums` views and extend `calendar` and `lookup` to Lidarr, with namespaced extensions and string metadata ids, and tests over the fixtures for every view, the bounding filters, and lookup by name and by `lidarr:` id, the id form asserted by the request it sends over the same captured lookup body
 - [ ] Read Lidarr's activity
   - [ ] Serve the queue, queue status, queue details, history, blocklist, health, command, and disk-space views for Lidarr, with the tracked-state, event-type, and protocol normalization and the blocklist media-filter refusal, tested over the fixtures and inline rows for unobserved states
   - [ ] Re-measure the `arr` listing and raise its recorded ceiling as the Testing Requirements state, and record in the PR that the `media` listing is byte-identical

@@ -47,6 +47,7 @@ Additionally:
 - Tests MUST prove the album add can neither monitor other albums of a new artist nor leave the added album unmonitored after the artist's first refresh, by asserting the request it sends against a loopback stub, and MUST prove an add of an album already in the library sends no write.
 - Tests MUST prove `media_fix` never chooses `import` for an album whose files map to a release other than its selected one, or to a track the library already has a file for, and never acts on a download whose rows cover an album outside the title being fixed.
 - Tests MUST prove that `media_fix` sends no `ManualImport` command for Lidarr when the pre-send reprocess returns track ids or a release that differ in any element from those the command would carry, or omits a candidate of the album group, and reports the download `none`; and that every Lidarr scan, reprocess, and import it sends carries `replaceExistingFiles: false` and never `disableReleaseSwitching: true`, asserted against a loopback stub.
+- Any fixture this change needs that [0039](./0039-lidarr-library-and-activity-reads.md) through [0041](./0041-lidarr-acquisition-and-import.md) did not record MUST be captured once per route, as 0039's Fixtures approach describes; a route read with another query is covered by a test asserting the request that query sends over the same body.
 - A live sweep against a Lidarr 3.1.6.5079 instance MAY be run before merge, read-only apart from calls the PR describes, and its record MUST NOT name the instance or anything it holds.
 
 ### Functional requirements
@@ -137,7 +138,7 @@ That is about 0.8–1.2 KB, a listing of about 12.7–13.1 KB. The cap rises to 
   - [ ] Declare both kinds in `kindRoutes`, set `downloadKindFor.lidarr` to `album`, widen the declaration members whose types need it, and unit-test each member over the Lidarr fixtures
   - [ ] Widen the published `id` and the `kind` enumerations, add `albums`, refuse `resolution` for the music kinds, generalize the descriptions, and measure and record the listing with every byte attributed
 - [ ] Find and add
-  - [ ] Serve `media_find` for both kinds by name and by MusicBrainz id, with the composed album title, and `media_add` for both, with the safe album add and the monitored-album path for a library artist, tested against fixtures and a loopback stub
+  - [ ] Serve `media_find` for both kinds by name and by MusicBrainz id — the id form tested by asserting the `lidarr:<id>` request it sends over the same captured lookup bodies, since [0039](./0039-lidarr-library-and-activity-reads.md) records one fixture per route — with the composed album title, and `media_add` for both, with the safe album add and the monitored-album path for a library artist, tested against fixtures and a loopback stub
 - [ ] Status, fix, search again, and remove
   - [ ] Serve `media_status`, `media_fix`, `media_search_again`, and `media_remove` for both kinds, with the album unit, the selected-release and track-file guards, the pre-send reprocess and equality guard with the constant replace value, the cross-album refusal, and album removal as unmonitoring, tested for repeated and concurrent calls, partial failure, and redaction
   - [ ] Update `README.md`'s media section with the music kinds and their variables
