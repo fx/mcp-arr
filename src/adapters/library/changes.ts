@@ -763,12 +763,17 @@ export async function findTitleByMetadataId(
     return undefined;
   }
   const route = profile.record.route;
-  const titles = parseUpstream(
-    z.array(resourceSchema),
-    await client.get(route),
-    application,
-    route,
+  // Every title has to name its metadata id: one that names none, or a blank
+  // one, cannot be shown not to be the title asked for, so the answer is
+  // refused as one this server cannot read rather than the title passed over.
+  const field = lookup.metadataIdField;
+  const identified = z.array(resourceSchema).refine((titles) =>
+    titles.every((title) => {
+      const id = title[field];
+      return typeof id === "number" || (typeof id === "string" && id.trim() !== "");
+    }),
   );
+  const titles = parseUpstream(identified, await client.get(route), application, route);
   const wanted = canonicalMetadataId(metadataId);
   return titles.find((title) => {
     const found = title[lookup.metadataIdField];

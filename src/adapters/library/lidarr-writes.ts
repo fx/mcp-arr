@@ -109,12 +109,19 @@ export async function readAlbums(
   return parseUpstream(complete, body, application, route);
 }
 
-const heldAlbumSchema = z.looseObject({ id: upstreamId });
+const heldAlbumSchema = z.looseObject({
+  id: upstreamId,
+  foreignAlbumId: z.string().refine((id) => id.trim() !== ""),
+});
 
 /**
  * The albums the library holds under one artist, read bounded by naming the
  * artist: what an album add compares its candidate against, so an album
  * held under another spelling of its MusicBrainz id is never added again.
+ *
+ * Every album has to name its MusicBrainz id. One that names none, or a
+ * blank one, cannot be shown to differ from the candidate, so the answer is
+ * refused as one this server cannot read rather than the album passed over.
  */
 export async function readArtistAlbums(
   client: UpstreamClient,

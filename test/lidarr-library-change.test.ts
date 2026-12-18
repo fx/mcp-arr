@@ -521,6 +521,46 @@ describe("adding an album under an artist the library holds", () => {
     expect(sent("POST", "album")).toEqual([]);
   });
 
+  it("refuses an add it cannot prove new because a held record names no MusicBrainz id", async () => {
+    // A candidate nesting the held artist, beside held records whose ids are
+    // missing or blank: unobserved states.
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Record<string, unknown>[];
+    lidarr.replaceAlbumCandidates(
+      recorded.map((record) =>
+        record.foreignAlbumId === newAlbum ? { ...record, artist: { ...held } } : record,
+      ),
+    );
+    const albumAdd = await addArgs(newAlbum, "album");
+    const artistAdd = await addArgs(newArtist, "artist");
+    const other = lidarr.artists().find((record) => record.id === 1);
+    const otherId = other?.foreignArtistId;
+    const before = lidarr.requests.length;
+
+    for (const foreignAlbumId of [undefined, "  "]) {
+      lidarr.patchAlbum(albumTwo, { foreignAlbumId });
+      const result = await change(albumAdd);
+      expect(errorCode(result), `album ${String(foreignAlbumId)}`).toBe("unexpected_response");
+    }
+    lidarr.patchAlbum(albumTwo, { foreignAlbumId: "00000000-0000-4000-8000-000000000005" });
+
+    // The library scan an artist add makes when the lookup calls it new.
+    for (const foreignArtistId of [undefined, " "]) {
+      if (other !== undefined) {
+        other.foreignArtistId = foreignArtistId;
+      }
+      const result = await change(artistAdd);
+      expect(errorCode(result), `artist ${String(foreignArtistId)}`).toBe("unexpected_response");
+    }
+    expect(writesSince(before)).toEqual([]);
+
+    if (other !== undefined) {
+      other.foreignArtistId = otherId;
+    }
+    expect((await change(albumAdd)).status).toBe("ok");
+  });
+
   it("neither reads nor needs a configuration it does not use", async () => {
     const before = lidarr.requests.length;
     const planned = await change(await addArgs(heldArtistAlbum, "album", { mode: "plan" }));
