@@ -62,6 +62,7 @@ import type {
   MetadataId,
 } from "../adapters/library/model.js";
 import {
+  canonicalMetadataId,
   isMediaApplication,
   isMediaFileKind,
   isMediaLookupKind,
@@ -76,9 +77,8 @@ import {
   modelsSeasons,
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
-import { isUpstreamError } from "../http/errors.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { canonicalTitleId, titleLockKey } from "../state/title-locks.js";
+import { titleLockKey } from "../state/title-locks.js";
 import {
   createToolError,
   type ToolError,
@@ -917,7 +917,7 @@ async function readChildParent(
         }),
       };
     }
-    if (canonicalTitleId(stored) !== canonicalTitleId(parentId)) {
+    if (canonicalMetadataId(stored) !== canonicalMetadataId(parentId)) {
       return {
         ok: false,
         error: conflict(
@@ -945,6 +945,14 @@ async function readChildParent(
     },
   };
 }
+
+/**
+ * The new-item monitoring an add sends where the caller named none: `none`, for
+ * an artist add as for an album add. An add asks for what it names; monitoring
+ * whatever the metadata source reports for the artist later would extend it to
+ * a discography nobody asked for, and the plan says which value is sent.
+ */
+const defaultNewItemMonitoring = "none";
 
 /**
  * Validates an add before anything is created.
@@ -1093,7 +1101,11 @@ async function readAddPreconditions(
         .filter((entry) => entry.request.kind === "tag")
         .map((entry) => entry.record.id),
       monitor: intent.monitor,
-      monitorNewItems: intent.monitorNewItems,
+      // Always sent, so the candidate's own value, which the plan neither
+      // discloses nor fingerprints, never decides it.
+      monitorNewItems:
+        intent.monitorNewItems ??
+        (profile.newItemMonitorSelections.length > 0 ? defaultNewItemMonitoring : undefined),
       searchOnAdd: intent.searchOnAdd,
     },
     child,
@@ -1118,7 +1130,10 @@ async function readAddPreconditions(
         },
       },
       ...childObservations,
-      ...dependencyObservations(dependencies.value),
+      // An album filed under an artist already in the library takes none of
+      // the add's root folder, profiles, or tags — the plan says so — so none
+      // of them is something applying it depends on.
+      ...(child?.parent.status === "existing" ? [] : dependencyObservations(dependencies.value)),
     ],
     claims,
   };
@@ -1145,7 +1160,16 @@ function addEffects(
   const child = context.child;
 
   if (child === undefined) {
-    effects.push(effect(application, `add “${title}” to the library`));
+    const newItems = context.request.monitorNewItems;
+    const level = profile.childAdd?.kind;
+    effects.push(
+      effect(
+        application,
+        newItems === undefined || level === undefined
+          ? `add “${title}” to the library`
+          : `add “${title}” to the library, with new-${level} monitoring ${newItems}`,
+      ),
+    );
     if (profile.noneMonitorsNothing && context.request.monitor === "none") {
       effects.push(
         effect(
@@ -1374,7 +1398,10 @@ async function readItems(
         reference,
         kind,
         id,
-        resourcePath: bulk.route,
+        // Only an album the request changes rests on it: one already in the
+        // requested state is not named in it, and keeps its own outcome
+        // whatever the request's is.
+        resourcePath: changed ? bulk.route : recordPath,
         resource: original,
         changed,
       });
@@ -1733,6 +1760,10 @@ async function readDeletePreconditions(
   const requests = new Map<string, PendingRequest>();
   const selectedKinds = new Set<MediaRecordKind>();
   const guard = settledGuard(invocation, application);
+  // The titles selected themselves, and the titles of the records selected
+  // under one, to refuse a selection naming both.
+  const selectedTitles = new Set<number>();
+  const childTitles = new Set<number>();
 
   for (const reference of intent.items) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -1767,6 +1798,14 @@ async function readDeletePreconditions(
       items.push({ reference, error: refusal, observation: unreadable(refusal) });
       continue;
     }
+    if (checked.value.kind === profile.record.kind) {
+      selectedTitles.add(checked.value.id);
+    } else if (levelOf(profile, checked.value.kind) !== undefined) {
+      const titleId = titleIdOf(resource, profile);
+      if (titleId !== undefined) {
+        childTitles.add(titleId);
+      }
+    }
 
     // Two references naming the same record ask for one deletion, not two: the
     // second request would find nothing and report a failure for a record this
@@ -1790,6 +1829,19 @@ async function readDeletePreconditions(
   const refusal = guard.refusal();
   if (refusal !== undefined) {
     return blocked(refusal);
+  }
+  // Deleting a title deletes everything under it, so a selection naming both
+  // would depend on which request went first: the title's would remove the
+  // record under it, and that record's own deletion — with whatever exclusion
+  // it asked for — would then fail. It is refused whole, nothing sent, for the
+  // caller to name one or the other.
+  if ([...childTitles].some((id) => selectedTitles.has(id))) {
+    return blocked(
+      invalid(
+        invocation,
+        `this selection names a ${profile.record.kind} and records under it; deleting the ${profile.record.kind} deletes them too, so name one or the other`,
+      ),
+    );
   }
 
   const scope = describeSelection(items, "record");
@@ -2541,18 +2593,78 @@ export const libraryChangePreconditions: PreconditionReader = async (invocation)
 };
 
 /**
- * The title a reference's record belongs to, by its metadata identifier: the
- * artist an artist reference names, or the one an album reference is filed
- * under.
+ * The reads one claim discovery makes, each answered at most once.
  *
- * Read from the instance, because a library reference names a library id and
- * the claim is keyed by the identifier the `media` toolset's removal takes it
- * under. A record that is gone claims nothing — its own read fails it again —
- * and any other failure fails the apply before anything is sent.
+ * A selection of fifty albums of one artist reads that artist once, not fifty
+ * times. Every read here is advisory: it only guesses which claims to take, so
+ * a read that fails answers nothing rather than failing the call, and the
+ * precondition read that runs under the claims — which never reuses these —
+ * reports the titles it actually decided on, which the dispatcher takes before
+ * anything is sent.
+ */
+interface ClaimDiscovery {
+  record(kind: MediaRecordKind, id: number): Promise<UpstreamResource | undefined>;
+  file(kind: MediaFileKind, id: number): Promise<FileResource | undefined>;
+}
+
+function claimDiscovery(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+): ClaimDiscovery {
+  const answers = new Map<string, Promise<unknown>>();
+  const once = <TRecord>(
+    key: string,
+    read: () => Promise<TRecord>,
+  ): Promise<TRecord | undefined> => {
+    let answer = answers.get(key) as Promise<TRecord | undefined> | undefined;
+    if (answer === undefined) {
+      answer = read().catch(() => undefined);
+      answers.set(key, answer);
+    }
+    return answer;
+  };
+  const client = invocation.adapter.client;
+  return {
+    record: (kind, id) =>
+      once(`${kind}/${id}`, () => readRecordResource(client, application, kind, id)),
+    file: (kind, id) =>
+      once(`${kind}/${id}`, () => readFileResource(client, application, kind, id)),
+  };
+}
+
+/** The claim of the title one record is, or is filed under, as discovery read it. */
+async function titleClaimFor(
+  discovery: ClaimDiscovery,
+  profile: MediaApplicationProfile,
+  record: UpstreamResource | FileResource | undefined,
+  isTitle: boolean,
+): Promise<string | undefined> {
+  const lookup = titleLookupKind(profile);
+  if (record === undefined || lookup === undefined) {
+    return undefined;
+  }
+  const titleId = isTitle ? undefined : titleIdOf(record, profile);
+  const title = isTitle
+    ? record
+    : titleId === undefined
+      ? undefined
+      : await discovery.record(profile.record.kind, titleId);
+  const metadataId =
+    title === undefined ? undefined : textOf(title, lookupProfiles[lookup].metadataIdField);
+  return metadataId === undefined ? undefined : titleClaim(profile, metadataId);
+}
+
+/**
+ * The title a reference's record belongs to, by its claim: the artist an
+ * artist reference names, or the one an album reference is filed under. Read
+ * from the instance, because a library reference names a library id and the
+ * claim is keyed by the identifier the `media` toolset's removal takes it
+ * under.
  */
 async function titleClaimOf(
   invocation: OperationInvocation,
   application: MediaApplication,
+  discovery: ClaimDiscovery,
   reference: string,
 ): Promise<string | undefined> {
   const profile = mediaApplicationProfiles[application];
@@ -2561,27 +2673,29 @@ async function titleClaimOf(
     return undefined;
   }
   const { kind, id } = identity.value;
-  if (recordApplications[kind] !== application) {
+  const isTitle = kind === profile.record.kind;
+  if (
+    recordApplications[kind] !== application ||
+    (!isTitle && levelOf(profile, kind) === undefined)
+  ) {
     return undefined;
   }
-  const lookup = titleLookupKind(profile);
-  if (lookup === undefined) {
-    return undefined;
-  }
-  const read = (readKind: MediaRecordKind, readId: number) =>
-    readOrGone(() => readRecordResource(invocation.adapter.client, application, readKind, readId));
+  return titleClaimFor(discovery, profile, await discovery.record(kind, id), isTitle);
+}
 
-  let title: UpstreamResource | undefined;
-  if (kind === profile.record.kind) {
-    title = await read(kind, id);
-  } else if (levelOf(profile, kind) !== undefined) {
-    const record = await read(kind, id);
-    const titleId = record === undefined ? undefined : titleIdOf(record, profile);
-    title = titleId === undefined ? undefined : await read(profile.record.kind, titleId);
+/** The title a file reference's file belongs to, by its claim. */
+async function fileClaimOf(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  discovery: ClaimDiscovery,
+  reference: string,
+): Promise<string | undefined> {
+  const identity = resolveFileIdentity(invocation, application, reference);
+  if (!identity.ok) {
+    return undefined;
   }
-  const metadataId =
-    title === undefined ? undefined : textOf(title, lookupProfiles[lookup].metadataIdField);
-  return metadataId === undefined ? undefined : titleClaim(profile, metadataId);
+  const file = await discovery.file(identity.value.kind, identity.value.id);
+  return titleClaimFor(discovery, mediaApplicationProfiles[application], file, false);
 }
 
 /**
@@ -2608,7 +2722,9 @@ function titleClaim(profile: MediaApplicationProfile, metadataId: MetadataId): s
  *
  * The keys are read here, before they are held, and read again by the
  * precondition read that runs under them, which reports the titles it decided
- * on; the dispatcher takes any it does not already hold and reads again.
+ * on; the dispatcher takes any it does not already hold and reads again. So a
+ * read failing here costs nothing but that second read: it claims nothing,
+ * and the failure, if it persists, is reported by the read that decides.
  */
 export const libraryChangeClaims: ClaimReader = async (invocation) => {
   const application = mediaApplicationOf(invocation);
@@ -2620,6 +2736,7 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     return [];
   }
   const profile = mediaApplicationProfiles[application.value];
+  const discovery = claimDiscovery(invocation, application.value);
 
   switch (intent.value.intent) {
     case "add_media": {
@@ -2638,12 +2755,14 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
       if (child === undefined || lookupProfiles[kind].record !== child.kind) {
         return [];
       }
+      // Advisory, as every discovery read is: a lookup that fails claims
+      // nothing here, and the read under the claims decides.
       const candidate = await readLookupCandidate(
         invocation.adapter.client,
         application.value,
         kind,
         metadataId,
-      );
+      ).catch(() => undefined);
       const nested =
         candidate === undefined
           ? undefined
@@ -2657,7 +2776,7 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     case "delete_media": {
       const keys: string[] = [];
       for (const reference of intent.value.items) {
-        const key = await titleClaimOf(invocation, application.value, reference);
+        const key = await titleClaimOf(invocation, application.value, discovery, reference);
         if (key !== undefined) {
           keys.push(key);
         }
@@ -2666,13 +2785,13 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     }
     case "move_media":
     case "rename": {
-      const key = await titleClaimOf(invocation, application.value, intent.value.media);
+      const key = await titleClaimOf(invocation, application.value, discovery, intent.value.media);
       return key === undefined ? [] : [key];
     }
     case "delete_file": {
       const keys: string[] = [];
       for (const reference of intent.value.files) {
-        const key = await fileClaimOf(invocation, application.value, reference);
+        const key = await fileClaimOf(invocation, application.value, discovery, reference);
         if (key !== undefined) {
           keys.push(key);
         }
@@ -2683,50 +2802,6 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
       return [];
   }
 };
-
-/** The title a file reference's file belongs to, by its claim, read as {@link titleClaimOf} reads one. */
-async function fileClaimOf(
-  invocation: OperationInvocation,
-  application: MediaApplication,
-  reference: string,
-): Promise<string | undefined> {
-  const profile = mediaApplicationProfiles[application];
-  const identity = resolveFileIdentity(invocation, application, reference);
-  const lookup = titleLookupKind(profile);
-  if (!identity.ok || lookup === undefined) {
-    return undefined;
-  }
-  const file = await readOrGone(() =>
-    readFileResource(
-      invocation.adapter.client,
-      application,
-      identity.value.kind,
-      identity.value.id,
-    ),
-  );
-  const titleId = file === undefined ? undefined : titleIdOf(file, profile);
-  const title =
-    titleId === undefined
-      ? undefined
-      : await readOrGone(() =>
-          readRecordResource(invocation.adapter.client, application, profile.record.kind, titleId),
-        );
-  const metadataId =
-    title === undefined ? undefined : textOf(title, lookupProfiles[lookup].metadataIdField);
-  return metadataId === undefined ? undefined : titleClaim(profile, metadataId);
-}
-
-/** A read whose record is gone answers nothing; any other failure is the caller's to report. */
-async function readOrGone<TRecord>(read: () => Promise<TRecord>): Promise<TRecord | undefined> {
-  try {
-    return await read();
-  } catch (error) {
-    if (isUpstreamError(error) && error.kind === "not-found") {
-      return undefined;
-    }
-    throw error;
-  }
-}
 
 function itemOutcome(
   reference: string,
@@ -2762,6 +2837,13 @@ interface AppliedItems {
    * timed out produces exactly that, and the request was sent.
    */
   readonly dispatched: number;
+  /**
+   * Whether every write dispatched was one a re-read established had no
+   * effect at all: a request naming several records, none of which the
+   * application changed. That proves the call changed nothing as surely as
+   * sending nothing would, so it may be retried.
+   */
+  readonly noEffect?: boolean | undefined;
 }
 
 /**
@@ -2782,6 +2864,7 @@ async function applyItems(
   let dispatched = 0;
 
   const confirmed = new Map<string, ReadonlySet<number>>();
+  let confirmedNoEffect = 0;
 
   for (const write of context.writes) {
     if (!write.changed) {
@@ -2800,7 +2883,13 @@ async function applyItems(
     }
     if (write.confirm !== undefined) {
       try {
-        confirmed.set(write.path, await write.confirm(invocation.adapter.client));
+        const reread = await write.confirm(invocation.adapter.client);
+        confirmed.set(write.path, reread);
+        // The request names only records it changes, so a re-read finding
+        // none of them changed found that it did nothing.
+        if (reread.size === 0) {
+          confirmedNoEffect += 1;
+        }
       } catch (error) {
         // The write was answered, so whatever the re-read failed with, what it
         // did is not known: the receipt stays open to reconciliation.
@@ -2839,7 +2928,12 @@ async function applyItems(
     );
   });
 
-  return { outcomes, unresolved, dispatched };
+  return {
+    outcomes,
+    unresolved,
+    dispatched,
+    noEffect: dispatched > 0 && confirmedNoEffect === dispatched && unresolved === undefined,
+  };
 }
 
 /**
@@ -2895,8 +2989,17 @@ async function applyRequests(
  * true of a single resource whose write timed out, and recording that as
  * unattempted would turn "we may have written and do not know" into "we
  * definitely did not", which is the one direction a receipt must never round in.
+ *
+ * The one exception is a call whose every dispatched write a re-read showed
+ * to have changed nothing: it is recorded as having had no effect, so a repeat
+ * retries it rather than replaying failures, with the first item failure as
+ * the reason. A selection already in the requested state changed nothing
+ * either, so it does not stand in the way.
  */
 function unattemptedFailure(applied: AppliedItems): ToolError | undefined {
+  if (applied.noEffect === true) {
+    return applied.outcomes.find((item) => item.status === "error")?.error;
+  }
   return applied.dispatched === 0 &&
     applied.outcomes.length > 0 &&
     applied.outcomes.every((item) => item.status === "error")

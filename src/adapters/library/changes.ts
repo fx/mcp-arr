@@ -12,6 +12,7 @@ import {
 } from "../media-application.js";
 import {
   type ConfigurationPointerKind,
+  canonicalMetadataId,
   type MediaApplication,
   type MediaLookupKind,
   type MediaRecordKind,
@@ -400,13 +401,24 @@ export async function readLookupCandidate(
   const route = lookup.route;
   const body = await client.get(route, { term: lookup.term(metadataId) });
   const results = parseUpstream(candidatesSchema(lookup), body, application, route);
-  const match = results.find((result) => result[lookup.metadataIdField] === metadataId);
+  // A text identifier is compared in its canonical form, so a MusicBrainz id
+  // the source writes in another case, or padded, is still the one asked for;
+  // an integer one is compared as it is.
+  const wanted = lookup.metadataIdForm === "text" ? canonicalMetadataId(metadataId) : metadataId;
+  const match = results.find((result) => {
+    const found = result[lookup.metadataIdField];
+    return lookup.metadataIdForm === "text"
+      ? typeof found === "string" && canonicalMetadataId(found) === wanted
+      : found === wanted;
+  });
   if (match === undefined) {
     return undefined;
   }
   const existingId = count(match.id);
+  const found = match[lookup.metadataIdField];
   return {
-    metadataId,
+    // As the source writes it, which is what a payload naming it sends back.
+    metadataId: typeof found === "string" || typeof found === "number" ? found : metadataId,
     title: String(match[lookup.titleField]),
     existingId: existingId !== undefined && existingId > 0 ? existingId : undefined,
     resource: { ...match, id: existingId ?? 0 },

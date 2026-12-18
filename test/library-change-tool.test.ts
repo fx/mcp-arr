@@ -1932,3 +1932,72 @@ describe("arr_library_change file and path disclosure", () => {
     expect(new Set(startedCommands("sonarr"))).toEqual(new Set(["RenameFiles", "MoveSeries"]));
   });
 });
+
+describe("arr_library_change refuses Lidarr's own choices for Sonarr and Radarr", () => {
+  async function addBase(application: "sonarr" | "radarr") {
+    const record =
+      application === "sonarr"
+        ? seriesByTitle(await seriesRecords(), "Example Series")
+        : (await movieRecords())[0];
+    const candidate = await lookupCandidate(
+      application,
+      application === "sonarr" ? "Example New Series" : "Example Unadded Movie",
+    );
+    return {
+      record,
+      args: {
+        intent: "add_media",
+        mode: "apply",
+        application,
+        lookup: candidate.reference,
+        rootFolder: requireReference(record?.rootFolder?.reference, "root folder"),
+        qualityProfile: requireReference(record?.qualityProfile?.reference, "quality profile"),
+        monitor: "all",
+        searchOnAdd: false,
+      },
+    };
+  }
+
+  it("refuses a metadata profile, new-item monitoring, and the latest and first selections on an add", async () => {
+    for (const application of ["sonarr", "radarr"] as const) {
+      const { args } = await addBase(application);
+      const lidarrOnly: Record<string, unknown>[] = [
+        // Any configuration reference will do: the choice is refused before
+        // the reference is resolved.
+        { metadataProfile: args.qualityProfile },
+        { monitorNewItems: "all" },
+        { monitor: "latest" },
+        { monitor: "first" },
+      ];
+      for (const extra of lidarrOnly) {
+        for (const mode of ["plan", "apply"]) {
+          const result = await change({ ...args, ...extra, mode });
+          expect(errorCodes(result), `${application} ${JSON.stringify(extra)} ${mode}`).toEqual([
+            "unsupported_capability",
+          ]);
+        }
+      }
+      expect(writes(application), application).toEqual([]);
+    }
+  });
+
+  it("refuses a metadata profile and new-item monitoring on an edit", async () => {
+    for (const application of ["sonarr", "radarr"] as const) {
+      const { record } = await addBase(application);
+      const reference = requireReference(record?.reference, "record");
+      const qualityProfile = requireReference(record?.qualityProfile?.reference, "quality profile");
+      for (const changes of [{ metadataProfile: qualityProfile }, { monitorNewItems: "none" }]) {
+        const result = await change({
+          intent: "edit_media",
+          mode: "apply",
+          items: [reference],
+          changes,
+        });
+        expect(errorCodes(result), `${application} ${JSON.stringify(changes)}`).toEqual([
+          "unsupported_capability",
+        ]);
+      }
+      expect(writes(application), application).toEqual([]);
+    }
+  });
+});

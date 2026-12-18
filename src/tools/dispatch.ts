@@ -571,9 +571,15 @@ async function runApply(
   // a title that keeps changing under a call is not one it can act on.
   for (let attempt = 0; attempt < maxClaimAttempts; attempt += 1) {
     const held = keys;
-    const run = await options.context.state.titleLocks.runAll(held, () =>
-      validateAndApply(options, invocation, claim, held),
-    );
+    const run = await options.context.state.titleLocks.runAll(held, () => {
+      // An identical apply may have run while this one waited for the claims;
+      // its receipt is the answer, rather than a validation against the state
+      // that apply left behind.
+      const settled = options.context.state.applies.find(claim);
+      return settled !== undefined && settled.state !== "failed"
+        ? Promise.resolve(replayReceipt(options, settled))
+        : validateAndApply(options, invocation, claim, held);
+    });
     if (!("unheld" in run)) {
       return run;
     }

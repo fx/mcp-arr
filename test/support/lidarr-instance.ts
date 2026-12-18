@@ -75,6 +75,14 @@ export interface LidarrInstance {
   replaceCommands(commands: readonly Json[]): void;
   /** Patches one album, as a change made behind a caller's back. */
   patchAlbum(id: number, fields: Json): void;
+  /** Replaces one configuration route's body, as a change made behind a caller's back. */
+  replaceConfiguration(route: string, body: unknown): void;
+  /**
+   * Makes `album/monitor` answer as usual but change only these albums of the
+   * ones it names — none, for an empty list — or every one again, for
+   * `undefined`.
+   */
+  monitorOnly(ids: readonly number[] | undefined): void;
   fail(failure: LidarrFailure): void;
   /** Delays every write by this long before it is applied, so overlapping calls interleave. */
   delayWrites(ms: number): void;
@@ -144,6 +152,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   const writes: LidarrRequest[] = [];
   const failures: { failure: LidarrFailure; remaining: number }[] = [];
   let writeDelay = 0;
+  let monitoredOnly: readonly number[] | undefined;
   let loseAnswers = false;
   // Well clear of every identifier the recorded fixtures use, so a created
   // record is always distinguishable from one that was already there.
@@ -336,7 +345,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         refuse(response, "albumIds and monitored are required");
         return;
       }
-      const changed = albums.filter((album) => ids.includes(album.id));
+      const changed = albums.filter(
+        (album) =>
+          ids.includes(album.id) &&
+          (monitoredOnly === undefined || monitoredOnly.includes(Number(album.id))),
+      );
       for (const album of changed) {
         album.monitored = body.monitored;
       }
@@ -578,6 +591,12 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     replaceCommands(records) {
       commands = records.map((record) => structuredClone(record));
+    },
+    replaceConfiguration(route, body) {
+      configuration.set(route, structuredClone(body));
+    },
+    monitorOnly(ids) {
+      monitoredOnly = ids === undefined ? undefined : [...ids];
     },
     patchAlbum(id, fields) {
       const album = albumById(id);

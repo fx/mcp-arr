@@ -1,3 +1,5 @@
+import { canonicalMetadataId } from "../adapters/library/model.js";
+
 /**
  * The titles a call is writing to, one call at a time per title.
  *
@@ -21,22 +23,14 @@
  * bounded by the calls in flight rather than by the library.
  */
 /**
- * A title's identifier in the one form every claim on it is keyed by: trimmed
- * and lower-cased. A MusicBrainz id is a UUID, which the metadata source may
- * write in either case, and two spellings of one artist must never take two
- * different claims; an integer id is unchanged.
- */
-export function canonicalTitleId(id: number | string): string {
-  return String(id).trim().toLowerCase();
-}
-
-/**
  * The key one title is claimed under, by every caller that takes a claim on
  * it — the `media` toolset's removal and the `arr` toolset's writes alike —
- * so a title is one claim whichever toolset, client, or spelling names it.
+ * so a title is one claim whichever toolset, client, or spelling of its id
+ * names it: the id is keyed in its canonical form, so two spellings of one
+ * MusicBrainz id never take two claims.
  */
 export function titleLockKey(kind: string, id: number | string): string {
-  return `${kind}:${canonicalTitleId(id)}`;
+  return `${kind}:${canonicalMetadataId(id)}`;
 }
 
 export interface TitleLocks {

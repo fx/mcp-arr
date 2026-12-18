@@ -85,6 +85,28 @@ describe("library mutation reads", () => {
     expect(candidate?.existingId).toBeUndefined();
   });
 
+  it("finds a MusicBrainz candidate whatever case or padding the source writes its id in", async () => {
+    const written = " 00000000-0000-4000-8000-00000000000A ";
+    const harness = libraryHarness("lidarr", () =>
+      jsonResponse([{ artistName: "Example Artist", foreignArtistId: written }]),
+    );
+    const candidate = await readLookupCandidate(
+      harness.client,
+      "lidarr",
+      "artist_lookup",
+      "00000000-0000-4000-8000-00000000000a",
+    );
+    // Found, and named back as the source wrote it.
+    expect(candidate).toMatchObject({ title: "Example Artist", metadataId: written });
+  });
+
+  it("matches an integer candidate id exactly", async () => {
+    const harness = harnessFor("sonarr", () => jsonResponse(body("sonarr", "series/lookup")));
+    await expect(
+      readLookupCandidate(harness.client, "sonarr", "series_lookup", 1000040),
+    ).resolves.toBeUndefined();
+  });
+
   it("reports the library record a candidate already is", async () => {
     const harness = harnessFor("sonarr", () => jsonResponse(body("sonarr", "series/lookup")));
     const candidate = await readLookupCandidate(harness.client, "sonarr", "series_lookup", 100001);

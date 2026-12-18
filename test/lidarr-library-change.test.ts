@@ -240,6 +240,18 @@ describe("adding a Lidarr artist", () => {
     expect(heldArtist(newArtist).addOptions).toBeDefined();
   });
 
+  it("sends new-album monitoring none when the caller names none, and says so in the plan", async () => {
+    const args = await addArgs(newArtist, "artist", { mode: "plan" });
+    const planned = await change(args);
+    expect(summaries(planned)).toEqual(
+      expect.arrayContaining([expect.stringContaining("with new-album monitoring none")]),
+    );
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(applied.status).toBe("ok");
+    expect(bodyOf(sent("POST", "artist")[0]).monitorNewItems).toBe("none");
+  });
+
   it("plans an artist add with monitor none as adding an unmonitored artist", async () => {
     const args = await addArgs(newArtist, "artist", { monitor: "none", mode: "plan" });
     const planned = await change(args);
@@ -461,6 +473,24 @@ describe("adding an album under an artist the library holds", () => {
     expect(bodyOf(sent("POST", "album")[0]).artist).toEqual(heldArtist(heldArtistId));
   });
 
+  it("applies the plan after a configuration it does not use is renamed", async () => {
+    const planned = await change(await addArgs(heldArtistAlbum, "album", { mode: "plan" }));
+    expect(planned.mutation?.readSet?.map((entry) => entry.key)).not.toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^(rootFolder|qualityProfile|metadataProfile):/u),
+      ]),
+    );
+    const profiles = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "qualityprofile")))
+      .body as Record<string, unknown>[];
+    lidarr.replaceConfiguration(
+      "qualityprofile",
+      profiles.map((profile) => ({ ...profile, name: `${String(profile.name)} renamed` })),
+    );
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(applied.status).toBe("ok");
+  });
+
   it("refuses, sending nothing, when the held record names no artist id or another one", async () => {
     const args = await addArgs(heldArtistAlbum, "album");
     const held = heldArtist(heldArtistId);
@@ -604,6 +634,20 @@ describe("one writer per artist", () => {
     expect(
       lidarr.artists().filter((artist) => artist.foreignArtistId === newAlbumArtist),
     ).toHaveLength(1);
+  });
+
+  it("answers two identical overlapping applies from one receipt, sending the add once", async () => {
+    const args = await addArgs(newAlbum, "album");
+    lidarr.delayWrites(40);
+
+    const [first, second] = await Promise.all([change(args), change(args)]);
+
+    expect(first.status).toBe("ok");
+    expect(second.mutation?.receipt?.reference).toBe(first.mutation?.receipt?.reference);
+    expect(outcome(second).warnings).toContain(
+      "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+    );
+    expect(sent("POST", "album")).toHaveLength(1);
   });
 
   it("sends at most one create when an artist add overlaps an add of one of its albums", async () => {
@@ -1012,10 +1056,9 @@ describe("Lidarr monitoring", () => {
     const artist = await artistRecord();
     const one = await albumRecord(albumOne, artist.reference);
     const two = await albumRecord(albumTwo, artist.reference);
-    // An instance that answers the request and changes only the first album.
-    const original = lidarr.albums().find((album) => album.id === albumTwo);
-    lidarr.fail({ method: "PUT", route: "album/monitor", status: 202, body: [], times: 1 });
-    lidarr.patchAlbum(albumOne, { monitored: false });
+    // An instance that takes the request naming both albums and changes only
+    // the first: an unobserved state.
+    lidarr.monitorOnly([albumOne]);
 
     const applied = await change({
       intent: "set_monitoring",
@@ -1024,9 +1067,115 @@ describe("Lidarr monitoring", () => {
       monitored: false,
     });
 
+    expect(bodyOf(sent("PUT", "album/monitor")[0])).toEqual({
+      albumIds: [albumOne, albumTwo],
+      monitored: false,
+    });
     expect(applied.status).toBe("partial");
     expect(applied.applications[0]?.items?.map((item) => item.status)).toEqual(["ok", "error"]);
-    expect(original?.monitored).toBe(true);
+    // One album did change, so the receipt is not one a repeat may re-send.
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    expect(lidarr.albums().find((album) => album.id === albumTwo)?.monitored).toBe(true);
+  });
+
+  it("records a request a re-read shows changed nothing as retryable, and a repeat sends it again", async () => {
+    const artist = await artistRecord();
+    const one = await albumRecord(albumOne, artist.reference);
+    const two = await albumRecord(albumTwo, artist.reference);
+    lidarr.monitorOnly([]);
+    const args = {
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [one.reference, two.reference],
+      monitored: false,
+    };
+
+    const first = await change(args);
+    expect(first.applications[0]?.items?.map((item) => item.status)).toEqual(["error", "error"]);
+    expect(first.mutation?.receipt?.state).toBe("failed");
+
+    lidarr.monitorOnly(undefined);
+    const second = await change(args);
+    expect(second.status).toBe("ok");
+    expect(sent("PUT", "album/monitor")).toHaveLength(2);
+  });
+
+  it("reports an album already in the requested state on its own, whatever the request's outcome", async () => {
+    const artist = await artistRecord();
+    const one = await albumRecord(albumOne, artist.reference);
+    const two = await albumRecord(albumTwo, artist.reference);
+    lidarr.patchAlbum(albumOne, { monitored: false });
+    lidarr.fail({ method: "PUT", route: "album/monitor", status: 500, body: { message: "x" } });
+
+    const applied = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [one.reference, two.reference],
+      monitored: false,
+    });
+
+    expect(bodyOf(sent("PUT", "album/monitor")[0])).toEqual({
+      albumIds: [albumTwo],
+      monitored: false,
+    });
+    const [unchanged, failed] = applied.applications[0]?.items ?? [];
+    expect(unchanged?.status).toBe("ok");
+    expect(unchanged?.warnings).toEqual([
+      "this record already matched the requested state; nothing was sent for it",
+    ]);
+    expect(failed?.status).toBe("error");
+  });
+
+  it("reads each artist once to find the claims of a selection of its albums", async () => {
+    const artist = await artistRecord();
+    const one = await albumRecord(albumOne, artist.reference);
+    const two = await albumRecord(albumTwo, artist.reference);
+    const before = lidarr.requests.length;
+
+    const applied = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [one.reference, two.reference],
+      monitored: false,
+    });
+
+    expect(applied.status).toBe("ok");
+    // Once to find the claim, and once under it by the guard: never per album.
+    expect(
+      lidarr.requests
+        .slice(before)
+        .filter(
+          (request) => request.method === "GET" && request.route === `artist/${recordedArtist}`,
+        ),
+    ).toHaveLength(2);
+  });
+
+  it("leaves a record that cannot be read while claims are found to the read that decides", async () => {
+    const artist = await artistRecord();
+    const one = await albumRecord(albumOne, artist.reference);
+    const two = await albumRecord(albumTwo, artist.reference);
+
+    // Failing once, the album is read again under the claim and changed.
+    lidarr.fail({ method: "GET", route: `album/${albumOne}`, status: 503, body: {}, times: 1 });
+    const recovered = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [one.reference],
+      monitored: false,
+    });
+    expect(recovered.status).toBe("ok");
+
+    // Failing throughout, only that album fails, and the other is changed.
+    lidarr.fail({ method: "GET", route: `album/${albumTwo}`, status: 500, body: {} });
+    lidarr.patchAlbum(albumOne, { monitored: true });
+    const partial = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [one.reference, two.reference],
+      monitored: false,
+    });
+    expect(partial.status).toBe("partial");
+    expect(partial.applications[0]?.items?.map((item) => item.status)).toEqual(["ok", "error"]);
   });
 
   it("writes an artist's whole record and discloses the move job Lidarr queues for it", async () => {
@@ -1080,7 +1229,7 @@ describe("Lidarr edits", () => {
     });
   });
 
-  it("refuses Lidarr's own fields for another application before anything is read", async () => {
+  it("refuses another application's field for Lidarr before anything is written", async () => {
     const { metadataProfile } = await configuration();
     const artist = await artistRecord();
     const result = await change({
@@ -1148,6 +1297,25 @@ describe("Lidarr deletions", () => {
       addImportListExclusion: "false",
     });
     expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([]);
+  });
+
+  it("refuses a selection naming an artist and one of its albums, sending nothing", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const before = lidarr.requests.length;
+
+    for (const mode of ["plan", "apply"]) {
+      const result = await change({
+        intent: "delete_media",
+        mode,
+        items: [album.reference, artist.reference],
+        deleteFiles: false,
+        addImportListExclusion: true,
+      });
+      expect(errorCode(result), mode).toBe("invalid_input");
+      expect(outcome(result).error?.message, mode).toContain("name one or the other");
+    }
+    expect(writesSince(before)).toEqual([]);
   });
 
   it("sends an album exclusion and makes no refresh caveat when one is asked for", async () => {
