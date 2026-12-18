@@ -401,6 +401,61 @@ describe("adding a Lidarr album of a new artist", () => {
   });
 });
 
+describe("adding an album under an artist the library holds", () => {
+  /** A recorded album candidate whose recorded artist the recorded library holds. */
+  const heldArtistAlbum = "00000000-0000-4000-8000-000000000014";
+  const heldArtistId = "00000000-0000-4000-8000-000000000016";
+
+  it("sends the held artist exactly as read when its record names the artist the lookup does", async () => {
+    const result = await change(await addArgs(heldArtistAlbum, "album"));
+
+    expect(result.status).toBe("ok");
+    expect(bodyOf(sent("POST", "album")[0]).artist).toEqual(heldArtist(heldArtistId));
+  });
+
+  it("refuses, sending nothing, when the held record names no artist id or another one", async () => {
+    const args = await addArgs(heldArtistAlbum, "album");
+    const held = heldArtist(heldArtistId);
+    const cases = [
+      {
+        label: "missing",
+        record: (({ foreignArtistId: _id, ...rest }) => rest)(held),
+        code: "unexpected_response",
+      },
+      { label: "blank", record: { ...held, foreignArtistId: "  " }, code: "unexpected_response" },
+      {
+        label: "another artist",
+        record: { ...held, foreignArtistId: newAlbumArtist },
+        code: "conflict",
+      },
+      // The same id in another case is the same artist.
+      {
+        label: "case",
+        record: { ...held, foreignArtistId: heldArtistId.toUpperCase() },
+        code: undefined,
+      },
+    ];
+    for (const { label, record, code } of cases) {
+      const before = lidarr.requests.length;
+      // The artist's own record as the instance answers it: an unobserved state,
+      // the recorded record with its id taken off or replaced.
+      lidarr.fail({
+        method: "GET",
+        route: `artist/${String(held.id)}`,
+        status: 200,
+        body: record,
+        times: 1,
+      });
+      // Refusals are applied, so nothing being sent is shown on the write path;
+      // the accepted case is only planned.
+      const result = await change({ ...args, mode: code === undefined ? "plan" : "apply" });
+
+      expect(errorCode(result), label).toBe(code);
+      expect(writesSince(before), label).toEqual([]);
+    }
+  });
+});
+
 describe("adding a second album under an artist an earlier album add created", () => {
   it("refuses while the artist's add options are pending, whatever its refresh is doing", async () => {
     await twoAlbumsOfOneNewArtist();

@@ -901,6 +901,30 @@ async function readChildParent(
     if (!settled.ok) {
       return settled;
     }
+    // The record is sent as read, and Lidarr files the album under whatever
+    // artist it names. So it has to name the artist this add is claimed on:
+    // one naming none would leave Lidarr to create an artist, and one naming
+    // another would act on an artist whose claim this add does not hold.
+    const stored = textOf(settled.value, childProfile.parentMetadataIdField);
+    if (stored === undefined) {
+      return {
+        ok: false,
+        error: createToolError({
+          code: "unexpected_response",
+          message: `${application}: the ${profile.record.kind} that lookup result belongs to has a record that names no metadata identifier, so the add cannot be filed under it, and nothing was sent`,
+          application,
+        }),
+      };
+    }
+    if (stored.trim().toLowerCase() !== parentId.trim().toLowerCase()) {
+      return {
+        ok: false,
+        error: conflict(
+          invocation,
+          `the ${profile.record.kind} that lookup result belongs to is recorded under a different metadata identifier than the lookup names, so the add was not sent`,
+        ),
+      };
+    }
     parent = { status: "existing", resource: settled.value };
   }
 
