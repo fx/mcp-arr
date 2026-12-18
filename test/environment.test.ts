@@ -9,11 +9,14 @@ import {
   findInstance,
   httpHostVariable,
   httpPortVariable,
+  type KindSettingsTable,
   loadEnvironment,
   mediaAllowRemoveVariable,
+  mediaDefaultVariable,
   mediaDefaultVariableNames,
-  mediaDefaultVariables,
+  mediaDefaultVariableNamesFor,
   parseEnvironment,
+  readMediaDefaults,
   transportVariable,
 } from "../src/config/environment.js";
 import { kindSettings, titleKinds } from "../src/config/media-kinds.js";
@@ -751,7 +754,11 @@ describe("media default variables", () => {
   };
 
   it("derives exactly the variables the specification names, in declared order", () => {
-    expect(mediaDefaultVariables).toEqual(specified);
+    for (const kind of titleKinds) {
+      for (const setting of kindSettings[kind]) {
+        expect(mediaDefaultVariable(kind, setting)).toBe(specified[kind][setting]);
+      }
+    }
     expect(mediaDefaultVariableNames).toEqual([
       "ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE",
       "ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER",
@@ -784,6 +791,41 @@ describe("media default variables", () => {
         ARR_MCP_MEDIA_SERIES_ROOTFOLDER: "Example",
       }),
     ).toEqual(noDefaults);
+  });
+});
+
+describe("media defaults for kinds declaring different settings", () => {
+  /** A test-only declaration in which each kind names a different subset. */
+  const subsets: KindSettingsTable = { movie: ["qualityProfile"], series: ["rootFolder"] };
+  const everyVariable: EnvironmentRecord = {
+    ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE: "Example HD",
+    ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER: "/media/example/movies",
+    ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE: "Example HD",
+    ARR_MCP_MEDIA_SERIES_ROOT_FOLDER: "/media/example/series",
+  };
+
+  it("names only each kind's own settings' variables", () => {
+    expect(mediaDefaultVariableNamesFor(subsets)).toEqual([
+      "ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE",
+      "ARR_MCP_MEDIA_SERIES_ROOT_FOLDER",
+    ]);
+    expect(mediaDefaultVariableNamesFor(kindSettings)).toEqual(mediaDefaultVariableNames);
+  });
+
+  it("reads each kind's own settings and no other variable", () => {
+    const read: string[] = [];
+    const defaults = readMediaDefaults((variable) => {
+      read.push(variable);
+      return everyVariable[variable];
+    }, subsets);
+    expect(read).toEqual([
+      "ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE",
+      "ARR_MCP_MEDIA_SERIES_ROOT_FOLDER",
+    ]);
+    expect(defaults).toEqual({
+      movie: { qualityProfile: "Example HD" },
+      series: { rootFolder: "/media/example/series" },
+    });
   });
 });
 

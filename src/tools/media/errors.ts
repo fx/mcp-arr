@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { mediaDefaultVariables } from "../../config/environment.js";
+import { mediaDefaultVariable } from "../../config/environment.js";
 import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import {
   type ToolErrorCode,
@@ -184,7 +184,7 @@ function describeDeploymentProblem(
     };
   }
 
-  const variable = mediaDefaultVariables[kind][problem.setting];
+  const variable = mediaDefaultVariable(kind, problem.setting);
   const thing = settingNouns[problem.setting];
   switch (problem.reason) {
     case "unknown":

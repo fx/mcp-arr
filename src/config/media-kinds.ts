@@ -28,6 +28,3 @@ export const kindSettings = {
   movie: ["qualityProfile", "rootFolder"],
   series: ["qualityProfile", "rootFolder"],
 } as const satisfies Readonly<Record<TitleKind, readonly MediaDefaultSetting[]>>;
-
-/** The settings one kind names. */
-export type KindSetting<TKind extends TitleKind> = (typeof kindSettings)[TKind][number];

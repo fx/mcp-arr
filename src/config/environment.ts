@@ -7,7 +7,6 @@ import {
 import { defaultUpstreamTimeoutMs } from "../http/client.js";
 import { describeBaseUrlProblem, normalizeBaseUrl } from "./base-url.js";
 import {
-  type KindSetting,
   kindSettings,
   type MediaDefaultSetting,
   type TitleKind,
@@ -82,30 +81,50 @@ function variableWord(name: string): string {
 }
 
 /** The variable one kind's setting is read from: `ARR_MCP_MEDIA_<KIND>_<SETTING>`. */
-function mediaDefaultVariable(kind: TitleKind, setting: MediaDefaultSetting): string {
+export function mediaDefaultVariable(kind: TitleKind, setting: MediaDefaultSetting): string {
   return `ARR_MCP_MEDIA_${variableWord(kind)}_${variableWord(setting)}`;
 }
 
 /**
- * The deployment defaults the `media` toolset adds new titles with: one
- * variable per setting each kind names in {@link kindSettings}, derived from
- * the kind and the setting.
+ * The settings each kind declares, as any table of them reads: each kind may
+ * name a different subset, and every reader below takes one.
  */
-export const mediaDefaultVariables = Object.fromEntries(
-  titleKinds.map((kind) => [
-    kind,
-    Object.fromEntries(
-      kindSettings[kind].map((setting) => [setting, mediaDefaultVariable(kind, setting)]),
-    ),
-  ]),
-) as {
-  readonly [TKind in TitleKind]: Readonly<Record<KindSetting<TKind>, string>>;
-};
+export type KindSettingsTable = Readonly<Record<TitleKind, readonly MediaDefaultSetting[]>>;
 
-/** Every `media` default variable, in the order the kinds and their settings are declared. */
-export const mediaDefaultVariableNames: readonly string[] = titleKinds.flatMap((kind) =>
-  kindSettings[kind].map((setting) => mediaDefaultVariables[kind][setting]),
-);
+/** Every variable a settings table names, in the order its kinds and settings are declared. */
+export function mediaDefaultVariableNamesFor(table: KindSettingsTable): readonly string[] {
+  return titleKinds.flatMap((kind) =>
+    table[kind].map((setting) => mediaDefaultVariable(kind, setting)),
+  );
+}
+
+/**
+ * Every `media` default variable: one per setting each kind names in
+ * {@link kindSettings}, in the order the kinds and their settings are declared.
+ */
+export const mediaDefaultVariableNames: readonly string[] =
+  mediaDefaultVariableNamesFor(kindSettings);
+
+/**
+ * Each kind's defaults, read through `read` from the variable of every setting
+ * the table declares for it, and from nothing else.
+ */
+export function readMediaDefaults(
+  read: (variable: string) => string | undefined,
+  table: KindSettingsTable,
+): MediaDefaults {
+  return Object.fromEntries(
+    titleKinds.map((kind) => [
+      kind,
+      Object.fromEntries(
+        table[kind].flatMap((setting) => {
+          const value = read(mediaDefaultVariable(kind, setting));
+          return value === undefined ? [] : [[setting, value]];
+        }),
+      ),
+    ]),
+  ) as Record<TitleKind, MediaKindDefaults>;
+}
 
 /**
  * The variable that publishes `media_remove`. It is a `media` setting like the
@@ -492,17 +511,7 @@ function parseToolsets(env: EnvironmentRecord, problems: string[]): ToolsetSelec
     }
     return state.kind === "value" ? state.value : undefined;
   };
-  const kindDefaults = (kind: TitleKind): MediaKindDefaults =>
-    Object.fromEntries(
-      kindSettings[kind].flatMap((setting) => {
-        const value = read(mediaDefaultVariables[kind][setting]);
-        return value === undefined ? [] : [[setting, value]];
-      }),
-    );
-  const media = Object.fromEntries(titleKinds.map((kind) => [kind, kindDefaults(kind)])) as Record<
-    TitleKind,
-    MediaKindDefaults
-  >;
+  const media = readMediaDefaults(read, kindSettings);
   const allowRemove = parseAllowRemove(env, problems);
   return {
     names,
