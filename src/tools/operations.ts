@@ -22,7 +22,11 @@ import { importExecuteHandler, importExecutePreconditions } from "./import-execu
 import { importInspectHandler } from "./import-inspect.js";
 import { jobCancelHandler, jobCancelPreconditions, jobGetHandler } from "./jobs.js";
 import { libraryQueryHandler } from "./library.js";
-import { libraryChangeHandler, libraryChangePreconditions } from "./library-change.js";
+import {
+  libraryChangeClaims,
+  libraryChangeHandler,
+  libraryChangePreconditions,
+} from "./library-change.js";
 import type { ProjectedToolName, ToolName } from "./names.js";
 import { queueResolveHandler, queueResolvePreconditions } from "./queue-resolve.js";
 import type { Effect, ItemOutcome } from "./results.js";
@@ -167,6 +171,23 @@ export type PreconditionReader = (invocation: OperationInvocation) => Promise<Pr
 
 export type OperationHandler = (invocation: OperationInvocation) => Promise<OperationOutcome>;
 
+/**
+ * Names the process-local claims an apply has to hold.
+ *
+ * An apply that depends on whether a record exists cannot let a concurrent
+ * apply create that record between the read that decided and the write that
+ * acted on it. Such an operation names the claims its apply takes — one per
+ * title it touches, in the workflow state's title locks — and the dispatcher
+ * holds them from the current-state read until the write has returned, so the
+ * later of two overlapping applies reads what the earlier one left. Plan mode
+ * takes none: it writes nothing, and applying the plan re-reads under the
+ * claims.
+ *
+ * Reading the claim keys may itself read the instance, which is why this is
+ * asynchronous; a failure reading them fails the apply before anything is sent.
+ */
+export type ClaimReader = (invocation: OperationInvocation) => Promise<readonly string[]>;
+
 interface OperationBlueprint<TId extends string> {
   readonly id: TId;
   /**
@@ -217,6 +238,7 @@ interface OperationBlueprint<TId extends string> {
   readonly upstream: OperationUpstreamNeed;
   readonly handler: OperationHandler;
   readonly readPreconditions: PreconditionReader | undefined;
+  readonly claims: ClaimReader | undefined;
 }
 
 export type OperationUpstreamNeed = "required" | "local_first";
@@ -225,6 +247,7 @@ interface DefineOptions {
   readonly minimumVersions?: Readonly<Partial<Record<ApplicationId, string>>>;
   readonly handler?: OperationHandler;
   readonly readPreconditions?: PreconditionReader;
+  readonly claims?: ClaimReader;
   readonly upstream?: OperationUpstreamNeed;
 }
 
@@ -274,6 +297,7 @@ function define<const TId extends string>(
     upstream: options.upstream ?? "required",
     handler: options.handler ?? unsupportedOperationHandler,
     readPreconditions: options.readPreconditions,
+    claims: options.claims,
   };
 }
 
@@ -313,6 +337,7 @@ const importInspect: DefineOptions = { handler: importInspectHandler };
 const libraryChange: DefineOptions = {
   handler: libraryChangeHandler,
   readPreconditions: libraryChangePreconditions,
+  claims: libraryChangeClaims,
 };
 
 /**
@@ -380,13 +405,21 @@ export const mediaOperationApplications: readonly MediaApplication[] = ["sonarr"
 
 /**
  * The media applications the reads below that name `mediaReads` serve: the two
- * above, and Lidarr, which is served for reads only. Written out for the same
- * reason, so extending a read to an application never extends a write.
+ * above, and Lidarr. Written out for the same reason, so extending a read to an
+ * application never extends a write.
  */
 export const mediaReadApplications: readonly MediaApplication[] = ["sonarr", "radarr", "lidarr"];
 
 /** Every application, for the reads every one of them answers. */
 const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
+
+/**
+ * The media applications the library writes below that name `libraryWrites`
+ * serve: Sonarr, Radarr, and Lidarr. Written out for the same reason, so a
+ * library write extended to Lidarr is one named here, and one that is not — a
+ * file-metadata edit — still refuses it.
+ */
+const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
 
 const media = mediaOperationApplications;
 const mediaReads = mediaReadApplications;
@@ -932,7 +965,7 @@ const definitions = [
     "library.change.add_media",
     "arr_library_change",
     "add_media",
-    media,
+    libraryWrites,
     "mutate",
     libraryChange,
   ),
@@ -940,7 +973,7 @@ const definitions = [
     "library.change.set_monitoring",
     "arr_library_change",
     "set_monitoring",
-    media,
+    libraryWrites,
     "mutate",
     libraryChange,
   ),
@@ -948,7 +981,7 @@ const definitions = [
     "library.change.edit_media",
     "arr_library_change",
     "edit_media",
-    media,
+    libraryWrites,
     "mutate",
     libraryChange,
   ),
@@ -956,7 +989,7 @@ const definitions = [
     "library.change.delete_media",
     "arr_library_change",
     "delete_media",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),
@@ -972,7 +1005,7 @@ const definitions = [
     "library.change.delete_file",
     "arr_library_change",
     "delete_file",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),
@@ -980,7 +1013,7 @@ const definitions = [
     "library.change.rename",
     "arr_library_change",
     "rename",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),
@@ -988,7 +1021,7 @@ const definitions = [
     "library.change.move_media",
     "arr_library_change",
     "move_media",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),

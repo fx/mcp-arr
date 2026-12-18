@@ -1,0 +1,102 @@
+import { z } from "zod";
+import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
+import type { ChildAddParent } from "../media-application.js";
+import { withoutAddOptions } from "./add-options.js";
+import type { AddMediaRequest, LookupCandidate, UpstreamResource } from "./changes.js";
+import { lidarrRoutes } from "./lidarr.js";
+import type { MediaApplication } from "./model.js";
+import { parseUpstream, upstreamId } from "./parse.js";
+
+/**
+ * The Lidarr library write payloads that have no Sonarr or Radarr shape to
+ * share: an album added on its own, with its artist nested in the request.
+ *
+ * Nothing here decides whether a write may run. The tool layer has already
+ * read the album, decided whether its artist is in the library, and refused an
+ * artist whose own add is still being applied; this module only builds what
+ * that decision sends.
+ */
+
+export const lidarrWriteRoutes = {
+  /** Sets the monitoring of several albums in one request. */
+  albumMonitor: "album/monitor",
+} as const;
+
+/**
+ * The create payload for one album.
+ *
+ * The album lookup's own resource is the base, so the add sends back the
+ * metadata Lidarr itself produced, and the album is always sent monitored.
+ *
+ * Where the artist is new, it is nested with the caller's profiles, root
+ * folder, and tags, monitored, and with add options that name exactly this
+ * album: Lidarr applies them after the artist's first scan, and a non-empty
+ * `albumsToMonitor` then monitors exactly those albums and unmonitors every
+ * other album the artist has. `monitor` is `all` rather than `none` because
+ * `AddArtistService` creates the artist unmonitored whenever it is `none`; the
+ * list overrides it for every album, so `all` monitors nothing beyond the list.
+ * Neither is a caller input. New-album monitoring defaults to `none`, because
+ * an album add asks for one album, not for whatever the metadata source reports
+ * for the artist later.
+ *
+ * Where the artist is already in the library, it is nested exactly as its own
+ * record reads — which carries no add options, or the write would have been
+ * refused — so Lidarr finds it by its MusicBrainz id, adds the album under it,
+ * and changes nothing about it: the caller's root folder, profiles, and
+ * new-album monitoring are not applied.
+ */
+export function albumAddPayload(
+  candidate: LookupCandidate,
+  parent: ChildAddParent,
+  request: AddMediaRequest,
+): UpstreamBody {
+  return {
+    ...candidate.resource,
+    id: 0,
+    monitored: true,
+    addOptions: { searchForNewAlbum: request.searchOnAdd },
+    artist:
+      parent.status === "existing"
+        ? withoutAddOptions(parent.resource)
+        : {
+            ...parent.resource,
+            ...(request.rootFolderPath === undefined
+              ? {}
+              : { rootFolderPath: request.rootFolderPath }),
+            ...(request.qualityProfileId === undefined
+              ? {}
+              : { qualityProfileId: request.qualityProfileId }),
+            ...(request.metadataProfileId === undefined
+              ? {}
+              : { metadataProfileId: request.metadataProfileId }),
+            ...(request.tagIds === undefined ? {} : { tags: [...request.tagIds] }),
+            monitored: true,
+            monitorNewItems: request.monitorNewItems ?? "none",
+            addOptions: {
+              monitor: "all",
+              albumsToMonitor: [candidate.metadataId],
+              monitored: true,
+              searchForMissingAlbums: false,
+            },
+          },
+  };
+}
+
+const albumRecordSchema = z.looseObject({ id: upstreamId });
+
+/**
+ * Re-reads the named albums in one request, bounded by naming them, so a
+ * monitoring change that names several reports each one's own outcome.
+ */
+export async function readAlbums(
+  client: UpstreamClient,
+  application: MediaApplication,
+  ids: readonly number[],
+): Promise<readonly UpstreamResource[]> {
+  if (ids.length === 0) {
+    return [];
+  }
+  const route = lidarrRoutes.album;
+  const body = await client.get(route, { albumIds: [...ids] });
+  return parseUpstream(z.array(albumRecordSchema), body, application, route);
+}

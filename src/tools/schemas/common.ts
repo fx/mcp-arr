@@ -176,6 +176,7 @@ export const referenceProperties = [
   "job",
   "lookup",
   "media",
+  "metadataProfile",
   "movie",
   "movies",
   "plan",

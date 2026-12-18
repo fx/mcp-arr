@@ -266,6 +266,8 @@ describe("rename and move commands", () => {
     expect(upstreamCommandName("radarr", "move_record")).toBe("MoveMovie");
     expect(allowedCommandNames("sonarr")).toEqual(["RenameFiles", "MoveSeries"]);
     expect(allowedCommandNames("radarr")).toEqual(["RenameFiles", "MoveMovie"]);
+    expect(upstreamCommandName("lidarr", "move_record")).toBe("MoveArtist");
+    expect(allowedCommandNames("lidarr")).toEqual(["RenameFiles", "MoveArtist"]);
   });
 
   it("sends and keeps the allowlisted name whatever anything else says", async () => {

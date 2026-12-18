@@ -1,11 +1,14 @@
+import { hasPendingAddOptions, withoutAddOptions } from "../adapters/library/add-options.js";
 import {
   type AddMediaRequest,
   addMediaPayload,
   type ConfigurationRecord,
+  createChildRecord,
   createMedia,
   currentTagIds,
   type LookupCandidate,
   lookupApplications,
+  lookupProfiles,
   monitorSelections,
   type RecordChanges,
   readConfigurationRecords,
@@ -45,6 +48,7 @@ import {
   recordDeletionQuery,
   recordDeletionState,
   recordPathState,
+  recordTitle,
   renameCommandPayload,
   rewriteFileResource,
   startCommand,
@@ -55,6 +59,7 @@ import type {
   MediaFileKind,
   MediaLookupKind,
   MediaRecordKind,
+  MetadataId,
 } from "../adapters/library/model.js";
 import {
   isMediaApplication,
@@ -62,8 +67,16 @@ import {
   isMediaLookupKind,
   mediaRecordKinds,
 } from "../adapters/library/model.js";
-import { mediaApplicationProfiles, modelsSeasons } from "../adapters/media-application.js";
+import {
+  type ChildAddParent,
+  levelOf,
+  type MediaApplicationProfile,
+  type MediaChildAddProfile,
+  mediaApplicationProfiles,
+  modelsSeasons,
+} from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
+import { isUpstreamError } from "../http/errors.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import {
   createToolError,
@@ -73,6 +86,7 @@ import {
   toolErrorProvesNoEffect,
 } from "./errors.js";
 import type {
+  ClaimReader,
   OperationHandler,
   OperationInvocation,
   OperationOutcome,
@@ -102,12 +116,24 @@ const contextKind = "library-change";
 
 type ResolvedMediaKind = MediaRecordKind | MediaLookupKind;
 
-interface MediaIdentity {
-  readonly kind: ResolvedMediaKind;
+/** A library record a reference names, by the application's own library id. */
+interface RecordIdentity {
+  readonly kind: MediaRecordKind;
   readonly id: number;
   /** Set when the reference names a season, which has no upstream id of its own. */
   readonly seasonNumber?: number | undefined;
 }
+
+/**
+ * A lookup result a reference names, by its metadata source's identifier: an
+ * integer TVDB or TMDB id, or a MusicBrainz id written as text.
+ */
+interface LookupIdentity {
+  readonly kind: MediaLookupKind;
+  readonly metadataId: MetadataId;
+}
+
+type MediaIdentity = RecordIdentity | LookupIdentity;
 
 /** One selected record, once its reference and current state have been read. */
 interface ValidatedItem {
@@ -144,8 +170,15 @@ type ItemValidation =
 interface ResourceWrite {
   /** The upstream route this resource is read from and written back to. */
   readonly path: string;
-  readonly payload: UpstreamResource;
+  readonly payload: UpstreamBody;
   readonly changed: boolean;
+  /**
+   * Set for a write that names several records in one request rather than
+   * sending one record back: re-reads them once it has been answered and says
+   * which of them now hold the requested state, so each item reports what the
+   * application actually did rather than what the one answer implied.
+   */
+  readonly confirm?: ((client: UpstreamClient) => Promise<ReadonlySet<number>>) | undefined;
 }
 
 interface AddContext {
@@ -154,6 +187,19 @@ interface AddContext {
   readonly intent: "add_media";
   readonly candidate: LookupCandidate;
   readonly request: AddMediaRequest;
+  /**
+   * Set when the candidate is a record below a title — a Lidarr album — added
+   * on its own, with how it is added and the title it is filed under.
+   */
+  readonly child?: ChildAdd | undefined;
+}
+
+/** A record added on its own below its title, and the title as the read found it. */
+interface ChildAdd {
+  readonly profile: MediaChildAddProfile;
+  readonly parent: ChildAddParent;
+  /** The title's name, as the plan discloses it. */
+  readonly parentTitle: string;
 }
 
 interface ItemsContext {
@@ -189,6 +235,11 @@ interface SelectedItem {
   readonly requestPath?: string | undefined;
   readonly error?: ToolError | undefined;
   readonly warnings?: readonly string[] | undefined;
+  /**
+   * What the item reports once its request has succeeded, and only then: an
+   * outcome a plan must not read as already true.
+   */
+  readonly appliedWarnings?: readonly string[] | undefined;
   /** What this item contributes to the read set, failures included. */
   readonly observation: Readonly<Record<string, unknown>>;
 }
@@ -328,6 +379,13 @@ function resolveMediaIdentity(
   }
 
   const upstreamId = entry.payload.snapshot.upstreamId;
+  if (isMediaLookupKind(kind) && lookupProfiles[kind].metadataIdForm === "text") {
+    // Text as the metadata source writes it; it is only ever sent back to the
+    // lookup as a search term, never interpolated into a route.
+    return upstreamId.trim() === ""
+      ? { ok: false, error: invalid(invocation, `${property} does not name a single record`) }
+      : { ok: true, value: { kind, metadataId: upstreamId } };
+  }
   if (kind === "season") {
     const parts = /^(\d+)\/(\d+)$/u.exec(upstreamId);
     const seriesId = parts?.[1];
@@ -350,7 +408,10 @@ function resolveMediaIdentity(
   if (!Number.isSafeInteger(id)) {
     return { ok: false, error: invalid(invocation, `${property} does not name a single record`) };
   }
-  return { ok: true, value: { kind, id } };
+  return {
+    ok: true,
+    value: isMediaLookupKind(kind) ? { kind, metadataId: id } : { kind, id },
+  };
 }
 
 const resolvableKinds: readonly string[] = [
@@ -359,16 +420,20 @@ const resolvableKinds: readonly string[] = [
   "episode",
   "movie",
   "collection",
+  "artist",
+  "album",
   "series_lookup",
   "movie_lookup",
+  "artist_lookup",
+  "album_lookup",
 ];
 
 function isResolvableKind(kind: string): kind is ResolvedMediaKind {
   return resolvableKinds.includes(kind);
 }
 
-function isRecordKind(kind: ResolvedMediaKind): kind is MediaRecordKind {
-  return (mediaRecordKinds as readonly string[]).includes(kind);
+function isRecordIdentity(identity: MediaIdentity): identity is RecordIdentity {
+  return (mediaRecordKinds as readonly string[]).includes(identity.kind);
 }
 
 /**
@@ -540,14 +605,218 @@ function effect(
 /* -------------------------------------------------------------------------- */
 
 /**
+ * Checks the choices only some applications model: a metadata profile, which
+ * an application that has one requires on every add, and new-item monitoring.
+ * Naming either for an application without it is refused rather than sent,
+ * because these writes replace a whole resource and would tell the
+ * application something about itself that is not true of it.
+ */
+function checkTitleOptions(
+  invocation: OperationInvocation,
+  profile: MediaApplicationProfile,
+  options: {
+    readonly metadataProfile?: string | undefined;
+    readonly monitorNewItems?: string | undefined;
+  },
+  metadataProfileRequired: boolean,
+): ToolError | undefined {
+  if (options.metadataProfile !== undefined && !profile.metadataProfiles) {
+    return unsupported(invocation, "this application has no metadata profiles");
+  }
+  if (
+    options.metadataProfile === undefined &&
+    profile.metadataProfiles &&
+    metadataProfileRequired
+  ) {
+    return invalid(invocation, "metadataProfile is required for this application");
+  }
+  if (
+    options.monitorNewItems !== undefined &&
+    !profile.newItemMonitorSelections.some((selection) => selection === options.monitorNewItems)
+  ) {
+    return unsupported(
+      invocation,
+      profile.newItemMonitorSelections.length === 0
+        ? "this application does not model monitorNewItems"
+        : `this application supports the monitorNewItems selections: ${profile.newItemMonitorSelections.join(", ")}`,
+    );
+  }
+  return undefined;
+}
+
+/**
+ * The refusal of a write that could race the actions an added title still has
+ * pending. Static: it names no record, because what the caller does next —
+ * wait, then retry — does not depend on which one.
+ */
+function pendingAddConflict(
+  invocation: OperationInvocation,
+  profile: MediaApplicationProfile,
+): ToolError {
+  return createToolError({
+    code: "conflict",
+    message: `${invocation.application}: the application is still applying this ${profile.record.kind}'s initial add, and would undo this change when it finishes`,
+    application: invocation.application,
+    remediation: `Wait a short while for the application to finish adding the ${profile.record.kind}, then retry the same call.`,
+  });
+}
+
+/**
+ * Reads one title record and refuses it while the actions its add asked for
+ * are still pending on it.
+ *
+ * Only an application that keeps them on the record is asked; for any other
+ * the record is simply returned. The answer is what a write that touches the
+ * title, or a record under it, may proceed on.
+ */
+async function readSettledTitle(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  id: number,
+): Promise<Resolved<UpstreamResource>> {
+  const profile = mediaApplicationProfiles[application];
+  const resource = await readRecordResource(
+    invocation.adapter.client,
+    application,
+    profile.record.kind,
+    id,
+  );
+  return profile.pendingAddOptions && hasPendingAddOptions(resource)
+    ? { ok: false, error: pendingAddConflict(invocation, profile) }
+    : { ok: true, value: resource };
+}
+
+/** The title lookup of an application: the one whose candidates are its title records. */
+function titleLookupKind(profile: MediaApplicationProfile): MediaLookupKind | undefined {
+  return profile.lookups.find((lookup) => lookup.record === profile.record.kind)?.kind;
+}
+
+/**
+ * The title a record below one names: the artist an album is filed under, by
+ * the field the application's rows name their title in.
+ */
+function titleIdOf(
+  resource: UpstreamResource,
+  profile: MediaApplicationProfile,
+): number | undefined {
+  const id = resource[profile.record.field];
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/** A text value of an upstream resource, where it is one. */
+function textOf(resource: Readonly<Record<string, unknown>>, field: string): string | undefined {
+  const value = resource[field];
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+/** A record nested in an upstream resource, where it is one. */
+function nestedRecord(
+  resource: Readonly<Record<string, unknown>>,
+  field: string,
+): Readonly<Record<string, unknown>> | undefined {
+  const value = resource[field];
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+type ChildParentRead =
+  | {
+      readonly ok: true;
+      readonly child: ChildAdd;
+      readonly observation: ReadSetObservation;
+    }
+  | { readonly ok: false; readonly error: ToolError };
+
+/**
+ * Decides which title a record added on its own is filed under.
+ *
+ * The candidate nests its title, and the title's own lookup — by the metadata
+ * identifier the candidate names it by — says whether the library already
+ * holds it. A title that is new is sent as the candidate nests it; one already
+ * in the library is read and must have finished applying its own add, or the
+ * actions still pending on it would undo this add's monitoring after it
+ * reported success. Either way what was found is fingerprinted, because the
+ * plan discloses it: a different title, or one that arrived or became
+ * unsettled since, makes the plan stale rather than adding under it.
+ */
+async function readChildParent(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  childProfile: MediaChildAddProfile,
+  candidate: LookupCandidate,
+): Promise<ChildParentRead> {
+  const profile = mediaApplicationProfiles[application];
+  const nested = nestedRecord(candidate.resource, childProfile.parentResource);
+  const parentId =
+    nested === undefined ? undefined : textOf(nested, childProfile.parentMetadataIdField);
+  const parentLookup = titleLookupKind(profile);
+  if (nested === undefined || parentId === undefined || parentLookup === undefined) {
+    return {
+      ok: false,
+      error: conflict(
+        invocation,
+        `that lookup result names no ${profile.record.kind} it belongs to, so it cannot be added`,
+      ),
+    };
+  }
+
+  const parentCandidate = await readLookupCandidate(
+    invocation.adapter.client,
+    application,
+    parentLookup,
+    parentId,
+  );
+  if (parentCandidate === undefined) {
+    return {
+      ok: false,
+      error: createToolError({
+        code: "stale_reference",
+        message: `${application}: the ${profile.record.kind} of that lookup result is no longer offered by this instance`,
+        application,
+      }),
+    };
+  }
+
+  let parent: ChildAddParent;
+  if (parentCandidate.existingId === undefined) {
+    parent = { status: "new", resource: nested };
+  } else {
+    const settled = await readSettledTitle(invocation, application, parentCandidate.existingId);
+    if (!settled.ok) {
+      return settled;
+    }
+    parent = { status: "existing", resource: settled.value };
+  }
+
+  return {
+    ok: true,
+    child: { profile: childProfile, parent, parentTitle: parentCandidate.title },
+    observation: {
+      key: `${profile.record.kind}:${parentId}`,
+      value: {
+        title: parentCandidate.title,
+        existing: parentCandidate.existingId ?? null,
+        // Only a settled title gets this far, and a plan made against one is
+        // what a title whose add is pending again must invalidate.
+        pendingAdd: false,
+      },
+    },
+  };
+}
+
+/**
  * Validates an add before anything is created.
  *
  * Three things have to hold, and all three are read from the instance rather
  * than assumed: the candidate still exists in its metadata source, it is not
- * already a library record, and the root folder, quality profile, and tags the
- * caller named still exist. The candidate's library identity is part of the
- * read set, so a record added between planning and applying makes the plan
- * stale instead of producing a duplicate.
+ * already a library record, and the root folder, profiles, and tags the caller
+ * named still exist. The candidate's library identity is part of the read set,
+ * so a record added between planning and applying makes the plan stale instead
+ * of producing a duplicate.
+ *
+ * A candidate below a title — a Lidarr album — also decides which title it is
+ * filed under, and whether that title is new or already in the library.
  */
 async function readAddPreconditions(
   invocation: OperationInvocation,
@@ -557,6 +826,7 @@ async function readAddPreconditions(
   if (intent.application !== application) {
     return blocked(invalid(invocation, "the named application is not the one being called"));
   }
+  const profile = mediaApplicationProfiles[application];
   if (!supportsMonitorSelection(application, intent.monitor)) {
     return blocked(
       unsupported(
@@ -565,15 +835,20 @@ async function readAddPreconditions(
       ),
     );
   }
+  const options = checkTitleOptions(invocation, profile, intent, true);
+  if (options !== undefined) {
+    return blocked(options);
+  }
 
   const identity = resolveMediaIdentity(invocation, intent.lookup, "lookup");
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const kind = identity.value.kind;
-  if (!isMediaLookupKind(kind)) {
+  const lookupIdentity = identity.value;
+  if (!isMediaLookupKind(lookupIdentity.kind) || !("metadataId" in lookupIdentity)) {
     return blocked(invalid(invocation, "lookup must name a metadata lookup result"));
   }
+  const kind = lookupIdentity.kind;
   if (lookupApplications[kind] !== application) {
     return blocked(unsupported(invocation, "that lookup result belongs to another application"));
   }
@@ -581,6 +856,15 @@ async function readAddPreconditions(
   const dependencies = await readDependencies(invocation, application, [
     { token: intent.rootFolder, kind: "root_folder", property: "rootFolder" },
     { token: intent.qualityProfile, kind: "quality_profile", property: "qualityProfile" },
+    ...(intent.metadataProfile === undefined
+      ? []
+      : [
+          {
+            token: intent.metadataProfile,
+            kind: "metadata_profile" as const,
+            property: "metadataProfile",
+          },
+        ]),
     ...(intent.tags ?? []).map((token) => ({ token, kind: "tag" as const, property: "tags" })),
   ]);
   if (!dependencies.ok) {
@@ -591,7 +875,7 @@ async function readAddPreconditions(
     invocation.adapter.client,
     application,
     kind,
-    identity.value.id,
+    lookupIdentity.metadataId,
   );
   if (candidate === undefined) {
     return blocked(
@@ -602,12 +886,25 @@ async function readAddPreconditions(
       }),
     );
   }
+
+  const childProfile =
+    profile.childAdd !== undefined && profile.childAdd.kind === lookupProfiles[kind].record
+      ? profile.childAdd
+      : undefined;
   if (candidate.existingId !== undefined) {
     return blocked(
-      conflict(
-        invocation,
-        `“${candidate.title}” is already in this library; edit the existing record instead of adding it again`,
-      ),
+      childProfile === undefined
+        ? conflict(
+            invocation,
+            `“${candidate.title}” is already in this library; edit the existing record instead of adding it again`,
+          )
+        : createToolError({
+            code: "conflict",
+            message: `${application}: “${candidate.title}” is already in this library, monitored or not; set its monitoring instead of adding it again`,
+            application,
+            remediation:
+              "Read the record from arr_library_query and call arr_library_change with intent set_monitoring on its reference.",
+          }),
     );
   }
 
@@ -615,11 +912,25 @@ async function readAddPreconditions(
   const qualityProfile = dependencies.value.find(
     (entry) => entry.request.kind === "quality_profile",
   );
+  const metadataProfile = dependencies.value.find(
+    (entry) => entry.request.kind === "metadata_profile",
+  );
   const rootFolderPath = rootFolder?.record.name;
   if (rootFolderPath === undefined || qualityProfile === undefined) {
     return blocked(
       conflict(invocation, "this instance reported no usable root folder or quality profile"),
     );
+  }
+
+  let child: ChildAdd | undefined;
+  const childObservations: ReadSetObservation[] = [];
+  if (childProfile !== undefined) {
+    const parent = await readChildParent(invocation, application, childProfile, candidate);
+    if (!parent.ok) {
+      return blocked(parent.error);
+    }
+    child = parent.child;
+    childObservations.push(parent.observation);
   }
 
   const context: AddContext = {
@@ -630,12 +941,15 @@ async function readAddPreconditions(
     request: {
       rootFolderPath,
       qualityProfileId: qualityProfile.record.id,
+      metadataProfileId: metadataProfile?.record.id,
       tagIds: dependencies.value
         .filter((entry) => entry.request.kind === "tag")
         .map((entry) => entry.record.id),
       monitor: intent.monitor,
+      monitorNewItems: intent.monitorNewItems,
       searchOnAdd: intent.searchOnAdd,
     },
+    child,
   };
 
   return {
@@ -656,25 +970,81 @@ async function readAddPreconditions(
           existing: candidate.existingId ?? null,
         },
       },
+      ...childObservations,
       ...dependencyObservations(dependencies.value),
     ],
   };
 }
 
-function addEffects(application: MediaApplication, context: AddContext): readonly Effect[] {
-  return [
-    effect(application, `add “${context.candidate.title}” to the library`),
-    ...(context.request.searchOnAdd
-      ? [effect(application, `start an acquisition search for “${context.candidate.title}”`)]
-      : []),
-  ];
+/**
+ * What an add requests, and what the application does with it that the request
+ * does not name.
+ *
+ * An album added on its own adds its artist too when the artist is new, and
+ * Lidarr removes any import-list exclusion of either, so both are effects. An
+ * album filed under an artist already in the library leaves that artist as it
+ * is, so the add's own root folder, profiles, and new-album monitoring do
+ * nothing, and the plan says so rather than letting them read as applied.
+ */
+function addEffects(
+  application: MediaApplication,
+  context: AddContext,
+): { readonly effects: readonly Effect[]; readonly warnings: readonly string[] } {
+  const profile = mediaApplicationProfiles[application];
+  const title = context.candidate.title;
+  const effects: Effect[] = [];
+  const warnings: string[] = [];
+  const child = context.child;
+
+  if (child === undefined) {
+    effects.push(effect(application, `add “${title}” to the library`));
+    if (profile.noneMonitorsNothing && context.request.monitor === "none") {
+      effects.push(
+        effect(
+          application,
+          `create “${title}” unmonitored: with monitor none the application leaves the ${profile.record.kind} unmonitored`,
+        ),
+      );
+    }
+  } else {
+    const level = child.profile.kind;
+    effects.push(effect(application, `add the ${level} “${title}” to the library, monitored`));
+    if (child.parent.status === "new") {
+      const newItems = context.request.monitorNewItems ?? "none";
+      effects.push(
+        effect(
+          application,
+          `add its ${profile.record.kind} “${child.parentTitle}” to the library, monitored, with only “${title}” of its ${level}s monitored and new-${level} monitoring ${newItems}`,
+        ),
+      );
+    } else {
+      warnings.push(
+        `“${child.parentTitle}” is already in the library: “${title}” is added under it unchanged, and this add's root folder, profiles, tags, and new-${level} monitoring are not applied`,
+      );
+    }
+    effects.push(
+      effect(
+        application,
+        `remove any import-list exclusion of “${title}” or of “${child.parentTitle}”`,
+      ),
+    );
+  }
+  if (context.request.searchOnAdd) {
+    effects.push(effect(application, `start an acquisition search for “${title}”`));
+  }
+  if (profile.addRefetchesMetadata) {
+    warnings.push(
+      `the application re-reads “${title}” from its metadata service when adding it, and the add fails if that service does`,
+    );
+  }
+  return { effects, warnings };
 }
 
 /* -------------------------------------------------------------------------- */
 /* set_monitoring and edit_media                                               */
 /* -------------------------------------------------------------------------- */
 
-const editableKinds: readonly MediaRecordKind[] = ["series", "movie", "collection"];
+const editableKinds: readonly MediaRecordKind[] = ["series", "movie", "collection", "artist"];
 
 const monitorableKinds: readonly MediaRecordKind[] = [
   "series",
@@ -682,6 +1052,8 @@ const monitorableKinds: readonly MediaRecordKind[] = [
   "episode",
   "movie",
   "collection",
+  "artist",
+  "album",
 ];
 
 /**
@@ -697,21 +1069,24 @@ function checkItemKind(
   invocation: OperationInvocation,
   application: MediaApplication,
   allowed: readonly MediaRecordKind[],
-  kind: ResolvedMediaKind,
-): Resolved<MediaRecordKind> {
-  if (!isRecordKind(kind) || !allowed.includes(kind)) {
+  identity: MediaIdentity,
+): Resolved<RecordIdentity> {
+  if (!isRecordIdentity(identity) || !allowed.includes(identity.kind)) {
     return {
       ok: false,
       error: unsupported(
         invocation,
-        `this intent accepts ${allowed.join(", ")} records, not a ${kind.replaceAll("_", " ")}`,
+        `this intent accepts ${allowed.join(", ")} records, not a ${identity.kind.replaceAll("_", " ")}`,
       ),
     };
   }
-  if (recordApplications[kind] !== application) {
-    return { ok: false, error: unsupported(invocation, `this application has no ${kind} records`) };
+  if (recordApplications[identity.kind] !== application) {
+    return {
+      ok: false,
+      error: unsupported(invocation, `this application has no ${identity.kind} records`),
+    };
   }
-  return { ok: true, value: kind };
+  return { ok: true, value: identity };
 }
 
 /**
@@ -727,6 +1102,11 @@ const editFieldApplications: Readonly<Record<string, MediaApplication>> = {
   seriesType: "sonarr",
   minimumAvailability: "radarr",
 };
+
+/** The monitored flag a record reports, where it reports one. */
+function monitoredFlag(resource: UpstreamResource): boolean | undefined {
+  return typeof resource.monitored === "boolean" ? resource.monitored : undefined;
+}
 
 /** The named edits the target application has no field for. */
 function foreignEditFields(
@@ -766,6 +1146,14 @@ interface ReadItemsResult {
  * over a fresh copy, so the resource that is eventually sent carries all of
  * them; sending one rewrite per item would undo every change but the last.
  *
+ * The records of a level whose monitoring is set in bulk — Lidarr's albums —
+ * are instead collected into the one request that names them all.
+ *
+ * Where the application keeps an added title's pending add actions on its
+ * record, every selected title, and the title of every selected record under
+ * one, is read first, and an item whose title still carries them fails alone:
+ * applying them would undo this change after it reported success.
+ *
  * A reference that cannot be resolved or read fails that item alone. Blocking
  * the whole call would hide the outcome of every other item, and a bulk change
  * is explicitly not transactional.
@@ -777,11 +1165,50 @@ async function readItems(
   references: readonly string[],
   changes: ItemChanges,
 ): Promise<ReadItemsResult> {
+  const profile = mediaApplicationProfiles[application];
   const items: ItemValidation[] = [];
   // Insertion-ordered, so the writes are sent in the order the caller's items
   // first named their resources.
-  const writes = new Map<string, ResourceWrite>();
+  const rewritten = new Map<string, { resource: UpstreamResource; changed: boolean }>();
   const originals = new Map<string, UpstreamResource>();
+  const titles = new Map<number, Promise<Resolved<UpstreamResource>>>();
+  const settledTitle = (id: number): Promise<Resolved<UpstreamResource>> => {
+    let read = titles.get(id);
+    if (read === undefined) {
+      read = readSettledTitle(invocation, application, id).catch(
+        (error: unknown): Resolved<UpstreamResource> => ({
+          ok: false,
+          error: toolErrorForThrown(error, application),
+        }),
+      );
+      titles.set(id, read);
+    }
+    return read;
+  };
+  // A title is refused while its own add actions are pending; a record under
+  // one, while its title's are.
+  const pendingAddRefusal = async (
+    record: UpstreamResource,
+    kind: MediaRecordKind,
+  ): Promise<ToolError | undefined> => {
+    if (kind === profile.record.kind) {
+      return hasPendingAddOptions(record) ? pendingAddConflict(invocation, profile) : undefined;
+    }
+    const titleId = titleIdOf(record, profile);
+    if (titleId === undefined) {
+      return conflict(
+        invocation,
+        `this record names no ${profile.record.kind}, so whether that ${profile.record.kind} has finished being added cannot be read`,
+      );
+    }
+    const settled = await settledTitle(titleId);
+    return settled.ok ? undefined : settled.error;
+  };
+  const bulk =
+    intent === "set_monitoring" && changes.changes.monitored !== undefined
+      ? profile.childMonitoring
+      : undefined;
+  const bulkIds: number[] = [];
 
   for (const reference of references) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -794,38 +1221,58 @@ async function readItems(
       invocation,
       application,
       intent === "edit_media" ? editableKinds : monitorableKinds,
-      identity.value.kind,
+      identity.value,
     );
     if (!checked.ok) {
       items.push({ status: "error", reference, error: checked.error });
       continue;
     }
-    const kind = checked.value;
-    const resourcePath = recordResourcePath(kind, identity.value.id);
+    const { kind, id, seasonNumber } = checked.value;
+    const recordPath = recordResourcePath(kind, id);
 
-    let original = originals.get(resourcePath);
+    let original = originals.get(recordPath);
     if (original === undefined) {
       try {
-        original = await readRecordResource(
-          invocation.adapter.client,
-          application,
-          kind,
-          identity.value.id,
-        );
+        original = await readRecordResource(invocation.adapter.client, application, kind, id);
       } catch (error) {
         items.push({ status: "error", reference, error: toolErrorForThrown(error, application) });
         continue;
       }
-      originals.set(resourcePath, original);
+      originals.set(recordPath, original);
+    }
+
+    if (profile.pendingAddOptions) {
+      const refusal = await pendingAddRefusal(original, kind);
+      if (refusal !== undefined) {
+        items.push({ status: "error", reference, error: refusal });
+        continue;
+      }
+    }
+
+    if (bulk !== undefined && bulk.kind === kind) {
+      const changed = monitoredFlag(original) !== changes.changes.monitored;
+      if (changed && !bulkIds.includes(id)) {
+        bulkIds.push(id);
+      }
+      items.push({
+        status: "ok",
+        reference,
+        kind,
+        id,
+        resourcePath: bulk.route,
+        resource: original,
+        changed,
+      });
+      continue;
     }
 
     // Tags are resolved against the record as it currently stands upstream, so
     // naming the same record twice cannot add a tag against a list that already
     // includes it.
-    const base = writes.get(resourcePath)?.payload ?? original;
+    const base = rewritten.get(recordPath)?.resource ?? original;
     const rewrite = rewriteResource(base, {
       kind,
-      seasonNumber: identity.value.seasonNumber,
+      seasonNumber,
       changes: {
         ...changes.changes,
         ...(changes.addTags.length === 0 && changes.removeTags.length === 0
@@ -838,24 +1285,46 @@ async function readItems(
       continue;
     }
 
-    writes.set(resourcePath, {
-      path: resourcePath,
-      payload: rewrite.resource,
-      changed: rewrite.changed || (writes.get(resourcePath)?.changed ?? false),
+    rewritten.set(recordPath, {
+      resource: rewrite.resource,
+      changed: rewrite.changed || (rewritten.get(recordPath)?.changed ?? false),
     });
     items.push({
       status: "ok",
       reference,
       kind,
-      id: identity.value.id,
-      seasonNumber: identity.value.seasonNumber,
-      resourcePath,
+      id,
+      seasonNumber,
+      resourcePath: recordPath,
       resource: original,
       changed: rewrite.changed,
     });
   }
 
-  return { items, writes: [...writes.values()] };
+  const writes: ResourceWrite[] = [...rewritten].map(([path, write]) => ({
+    path,
+    // A record write never carries add options back: sent with the options
+    // it was read with, it would re-arm the actions clearing them marked done.
+    payload: profile.pendingAddOptions ? withoutAddOptions(write.resource) : write.resource,
+    changed: write.changed,
+  }));
+  if (bulk !== undefined && changes.changes.monitored !== undefined) {
+    const monitored = changes.changes.monitored;
+    const ids = [...bulkIds];
+    writes.push({
+      path: bulk.route,
+      payload: bulk.body(ids, monitored),
+      changed: ids.length > 0,
+      confirm: async (client) => {
+        const reread = await bulk.readBack(client, application, ids);
+        return new Set(
+          reread.filter((record) => monitoredFlag(record) === monitored).map((record) => record.id),
+        );
+      },
+    });
+  }
+
+  return { items, writes };
 }
 
 /**
@@ -923,6 +1392,15 @@ async function readItemPreconditions(
         unsupported(invocation, `this application does not model ${foreign.join(" or ")}`),
       );
     }
+    const options = checkTitleOptions(
+      invocation,
+      mediaApplicationProfiles[application],
+      intent.changes,
+      false,
+    );
+    if (options !== undefined) {
+      return blocked(options);
+    }
   }
 
   const requests: DependencyRequest[] = [];
@@ -931,6 +1409,7 @@ async function readItemPreconditions(
       ? { monitored: intent.monitored }
       : {
           monitored: intent.changes.monitored,
+          monitorNewItems: intent.changes.monitorNewItems,
           seriesType: intent.changes.seriesType,
           minimumAvailability: intent.changes.minimumAvailability,
         };
@@ -941,6 +1420,13 @@ async function readItemPreconditions(
         token: intent.changes.qualityProfile,
         kind: "quality_profile",
         property: "qualityProfile",
+      });
+    }
+    if (intent.changes.metadataProfile !== undefined) {
+      requests.push({
+        token: intent.changes.metadataProfile,
+        kind: "metadata_profile",
+        property: "metadataProfile",
       });
     }
     if (intent.changes.rootFolder !== undefined) {
@@ -970,11 +1456,13 @@ async function readItemPreconditions(
   const rootFolder = dependencies.value.find((entry) => entry.request.property === "rootFolder");
   const rootFolderPath = rootFolder?.record.name;
   const qualityProfileId = found("qualityProfile")[0];
+  const metadataProfileId = found("metadataProfile")[0];
 
   const itemChanges: ItemChanges = {
     changes: {
       ...changes,
       ...(qualityProfileId === undefined ? {} : { qualityProfileId }),
+      ...(metadataProfileId === undefined ? {} : { metadataProfileId }),
       ...(rootFolderPath === undefined ? {} : { rootFolderPath }),
     },
     addTags: found("tags.add"),
@@ -1017,8 +1505,26 @@ function describeEffects(
   items: readonly ItemValidation[],
 ): readonly Effect[] {
   const scope = describeCount(items);
+  const profile = mediaApplicationProfiles[application];
+  // Every title record this call sends back queues the application's move job,
+  // whatever changed on it, so the plan says so for exactly those it will send.
+  const titlesWritten = items.filter(
+    (item) => item.status === "ok" && item.changed && item.kind === profile.record.kind,
+  ).length;
+  const queuedMoves =
+    profile.recordWriteQueuesMove && titlesWritten > 0
+      ? [
+          effect(
+            application,
+            `queue the application's move job for ${titlesWritten} ${profile.record.kind} record(s), as it does on every ${profile.record.kind} update; this change does not ask it to move any file`,
+          ),
+        ]
+      : [];
   if (intent.intent === "set_monitoring") {
-    return [effect(application, `${intent.monitored ? "monitor" : "stop monitoring"} ${scope}`)];
+    return [
+      effect(application, `${intent.monitored ? "monitor" : "stop monitoring"} ${scope}`),
+      ...queuedMoves,
+    ];
   }
 
   const changes = intent.changes;
@@ -1030,6 +1536,14 @@ function describeEffects(
   }
   if (changes.qualityProfile !== undefined) {
     effects.push(effect(application, `change the quality profile of ${scope}`));
+  }
+  if (changes.metadataProfile !== undefined) {
+    effects.push(effect(application, `change the metadata profile of ${scope}`));
+  }
+  if (changes.monitorNewItems !== undefined) {
+    effects.push(
+      effect(application, `set the new-item monitoring of ${scope} to ${changes.monitorNewItems}`),
+    );
   }
   if (changes.rootFolder !== undefined) {
     effects.push(
@@ -1050,7 +1564,7 @@ function describeEffects(
   if ((changes.tags?.add ?? []).length > 0 || (changes.tags?.remove ?? []).length > 0) {
     effects.push(effect(application, `change the tags of ${scope}`));
   }
-  return effects;
+  return [...effects, ...queuedMoves];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1063,9 +1577,11 @@ function describeEffects(
  * A season and an episode are parts of a series rather than resources of their
  * own, and a collection is a grouping Radarr keeps for movies it does not own
  * outright, so none of them is something a delete could remove without deciding
- * on the caller's behalf what else went with it.
+ * on the caller's behalf what else went with it. A Lidarr album is a resource
+ * of its own with its own deletion, and what it leaves behind — the album
+ * returning at its artist's next refresh unless excluded — is disclosed.
  */
-const deletableKinds: readonly MediaRecordKind[] = ["series", "movie"];
+const deletableKinds: readonly MediaRecordKind[] = ["series", "movie", "artist", "album"];
 
 /**
  * Validates a deletion before anything is removed.
@@ -1085,8 +1601,13 @@ async function readDeletePreconditions(
     deleteFiles: intent.deleteFiles,
     addImportListExclusion: intent.addImportListExclusion,
   };
+  const profile = mediaApplicationProfiles[application];
+  // Only a deletion that asked for the files, of an application that deletes
+  // them after answering, has files whose deletion nothing here can confirm.
+  const unconfirmedFiles = choices.deleteFiles && profile.recordFileDeletion === "after_answer";
   const items: SelectedItem[] = [];
   const requests = new Map<string, PendingRequest>();
+  const selectedKinds = new Set<MediaRecordKind>();
 
   for (const reference of intent.items) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -1094,20 +1615,20 @@ async function readDeletePreconditions(
       items.push({ reference, error: identity.error, observation: unreadable(identity.error) });
       continue;
     }
-    const checked = checkItemKind(invocation, application, deletableKinds, identity.value.kind);
+    const checked = checkItemKind(invocation, application, deletableKinds, identity.value);
     if (!checked.ok) {
       items.push({ reference, error: checked.error, observation: unreadable(checked.error) });
       continue;
     }
 
-    const resourcePath = recordResourcePath(checked.value, identity.value.id);
+    const resourcePath = recordResourcePath(checked.value.kind, checked.value.id);
     let resource: UpstreamResource;
     try {
       resource = await readRecordResource(
         invocation.adapter.client,
         application,
-        checked.value,
-        identity.value.id,
+        checked.value.kind,
+        checked.value.id,
       );
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
@@ -1129,18 +1650,52 @@ async function readDeletePreconditions(
       reference,
       requestPath: resourcePath,
       observation: recordDeletionState(resource, choices),
+      ...(unconfirmedFiles ? { appliedWarnings: [unconfirmedFileDeletion] } : {}),
     });
+    selectedKinds.add(checked.value.kind);
   }
 
   const scope = describeSelection(items, "record");
   const effects: Effect[] = [
     effect(application, `remove ${scope} from the library`, "destructive"),
-    ...(choices.deleteFiles
-      ? [effect(application, `delete the files of ${scope} from disk`, "destructive")]
-      : []),
+    ...(!choices.deleteFiles
+      ? []
+      : unconfirmedFiles
+        ? [
+            effect(
+              application,
+              `request that the application delete the files of ${scope} from disk after it answers; this server cannot confirm that they are deleted`,
+              "destructive",
+            ),
+          ]
+        : [effect(application, `delete the files of ${scope} from disk`, "destructive")]),
     ...(choices.addImportListExclusion
       ? [effect(application, `exclude ${scope} from future import-list additions`)]
       : []),
+  ];
+
+  const titleKind = profile.record.kind;
+  const warnings = [
+    !choices.deleteFiles
+      ? "the library records are removed and their files are left on disk"
+      : unconfirmedFiles
+        ? "the application deletes the files of the selected records after it answers, on a background task whose failure it only logs, so a successful deletion confirms the records are gone and nothing about their files"
+        : "the files of the selected records are deleted from disk by this change",
+    ...(unconfirmedFiles && selectedKinds.has(titleKind)
+      ? [
+          `the application skips deleting a ${titleKind}'s files when its folder is, or contains, another ${titleKind}'s folder`,
+        ]
+      : []),
+    // A record below the title that is deleted without an exclusion is one the
+    // title's next refresh finds in its metadata source again.
+    ...(choices.addImportListExclusion
+      ? []
+      : [...selectedKinds]
+          .filter((kind) => levelOf(profile, kind) !== undefined)
+          .map(
+            (kind) =>
+              `a deleted ${kind} without an import-list exclusion returns at its ${titleKind}'s next refresh`,
+          )),
   ];
 
   const context: RequestsContext = {
@@ -1149,16 +1704,19 @@ async function readDeletePreconditions(
     intent: "delete_media",
     items,
     requests: [...requests.values()],
-    warnings: [
-      choices.deleteFiles
-        ? "the files of the selected records are deleted from disk by this change"
-        : "the library records are removed and their files are left on disk",
-    ],
+    warnings,
     effects,
   };
 
   return { status: "ok", validated: context, observations: itemObservationsFor("media", items) };
 }
+
+/**
+ * What a record deletion that asked for its files reports once it succeeded,
+ * where the application deletes them only after answering.
+ */
+const unconfirmedFileDeletion =
+  "the record was removed; deletion of its files was requested and is unconfirmed";
 
 /* -------------------------------------------------------------------------- */
 /* update_file_metadata and delete_file                                        */
@@ -1525,10 +2083,10 @@ function fileChangeEffects(
 /* -------------------------------------------------------------------------- */
 
 /** The records whose files an instance will propose a rename for. */
-const renamableKinds: readonly MediaRecordKind[] = ["series", "season", "movie"];
+const renamableKinds: readonly MediaRecordKind[] = ["series", "season", "movie", "artist", "album"];
 
 /** The records that own a folder of their own, and so can be moved. */
-const movableKinds: readonly MediaRecordKind[] = ["series", "movie"];
+const movableKinds: readonly MediaRecordKind[] = ["series", "movie", "artist"];
 
 /**
  * The most files one rename may cover.
@@ -1577,30 +2135,41 @@ async function readRenamePreconditions(
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const checked = checkItemKind(invocation, application, renamableKinds, identity.value.kind);
+  const checked = checkItemKind(invocation, application, renamableKinds, identity.value);
   if (!checked.ok) {
     return blocked(checked.error);
   }
 
-  const parentKind = checked.value === "season" ? "series" : checked.value;
+  // A season is read through its series. A record below the title — a Lidarr
+  // album — is read as itself, and the preview is asked of its title narrowed
+  // to it, because that is the one form the rename route takes.
+  const profile = mediaApplicationProfiles[application];
+  const child = levelOf(profile, checked.value.kind) !== undefined;
+  const readKind = checked.value.kind === "season" ? "series" : checked.value.kind;
   const resource = await readRecordResource(
     invocation.adapter.client,
     application,
-    parentKind,
-    identity.value.id,
+    readKind,
+    checked.value.id,
   );
+  const titleId = child ? titleIdOf(resource, profile) : checked.value.id;
+  if (titleId === undefined) {
+    return blocked(
+      conflict(invocation, `this record names no ${profile.record.kind} to rename its files under`),
+    );
+  }
   const proposals = await readRenameProposals(invocation.adapter.client, application, {
-    kind: parentKind,
-    id: identity.value.id,
-    seasonNumber: identity.value.seasonNumber,
+    kind: child ? profile.record.kind : readKind,
+    id: titleId,
+    seasonNumber: checked.value.seasonNumber,
+    childId: child ? checked.value.id : undefined,
   });
   if (proposals.length > maxRenameProposals) {
     return blocked(
       invalid(
         invocation,
         `this instance proposes ${proposals.length} renames for that selection and one call may disclose at most ${maxRenameProposals}${
-          modelsSeasons(mediaApplicationProfiles[application]) &&
-          identity.value.seasonNumber === undefined
+          modelsSeasons(profile) && checked.value.seasonNumber === undefined
             ? "; select a single season instead"
             : ""
         }`,
@@ -1608,7 +2177,7 @@ async function readRenamePreconditions(
     );
   }
 
-  const title = typeof resource.title === "string" ? resource.title : "the selected record";
+  const title = recordTitle(resource) ?? "the selected record";
   const scope = `${proposals.length} file(s)`;
   const context: CommandContext = {
     kind: contextKind,
@@ -1621,7 +2190,7 @@ async function readRenamePreconditions(
       : {
           payload: renameCommandPayload(
             application,
-            identity.value.id,
+            titleId,
             proposals.map((proposal) => proposal.fileId),
           ),
         }),
@@ -1674,7 +2243,7 @@ async function readMovePreconditions(
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const checked = checkItemKind(invocation, application, movableKinds, identity.value.kind);
+  const checked = checkItemKind(invocation, application, movableKinds, identity.value);
   if (!checked.ok) {
     return blocked(checked.error);
   }
@@ -1693,8 +2262,8 @@ async function readMovePreconditions(
   const resource = await readRecordResource(
     invocation.adapter.client,
     application,
-    checked.value,
-    identity.value.id,
+    checked.value.kind,
+    checked.value.id,
   );
   const sourcePath = typeof resource.path === "string" ? resource.path.trim() : "";
   if (sourcePath === "") {
@@ -1711,7 +2280,7 @@ async function readMovePreconditions(
     return blocked(conflict(invocation, "this record's current path names no folder to move"));
   }
   const settled = destinationPath === sourcePath;
-  const title = typeof resource.title === "string" ? resource.title : "the selected record";
+  const title = recordTitle(resource) ?? "the selected record";
   const context: CommandContext = {
     kind: contextKind,
     form: "command",
@@ -1722,7 +2291,7 @@ async function readMovePreconditions(
       ? {}
       : {
           payload: moveCommandPayload(application, {
-            recordId: identity.value.id,
+            recordId: checked.value.id,
             sourcePath,
             destinationPath,
           }),
@@ -1792,6 +2361,148 @@ export const libraryChangePreconditions: PreconditionReader = async (invocation)
   }
 };
 
+/**
+ * The title a reference's record belongs to, by its metadata identifier: the
+ * artist an artist reference names, or the one an album reference is filed
+ * under.
+ *
+ * Read from the instance, because a library reference names a library id and
+ * the claim is keyed by the identifier the `media` toolset's removal takes it
+ * under. A record that is gone claims nothing — its own read fails it again —
+ * and any other failure fails the apply before anything is sent.
+ */
+async function titleClaimOf(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  reference: string,
+): Promise<string | undefined> {
+  const profile = mediaApplicationProfiles[application];
+  const identity = resolveMediaIdentity(invocation, reference, "items");
+  if (!identity.ok || !isRecordIdentity(identity.value)) {
+    return undefined;
+  }
+  const { kind, id } = identity.value;
+  if (recordApplications[kind] !== application) {
+    return undefined;
+  }
+  const lookup = titleLookupKind(profile);
+  if (lookup === undefined) {
+    return undefined;
+  }
+  const read = async (readKind: MediaRecordKind, readId: number) => {
+    try {
+      return await readRecordResource(invocation.adapter.client, application, readKind, readId);
+    } catch (error) {
+      if (isUpstreamError(error) && error.kind === "not-found") {
+        return undefined;
+      }
+      throw error;
+    }
+  };
+
+  let title: UpstreamResource | undefined;
+  if (kind === profile.record.kind) {
+    title = await read(kind, id);
+  } else if (levelOf(profile, kind) !== undefined) {
+    const record = await read(kind, id);
+    const titleId = record === undefined ? undefined : titleIdOf(record, profile);
+    title = titleId === undefined ? undefined : await read(profile.record.kind, titleId);
+  }
+  const metadataId =
+    title === undefined ? undefined : textOf(title, lookupProfiles[lookup].metadataIdField);
+  return metadataId === undefined ? undefined : titleClaim(profile, metadataId);
+}
+
+/**
+ * The one claim key per title, shared with the `media` toolset's removal: the
+ * title's record kind and its metadata identifier, so `artist:<MusicBrainz id>`
+ * whichever toolset and whichever client takes it.
+ */
+function titleClaim(profile: MediaApplicationProfile, metadataId: MetadataId): string {
+  return `${profile.record.kind}:${metadataId}`;
+}
+
+/**
+ * The titles an apply writes to, claimed for as long as it runs.
+ *
+ * Only an application that keeps an added title's pending add actions on its
+ * record needs them: its adds decide whether a title exists, and its other
+ * writes to a title could race the actions that add left pending. For it,
+ * every add, every guarded write, and every deletion and move takes one claim
+ * per title it touches, so two overlapping adds of one new artist's albums
+ * cannot both find the artist absent and both create it. The file-level
+ * intents — a file deletion and a rename — touch no title record, and claim
+ * nothing.
+ *
+ * An add of a record below a title learns which title from its lookup result,
+ * which is read here as well as by the precondition read that runs under the
+ * claim; the read that decides anything is the later one.
+ */
+export const libraryChangeClaims: ClaimReader = async (invocation) => {
+  const application = mediaApplicationOf(invocation);
+  if (!application.ok || !mediaApplicationProfiles[application.value].pendingAddOptions) {
+    return [];
+  }
+  const intent = parseIntent(invocation);
+  if (!intent.ok) {
+    return [];
+  }
+  const profile = mediaApplicationProfiles[application.value];
+
+  switch (intent.value.intent) {
+    case "add_media": {
+      const identity = resolveMediaIdentity(invocation, intent.value.lookup, "lookup");
+      if (!identity.ok || !("metadataId" in identity.value)) {
+        return [];
+      }
+      const { kind, metadataId } = identity.value;
+      if (lookupApplications[kind] !== application.value) {
+        return [];
+      }
+      if (lookupProfiles[kind].record === profile.record.kind) {
+        return [titleClaim(profile, metadataId)];
+      }
+      const child = profile.childAdd;
+      if (child === undefined || lookupProfiles[kind].record !== child.kind) {
+        return [];
+      }
+      const candidate = await readLookupCandidate(
+        invocation.adapter.client,
+        application.value,
+        kind,
+        metadataId,
+      );
+      const nested =
+        candidate === undefined
+          ? undefined
+          : nestedRecord(candidate.resource, child.parentResource);
+      const parentId =
+        nested === undefined ? undefined : textOf(nested, child.parentMetadataIdField);
+      return parentId === undefined ? [] : [titleClaim(profile, parentId)];
+    }
+    case "set_monitoring":
+    case "edit_media":
+    case "delete_media": {
+      const keys: string[] = [];
+      for (const reference of intent.value.items) {
+        const key = await titleClaimOf(invocation, application.value, reference);
+        if (key !== undefined) {
+          keys.push(key);
+        }
+      }
+      return keys;
+    }
+    case "move_media": {
+      const key = await titleClaimOf(invocation, application.value, intent.value.media);
+      return key === undefined ? [] : [key];
+    }
+    case "update_file_metadata":
+    case "delete_file":
+    case "rename":
+      return [];
+  }
+};
+
 function itemOutcome(
   reference: string,
   error: ToolError | undefined,
@@ -1845,6 +2556,8 @@ async function applyItems(
   let unresolved: ToolError | undefined;
   let dispatched = 0;
 
+  const confirmed = new Map<string, ReadonlySet<number>>();
+
   for (const write of context.writes) {
     if (!write.changed) {
       continue;
@@ -1858,6 +2571,18 @@ async function applyItems(
       if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
         unresolved = failure;
       }
+      continue;
+    }
+    if (write.confirm !== undefined) {
+      try {
+        confirmed.set(write.path, await write.confirm(invocation.adapter.client));
+      } catch (error) {
+        // The write was answered, so whatever the re-read failed with, what it
+        // did is not known: the receipt stays open to reconciliation.
+        const failure = toolErrorForThrown(error, application);
+        failures.set(write.path, failure);
+        unresolved ??= failure;
+      }
     }
   }
 
@@ -1868,6 +2593,17 @@ async function applyItems(
     const failure = failures.get(item.resourcePath);
     if (failure !== undefined) {
       return itemOutcome(item.reference, failure, []);
+    }
+    const reread = confirmed.get(item.resourcePath);
+    if (reread !== undefined && item.changed && !reread.has(item.id)) {
+      return itemOutcome(
+        item.reference,
+        conflict(
+          invocation,
+          "the application answered the change, but a re-read shows this record unchanged",
+        ),
+        [],
+      );
     }
     return itemOutcome(
       item.reference,
@@ -1916,7 +2652,11 @@ async function applyRequests(
       return itemOutcome(item.reference, item.error, []);
     }
     const failure = item.requestPath === undefined ? undefined : failures.get(item.requestPath);
-    return itemOutcome(item.reference, failure, failure === undefined ? (item.warnings ?? []) : []);
+    return itemOutcome(
+      item.reference,
+      failure,
+      failure === undefined ? [...(item.warnings ?? []), ...(item.appliedWarnings ?? [])] : [],
+    );
   });
 
   return { outcomes, unresolved, dispatched };
@@ -2069,19 +2809,31 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
   }
 
   if (context.form === "add") {
-    const effects = addEffects(application.value, context);
+    const { effects, warnings } = addEffects(application.value, context);
     if (invocation.mode === "plan") {
-      return { status: "ok", plan: { requestedEffects: effects, predictedEffects: effects } };
+      return {
+        status: "ok",
+        plan: { requestedEffects: effects, predictedEffects: effects, warnings },
+      };
     }
 
-    const created = await createMedia(
-      invocation.adapter.client,
-      application.value,
-      addMediaPayload(application.value, context.candidate, context.request),
-    );
+    const child = context.child;
+    const created =
+      child === undefined
+        ? await createMedia(
+            invocation.adapter.client,
+            application.value,
+            addMediaPayload(application.value, context.candidate, context.request),
+          )
+        : await createChildRecord(
+            invocation.adapter.client,
+            child.profile.kind,
+            child.profile.payload(context.candidate, child.parent, context.request),
+          );
     return {
       status: "ok",
       effects,
+      warnings,
       ...(created === undefined
         ? {
             // The instance accepted the request but told this server nothing

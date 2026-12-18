@@ -15,6 +15,7 @@ import {
   type MediaApplication,
   type MediaLookupKind,
   type MediaRecordKind,
+  type MetadataId,
   mediaLookupKinds,
   mediaRecordKinds,
 } from "./model.js";
@@ -28,7 +29,7 @@ import {
 } from "./parse.js";
 
 /**
- * The Sonarr and Radarr library write adapters.
+ * The Sonarr, Radarr, and Lidarr library write adapters.
  *
  * Two rules hold throughout. Nothing here decides whether a mutation may run —
  * the tool layer validates references, current state, and plan freshness, and
@@ -82,12 +83,24 @@ export type UpstreamResource = z.infer<typeof resourceSchema>;
 
 const candidateSchema = z.looseObject({
   id: optionalUpstreamId,
-  title: z.string(),
+  title: z.unknown().optional(),
+  artistName: z.unknown().optional(),
   tvdbId: optionalUpstreamId,
   tmdbId: optionalUpstreamId,
   foreignArtistId: upstreamText,
   foreignAlbumId: upstreamText,
 });
+
+/**
+ * One lookup's candidates, each holding the field that lookup names its title
+ * in: a series, a movie, and an album are titled, and an artist is named. A
+ * candidate without one is an answer this server cannot read.
+ */
+function candidatesSchema(lookup: MediaLookupProfile) {
+  return z
+    .array(candidateSchema)
+    .refine((results) => results.every((result) => typeof result[lookup.titleField] === "string"));
+}
 
 const configurationSchema = z.looseObject({
   id: upstreamId,
@@ -107,7 +120,7 @@ export interface ConfigurationRecord {
 
 /** A metadata candidate an add intent may create a library record from. */
 export interface LookupCandidate {
-  readonly metadataId: number;
+  readonly metadataId: MetadataId;
   readonly title: string;
   /** The library record this candidate already is, when the instance says so. */
   readonly existingId?: number | undefined;
@@ -124,8 +137,12 @@ export interface AddMediaRequest {
    * tags the lookup proposed. An explicit empty list clears them.
    */
   readonly tagIds?: readonly number[] | undefined;
+  /** Absent where the application has no metadata profile. */
+  readonly metadataProfileId?: number | undefined;
   /** The normalized monitor selection, already checked against the application. */
   readonly monitor: string;
+  /** Absent to leave the candidate's own, already checked against the application. */
+  readonly monitorNewItems?: string | undefined;
   readonly searchOnAdd: boolean;
 }
 
@@ -133,6 +150,8 @@ export interface AddMediaRequest {
 export interface RecordChanges {
   readonly monitored?: boolean | undefined;
   readonly qualityProfileId?: number | undefined;
+  readonly metadataProfileId?: number | undefined;
+  readonly monitorNewItems?: string | undefined;
   readonly rootFolderPath?: string | undefined;
   readonly seriesType?: string | undefined;
   readonly minimumAvailability?: string | undefined;
@@ -236,9 +255,14 @@ export async function readConfigurationRecords(
     application,
     route,
   );
+  // A root folder is named by its path, which is what a record points at and a
+  // write sends; Lidarr's root folders also carry a display name, which is not.
   return records.map((record) => ({
     id: record.id,
-    name: text(record.name) ?? text(record.label) ?? text(record.path),
+    name:
+      kind === "root_folder"
+        ? (text(record.path) ?? text(record.name))
+        : (text(record.name) ?? text(record.label) ?? text(record.path)),
   }));
 }
 
@@ -372,12 +396,12 @@ export async function readLookupCandidate(
   client: UpstreamClient,
   application: MediaApplication,
   kind: MediaLookupKind,
-  metadataId: number,
+  metadataId: MetadataId,
 ): Promise<LookupCandidate | undefined> {
   const lookup = lookupProfiles[kind];
   const route = lookup.route;
   const body = await client.get(route, { term: lookup.term(metadataId) });
-  const results = parseUpstream(z.array(candidateSchema), body, application, route);
+  const results = parseUpstream(candidatesSchema(lookup), body, application, route);
   const match = results.find((result) => result[lookup.metadataIdField] === metadataId);
   if (match === undefined) {
     return undefined;
@@ -385,7 +409,7 @@ export async function readLookupCandidate(
   const existingId = count(match.id);
   return {
     metadataId,
-    title: match.title,
+    title: String(match[lookup.titleField]),
     existingId: existingId !== undefined && existingId > 0 ? existingId : undefined,
     resource: { ...match, id: existingId ?? 0 },
   };
@@ -412,7 +436,11 @@ export function addMediaPayload(
     ...(request.qualityProfileId === undefined
       ? {}
       : { qualityProfileId: request.qualityProfileId }),
+    ...(request.metadataProfileId === undefined
+      ? {}
+      : { metadataProfileId: request.metadataProfileId }),
     monitored: request.monitor !== "none",
+    ...(request.monitorNewItems === undefined ? {} : { monitorNewItems: request.monitorNewItems }),
     ...(request.tagIds === undefined ? {} : { tags: [...request.tagIds] }),
     addOptions: mediaApplicationProfiles[application].addOptions(request),
   };
@@ -442,9 +470,30 @@ export function createMedia(
  * does. Only a title's own record kind is accepted: a season is created with
  * its series, never on its own.
  */
-export async function createRecord(
+export function createRecord(
   client: UpstreamClient,
   kind: TitleRecordKind,
+  payload: UpstreamBody,
+): Promise<UpstreamResource | undefined> {
+  return createOnRoute(client, kind, payload);
+}
+
+/**
+ * Creates one record below a title — a Lidarr album — on its own route, with
+ * its title nested in the payload, and confirms what came back as
+ * {@link createMedia} does.
+ */
+export function createChildRecord(
+  client: UpstreamClient,
+  kind: MediaRecordKind,
+  payload: UpstreamBody,
+): Promise<UpstreamResource | undefined> {
+  return createOnRoute(client, kind, payload);
+}
+
+async function createOnRoute(
+  client: UpstreamClient,
+  kind: MediaRecordKind,
   payload: UpstreamBody,
 ): Promise<UpstreamResource | undefined> {
   const application = recordApplications[kind];
@@ -591,6 +640,12 @@ export function rewriteResource(
   if (changes.qualityProfileId !== undefined) {
     set("qualityProfileId", changes.qualityProfileId);
   }
+  if (changes.metadataProfileId !== undefined) {
+    set("metadataProfileId", changes.metadataProfileId);
+  }
+  if (changes.monitorNewItems !== undefined) {
+    set("monitorNewItems", changes.monitorNewItems);
+  }
   if (changes.seriesType !== undefined) {
     set("seriesType", changes.seriesType);
   }
@@ -652,6 +707,8 @@ export function recordState(
     id: resource.id,
     monitored: resource.monitored,
     qualityProfileId: resource.qualityProfileId,
+    metadataProfileId: resource.metadataProfileId,
+    monitorNewItems: resource.monitorNewItems,
     path: resource.path,
     rootFolderPath: resource.rootFolderPath,
     seriesType: resource.seriesType,

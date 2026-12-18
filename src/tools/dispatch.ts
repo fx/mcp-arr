@@ -1,6 +1,6 @@
 import type { AdapterRegistry, ApplicationCapability } from "../adapters/registry.js";
 import { type ApplicationId, applicationIds } from "../applications.js";
-import type { ApplyRecord, ApplySettlement } from "../state/apply-records.js";
+import type { ApplyRecord, ApplySettlement, BeginApplyInput } from "../state/apply-records.js";
 import {
   compareReadSet,
   fingerprintReadSet,
@@ -529,7 +529,7 @@ async function runApply(
   options: RunOptions,
   invocation: OperationInvocation,
 ): Promise<OperationRun> {
-  const claim = {
+  const claim: BeginApplyInput = {
     tool: options.operation.tool,
     variant: options.operation.variant,
     application: options.application,
@@ -544,6 +544,35 @@ async function runApply(
     return replayReceipt(options, existing);
   }
 
+  // The titles this apply writes to are claimed before its current state is
+  // read and released once its write has returned, so an overlapping apply to
+  // the same title reads what this one left rather than what both found.
+  const reader = options.operation.claims;
+  if (reader === undefined) {
+    return validateAndApply(options, invocation, claim);
+  }
+  let keys: readonly string[];
+  try {
+    keys = await reader(invocation);
+  } catch (error) {
+    return runFor(
+      errorOutcome(options.application, toolErrorForThrown(error, invocation.application)),
+    );
+  }
+  return options.context.state.titleLocks.runAll(keys, () =>
+    validateAndApply(options, invocation, claim),
+  );
+}
+
+/**
+ * Runs apply mode from its current-state validation on: validate, claim the
+ * receipt, then send.
+ */
+async function validateAndApply(
+  options: RunOptions,
+  invocation: OperationInvocation,
+  claim: BeginApplyInput,
+): Promise<OperationRun> {
   const preconditions = await readPreconditions(options.operation, invocation);
   if (!preconditions.ok) {
     return runFor(errorOutcome(options.application, preconditions.error));

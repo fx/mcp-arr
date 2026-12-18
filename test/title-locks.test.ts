@@ -39,4 +39,48 @@ describe("title locks", () => {
     await Promise.resolve();
     expect(locks.size).toBe(0);
   });
+
+  it("holds several titles at once, and two holders naming them in opposite orders both finish", async () => {
+    const locks = createTitleLocks();
+    const order: string[] = [];
+    let release: () => void = () => undefined;
+    const first = locks.runAll(["artist:b", "artist:a"], async () => {
+      order.push("first started");
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      order.push("first settled");
+      return "first";
+    });
+    const second = locks.runAll(["artist:a", "artist:b"], async () => {
+      order.push("second started");
+      return "second";
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(order).toEqual(["first started"]);
+    // A title the first holds is held for a single action too.
+    const single = locks.run("artist:b", async () => {
+      order.push("single started");
+      return "single";
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(order).toEqual(["first started"]);
+
+    release();
+    await expect(Promise.all([first, second, single])).resolves.toEqual([
+      "first",
+      "second",
+      "single",
+    ]);
+    expect(order.slice(0, 2)).toEqual(["first started", "first settled"]);
+    expect(order).toHaveLength(4);
+  });
+
+  it("runs at once when there is nothing to hold, and holds a title named twice once", async () => {
+    const locks = createTitleLocks();
+    await expect(locks.runAll([], async () => "free")).resolves.toBe("free");
+    await expect(locks.runAll(["artist:a", "artist:a"], async () => "once")).resolves.toBe("once");
+    await Promise.resolve();
+    expect(locks.size).toBe(0);
+  });
 });
