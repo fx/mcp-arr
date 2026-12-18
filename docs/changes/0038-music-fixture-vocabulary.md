@@ -116,7 +116,7 @@ Additionally:
   - [ ] Classify the music identifying and fact fields listed above
   - [ ] List Lidarr's state, event, type, monitor, protocol, quality, profile, codec, health-check, and command words, each with a comment naming its Lidarr 3.1.6.5079 source
   - [ ] Extend the table-driven rule test, and add the recurring-id test and the per-application word test, in `test/fixture-contract.test.ts` and `test/fixture-capture.test.ts`
-- [ ] Record the two rules in [Architecture — Testing Contract](../specs/architecture/#testing-contract), with a changelog row
+- [x] Record the two rules in [Architecture — Testing Contract](../specs/architecture/#testing-contract), with a changelog row
 
 ## Open Questions
 

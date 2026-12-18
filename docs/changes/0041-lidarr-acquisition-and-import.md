@@ -105,7 +105,7 @@ Additionally:
   - [ ] Extend execution with whole-group selection, the pre-send reprocess, the track-id and release equality guard, the explicit `replaceExistingFiles: false`, and the four disclosures, tested through the mutation matrix
   - [ ] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
   - [ ] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0040](./0040-lidarr-library-mutations.md) has not already, with their tests
-- [ ] Amend [Acquisition and Import](../specs/acquisition-and-import/) and [Activity Management](../specs/activity-management/) with their Lidarr requirements and changelog rows
+- [x] Amend [Acquisition and Import](../specs/acquisition-and-import/) and [Activity Management](../specs/activity-management/) with their Lidarr requirements and changelog rows
 
 ## Open Questions
 

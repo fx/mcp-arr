@@ -167,7 +167,7 @@ What implementing them requires of this change:
 - [ ] Read Lidarr's activity
   - [ ] Serve the queue, queue status, queue details, history, blocklist, health, command, and disk-space views for Lidarr, with the tracked-state, event-type, and protocol normalization and the blocklist media-filter refusal, tested over the fixtures and inline rows for unobserved states
   - [ ] Re-measure the `arr` listing and raise its recorded ceiling as the Testing Requirements state, and record in the PR that the `media` listing is byte-identical
-- [ ] Amend [Architecture](../specs/architecture/), [Library Management](../specs/library-management/), [Activity Management](../specs/activity-management/), [Configuration Reconciliation](../specs/configuration-reconciliation/), and [Tool Contracts](../specs/tool-contracts/) with changelog rows
+- [x] Amend [Architecture](../specs/architecture/), [Library Management](../specs/library-management/), [Activity Management](../specs/activity-management/), [Configuration Reconciliation](../specs/configuration-reconciliation/), and [Tool Contracts](../specs/tool-contracts/) with changelog rows
 
 ## Open Questions
 

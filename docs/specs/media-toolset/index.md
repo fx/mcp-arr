@@ -58,7 +58,7 @@ A kind of title is the `media` toolset's unit of vocabulary: `movie`, `series`, 
 - Several kinds MAY be served by one application; a kind MUST NOT be served by more than one.
 - A `media` tool MUST decide what to do with a title from its kind's declaration alone, never from which application answered, so a kind added later is served by its own declaration or not at all.
 - A kind whose application is not configured MUST be refused with `unconfigured_application` and a remediation naming the kind rather than the application.
-- Whether a title is in the library MUST be decided by its kind's declaration: a movie, a series, or an artist is in the library when its application holds its record, and an album is in the library when its application holds it monitored, since the application keeps an unmonitored record for every album of an artist it holds.
+- Whether a title is in the library MUST be decided by its kind's declaration: a movie, a series, or an artist is in the library when its application holds its record, and an album is in the library when its application holds it monitored, since the application keeps an unmonitored record for every album its metadata profile admits for an artist it holds.
 
 #### Scenario: Ask for a kind the deployment does not serve
 
@@ -193,6 +193,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - `media_add` MUST add the title with the [deployment defaults](#deployment-defaults), monitored, with every other new-record setting taken from the metadata the application's own lookup proposes, and MUST start a search for its missing media.
 - Adding a title already in the library MUST succeed with the outcome `already_in_library`, MUST NOT change the existing record, and MUST NOT start a search, including when the title was added by another call between this call's check and its add.
 - An album add MUST leave the album monitored and MUST NOT monitor any other album; where it adds the album's artist, that artist MUST monitor neither its existing albums nor albums the metadata source later reports.
+- An add of an album the application holds no record of, whose artist is in the library, MUST add it monitored under that artist and search for it, MUST NOT change anything about the artist, and reports `added`.
 - An add of an album the application holds unmonitored MUST monitor it and search for it, change nothing else, and report `added`; where the album's artist is not monitored, the result MUST warn that the album will not be searched for again until it is.
 - An id the metadata source does not know MUST fail with `not_found`.
 - The result MUST carry the title, exactly one outcome, `added` or `already_in_library`, and the resolution of the profile the title now has when that profile has one.
@@ -215,6 +216,12 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - **GIVEN** an album whose artist is not in the library
 - **WHEN** a caller adds the album
 - **THEN** the album and its artist are added, only that album is monitored, a search for it is started, and the album is still monitored after the application's first refresh of the artist
+
+#### Scenario: Add a second album of the same artist
+
+- **GIVEN** an earlier add of one album created its artist, and another album of that artist is not in the library
+- **WHEN** a caller adds the second album
+- **THEN** the second album is added monitored under the existing artist and searched for, no deployment default is consulted, and the artist's folder, profiles, and monitoring are unchanged
 
 #### Scenario: Follow an artist's new albums
 
@@ -439,4 +446,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-11-08 | `media_find` refuses search text that is only whitespace and ignores surrounding whitespace | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-11-08 | What a title lacks, and what a movie, series, or season search covers, are the monitored, released media only; one named episode is searched monitored or not | [0032-media-toolset-activity](../../changes/0032-media-toolset-activity.md) |
 | 2026-12-18 | Kinds made a declared contract: one declaration per kind names its application, record, lookup, unit, labels, settings, and words, tools decide from the kind alone, identity is each kind's metadata identifier, and default variables follow `ARR_MCP_MEDIA_<KIND>_<SETTING>` | [0037-media-toolset-kind-profiles](../../changes/0037-media-toolset-kind-profiles.md) |
-| 2026-12-18 | Artist and album kinds served by Lidarr: MusicBrainz identity, album membership as monitoring, metadata-profile defaults, resolution refused for kinds with no quality axis, find by id, the one-album add, the album as the unit, re-validation before an import whose command validates nothing, and the listing cap raised to 13 500 bytes | [0042-music-media-kinds](../../changes/0042-music-media-kinds.md) |
+| 2026-12-18 | Artist and album kinds served by Lidarr: MusicBrainz identity, album membership as monitoring, metadata-profile defaults, resolution refused for kinds with no quality axis, find by id, the one-album add and adds of further albums under an existing artist, the album as the unit, re-validation before an import whose command validates nothing, and the listing cap raised to 13 500 bytes | [0042-music-media-kinds](../../changes/0042-music-media-kinds.md) |

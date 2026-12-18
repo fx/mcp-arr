@@ -48,6 +48,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_library_change` MUST support adding a Sonarr series or Radarr movie from a lookup result with explicit root, quality profile, monitoring, and application-specific options.
 - `arr_library_change` MUST support adding a Lidarr artist, or one Lidarr album, from a lookup result with explicit root, quality profile, metadata profile, monitoring, and new-album monitoring.
 - A Lidarr album add MUST leave that album monitored after the application has applied its add options, MUST NOT monitor any other album an artist it adds already has, and MUST leave whether that artist monitors albums the metadata source reports later to the caller's explicit choice.
+- A Lidarr album add whose artist is already in the library MUST add the album under that artist and MUST NOT change the artist, and its plan MUST disclose that the add's root folder and profiles are not applied.
 - A Lidarr lookup MUST answer by name and by MusicBrainz id, and each result MUST say whether it is an artist or an album.
 - Add operations MUST detect existing library records and MUST NOT create duplicates silently.
 - Search-on-add MUST be an explicit input rather than an implicit default.
@@ -161,4 +162,4 @@ None.
 | 2026-08-27 | Earliest in-window candidate fixed as the anchor, and the out-of-window residual case defined | [0014-calendar-anchoring](../../changes/0014-calendar-anchoring.md) |
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-12-18 | Lidarr library views, lookup by name and MusicBrainz id, bounded album and track reads, string metadata ids, and track-file metadata added | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
-| 2026-12-18 | Lidarr artist and album adds with a metadata profile and the album-stays-monitored rule, artist and album monitoring, and the album-refresh and queued-move disclosures added | [0040-lidarr-library-mutations](../../changes/0040-lidarr-library-mutations.md) |
+| 2026-12-18 | Lidarr artist and album adds with a metadata profile, the album-stays-monitored rule, and album adds under an existing artist that leave it unchanged, artist and album monitoring, and the album-refresh and queued-move disclosures added | [0040-lidarr-library-mutations](../../changes/0040-lidarr-library-mutations.md) |
