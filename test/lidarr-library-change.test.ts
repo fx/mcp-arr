@@ -671,7 +671,9 @@ describe("the settled-artist guard", () => {
     for (const args of writesAttempted) {
       const result = await change(args);
       expect(result.status, String(args.intent)).toBe("error");
-      expect(result.applications[0]?.items?.[0]?.error?.code, String(args.intent)).toBe("conflict");
+      // The whole call is refused, not one item of it.
+      expect(errorCode(result), String(args.intent)).toBe("conflict");
+      expect(result.applications[0]?.items, String(args.intent)).toBeUndefined();
     }
     expect(writesSince(before)).toEqual([]);
 
@@ -747,6 +749,96 @@ describe("the settled-artist guard", () => {
     for (const args of attempts.slice(2)) {
       expect((await change(args)).status, String(args.intent)).toBe("ok");
     }
+  });
+
+  it("refuses to record a plan for any guarded write while the artist is pending", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const other = await artistRecord("1");
+    const { qualityProfile, rootFolder } = await configuration();
+    const [file] = await view({ view: "track_files", artist: artist.reference });
+    pending();
+    const before = lidarr.requests.length;
+
+    const plans: Record<string, unknown>[] = [
+      // A settled artist beside the pending one does not let the call through.
+      {
+        intent: "set_monitoring",
+        mode: "plan",
+        items: [other.reference, album.reference],
+        monitored: false,
+      },
+      { intent: "set_monitoring", mode: "plan", items: [artist.reference], monitored: false },
+      {
+        intent: "edit_media",
+        mode: "plan",
+        items: [artist.reference],
+        changes: { qualityProfile },
+      },
+      {
+        intent: "delete_media",
+        mode: "plan",
+        items: [other.reference, artist.reference],
+        deleteFiles: false,
+        addImportListExclusion: false,
+      },
+      {
+        intent: "delete_media",
+        mode: "plan",
+        items: [album.reference],
+        deleteFiles: true,
+        addImportListExclusion: false,
+      },
+      { intent: "delete_file", mode: "plan", files: [file?.reference] },
+      { intent: "move_media", mode: "plan", media: artist.reference, rootFolder },
+      { intent: "rename", mode: "plan", media: album.reference },
+    ];
+    for (const args of plans) {
+      const result = await change(args);
+      const label = `${String(args.intent)} ${JSON.stringify(args.items ?? args.media ?? args.files)}`;
+      expect(errorCode(result), label).toBe("conflict");
+      expect(result.mutation?.plan, label).toBeUndefined();
+    }
+    expect(writesSince(before)).toEqual([]);
+  });
+
+  it("refuses a write to an artist whose record names no MusicBrainz id, and to its albums and files", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const [file] = await view({ view: "track_files", artist: artist.reference });
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    if (held === undefined) {
+      throw new Error("Expected the recorded artist");
+    }
+    const before = lidarr.requests.length;
+
+    // Absent, and blank: an unobserved state, a recorded artist with its id taken off.
+    for (const foreignArtistId of [undefined, " "]) {
+      if (foreignArtistId === undefined) {
+        delete held.foreignArtistId;
+      } else {
+        held.foreignArtistId = foreignArtistId;
+      }
+      for (const args of [
+        { intent: "set_monitoring", mode: "apply", items: [artist.reference], monitored: false },
+        { intent: "set_monitoring", mode: "apply", items: [album.reference], monitored: false },
+        {
+          intent: "delete_media",
+          mode: "apply",
+          items: [album.reference],
+          deleteFiles: false,
+          addImportListExclusion: true,
+        },
+        { intent: "delete_file", mode: "plan", files: [file?.reference] },
+        { intent: "rename", mode: "apply", media: artist.reference },
+      ] as Record<string, unknown>[]) {
+        const result = await change(args);
+        expect(errorCode(result), `${String(args.intent)} ${String(foreignArtistId)}`).toBe(
+          "unexpected_response",
+        );
+      }
+    }
+    expect(writesSince(before)).toEqual([]);
   });
 
   it("refuses at apply a monitoring plan made while the artist was settled", async () => {

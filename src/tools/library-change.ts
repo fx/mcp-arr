@@ -696,16 +696,25 @@ async function readSettledTitle(
  * application that keeps no such actions on its records passes everything and
  * reads nothing.
  *
+ * A title that is still pending refuses the whole call, in plan mode as in
+ * apply, rather than one item of it: a plan made while the artist is
+ * unsettled is refused rather than recorded. So does a title whose record
+ * names no metadata identifier, because every such write runs under the
+ * title's claim and that identifier is the claim's key: a write that cannot be
+ * claimed is not sent. A title that cannot be read at all fails only the items
+ * resting on it, as any other unreadable selection does.
+ *
  * Each title is read once per call. A title found settled is fingerprinted, so
- * a plan made against it is re-checked at apply, and its metadata identifier is
- * the claim the call's decision rests on, so the dispatcher can confirm the
- * call holds it.
+ * a plan made against it is re-checked at apply, and its claim is what the
+ * call's decision rests on, so the dispatcher can confirm the call holds it.
  */
 interface SettledGuard {
-  /** The refusal for one record of a kind, or `undefined` once its title has settled. */
+  /** The refusal of one record of a kind, or `undefined` once its title has settled. */
   check(record: UpstreamResource, kind: MediaRecordKind): Promise<ToolError | undefined>;
   /** The same for something under a title that names it by id — a track file. */
   checkTitle(titleId: number | undefined): Promise<ToolError | undefined>;
+  /** The refusal of the whole call, once any title checked has refused it. */
+  refusal(): ToolError | undefined;
   /** Every title found settled, for the read set. */
   observations(): readonly ReadSetObservation[];
   /** The claim of every title found settled. */
@@ -718,11 +727,28 @@ function settledGuard(
 ): SettledGuard {
   const profile = mediaApplicationProfiles[application];
   const reads = new Map<number, Promise<Resolved<UpstreamResource>>>();
-  const settled = new Map<number, UpstreamResource>();
+  const settled = new Map<number, string>();
   const lookup = titleLookupKind(profile);
+  let refused: ToolError | undefined;
 
-  const settle = (title: UpstreamResource): undefined => {
-    settled.set(title.id, title);
+  /** Accepts a title read in full, or refuses the call over it. */
+  const accept = (title: UpstreamResource): ToolError | undefined => {
+    const metadataId =
+      lookup === undefined ? undefined : textOf(title, lookupProfiles[lookup].metadataIdField);
+    const refusal = hasPendingAddOptions(title)
+      ? pendingAddConflict(invocation, profile)
+      : metadataId === undefined
+        ? createToolError({
+            code: "unexpected_response",
+            message: `${application}: a ${profile.record.kind} this write touches names no metadata identifier, so the write cannot be serialized with others to it, and nothing was sent`,
+            application,
+          })
+        : undefined;
+    if (refusal !== undefined) {
+      refused ??= refusal;
+      return refusal;
+    }
+    settled.set(title.id, titleClaim(profile, metadataId as string));
     return undefined;
   };
   const checkTitle = async (titleId: number | undefined): Promise<ToolError | undefined> => {
@@ -737,7 +763,13 @@ function settledGuard(
     }
     let read = reads.get(titleId);
     if (read === undefined) {
-      read = readSettledTitle(invocation, application, titleId).catch(
+      read = readRecordResource(
+        invocation.adapter.client,
+        application,
+        profile.record.kind,
+        titleId,
+      ).then(
+        (title): Resolved<UpstreamResource> => ({ ok: true, value: title }),
         (error: unknown): Resolved<UpstreamResource> => ({
           ok: false,
           error: toolErrorForThrown(error, application),
@@ -746,7 +778,7 @@ function settledGuard(
       reads.set(titleId, read);
     }
     const answer = await read;
-    return answer.ok ? settle(answer.value) : answer.error;
+    return answer.ok ? accept(answer.value) : answer.error;
   };
 
   return {
@@ -754,26 +786,16 @@ function settledGuard(
       if (!profile.pendingAddOptions) {
         return undefined;
       }
-      if (kind === profile.record.kind) {
-        return hasPendingAddOptions(record)
-          ? pendingAddConflict(invocation, profile)
-          : settle(record);
-      }
-      return checkTitle(titleIdOf(record, profile));
+      return kind === profile.record.kind ? accept(record) : checkTitle(titleIdOf(record, profile));
     },
     checkTitle,
+    refusal: () => refused,
     observations: () =>
-      [...settled.values()].map((title) => ({
-        key: `settled:${profile.record.kind}:${title.id}`,
+      [...settled.keys()].map((id) => ({
+        key: `settled:${profile.record.kind}:${id}`,
         value: { pendingAdd: false },
       })),
-    claims: () =>
-      lookup === undefined
-        ? []
-        : [...settled.values()].flatMap((title) => {
-            const metadataId = textOf(title, lookupProfiles[lookup].metadataIdField);
-            return metadataId === undefined ? [] : [titleClaim(profile, metadataId)];
-          }),
+    claims: () => [...new Set(settled.values())],
   };
 }
 
@@ -1538,6 +1560,10 @@ async function readItemPreconditions(
   };
 
   const read = await readItems(invocation, application, intent.intent, intent.items, itemChanges);
+  const refusal = read.guard.refusal();
+  if (refusal !== undefined) {
+    return blocked(refusal);
+  }
   const context: ItemsContext = {
     kind: contextKind,
     form: "items",
@@ -1734,6 +1760,11 @@ async function readDeletePreconditions(
       ...(unconfirmedFiles ? { appliedWarnings: [unconfirmedFileDeletion] } : {}),
     });
     selectedKinds.add(checked.value.kind);
+  }
+
+  const refusal = guard.refusal();
+  if (refusal !== undefined) {
+    return blocked(refusal);
   }
 
   const scope = describeSelection(items, "record");
@@ -2079,6 +2110,10 @@ async function readFilePreconditions(
     intent.files,
     intent.intent === "delete_file" ? "identity" : "metadata",
   );
+  const refusal = read.guard.refusal();
+  if (refusal !== undefined) {
+    return blocked(refusal);
+  }
   const grouping = checkSingleParent(invocation, read.selected);
   if (grouping !== undefined) {
     return blocked(grouping);
