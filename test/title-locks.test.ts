@@ -95,17 +95,28 @@ describe("title locks", () => {
     expect(titleLockKey("movie", 603)).toBe("movie:603");
   });
 
-  it("keeps an unsettled write's mark on its titles until that receipt is cleared", () => {
+  it("holds a title back only while an unsettled request touching it is pending", () => {
     const locks = createTitleLocks();
-    locks.markUnsettled(["artist:a", "artist:b"], "apl_one");
-    locks.markUnsettled(["artist:b"], "apl_two");
+    const verify = async () => ({ status: "unknown" as const, evidence: "" });
+    locks.markUnsettled("apl_one", 1_000, [
+      { claims: ["artist:a"], references: ["med_1"], verify },
+      { claims: ["artist:b"], references: ["med_2"], verify },
+    ]);
 
-    expect(locks.unsettledReceipts(["artist:a"])).toEqual(["apl_one"]);
-    expect(locks.unsettledReceipts(["artist:b", "artist:c"])).toEqual(["apl_one", "apl_two"]);
+    expect(locks.unsettledFor(["artist:a"]).map((entry) => entry.receipt)).toEqual(["apl_one"]);
+    expect(locks.unsettledFor(["artist:c"])).toEqual([]);
+
+    const entry = locks.unsettledEntry("apl_one");
+    const first = entry?.requests[0];
+    if (first !== undefined) {
+      first.status = "applied";
+    }
+    // Artist a's request settled; artist b's has not.
+    expect(locks.unsettledFor(["artist:a"])).toEqual([]);
+    expect(locks.unsettledFor(["artist:b"]).map((held) => held.receipt)).toEqual(["apl_one"]);
 
     locks.clearUnsettled("apl_one");
-    expect(locks.unsettledReceipts(["artist:a", "artist:b"])).toEqual(["apl_two"]);
-    locks.clearUnsettled("apl_two");
-    expect(locks.unsettledReceipts(["artist:b"])).toEqual([]);
+    expect(locks.unsettledFor(["artist:b"])).toEqual([]);
+    expect(locks.unsettledEntry("apl_one")).toBeUndefined();
   });
 });

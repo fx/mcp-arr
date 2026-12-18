@@ -83,7 +83,7 @@ import {
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError } from "../http/errors.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { titleLockKey, type WriteVerification } from "../state/title-locks.js";
+import { titleLockKey } from "../state/title-locks.js";
 import { canonicalJson } from "../state/tokens.js";
 import {
   createToolError,
@@ -2691,34 +2691,16 @@ async function readMovePreconditions(
 /* -------------------------------------------------------------------------- */
 
 /**
- * How a later call establishes what writes this call sent and lost the answer
- * to did, by reading upstream and sending nothing.
+ * How a later call establishes what each request this call sent and lost the
+ * answer to did, by reading upstream and sending nothing.
  *
- * Each reading is the write's own effect: an add's record now in the library,
- * a monitoring or record change now holding the requested values, a deleted
- * record now gone, a started command now known to the instance. Every reading
- * says `applied`, `absent`, or `unknown`, and the call's is `applied` once any
- * of its writes is seen to have landed — something of it happened, so it is
- * not one to send again — `absent` only when every one is provably absent,
- * and `unknown` otherwise.
+ * Every request is settled on its own, by its own effect: an add's record now
+ * in the library, a record change now holding the written values, an album
+ * now in the requested monitoring state, a deleted record now gone, a started
+ * command now listed. Each names the titles it touched and the items resting
+ * on it, so a title is held back only while a request touching it is
+ * unsettled, and each item reports its own request's outcome.
  */
-function combined(readings: readonly WriteVerification[], noun: string): WriteVerification {
-  const applied = readings.filter((reading) => reading.status === "applied").length;
-  const absent = readings.filter((reading) => reading.status === "absent").length;
-  if (applied > 0) {
-    return {
-      status: "applied",
-      evidence: `a later re-read found ${applied} of ${readings.length} ${noun}(s) this write sent in effect`,
-    };
-  }
-  if (readings.length > 0 && absent === readings.length) {
-    return {
-      status: "absent",
-      evidence: `a later re-read found none of the ${readings.length} ${noun}(s) this write sent in effect`,
-    };
-  }
-  return { status: "unknown", evidence: "" };
-}
 
 /** A record read as the instance now holds it, or `undefined` where it is gone. */
 async function readIfPresent(
@@ -2752,22 +2734,27 @@ function addSettlement(
   const client = invocation.adapter.client;
   const { candidate, child } = context;
   return {
-    claims: [context.claim],
-    verify: async () => {
-      const found =
-        child === undefined
-          ? await findTitleByMetadataId(client, application, candidate.metadataId)
-          : await child.profile.findHeld(client, application, candidate.metadataId);
-      return found === undefined
-        ? {
-            status: "absent",
-            evidence: `a later re-read found no “${candidate.title}” in the library`,
-          }
-        : {
-            status: "applied",
-            evidence: `a later re-read found “${candidate.title}” in the library`,
-          };
-    },
+    requests: [
+      {
+        claims: [context.claim],
+        references: [],
+        verify: async () => {
+          const found =
+            child === undefined
+              ? await findTitleByMetadataId(client, application, candidate.metadataId)
+              : await child.profile.findHeld(client, application, candidate.metadataId);
+          return found === undefined
+            ? {
+                status: "absent",
+                evidence: `a later re-read found no “${candidate.title}” in the library`,
+              }
+            : {
+                status: "applied",
+                evidence: `a later re-read found “${candidate.title}” in the library`,
+              };
+        },
+      },
+    ],
   };
 }
 
@@ -2777,57 +2764,66 @@ function itemsSettlement(
   context: ItemsContext,
   unresolved: ReadonlySet<string>,
 ): UnsettledWrite | undefined {
-  const claims = context.items.flatMap((item) =>
-    item.status === "ok" && item.claim !== undefined && unresolved.has(item.resourcePath)
-      ? [item.claim]
-      : [],
-  );
-  if (claims.length === 0) {
-    return undefined;
-  }
   const client = invocation.adapter.client;
   const profile = mediaApplicationProfiles[application];
-  const writes = context.writes.filter((write) => unresolved.has(write.path));
-  const originals = new Map(
-    context.items.flatMap((item) =>
-      item.status === "ok" ? [[item.resourcePath, item.resource] as const] : [],
-    ),
-  );
-  return {
-    claims: [...new Set(claims)],
-    verify: async () => {
-      const readings: WriteVerification[] = [];
-      for (const write of writes) {
-        if (write.ids !== undefined && profile.childMonitoring !== undefined) {
-          const wanted = (write.payload as { monitored?: unknown }).monitored;
-          const reread = await profile.childMonitoring.readBack(client, application, write.ids);
-          for (const record of reread) {
-            readings.push({
-              status: record.monitored === wanted ? "applied" : "absent",
-              evidence: "",
-            });
-          }
-          continue;
-        }
-        const now = await readIfPresent(client, application, write.path);
-        const original = originals.get(write.path);
-        const state = (resource: UpstreamResource) =>
-          canonicalJson(recordState(application, resource));
-        readings.push({
-          status:
-            now === undefined
-              ? "unknown"
-              : state(now) === state(write.payload as UpstreamResource)
-                ? "applied"
-                : original !== undefined && state(now) === state(original)
-                  ? "absent"
-                  : "unknown",
-          evidence: "",
-        });
+  const state = (resource: UpstreamResource) => canonicalJson(recordState(application, resource));
+  const requests = context.writes
+    .filter((write) => unresolved.has(write.path))
+    .flatMap((write) => {
+      const resting = context.items.filter(
+        (item): item is Extract<ItemValidation, { status: "ok" }> =>
+          item.status === "ok" && item.resourcePath === write.path && item.changed,
+      );
+      const claims = [
+        ...new Set(resting.flatMap((item) => (item.claim === undefined ? [] : [item.claim]))),
+      ];
+      if (claims.length === 0) {
+        return [];
       }
-      return combined(readings, "change");
-    },
-  };
+      const monitoring = profile.childMonitoring;
+      if (write.ids !== undefined && monitoring !== undefined) {
+        // One request named several albums, and each is seen to have changed
+        // or not on its own, so each settles on its own.
+        const wanted = (write.payload as { monitored?: unknown }).monitored;
+        return resting.map((item) => ({
+          claims: item.claim === undefined ? [] : [item.claim],
+          references: [item.reference],
+          verify: async () => {
+            const [album] = await monitoring.readBack(client, application, [item.id]);
+            return album?.monitored === wanted
+              ? {
+                  status: "applied" as const,
+                  evidence: "a later re-read found an album in the requested state",
+                }
+              : { status: "absent" as const, evidence: "a later re-read found an album unchanged" };
+          },
+        }));
+      }
+      const original = resting[0]?.resource;
+      return [
+        {
+          claims,
+          references: resting.map((item) => item.reference),
+          verify: async () => {
+            const now = await readIfPresent(client, application, write.path);
+            if (now !== undefined && state(now) === state(write.payload as UpstreamResource)) {
+              return {
+                status: "applied" as const,
+                evidence: "a later re-read found a record holding the written values",
+              };
+            }
+            if (now !== undefined && original !== undefined && state(now) === state(original)) {
+              return {
+                status: "absent" as const,
+                evidence: "a later re-read found a record unchanged",
+              };
+            }
+            return { status: "unknown" as const, evidence: "" };
+          },
+        },
+      ];
+    });
+  return requests.length === 0 ? undefined : { requests };
 }
 
 function requestsSettlement(
@@ -2836,35 +2832,45 @@ function requestsSettlement(
   context: RequestsContext,
   unresolved: ReadonlySet<string>,
 ): UnsettledWrite | undefined {
-  const claims = context.items.flatMap((item) =>
-    item.claim !== undefined && item.requestPath !== undefined && unresolved.has(item.requestPath)
-      ? [item.claim]
-      : [],
-  );
-  if (claims.length === 0) {
-    return undefined;
-  }
   const client = invocation.adapter.client;
-  const paths = context.requests
-    .map((request) => request.path)
-    .filter((path) => unresolved.has(path));
-  return {
-    claims: [...new Set(claims)],
-    // Each of these requests deletes what its path names, so it has landed
-    // exactly when the path no longer answers.
-    verify: async () => {
-      const readings: WriteVerification[] = [];
-      for (const path of paths) {
-        const now = await readIfPresent(client, application, path);
-        readings.push({ status: now === undefined ? "applied" : "absent", evidence: "" });
-      }
-      return combined(readings, "deletion");
-    },
-  };
+  const requests = context.requests
+    .filter((request) => unresolved.has(request.path))
+    .flatMap((request) => {
+      const resting = context.items.filter((item) => item.requestPath === request.path);
+      const claims = [
+        ...new Set(resting.flatMap((item) => (item.claim === undefined ? [] : [item.claim]))),
+      ];
+      return claims.length === 0
+        ? []
+        : [
+            {
+              claims,
+              references: resting.map((item) => item.reference),
+              // Each of these requests deletes what its path names, so it has
+              // landed exactly when the path no longer answers.
+              verify: async () =>
+                (await readIfPresent(client, application, request.path)) === undefined
+                  ? {
+                      status: "applied" as const,
+                      evidence: "a later re-read found a deleted record gone",
+                    }
+                  : {
+                      status: "absent" as const,
+                      evidence: "a later re-read found a record still there",
+                    },
+            },
+          ];
+    });
+  return requests.length === 0 ? undefined : { requests };
 }
 
 const startedCommandSchema = z.array(
-  z.looseObject({ name: upstreamText, body: z.record(z.string(), z.unknown()).nullish() }),
+  z.looseObject({
+    name: upstreamText,
+    queued: upstreamText,
+    started: upstreamText,
+    body: z.record(z.string(), z.unknown()).nullish(),
+  }),
 );
 
 function commandSettlement(
@@ -2877,30 +2883,50 @@ function commandSettlement(
     return undefined;
   }
   const client = invocation.adapter.client;
-  const field = mediaApplicationProfiles[application].record.field;
   const name = upstreamCommandName(application, context.workflow);
+  // Captured before the command is sent, so a command the instance lists as
+  // queued before it is never taken for this one.
+  const sentAt = invocation.state.clock.now();
+  const sent = Object.entries(payload);
   return {
-    claims: [context.claim],
-    // A command the instance accepted is listed among its commands, under the
-    // allowlisted name, for the record it was sent for.
-    verify: async () => {
-      const route = "command";
-      const commands = parseUpstream(
-        startedCommandSchema,
-        await client.get(route),
-        application,
-        route,
-      );
-      const known = commands.some(
-        (command) => command.name === name && command.body?.[field] === payload[field],
-      );
-      return known
-        ? { status: "applied", evidence: `a later re-read found the ${name} command it started` }
-        : {
-            status: "absent",
-            evidence: `a later re-read found no ${name} command for the record it named`,
-          };
-    },
+    requests: [
+      {
+        claims: [context.claim],
+        references: [context.reference],
+        // A command this dispatch started is listed under the allowlisted name,
+        // queued no earlier than it was sent, carrying exactly what was sent:
+        // the record, and for a move where from and where to.
+        verify: async () => {
+          const route = "command";
+          const commands = parseUpstream(
+            startedCommandSchema,
+            await client.get(route),
+            application,
+            route,
+          );
+          const ours = commands.some((command) => {
+            const at = Date.parse(command.queued ?? command.started ?? "");
+            return (
+              command.name === name &&
+              Number.isFinite(at) &&
+              at >= sentAt &&
+              sent.every(
+                ([key, value]) => canonicalJson(command.body?.[key]) === canonicalJson(value),
+              )
+            );
+          });
+          return ours
+            ? {
+                status: "applied",
+                evidence: `a later re-read found the ${name} command it started`,
+              }
+            : {
+                status: "absent",
+                evidence: `a later re-read found no ${name} command it started`,
+              };
+        },
+      },
+    ],
   };
 }
 

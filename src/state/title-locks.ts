@@ -45,14 +45,34 @@ export interface WriteVerification {
 }
 
 /**
- * How a later call settles an unsettled write by reading upstream, and from
- * when an `absent` reading proves the write did not land: a write abandoned at
- * its deadline may still be running upstream until then.
+ * One request of a write whose answer was lost: the titles it touched, the
+ * items whose outcome rests on it, and how a later call reads what it did.
  */
-export interface UnsettledCheck {
+export interface UnsettledRequest {
+  readonly claims: readonly string[];
+  readonly references: readonly string[];
   readonly verify: () => Promise<WriteVerification>;
-  /** The time from which a write still absent cannot land any more. */
-  readonly landsBy: number;
+}
+
+/** One request of an unsettled write, with what reading it has established so far. */
+export interface UnsettledRequestState {
+  readonly request: UnsettledRequest;
+  /** `pending` until a read settles it; only a pending request holds its titles back. */
+  status: "pending" | "applied" | "failed";
+  evidence?: string | undefined;
+}
+
+/**
+ * A write whose answer was lost, request by request, under its receipt.
+ *
+ * `landsBy` is the time from which a request still absent cannot land any
+ * more — a request abandoned at its deadline may still be running upstream
+ * until then — or `undefined` where nothing can be read to settle it.
+ */
+export interface UnsettledEntry {
+  readonly receipt: string;
+  readonly landsBy: number | undefined;
+  readonly requests: readonly UnsettledRequestState[];
 }
 
 export interface TitleLocks {
@@ -67,21 +87,25 @@ export interface TitleLocks {
    */
   runAll<TResult>(keys: readonly string[], action: () => Promise<TResult>): Promise<TResult>;
   /**
-   * Marks titles as written to by an apply whose outcome nothing established,
+   * Records an apply whose outcome nothing established, request by request,
    * under that apply's receipt.
    *
    * Releasing a claim says the write returned, not that it took effect or did
    * not: a create whose answer was lost may still be running upstream, and a
    * different write to the same title, reading the title before it lands,
-   * would act as if it never happened. So the mark outlives the claim, and a
-   * later write holding any of these titles is refused while it stands.
+   * would act as if it never happened. So each request's titles stay held
+   * back after the claim is released, until a read settles that request.
    */
-  markUnsettled(keys: readonly string[], receipt: string, check?: UnsettledCheck): void;
-  /** The receipts marked on any of these titles, until each is cleared. */
-  unsettledReceipts(keys: readonly string[]): readonly string[];
-  /** How one marked receipt can be settled by reading upstream, where it can be. */
-  unsettledCheck(receipt: string): UnsettledCheck | undefined;
-  /** Clears one receipt's marks, once its outcome is established or it is gone. */
+  markUnsettled(
+    receipt: string,
+    landsBy: number | undefined,
+    requests: readonly UnsettledRequest[],
+  ): void;
+  /** The unsettled writes with a pending request touching any of these titles. */
+  unsettledFor(keys: readonly string[]): readonly UnsettledEntry[];
+  /** One receipt's unsettled write, where it is held. */
+  unsettledEntry(receipt: string): UnsettledEntry | undefined;
+  /** Forgets one receipt's unsettled write, once it is settled or gone. */
   clearUnsettled(receipt: string): void;
   /** How many titles have an action running or waiting. */
   readonly size: number;
@@ -89,10 +113,9 @@ export interface TitleLocks {
 
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
-  // Title key to the receipts of unsettled writes to it. Bounded by the
-  // writes whose outcome is unknown, each cleared once it settles or expires.
-  const unsettled = new Map<string, Set<string>>();
-  const checks = new Map<string, UnsettledCheck>();
+  // Receipt to its unsettled write. Bounded by the writes whose outcome is
+  // unknown, each cleared once it settles or its receipt is gone.
+  const unsettled = new Map<string, UnsettledEntry>();
 
   const run = <TResult>(key: string, action: () => Promise<TResult>): Promise<TResult> => {
     const previous = tails.get(key) ?? Promise.resolve();
@@ -122,30 +145,27 @@ export function createTitleLocks(): TitleLocks {
       }
       return held();
     },
-    markUnsettled(keys, receipt, check) {
-      if (check !== undefined) {
-        checks.set(receipt, check);
-      }
-      for (const key of keys) {
-        const receipts = unsettled.get(key) ?? new Set<string>();
-        receipts.add(receipt);
-        unsettled.set(key, receipts);
-      }
+    markUnsettled(receipt, landsBy, requests) {
+      unsettled.set(receipt, {
+        receipt,
+        landsBy,
+        requests: requests.map((request) => ({ request, status: "pending" })),
+      });
     },
-    unsettledReceipts(keys) {
-      return [...new Set(keys.flatMap((key) => [...(unsettled.get(key) ?? [])]))];
+    unsettledFor(keys) {
+      const wanted = new Set(keys);
+      return [...unsettled.values()].filter((entry) =>
+        entry.requests.some(
+          (state) =>
+            state.status === "pending" && state.request.claims.some((claim) => wanted.has(claim)),
+        ),
+      );
     },
-    unsettledCheck(receipt) {
-      return checks.get(receipt);
+    unsettledEntry(receipt) {
+      return unsettled.get(receipt);
     },
     clearUnsettled(receipt) {
-      checks.delete(receipt);
-      for (const [key, receipts] of unsettled) {
-        receipts.delete(receipt);
-        if (receipts.size === 0) {
-          unsettled.delete(key);
-        }
-      }
+      unsettled.delete(receipt);
     },
     get size() {
       return tails.size;

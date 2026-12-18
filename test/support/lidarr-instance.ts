@@ -92,13 +92,16 @@ export interface LidarrInstance {
   fail(failure: LidarrFailure): void;
   /** Delays every write by this long before it is applied, so overlapping calls interleave. */
   delayWrites(ms: number): void;
-  /** Applies every write and then drops the connection, as a lost answer would. */
-  loseWriteAnswers(lose: boolean): void;
+  /**
+   * Applies every write — or every write to a route the pattern matches — and
+   * then drops the connection, as a lost answer would.
+   */
+  loseWriteAnswers(lose: boolean | RegExp): void;
   /**
    * Drops the connection on every write before applying it, as a request lost
    * on its way, or one the instance never got to, would leave things.
    */
-  dropWrites(drop: boolean): void;
+  dropWrites(drop: boolean | RegExp): void;
   close(): Promise<void>;
 }
 
@@ -165,8 +168,12 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let writeDelay = 0;
   let monitoredOnly: readonly number[] | undefined;
   let exactLookups = false;
-  let loseAnswers = false;
-  let dropWriteRequests = false;
+  let loseAnswers: boolean | RegExp = false;
+  let dropWriteRequests: boolean | RegExp = false;
+  /** The route of the write being answered, for a mode that names routes. */
+  let writingRoute = "";
+  const applies = (mode: boolean | RegExp, route: string): boolean =>
+    typeof mode === "boolean" ? mode : mode.test(route);
   // Well clear of every identifier the recorded fixtures use, so a created
   // record is always distinguishable from one that was already there.
   let nextId = 90_001;
@@ -276,7 +283,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
 
   /** Answers a write this instance has already applied, or loses the answer. */
   const settleWrite = (response: ServerResponse, status: number, body?: unknown): void => {
-    if (loseAnswers) {
+    if (applies(loseAnswers, writingRoute)) {
       response.socket?.destroy();
       return;
     }
@@ -326,7 +333,8 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     if (writeDelay > 0) {
       await new Promise((resolve) => setTimeout(resolve, writeDelay));
     }
-    if (dropWriteRequests) {
+    writingRoute = route;
+    if (applies(dropWriteRequests, route)) {
       response.socket?.destroy();
       return;
     }
@@ -448,6 +456,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         body,
         status: "queued",
         result: "unknown",
+        queued: new Date().toISOString(),
       };
       nextCommandId += 1;
       commands = [started, ...commands];

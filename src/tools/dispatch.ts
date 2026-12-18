@@ -10,6 +10,7 @@ import {
   type ReadSetObservation,
 } from "../state/plans.js";
 import { type ReferenceStore, referenceKindForToken } from "../state/references.js";
+import type { UnsettledEntry } from "../state/title-locks.js";
 import type { WorkflowState } from "../state/workflow.js";
 import {
   createToolError,
@@ -550,8 +551,19 @@ async function runApply(
   // through current-state validation again like any other apply.
   if (existing !== undefined && existing.state !== "failed") {
     // A repeat of a write whose answer was lost first tries to establish what
-    // it did, by reading; one now shown not to have landed is retried below.
-    const current = await settleByReading(options, existing);
+    // it did, by reading, holding the claims of the titles it touched so the
+    // reading and what it settles are serialized with every other writer to
+    // them; one now shown not to have landed is retried below.
+    const entry = options.context.state.titleLocks.unsettledEntry(existing.reference);
+    const current =
+      existing.state === "outcome_unknown" && entry?.landsBy !== undefined
+        ? await options.context.state.titleLocks.runAll(pendingClaims(entry), () =>
+            settleRepeat(options, existing),
+          )
+        : existing;
+    if (!("state" in current)) {
+      return runFor(errorOutcome(options.application, current));
+    }
     if (current.state !== "failed") {
       return replayReceipt(options, current);
     }
@@ -587,7 +599,10 @@ async function runApply(
       // that apply left behind.
       const settled = options.context.state.applies.find(claim);
       if (settled !== undefined && settled.state !== "failed") {
-        const current = await settleByReading(options, settled);
+        const current = await settleRepeat(options, settled);
+        if (!("state" in current)) {
+          return runFor(errorOutcome(options.application, current));
+        }
         if (current.state !== "failed") {
           return replayReceipt(options, current);
         }
@@ -597,20 +612,27 @@ async function runApply(
         return runFor(errorOutcome(options.application, unsettled));
       }
       const result = await validateAndApply(options, invocation, claim, held);
-      if (!("unheld" in result) && result.receipt?.state === "outcome_unknown") {
+      if (
+        !("unheld" in result) &&
+        result.receipt?.state === "outcome_unknown" &&
+        (result.unsettled !== undefined || held.length > 0)
+      ) {
         // Only the titles the unresolved requests touched stay held back: a
         // title this call claimed and sent nothing to is not at risk. The
         // whole claim is the fallback where the operation could not say.
         const timeoutMs = invocation.adapter.client.timeoutMs ?? defaultUpstreamTimeoutMs;
         options.context.state.titleLocks.markUnsettled(
-          result.unsettled?.claims ?? held,
           result.receipt.reference,
           result.unsettled === undefined
             ? undefined
-            : {
-                verify: result.unsettled.verify,
-                landsBy: options.context.state.clock.now() + timeoutMs + landingMarginMs,
-              },
+            : options.context.state.clock.now() + timeoutMs + landingMarginMs,
+          result.unsettled?.requests ?? [
+            {
+              claims: held,
+              references: [],
+              verify: async () => ({ status: "unknown", evidence: "" }),
+            },
+          ],
         );
       }
       return result;
@@ -639,88 +661,114 @@ async function runApply(
  */
 const landingMarginMs = 120_000;
 
-/**
- * Tries to settle a write whose answer was lost by reading upstream, sending
- * nothing.
- *
- * The operation that sent it said how to read what it did. A write whose
- * effect is there is settled `succeeded`; one whose effect is provably absent,
- * once it can no longer be landing, is settled `failed`, which a repeat may
- * retry; anything else is left as it was. Whatever settled it is kept as the
- * receipt's evidence. A receipt with no way to read it is returned unchanged.
- */
-async function settleByReading(options: RunOptions, record: ApplyRecord): Promise<ApplyRecord> {
-  if (record.state !== "outcome_unknown") {
-    return record;
-  }
-  const locks = options.context.state.titleLocks;
-  const check = locks.unsettledCheck(record.reference);
-  if (check === undefined) {
-    return record;
-  }
-  const verified = await check.verify().catch(() => ({ status: "unknown" as const, evidence: "" }));
-  const now = options.context.state.clock.now();
-  const settled = await options.context.state.applies.reconcile(record.reference, async (held) => {
-    if (verified.status === "applied") {
-      return { status: "succeeded", evidence: verified.evidence };
-    }
-    if (verified.status === "absent" && now >= check.landsBy) {
-      return {
-        status: "failed",
-        evidence: verified.evidence,
-        error:
-          held.error ??
-          createToolError({
-            code: "unexpected_response",
-            message: `${options.application}: the earlier write was not answered`,
-            application: options.application,
-          }),
-      };
-    }
-    return { status: "indeterminate" };
-  });
-  if (settled.status === "unresolved") {
-    locks.clearUnsettled(record.reference);
-    return record;
-  }
-  if (settled.record.state !== "outcome_unknown") {
-    locks.clearUnsettled(record.reference);
-  }
-  return settled.record;
+/** The claims an unsettled write's pending requests still hold back. */
+function pendingClaims(entry: UnsettledEntry): readonly string[] {
+  return [
+    ...new Set(
+      entry.requests
+        .filter((state) => state.status === "pending")
+        .flatMap((state) => state.request.claims),
+    ),
+  ];
 }
 
 /**
- * The refusal of an apply to a title an earlier write left unsettled.
+ * Tries to settle the pending requests of unsettled writes by reading
+ * upstream, sending nothing — only those touching `keys`, where given.
  *
- * Each earlier write still `outcome_unknown` is first settled by reading, if
- * it can be; one that settles, and one the process no longer holds, stands in
- * the way no longer. A title another write may still be changing upstream is
- * not one this write can read and act on, so it is refused before anything is
- * read or sent, naming when the earlier write can no longer be landing.
+ * Each request is settled on its own: `applied` where its effect is there to
+ * see, `failed` where it is provably absent once it can no longer be landing,
+ * and left pending otherwise. A write is settled once every one of its
+ * requests is: `succeeded` where all applied, `failed` where all failed, and
+ * otherwise `succeeded` with each item reporting its own request's outcome —
+ * the partial result it was, never a blanket success. What the reads found
+ * is kept as the receipt's evidence.
  */
-async function unsettledWrite(
+async function settlePending(
   options: RunOptions,
-  held: readonly string[],
-): Promise<ToolError | undefined> {
+  entries: readonly UnsettledEntry[],
+  keys?: readonly string[],
+): Promise<void> {
   const locks = options.context.state.titleLocks;
-  const open: ApplyRecord[] = [];
-  for (const receipt of locks.unsettledReceipts(held)) {
-    const resolution = options.context.state.applies.resolve(receipt);
+  const applies = options.context.state.applies;
+  const wanted = keys === undefined ? undefined : new Set(keys);
+  for (const entry of entries) {
+    const resolution = applies.resolve(entry.receipt);
     if (!resolution.ok || resolution.record.state !== "outcome_unknown") {
-      locks.clearUnsettled(receipt);
+      locks.clearUnsettled(entry.receipt);
       continue;
     }
-    const current = await settleByReading(options, resolution.record);
-    if (current.state === "outcome_unknown") {
-      open.push(current);
+    for (const state of entry.requests) {
+      if (
+        state.status !== "pending" ||
+        (wanted !== undefined && !state.request.claims.some((claim) => wanted.has(claim)))
+      ) {
+        continue;
+      }
+      const verified = await state.request
+        .verify()
+        .catch(() => ({ status: "unknown" as const, evidence: "" }));
+      if (verified.status === "applied") {
+        state.status = "applied";
+        state.evidence = verified.evidence;
+      } else if (
+        verified.status === "absent" &&
+        entry.landsBy !== undefined &&
+        options.context.state.clock.now() >= entry.landsBy
+      ) {
+        state.status = "failed";
+        state.evidence = verified.evidence;
+      }
     }
+    if (entry.requests.some((state) => state.status === "pending")) {
+      continue;
+    }
+
+    const applied = entry.requests.filter((state) => state.status === "applied");
+    const evidence = entry.requests
+      .map((state) => state.evidence)
+      .filter((sentence): sentence is string => sentence !== undefined && sentence !== "")
+      .join("; ");
+    const outcomes = new Map(
+      entry.requests.flatMap((state) =>
+        state.request.references.map((reference) => [reference, state] as const),
+      ),
+    );
+    await applies.reconcile(entry.receipt, async (record) => {
+      const failure =
+        record.error ??
+        createToolError({
+          code: "unexpected_response",
+          message: `${options.application}: the earlier write was not answered`,
+          application: options.application,
+        });
+      if (applied.length === 0) {
+        return { status: "failed", error: failure, evidence };
+      }
+      return {
+        status: "succeeded",
+        evidence,
+        items: record.items?.map((item) => {
+          const state = outcomes.get(item.reference);
+          if (state === undefined) {
+            return item;
+          }
+          return state.status === "applied"
+            ? { reference: item.reference, status: "ok", warnings: [...item.warnings] }
+            : { ...item, status: "error", error: item.error ?? failure };
+        }),
+      };
+    });
+    locks.clearUnsettled(entry.receipt);
   }
-  if (open.length === 0) {
-    return undefined;
-  }
-  const landsBy = Math.max(
-    ...open.map((record) => locks.unsettledCheck(record.reference)?.landsBy ?? Number.NaN),
-  );
+}
+
+/**
+ * The refusal of a write to titles an earlier write may still be changing,
+ * naming when it can no longer be landing.
+ */
+function unsettledConflict(options: RunOptions, entries: readonly UnsettledEntry[]): ToolError {
+  const landsBy = Math.max(...entries.map((entry) => entry.landsBy ?? Number.NaN));
   return createToolError({
     code: "conflict",
     message: `${options.application}: an earlier write to a title this change touches has not settled, and acting before it does could repeat it; nothing was sent`,
@@ -729,6 +777,46 @@ async function unsettledWrite(
       ? `Retry after ${new Date(landsBy).toISOString()}, when the earlier write can no longer be landing; a retry then reads whether it did.`
       : "Retry once the earlier write's receipt has been reconciled; read the title's current state first.",
   });
+}
+
+/**
+ * Settles a repeat of an apply whose answer was lost, by reading, and answers
+ * with its receipt as it now stands — or, where it is still unsettled, with
+ * the refusal a different write to its titles gets, naming when to retry.
+ */
+async function settleRepeat(
+  options: RunOptions,
+  record: ApplyRecord,
+): Promise<ApplyRecord | ToolError> {
+  const entry = options.context.state.titleLocks.unsettledEntry(record.reference);
+  // A write nothing can read to settle is answered from its receipt, as any
+  // repeat of an unknown outcome is.
+  if (record.state !== "outcome_unknown" || entry === undefined || entry.landsBy === undefined) {
+    return record;
+  }
+  await settlePending(options, [entry]);
+  const resolution = options.context.state.applies.resolve(record.reference);
+  const current = resolution.ok ? resolution.record : record;
+  return current.state === "outcome_unknown" ? unsettledConflict(options, [entry]) : current;
+}
+
+/**
+ * The refusal of an apply to a title an earlier write left unsettled.
+ *
+ * Every pending request touching these titles is first settled by reading,
+ * if it can be. A title another write may still be changing upstream is not
+ * one this write can read and act on, so it is refused before anything is
+ * read or sent, naming when the earlier write can no longer be landing. A
+ * request touching other titles only does not stand in the way.
+ */
+async function unsettledWrite(
+  options: RunOptions,
+  held: readonly string[],
+): Promise<ToolError | undefined> {
+  const locks = options.context.state.titleLocks;
+  await settlePending(options, locks.unsettledFor(held), held);
+  const open = locks.unsettledFor(held);
+  return open.length === 0 ? undefined : unsettledConflict(options, open);
 }
 
 /** How many times an apply takes its claims: the first time, and once more if the titles moved. */

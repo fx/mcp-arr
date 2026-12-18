@@ -6,7 +6,7 @@ import type {
 import { meetsMinimumVersion } from "../adapters/version.js";
 import type { ApplicationId, MediaApplication } from "../applications.js";
 import type { PlanRecord, PreconditionRead } from "../state/plans.js";
-import type { WriteVerification } from "../state/title-locks.js";
+import type { UnsettledRequest } from "../state/title-locks.js";
 import type { WorkflowState } from "../state/workflow.js";
 import {
   releaseGrabHandler,
@@ -99,13 +99,13 @@ export interface OperationPlan {
 }
 
 /**
- * A write whose outcome is unknown, as the operation that sent it describes it:
- * the claims of exactly the titles its unresolved requests touched, and how a
- * later call can establish what it did by reading upstream, sending nothing.
+ * A write whose outcome is unknown, as the operation that sent it describes
+ * it: each request whose answer was lost, with the claims of exactly the
+ * titles it touched, the items resting on it, and how a later call can
+ * establish what it did by reading upstream, sending nothing.
  */
 export interface UnsettledWrite {
-  readonly claims: readonly string[];
-  readonly verify: () => Promise<WriteVerification>;
+  readonly requests: readonly UnsettledRequest[];
 }
 
 export type OperationOutcome =

@@ -999,6 +999,201 @@ describe("one writer per artist", () => {
     expect(settled.ok && settled.record.evidence).toContain("found no");
   });
 
+  /** A context on a clock the test moves, for the window a lost write can still land in. */
+  function clockedContext() {
+    const clock = createManualClock(Date.parse("2026-12-18T00:00:00.000Z"));
+    context = createTestToolContext({
+      environment: lidarrInstanceEnvironment(lidarr),
+      state: createWorkflowState({ clock }),
+    });
+    return clock;
+  }
+
+  it("settles each lost record change on its own, and frees an artist only when its own requests settle", async () => {
+    const clock = clockedContext();
+    const artist = await artistRecord();
+    const other = await artistRecord("1");
+    // One artist's write lands with its answer lost, the other's never
+    // reaches the instance: unobserved states.
+    lidarr.loseWriteAnswers(new RegExp(`^artist/${recordedArtist}$`, "u"));
+    lidarr.dropWrites(/^artist\/1$/u);
+    const lost = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [artist.reference, other.reference],
+      monitored: false,
+    });
+    lidarr.loseWriteAnswers(false);
+    lidarr.dropWrites(false);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    const receipt = String(lost.mutation?.receipt?.reference);
+
+    // The artist whose write landed is settled on its own and free; the
+    // receipt is not yet settled, because the other request is not.
+    const free = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [artist.reference],
+      monitored: true,
+    });
+    expect(free.status).toBe("ok");
+    const pending = context.state.applies.resolve(receipt);
+    expect(pending.ok && pending.record.state).toBe("outcome_unknown");
+
+    // The other is still absent and could still land: held back.
+    const held = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [other.reference],
+      monitored: true,
+    });
+    expect(errorCode(held)).toBe("conflict");
+
+    // Absent past the window, it settles failed; the receipt is a mix,
+    // reported per item rather than as a blanket success.
+    clock.advance(30_000 + 120_000);
+    const after = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [other.reference],
+      monitored: true,
+    });
+    expect(after.status).toBe("ok");
+    const settled = context.state.applies.resolve(receipt);
+    expect(settled.ok && settled.record.state).toBe("succeeded");
+    expect(settled.ok && settled.record.items?.map((item) => item.status)).toEqual(["ok", "error"]);
+  });
+
+  it("keeps an artist held while any lost deletion under it is unsettled", async () => {
+    const clock = clockedContext();
+    const one = await albumRecord(albumOne);
+    const two = await albumRecord(albumTwo);
+    lidarr.loseWriteAnswers(new RegExp(`^album/${albumOne}$`, "u"));
+    lidarr.dropWrites(new RegExp(`^album/${albumTwo}$`, "u"));
+    const lost = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [one.reference, two.reference],
+      deleteFiles: false,
+      addImportListExclusion: true,
+    });
+    lidarr.loseWriteAnswers(false);
+    lidarr.dropWrites(false);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    const artist = await artistRecord();
+
+    // One deletion landed and one did not, both under one artist: it stays
+    // held while the second could still land.
+    const held = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [artist.reference],
+      monitored: false,
+    });
+    expect(errorCode(held)).toBe("conflict");
+
+    clock.advance(30_000 + 120_000);
+    const after = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [artist.reference],
+      monitored: false,
+    });
+    expect(after.status).toBe("ok");
+    const settled = context.state.applies.resolve(String(lost.mutation?.receipt?.reference));
+    expect(settled.ok && settled.record.state).toBe("succeeded");
+    expect(settled.ok && settled.record.items?.map((item) => item.status)).toEqual(["ok", "error"]);
+  });
+
+  it("settles a lost move only by a command this dispatch started", async () => {
+    const artist = await artistRecord();
+    const { rootFolder } = await configuration();
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    if (held !== undefined) {
+      held.path = "/media/example/elsewhere/example-3";
+    }
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "command")))
+      .body as Record<string, unknown>[];
+    // Commands for the artist the instance already lists: one queued before
+    // this move, and one since for another destination — unobserved states.
+    lidarr.replaceCommands([
+      {
+        ...recorded[0],
+        id: 91_001,
+        name: "MoveArtist",
+        queued: "2000-01-01T00:00:00Z",
+        body: {
+          artistId: Number(recordedArtist),
+          sourcePath: "/media/example/elsewhere/example-3",
+          destinationPath: "/media/example/example-1/example-2/example-3",
+        },
+      },
+      {
+        ...recorded[0],
+        id: 91_002,
+        name: "MoveArtist",
+        queued: "2999-01-01T00:00:00Z",
+        body: {
+          artistId: Number(recordedArtist),
+          sourcePath: "/media/example/elsewhere/example-3",
+          destinationPath: "/media/example/other/example-3",
+        },
+      },
+    ]);
+    lidarr.dropWrites(/^command$/u);
+    const lost = await change({
+      intent: "move_media",
+      mode: "apply",
+      media: artist.reference,
+      rootFolder,
+    });
+    lidarr.dropWrites(false);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+
+    // Neither listed command is this one, so the move is not taken as applied.
+    const next = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [artist.reference],
+      monitored: false,
+    });
+    expect(errorCode(next)).toBe("conflict");
+  });
+
+  it("settles a repeated lost write holding its artist's claim", async () => {
+    clockedContext();
+    const { first } = await twoAlbumsOfTheHeldArtist();
+    lidarr.loseWriteAnswers(true);
+    await change(first);
+    lidarr.loseWriteAnswers(false);
+    const recording = recordingContext();
+
+    const repeated = await change(first, recording.context);
+
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+    expect(recording.held.flat()).toContain(
+      `artist:${String(
+        lidarr.artists().find((record) => String(record.id) === recordedArtist)?.foreignArtistId,
+      )
+        .trim()
+        .toLowerCase()}`,
+    );
+  });
+
+  it("answers a repeat of a lost write still unsettled with when to retry", async () => {
+    const { first } = await twoAlbumsOfTheHeldArtist();
+    lidarr.dropWrites(true);
+    await change(first);
+    lidarr.dropWrites(false);
+    const posts = sent("POST", "album").length;
+
+    const repeated = await change(first);
+
+    expect(errorCode(repeated)).toBe("conflict");
+    expect(outcome(repeated).error?.remediation).toMatch(/^Retry after \d{4}-\d{2}-\d{2}T/u);
+    expect(sent("POST", "album")).toHaveLength(posts);
+  });
+
   it("holds back only the artist a lost request was sent for", async () => {
     const { clock } = await twoAlbumsOfTheHeldArtist();
     void clock;
