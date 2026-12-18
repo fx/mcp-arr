@@ -2,6 +2,7 @@ import type { ApplicationId } from "../../applications.js";
 import type { UpstreamClient } from "../../http/client.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { type Continuation, isCalendarWindow, maxPageSize } from "../../tools/schemas/common.js";
+import { mediaApplicationProfiles } from "../media-application.js";
 import {
   type CalendarEvent,
   isMediaApplication,
@@ -107,7 +108,8 @@ function invalid(application: ApplicationId, message: string): ToolError {
  *
  * The switch is exhaustive over the closed view set, and support was already
  * checked by the caller, so each branch may assume the application in hand
- * models the view; only the two cross-application views still have to choose.
+ * models the view; the two cross-application views read their reader from the
+ * application's profile.
  */
 async function runView(
   application: MediaApplication,
@@ -155,17 +157,19 @@ async function runView(
       return viewResult({ view: request.view, items: page.items }, page);
     }
     case "calendar": {
-      const page =
-        application === "sonarr"
-          ? await sonarr.listCalendar(client, window, request)
-          : await radarr.listCalendar(client, window, request);
+      const page = await mediaApplicationProfiles[application].library.calendar(
+        client,
+        window,
+        request,
+      );
       return viewResult({ view: request.view, items: page.items }, page);
     }
     case "lookup": {
-      const page =
-        application === "sonarr"
-          ? await sonarr.lookupSeries(client, window, request)
-          : await radarr.lookupMovies(client, window, request);
+      const page = await mediaApplicationProfiles[application].library.lookup(
+        client,
+        window,
+        request,
+      );
       return viewResult({ view: request.view, items: page.items }, page);
     }
   }

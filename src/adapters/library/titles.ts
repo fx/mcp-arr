@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
 import { UpstreamError } from "../../http/errors.js";
 import { qualityResolution, qualitySchema } from "../activity/parse.js";
+import { mediaApplicationProfiles } from "../media-application.js";
 import type { MediaApplication } from "./model.js";
 import {
   count,
@@ -33,18 +34,14 @@ import {
  * library list, a series' episodes, and a series' episode files.
  */
 
+/**
+ * The routes of a series' children. The library list itself is read on the
+ * record route the application's profile names.
+ */
 export const libraryTitleRoutes = {
-  series: "series",
-  movie: "movie",
   episode: "episode",
   episodeFile: "episodefile",
 } as const;
-
-/** The library route each application lists its titles on. */
-const titleRoutes: Readonly<Record<MediaApplication, { readonly route: string }>> = {
-  sonarr: { route: libraryTitleRoutes.series },
-  radarr: { route: libraryTitleRoutes.movie },
-};
 
 const titleRecordSchema = z.object({
   id: upstreamId,
@@ -90,21 +87,21 @@ function positiveId(value: number | null | undefined): number | undefined {
 }
 
 function mapTitle(application: MediaApplication, record: TitleUpstream): LibraryTitle {
-  const external = application === "sonarr" ? record.tvdbId : record.tmdbId;
+  const profile = mediaApplicationProfiles[application];
+  const holdsFile = profile.title.recordHoldsFile;
   return {
     application,
     id: record.id,
-    externalId: positiveId(external),
+    externalId: positiveId(record[profile.lookup.metadataIdField]),
     title: text(record.title),
     monitored: flag(record.monitored),
     qualityProfileId: positiveId(record.qualityProfileId),
-    hasFile: application === "radarr" ? flag(record.hasFile) : undefined,
-    isAvailable: application === "radarr" ? flag(record.isAvailable) : undefined,
+    hasFile: holdsFile ? flag(record.hasFile) : undefined,
+    isAvailable: holdsFile ? flag(record.isAvailable) : undefined,
     releaseDates: [record.inCinemas, record.physicalRelease, record.digitalRelease]
       .map((date) => text(date))
       .filter((date): date is string => date !== undefined),
-    fileResolution:
-      application === "radarr" ? qualityResolution(record.movieFile?.quality) : undefined,
+    fileResolution: holdsFile ? qualityResolution(record.movieFile?.quality) : undefined,
   };
 }
 
@@ -113,7 +110,7 @@ export async function readLibraryTitles(
   client: UpstreamClient,
   application: MediaApplication,
 ): Promise<readonly LibraryTitle[]> {
-  const { route } = titleRoutes[application];
+  const { route } = mediaApplicationProfiles[application].record;
   const records = parseUpstream(
     z.array(titleRecordSchema),
     await client.get(route),
