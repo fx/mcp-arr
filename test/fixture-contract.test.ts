@@ -1118,24 +1118,18 @@ describe("a file's extension and the hostname screen", () => {
     );
   });
 
-  // A name ending in an extension of letters alone reads as a hostname; one
-  // with a digit, such as `.mp3`, does not, and is no hostname to refuse.
-  const hostnameShaped = keptFileExtensions.filter((extension) => /^[a-z]+$/u.test(extension));
+  for (const extension of keptFileExtensions) {
+    // Digit-bearing extensions such as `.mp3` do not read as a hostname, and
+    // must be refused all the same: as a key, a file's name is not a field's.
+    const fileName = `PrivateTrack.${extension}`;
 
-  it("probes every extension that makes a name read as a hostname", () => {
-    expect(hostnameShaped).toEqual(expect.arrayContaining(["mkv", "srt", "flac", "opus", "aiff"]));
-  });
-
-  for (const extension of hostnameShaped) {
-    const hostname = `private.${extension}`;
-
-    it(`refuses and replaces a hostname ending in .${extension}, as a key and as a value`, () => {
+    it(`refuses and replaces a file name ending in .${extension}, as a key and as a value`, () => {
       const bodies = [
-        { [hostname]: 42 },
-        { nested: { [hostname]: { id: 1 } } },
-        { note: hostname },
-        { relativePath: hostname },
-        { path: `/media/example/${hostname}` },
+        { [fileName]: 42 },
+        { nested: { [fileName]: { id: 1 } } },
+        { note: fileName },
+        { relativePath: fileName },
+        { path: `/media/example/${fileName}` },
       ];
       for (const body of bodies) {
         const label = `.${extension} ${JSON.stringify(body)}`;
@@ -1145,7 +1139,7 @@ describe("a file's extension and the hostname screen", () => {
             `${application} ${label}`,
           ).toThrow(/is not allowed|is not neutralized/u);
           const written = sanitizeAs(application, body);
-          expect(JSON.stringify(written), `${application} ${label}`).not.toContain("private");
+          expect(JSON.stringify(written), `${application} ${label}`).not.toMatch(/private/iu);
           expect(() =>
             validateSanitizedValue(written, "body", undefined, { application }),
           ).not.toThrow();
@@ -1153,6 +1147,29 @@ describe("a file's extension and the hostname screen", () => {
       }
     });
   }
+
+  it("refuses and replaces every key that is not a field's name", () => {
+    for (const key of [
+      "My Private Movie",
+      "private-movie",
+      "private.movie",
+      "Private/Movie",
+      "1st",
+    ]) {
+      for (const application of fixtureApplications) {
+        const body = [{ id: 1, [key]: { id: 2 } }];
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          `${application} ${key}`,
+        ).toThrow("is not allowed");
+        const written = sanitizeAs(application, body);
+        expect(written, `${application} ${key}`).toEqual([{ id: 1, exampleKey1: { id: 2 } }]);
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    }
+  });
 
   for (const extension of keptFileExtensions) {
     it(`accepts a stand-in path ending in .${extension}`, () => {
@@ -1375,5 +1392,776 @@ describe("text a fact keeps, and a fixture's own labels, keyed by application", 
         }),
       ).toThrow("Identifying text is not neutralized");
     }
+  });
+});
+
+describe("every word only Lidarr ships, where it sits", () => {
+  /** Where a word of each list sits in a body, by the list's name in `listedVocabularies`. */
+  const placementOf = (list: string, word: string): Record<string, unknown> | undefined => {
+    if (list.startsWith("enum ")) {
+      return { [list.slice("enum ".length)]: word };
+    }
+    if (list.startsWith("descriptor ")) {
+      const key = list.slice("descriptor ".length);
+      switch (key) {
+        case "optionName":
+          return { selectOptions: [{ value: 0, name: word }] };
+        case "optionHint":
+          return { selectOptions: [{ value: 0, name: "", hint: word }] };
+        case "name":
+          return { fields: [{ order: 0, name: word }] };
+        default:
+          return { fields: [{ order: 0, name: "", [key]: word }] };
+      }
+    }
+    switch (list) {
+      case "application":
+        return { appName: word };
+      case "healthCheck":
+        return { source: word };
+      case "command":
+        return { name: word, commandName: word.replace(/(?<=[a-z0-9])(?=[A-Z])/gu, " ") };
+      case "sortKey":
+        return { sortKey: word };
+      case "quality":
+        return { quality: { id: 1, name: word } };
+      case "codec":
+        return { mediaInfo: { audioCodec: word } };
+      case "profile":
+        return { items: [], cutoff: 1, name: word };
+      case "profileGroup":
+        return { id: 1001, allowed: true, items: [], name: word };
+      case "indexerFlagName":
+        return { id: 1, name: word, nameLower: word.toLowerCase() };
+      case "albumTypeName":
+        return { albumType: { id: 0, name: word } };
+      case "releaseStatusName":
+        return { releaseStatus: { id: 0, name: word } };
+      case "delayProtocolName":
+        return { name: word, delay: 0, allowed: true };
+      case "implementation":
+        return { implementation: word };
+      case "apiVersion":
+        return { metadata: { apiVersion: word } };
+      default:
+        return undefined;
+    }
+  };
+
+  /** Every word listed for Lidarr and for no other application, by list. */
+  const lidarrOnlyWords = Object.entries(listedVocabularies).flatMap(([list, groups]) => {
+    const others = new Set(
+      groups
+        .filter(([applications]) => applications.some((application) => application !== "lidarr"))
+        .flatMap(([, words]) => words),
+    );
+    return [
+      ...new Set(
+        groups
+          .filter(([applications]) => applications.includes("lidarr"))
+          .flatMap(([, words]) => words)
+          .filter((word) => !others.has(word)),
+      ),
+    ].map((word) => ({ list, word }));
+  });
+
+  it("knows where a word of every list that holds one sits", () => {
+    const unplaced = [
+      ...new Set(
+        lidarrOnlyWords
+          .filter(({ list, word }) => placementOf(list, word) === undefined)
+          .map(({ list }) => list),
+      ),
+    ];
+    expect(unplaced).toEqual([]);
+    // The lists the change adds for Lidarr alone are all among them.
+    for (const list of [
+      "enum monitor",
+      "enum monitorNewItems",
+      "enum defaultMonitorOption",
+      "enum defaultNewItemMonitorOption",
+      "enum priority",
+      "enum addType",
+      "enum hidden",
+      "enum albumType",
+      "enum secondaryTypes",
+      "enum status",
+      "enum trackedDownloadState",
+      "enum eventType",
+      "enum protocol",
+      "albumTypeName",
+      "releaseStatusName",
+      "delayProtocolName",
+      "indexerFlagName",
+      "quality",
+      "profile",
+      "profileGroup",
+      "codec",
+      "healthCheck",
+      "command",
+      "sortKey",
+      "application",
+      "implementation",
+      "descriptor name",
+    ]) {
+      expect(
+        lidarrOnlyWords.some((entry) => entry.list === list),
+        list,
+      ).toBe(true);
+    }
+  });
+
+  for (const { list, word } of lidarrOnlyWords) {
+    it(`keeps ${list} ${JSON.stringify(word)} for Lidarr alone`, () => {
+      const record = placementOf(list, word) ?? {};
+      const body = [record];
+      expect(() =>
+        validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
+      ).not.toThrow();
+      expect(sanitizeAs("lidarr", body)).toEqual(body);
+      for (const application of ["sonarr", "radarr", "prowlarr"]) {
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          application,
+        ).toThrow(/is not allowed|is not neutralized/u);
+        const written = sanitizeAs(application, body);
+        // Gone from every value it held; a key may share its spelling.
+        expect(JSON.stringify(written), application).not.toContain(`:${JSON.stringify(word)}`);
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    });
+  }
+});
+
+describe("a key that is not a field's name, wherever a capture meets it", () => {
+  const providerBody = () => [
+    {
+      id: 3,
+      name: "Example Service 1",
+      implementation: "Newznab",
+      fields: [
+        {
+          order: 0,
+          name: "additionalParameters",
+          value: { "Private Track.mp3": "PrivateSecret", nested: { "Private/Path": [1] } },
+        },
+      ],
+    },
+  ];
+
+  it("renames such a key inside a provider field's value, as everywhere else", () => {
+    for (const application of fixtureApplications) {
+      const written = sanitizeAs(application, providerBody());
+      expect(JSON.stringify(written), application).not.toMatch(/private/iu);
+      expect(written, application).toMatchObject([
+        {
+          fields: [
+            { value: { exampleKey1: expect.any(String), exampleKey2: { exampleKey3: [0] } } },
+          ],
+        },
+      ]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+    }
+  });
+
+  it("never repeats such a key, or a refused value, in a message", () => {
+    const messageOf = (run: () => unknown): string => {
+      try {
+        run();
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+      throw new Error("expected a refusal");
+    };
+    const refusals = [
+      () => validateSanitizedValue(providerBody(), "body", undefined, { application: "sonarr" }),
+      () =>
+        validateSanitizedValue([{ "Private Track.mp3": 1 }], "body", undefined, {
+          application: "lidarr",
+        }),
+      () =>
+        validateSanitizedValue(
+          [{ outer: { "Private Movie": { apiKey: "x" } } }],
+          "body",
+          undefined,
+          { application: "radarr" },
+        ),
+      () =>
+        validateSanitizedValue(
+          [{ "Private Movie": { inner: "https://private.invalid/x" } }],
+          "body",
+          undefined,
+          { application: "prowlarr" },
+        ),
+    ];
+    for (const refusal of refusals) {
+      const message = messageOf(refusal);
+      expect(message).toMatch(/is not allowed|is not neutralized/u);
+      expect(message).not.toMatch(/private/iu);
+    }
+    // A fixture's own checks name a body's version or application by place alone.
+    const fixture = validFixture();
+    (fixture.body as Record<string, unknown>).appName = "Private Server";
+    const message = messageOf(() => validate(fixture));
+    expect(message).toContain("Fixture body appName does not match metadata");
+    expect(message).not.toContain("Private");
+  });
+});
+
+describe("a catalog id written as digits", () => {
+  // Each value collides with no stand-in of its own field; 100123 and
+  // "100123" read as a TVDB id's stand-in, which a catalog id must not.
+  const catalogFields = [
+    "catalogNumber",
+    "allMusicId",
+    "barcode",
+    "isrc",
+    "amazonId",
+    "discogsId",
+    "tadbId",
+  ];
+  const digits: readonly (number | string)[] = [100_123, "100123", 83_080, "0602537360325"];
+
+  const releaseWith = (key: string, value: unknown) => [
+    { album: { releases: [{ foreignReleaseId: "", [key]: value }] } },
+  ];
+
+  const placements = [
+    ...catalogFields.flatMap((key) => digits.map((value) => ({ key, value }))),
+    ...digits.map((value) => ({ key: "isrcs", value: [value] as unknown })),
+  ];
+
+  for (const { key, value } of placements) {
+    it(`refuses and replaces ${key} ${JSON.stringify(value)} inside a release`, () => {
+      const body = releaseWith(key, value);
+      const original = JSON.stringify(Array.isArray(value) ? value[0] : value);
+      for (const application of fixtureApplications) {
+        const label = `${application} ${JSON.stringify(body)}`;
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          label,
+        ).toThrow(/is not neutralized/u);
+        const written = sanitizeAs(application, body) as Array<{
+          album: { releases: Array<Record<string, unknown>> };
+        }>;
+        const replaced = written[0]?.album.releases[0]?.[key];
+        expect(JSON.stringify(written), label).not.toContain(original.replaceAll('"', ""));
+        // A stand-in of the same type: a number for a number, text for text.
+        const kept = Array.isArray(replaced) ? replaced[0] : replaced;
+        const given = Array.isArray(value) ? value[0] : value;
+        expect(typeof kept, label).toBe(typeof given);
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    });
+  }
+
+  it("refuses digits, as a number or as text, where free text belongs", () => {
+    for (const value of [100_123, "100123", "200001", 7]) {
+      for (const application of fixtureApplications) {
+        const body = releaseWith("disambiguation", value);
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          `${application} ${JSON.stringify(value)}`,
+        ).toThrow("Identifying text is not neutralized");
+        const written = sanitizeAs(application, body);
+        expect(JSON.stringify(written)).not.toContain(String(value));
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    }
+  });
+});
+
+describe("a file's own tag block", () => {
+  // What a file's tags may hold that no family names, in every shape: text,
+  // digits as text, a date as text, a number, and the same one level down.
+  const unnamed: ReadonlyArray<readonly [string, unknown]> = [
+    ["comment", "A comment the file carries"],
+    ["lyrics", "The words of the song"],
+    ["someTagNoOneHasSeen", "Private Text"],
+    ["comment", "123456789"],
+    ["encoded", "2019-03-01"],
+    ["playCount", 42],
+    ["extra", { note: "123456", rating: 7 }],
+    // A `quality` is the application's only at its exact place, with only
+    // the members its model serializes.
+    ["extra", { quality: { comment: "12345678" } }],
+    ["extra", { quality: { quality: { id: 6, name: "FLAC" } } }],
+  ];
+  const tagged = (key: string, value: unknown) => [
+    { audioTags: { [key]: value } },
+    { trackFile: { audioTags: { title: "Example Title 1", [key]: value } } },
+  ];
+  const leavesOf = (value: unknown): unknown[] =>
+    Array.isArray(value)
+      ? value.flatMap(leavesOf)
+      : typeof value === "object" && value !== null
+        ? Object.values(value).flatMap(leavesOf)
+        : [value];
+
+  for (const [key, value] of unnamed) {
+    it(`refuses and replaces ${key} ${JSON.stringify(value)} in a file's tags`, () => {
+      for (const body of tagged(key, value)) {
+        for (const application of fixtureApplications) {
+          const label = `${application} ${JSON.stringify(body)}`;
+          expect(
+            () => validateSanitizedValue([body], "body", undefined, { application }),
+            label,
+          ).toThrow("Identifying text is not neutralized");
+          const written = sanitizeAs(application, [body]);
+          const text = JSON.stringify(written);
+          for (const leaf of leavesOf(value)) {
+            expect(text, label).not.toContain(JSON.stringify(leaf));
+          }
+          expect(() =>
+            validateSanitizedValue(written, "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    });
+  }
+
+  it("refuses and replaces a member a tag block's quality or media information does not have", () => {
+    // Each beside members that are kept, with the one value that must go.
+    const mixed: ReadonlyArray<readonly [Record<string, unknown>, unknown]> = [
+      [{ quality: { quality: { id: 6, name: "FLAC" }, comment: "12345678" } }, "12345678"],
+      [{ quality: { quality: { id: 6, name: "FLAC" }, encodedBy: 1234 } }, 1234],
+      [{ quality: { quality: { id: 6, name: "FLAC", note: "Private Text" } } }, "Private Text"],
+      [{ quality: { revision: { version: 1, note: 77 } } }, 77],
+      [{ mediaInfo: { audioBitrate: 900, encoderSettings: "-V0 --private" } }, "-V0 --private"],
+    ];
+    for (const [tags, removed] of mixed) {
+      for (const application of fixtureApplications) {
+        const body = [{ audioTags: tags }];
+        const label = `${application} ${JSON.stringify(body)}`;
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          label,
+        ).toThrow("Identifying text is not neutralized");
+        const written = sanitizeAs(application, body);
+        expect(JSON.stringify(written), label).not.toContain(JSON.stringify(removed));
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    }
+  });
+
+  it("never takes a key holding dots for a path of a tag block's members", () => {
+    // Each dotted key spells one of the members a tag block judges as
+    // anywhere else; as one key, it is neither that member nor a field's name.
+    const spelled: ReadonlyArray<readonly [string, unknown]> = [
+      ["discNumber.x", 12_345],
+      ["mediaInfo.audioBitrate", 98_765],
+      ["mediaInfo.audioChannels", 54_321],
+      ["mediaInfo.audioBits", 24_680],
+      ["mediaInfo.audioSampleRate", 13_579],
+      ["quality.quality.id", 11_223],
+      ["quality.quality.name", "Private Name"],
+      ["quality.revision.version", 44_556],
+      ["quality.revision.real", 77_889],
+    ];
+    for (const [key, value] of spelled) {
+      for (const tags of [
+        { [key]: value },
+        { mediaInfo: { [key]: value } },
+        { quality: { [key]: value } },
+        { extra: { inner: { [key]: value } } },
+      ]) {
+        for (const application of fixtureApplications) {
+          const body = [{ audioTags: tags }];
+          const label = `${application} ${JSON.stringify(body)}`;
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            label,
+          ).toThrow("is not allowed");
+          const written = sanitizeAs(application, body);
+          const text = JSON.stringify(written);
+          expect(text, label).not.toContain(key);
+          expect(text, label).not.toContain(JSON.stringify(value));
+          expect(text, label).toContain("exampleKey1");
+          expect(() =>
+            validateSanitizedValue(written, "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    }
+  });
+
+  it("keeps what a tag block counts or measures, and its quality, as structure", () => {
+    const body = [
+      {
+        audioTags: {
+          discNumber: 1,
+          discCount: 2,
+          trackNumbers: [3, 4],
+          quality: { quality: { id: 6, name: "FLAC" }, revision: { version: 1, real: 0 } },
+          mediaInfo: {
+            audioBitrate: 900,
+            audioChannels: 2,
+            audioBits: 16,
+            audioSampleRate: 44_100,
+          },
+        },
+      },
+    ];
+    expect(() =>
+      validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+    expect(sanitizeAs("lidarr", body)).toEqual(body);
+  });
+});
+
+describe("keys an operator or a file chose, inside an object shaped by the application", () => {
+  const withValue = (value: unknown) => [
+    {
+      id: 3,
+      name: "Example Service 1",
+      implementation: "Newznab",
+      fields: [{ order: 0, name: "additionalParameters", value }],
+    },
+  ];
+
+  it("renames every key a provider field's value holds, however it is spelled", () => {
+    for (const application of fixtureApplications) {
+      const body = withValue({ PrivateTrack: "PrivateValue", nested: { privateKey2: 5 } });
+      expect(
+        () => validateSanitizedValue(body, "body", undefined, { application }),
+        application,
+      ).toThrow("Key that is not a stand-in is not allowed");
+      const written = sanitizeAs(application, body);
+      expect(JSON.stringify(written), application).not.toMatch(/private/iu);
+      expect(written, application).toMatchObject([
+        {
+          fields: [
+            {
+              name: "additionalParameters",
+              value: {
+                exampleKey1: expect.stringMatching(/^example-value-\d+$/u),
+                exampleKey2: { exampleKey3: 0 },
+              },
+            },
+          ],
+        },
+      ]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+    }
+  });
+
+  it("zeroes every number an object in a provider field's value holds, and keeps its own", () => {
+    for (const application of fixtureApplications) {
+      const body = withValue({ catalogNumber: 123_456_789, nested: { x: 42 } });
+      expect(
+        () => validateSanitizedValue(body, "body", undefined, { application }),
+        application,
+      ).toThrow("is not allowed");
+      const written = sanitizeAs(application, body);
+      expect(written, application).toMatchObject([
+        { fields: [{ value: { exampleKey1: 0, exampleKey2: { exampleKey3: 0 } } }] },
+      ]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+      // Renamed by hand, a number or digits inside such an object still fail.
+      for (const held of [{ exampleKey1: 123_456_789 }, { exampleKey1: "123456789" }]) {
+        expect(
+          () => validateSanitizedValue(withValue(held), "body", undefined, { application }),
+          `${application} ${JSON.stringify(held)}`,
+        ).toThrow("Identifying text is not neutralized");
+      }
+      // A setting's own number, or list of them, is its state and is kept.
+      for (const own of [7, [5030, 5040]]) {
+        const kept = withValue(own);
+        expect(() =>
+          validateSanitizedValue(kept, "body", undefined, { application }),
+        ).not.toThrow();
+        expect(sanitizeAs(application, kept)).toEqual(kept);
+      }
+    }
+  });
+
+  it("keeps a key-value entry's own two keys, and replaces what they hold", () => {
+    for (const application of fixtureApplications) {
+      const body = withValue([{ key: "X-Private-Header", value: "PrivateValue" }]);
+      const written = sanitizeAs(application, body);
+      expect(JSON.stringify(written), application).not.toMatch(/private/iu);
+      expect(written, application).toMatchObject([
+        {
+          fields: [
+            {
+              value: [
+                {
+                  key: expect.stringMatching(/^example-value-\d+$/u),
+                  value: expect.stringMatching(/^example-value-\d+$/u),
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+    }
+  });
+
+  it("judges a tag shaped like a provider field as a file's tag", () => {
+    for (const application of fixtureApplications) {
+      const body = [
+        { audioTags: { extra: [{ name: "Comment", value: 123_456_789 }] } },
+        { trackFile: { audioTags: { name: "Comment", value: 123_456_789 } } },
+      ];
+      expect(
+        () => validateSanitizedValue(body, "body", undefined, { application }),
+        application,
+      ).toThrow("Identifying text is not neutralized");
+      const written = sanitizeAs(application, body);
+      const text = JSON.stringify(written);
+      expect(text, application).not.toContain("123456789");
+      expect(text, application).not.toContain("Comment");
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+    }
+  });
+});
+
+describe("free text holds only the forms a capture writes for text", () => {
+  // One stand-in of every other family, and whether it is a shape that is
+  // structural wherever no field or tag names it.
+  const otherForms: ReadonlyArray<readonly [string, boolean]> = [
+    ["tt0001234", false],
+    ["00000000-0000-4000-8000-000000000001", false],
+    ["example-catalog-1", false],
+    ["Example Title 1", false],
+    ["example title 1", false],
+    ["exampletitle1", false],
+    ["example-title-1", false],
+    ["Example Network 1", false],
+    ["Example Studio 1", false],
+    ["Example Certification 1", false],
+    ["Example Service 1", false],
+    ["example-download-1", false],
+    ["example-trailer-1", false],
+    ["/media/example/artwork-1", false],
+    ["example query 1", false],
+    ["example-guid-1", false],
+    ["example-definition-1", false],
+    ["example-indexer-url-1", false],
+    ["EXAMPLEGRP1", false],
+    ["Example message 1", false],
+    ["Example Format 1", false],
+    ["Example Profile 1", false],
+    ["example-tag-1", false],
+    ["Example Disk 1", false],
+    ["Example Genre 1", false],
+    ["Example Group 1", false],
+    ["Example Language 1", false],
+    ["und", false],
+    ["A sanitized overview recorded only to fix the payload shape", false],
+    ["30:00", true],
+    ["100001", true],
+    ["200001", true],
+    ["700001", true],
+    ["800001", true],
+  ];
+
+  for (const [form, shape] of otherForms) {
+    it(`refuses and replaces ${JSON.stringify(form)} as free text and as a file's tag`, () => {
+      const placements: Record<string, unknown>[] = [
+        { foreignReleaseId: "", disambiguation: form },
+        { audioTags: { comment: form } },
+        { trackFile: { audioTags: { extra: { note: form } } } },
+        ...(shape ? [] : [{ note: form }]),
+      ];
+      for (const record of placements) {
+        for (const application of fixtureApplications) {
+          const body = [record];
+          const label = `${application} ${JSON.stringify(record)}`;
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            label,
+          ).toThrow("Identifying text is not neutralized");
+          const written = sanitizeAs(application, body);
+          expect(JSON.stringify(written), label).not.toContain(JSON.stringify(form));
+          // Text's own stand-in, or a path's where the text read as a path.
+          expect(JSON.stringify(written), label).toMatch(
+            /Example text \d+|\/media\/example\/example-\d+/u,
+          );
+          expect(() =>
+            validateSanitizedValue(written, "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    });
+  }
+
+  it("still accepts the forms a capture writes for text", () => {
+    for (const form of ["Example text 1", "example-value-2", "/media/example/example-3"]) {
+      for (const application of fixtureApplications) {
+        for (const record of [
+          { foreignReleaseId: "", disambiguation: form },
+          { audioTags: { comment: form } },
+          { note: form },
+        ]) {
+          expect(() =>
+            validateSanitizedValue([record], "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    }
+  });
+});
+
+describe("an object a fact holds", () => {
+  it("is the fact's, never a provider field's value", () => {
+    for (const application of fixtureApplications) {
+      const body = [{ ratings: { name: "Private rating", value: { votes: 123 } } }];
+      const written = sanitizeAs(application, body);
+      expect(written, application).toEqual([{ ratings: { name: "", value: { votes: 0 } } }]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+      expect(() => validateSanitizedValue(body, "body", undefined, { application })).toThrow(
+        "Identifying ratings is not neutralized",
+      );
+    }
+  });
+});
+
+describe("an open-ended field a music source, a file, or an operator fills", () => {
+  const placements: ReadonlyArray<readonly [string, (value: string) => Record<string, unknown>]> = [
+    ["artistType", (value) => ({ foreignArtistId: "", artistType: value })],
+    ["aliases", (value) => ({ aliases: [value] })],
+    ...["subGroup", "commentUrl", "downloadUrl", "infoUrl", "magnetUrl", "nzbInfoUrl"].map(
+      (key) => [key, (value: string) => ({ [key]: value })] as const,
+    ),
+    ...["exception", "oldValue", "newValue", "infoHash", "sourcePath", "destinationPath"].map(
+      (key) => [key, (value: string) => ({ [key]: value })] as const,
+    ),
+    ...["audioBitRate", "audioBits", "audioSampleRate"].map(
+      (key) =>
+        [key, (value: string) => ({ mediaInfo: { audioCodec: "FLAC", [key]: value } })] as const,
+    ),
+    ["image extension", (value) => ({ coverType: "poster", extension: value })],
+    ["release profile required", (value) => ({ indexerId: 0, enabled: true, required: [value] })],
+    ["release profile ignored", (value) => ({ indexerId: 0, enabled: true, ignored: [value] })],
+    ["manual import name", (value) => ({ albumReleaseId: 0, name: value })],
+    ["root folder name", (value) => ({ defaultQualityProfileId: 0, name: value })],
+    ["delay profile name", (value) => ({ bypassIfHighestQuality: false, name: value })],
+    // A type or a status a source writes is one of its words, or text.
+    ["albumType", (value) => ({ albumType: value })],
+    ["secondaryTypes", (value) => ({ secondaryTypes: [value] })],
+    ["release status", (value) => ({ foreignReleaseId: "", status: value })],
+  ];
+
+  for (const [name, place] of placements) {
+    it(`refuses and replaces ${name} whatever shape it takes`, () => {
+      for (const value of ["123456", "2019-03-01", "Wordy Private"]) {
+        for (const application of fixtureApplications) {
+          const body = [place(value)];
+          const label = `${application} ${JSON.stringify(body)}`;
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            label,
+          ).toThrow(/is not neutralized|is not allowed/u);
+          const written = sanitizeAs(application, body);
+          expect(JSON.stringify(written), label).not.toContain(JSON.stringify(value));
+          expect(() =>
+            validateSanitizedValue(written, "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    });
+  }
+
+  it("keeps a listed album type, secondary type, and release status for Lidarr", () => {
+    const body = [
+      { albumType: "Album", secondaryTypes: ["Live"] },
+      { foreignReleaseId: "", status: "Official" },
+    ];
+    expect(() =>
+      validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+    expect(sanitizeAs("lidarr", body)).toEqual(body);
+  });
+});
+
+describe("a music file's audio, as its tags hold it and as Lidarr formats it", () => {
+  it("keeps the measures a tag block holds, and replaces the formatted text", () => {
+    const tags = {
+      audioTags: {
+        mediaInfo: {
+          audioCodec: "FLAC",
+          audioBitrate: 900,
+          audioBits: 16,
+          audioSampleRate: 44_100,
+          audioChannels: 2,
+        },
+      },
+    };
+    const formatted = {
+      trackFile: {
+        mediaInfo: {
+          audioCodec: "FLAC",
+          audioChannels: 2,
+          audioBitRate: "320 kbps",
+          audioBits: "16bit",
+          audioSampleRate: "44.1kHz",
+        },
+      },
+    };
+    const [writtenTags, writtenFormatted] = sanitizeAs("lidarr", [tags, formatted]) as [
+      typeof tags,
+      typeof formatted,
+    ];
+    // Every measure a file's media information holds is kept as it was. The
+    // codec name is no member of the model a tag block holds
+    // (`MediaInfoModel` writes `audioFormat`), so it fails closed there.
+    expect(writtenTags.audioTags.mediaInfo).toEqual({
+      audioCodec: expect.stringMatching(/^Example text \d+$/u),
+      audioBitrate: 900,
+      audioBits: 16,
+      audioSampleRate: 44_100,
+      audioChannels: 2,
+    });
+    expect(writtenFormatted.trackFile.mediaInfo).toEqual({
+      audioCodec: "FLAC",
+      audioChannels: 2,
+      audioBitRate: expect.stringMatching(/^Example text \d+$/u),
+      audioBits: expect.stringMatching(/^Example text \d+$/u),
+      audioSampleRate: expect.stringMatching(/^Example text \d+$/u),
+    });
+    expect(() =>
+      validateSanitizedValue([writtenTags, writtenFormatted], "body", undefined, {
+        application: "lidarr",
+      }),
+    ).not.toThrow();
+    // The measures alone, beside the members the model has, round-trip unchanged.
+    const measures = [
+      {
+        audioTags: {
+          mediaInfo: {
+            audioBitrate: 900,
+            audioBits: 16,
+            audioSampleRate: 44_100,
+            audioChannels: 2,
+          },
+        },
+      },
+    ];
+    expect(() =>
+      validateSanitizedValue(measures, "body", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+    expect(sanitizeAs("lidarr", measures)).toEqual(measures);
   });
 });

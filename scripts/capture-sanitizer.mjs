@@ -4,6 +4,10 @@ import {
   createIdentifyingNeutralizer,
   factOf,
   identifyingFieldOf,
+  insideTagBlock,
+  isKeyValuePair,
+  isProviderField,
+  tagBlockFieldOf,
 } from "./fixture-contract.mjs";
 
 /**
@@ -36,6 +40,7 @@ import {
  */
 export function createSanitizer(screen, fail, application) {
   const replacements = new Map();
+  const keyReplacements = new Map();
   const identifying = createIdentifyingNeutralizer({ application });
 
   /** `keep`, `drop` — the name itself is the disclosure — or `rename`. */
@@ -92,6 +97,20 @@ export function createSanitizer(screen, fail, application) {
   };
 
   /**
+   * A key's stand-in: a field name, since a key the screens refuse may be
+   * replaced only by one they accept, and the same for every recurrence.
+   */
+  const replaceKey = (key) => {
+    const existing = keyReplacements.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const fresh = `exampleKey${keyReplacements.size + 1}`;
+    keyReplacements.set(key, fresh);
+    return fresh;
+  };
+
+  /**
    * The two texts a provider field's value carries as meaning, not as content.
    *
    * A blank value is how these applications say a credential is unset, and a
@@ -105,41 +124,69 @@ export function createSanitizer(screen, fail, application) {
   const statesRatherThanCarries = (value) => value.trim() === "" || /^\*+$/u.test(value.trim());
 
   /** Replaces every string inside a value, however it is nested. */
-  const redact = (value) => {
+  /**
+   * An object rebuilt from its entries, each key kept, dropped, or renamed as
+   * the screens decide — the one way this capture writes an object's keys,
+   * whichever walk reached it.
+   */
+  const objectOf = (value, sanitizeChild, keyOf = keyDisposition) => {
+    const entries = [];
+    for (const [key, child] of Object.entries(value)) {
+      const disposition = keyOf(key);
+      if (disposition === "drop") {
+        continue;
+      }
+      // A key is text the instance chose too. Where a payload is a dictionary
+      // its keys carry paths, URLs, and file names, and one held only to the
+      // name lists would be written verbatim — so such a key is replaced
+      // with a field name of its own rather than dropped, which would take
+      // its value with it and lose a field the shape has.
+      entries.push([
+        disposition === "rename" ? replaceKey(key) : key,
+        sanitizeChild(key, child, disposition),
+      ]);
+    }
+    // A replaced key could land on one the object already has, and building
+    // the object would then drop a field rather than record it. This tool
+    // refuses rather than writing something the instance did not answer.
+    const keys = entries.map(([key]) => key);
+    if (new Set(keys).size !== keys.length) {
+      fail("A sanitized key collided with another. Nothing was written.");
+    }
+    // Built as entries rather than assigned: `result.__proto__ = …` invokes
+    // the prototype setter, so an upstream key of that name would silently
+    // take its whole subtree out of the fixture.
+    return Object.fromEntries(entries);
+  };
+
+  /**
+   * A provider field's value, redacted. Its own number, or a list of them —
+   * a category, an id the schema selects — is kept as the setting's state;
+   * inside an object it holds, everything is the operator's: every key is
+   * renamed however it is spelled, a key-value entry keeping its own two,
+   * and every number is zeroed, since a renamed key no longer says what it
+   * held.
+   */
+  const redact = (value, insideObject = false) => {
     if (Array.isArray(value)) {
-      return value.map(redact);
+      return value.map((item) => redact(item, insideObject));
     }
     if (typeof value === "object" && value !== null) {
-      return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, redact(child)]));
+      const pair = isKeyValuePair(value);
+      return objectOf(
+        value,
+        (_key, child) => redact(child, true),
+        () => (pair ? "keep" : "rename"),
+      );
+    }
+    if (typeof value === "number") {
+      return insideObject ? 0 : value;
     }
     if (typeof value !== "string" || statesRatherThanCarries(value)) {
       return value;
     }
     return replace(value);
   };
-
-  /**
-   * Whether this object is a dynamically described provider field.
-   *
-   * These applications describe a provider's settings as a list of
-   * `{ name, value }` pairs, so a credential arrives under the property name
-   * `value` with its real name as a sibling. Screening the property name alone
-   * sees `value`, finds nothing to object to, and writes the credential — the
-   * one shape where what a field holds is stated beside it rather than by the
-   * key it is under.
-   *
-   * Every such value is replaced, not only those whose sibling name the secret
-   * list happens to spell. That list cannot be the test here: a private tracker
-   * calls its credential `passkey`, `authkey`, `rssKey` or `torrent_pass`, a
-   * Cardigann definition may call it anything at all, and adding `key` or
-   * `pass` to the list instead would refuse `sortKey` in every paged fixture.
-   * A provider field's value is instance configuration that no fixture's shape
-   * depends on — the shape is the field's presence, its name and its type, and
-   * all three survive — so the safe rule is the one that does not need to
-   * recognize the credential to protect it.
-   */
-  const isProviderField = (value) =>
-    typeof value.name === "string" && Object.hasOwn(value, "value");
 
   /**
    * `context` is where a value sits: the key it is under, the object that key
@@ -154,73 +201,79 @@ export function createSanitizer(screen, fail, application) {
       );
     }
     if (typeof value === "object" && value !== null) {
-      const redactSiblingValue = isProviderField(value);
-      const entries = [];
-      for (const [key, child] of Object.entries(value)) {
-        const disposition = keyDisposition(key);
-        if (disposition === "drop") {
-          continue;
-        }
-        // A key is text the instance chose too. Where a payload is a dictionary
-        // its keys carry paths and URLs, and one held only to the name lists
-        // would be written verbatim — so such a key is replaced exactly as a
-        // value is rather than dropped, which would take its value with it and
-        // lose a field the shape has.
-        const sanitizedKey = disposition === "rename" ? replace(key) : key;
+      // These applications describe a provider's settings as a list of
+      // `{ name, value }` pairs, so a credential arrives under the property
+      // name `value` with its real name as a sibling. Screening the property
+      // name alone sees `value`, finds nothing to object to, and writes the
+      // credential — the one shape where what a field holds is stated beside
+      // it rather than by the key it is under.
+      //
+      // Every such value is replaced, not only those whose sibling name the
+      // secret list happens to spell. That list cannot be the test here: a
+      // private tracker calls its credential `passkey`, `authkey`, `rssKey`
+      // or `torrent_pass`, a Cardigann definition may call it anything at
+      // all, and adding `key` or `pass` to the list instead would refuse
+      // `sortKey` in every paged fixture. A provider field's value is instance
+      // configuration that no fixture's shape depends on — the shape is the
+      // field's presence, its name and its type, and all three survive — so
+      // the safe rule is the one that does not need to recognize the
+      // credential to protect it. A tag shaped like one is the file's, and is
+      // judged as its tags are; an object a fact holds is the fact's.
+      const redactSiblingValue =
+        context.tags === undefined && context.fact === undefined && isProviderField(value);
+      return objectOf(value, (key, child, disposition) => {
         const field =
           disposition === "keep" && context.fact === undefined
             ? identifyingFieldOf(key, value, context.key)
             : undefined;
         // A fact's context passes to every descendant, whatever its key.
         const fact = context.fact ?? factOf(field);
-        const at = { key, parent: value, container: context.key };
-        entries.push([
-          sanitizedKey,
-          fact !== undefined
-            ? sanitize(child, { ...at, fact })
-            : field !== undefined
-              ? // Screened as well, for what a stand-in leaves in place, such as
-                // the text beside a rating's numbers or a rejection's own fields;
-                // a value the field does not cover as it is is judged leaf by leaf.
-                sanitize(identifying.neutralize(field, child), {
-                  ...at,
-                  classified: coversValue(field, child),
-                })
-              : redactSiblingValue && key === "value"
-                ? redact(child)
-                : sanitize(child, at),
-        ]);
-      }
-      // A replaced key could land on one the object already has, and building
-      // the object would then drop a field rather than record it. This tool
-      // refuses rather than writing something the instance did not answer.
-      const keys = entries.map(([key]) => key);
-      if (new Set(keys).size !== keys.length) {
-        fail("A sanitized key collided with another. Nothing was written.");
-      }
-      // Built as entries rather than assigned: `result.__proto__ = …` invokes
-      // the prototype setter, so an upstream key of that name would silently
-      // take its whole subtree out of the fixture.
-      return Object.fromEntries(entries);
+        const at = {
+          key,
+          parent: value,
+          container: context.key,
+          // A file's own tags pass their context to every descendant.
+          tags: insideTagBlock(context.tags, key),
+        };
+        return fact !== undefined
+          ? sanitize(child, { ...at, fact })
+          : field !== undefined
+            ? // Screened as well, for what a stand-in leaves in place, such as
+              // the text beside a rating's numbers or a rejection's own fields;
+              // a value the field does not cover as it is is judged leaf by leaf.
+              sanitize(identifying.neutralize(field, child), {
+                ...at,
+                classified: coversValue(field, child),
+              })
+            : redactSiblingValue && key === "value"
+              ? redact(child)
+              : sanitize(child, at);
+      });
     }
     if (context.fact !== undefined && typeof value !== "object") {
       return identifying.neutralizeFactLeaf(context.fact, context.key, value);
     }
     if (typeof value === "number" && context.classified !== true) {
-      // A number is structural unless a named field holds it, however deeply.
-      const field = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
+      // A number is structural unless a named field holds it, however deeply,
+      // or a file's own tags hold it.
+      const named = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
+      const field =
+        context.tags !== undefined ? tagBlockFieldOf(named, context.tags, value) : named;
       return field === undefined ? value : identifying.neutralize(field, value);
     }
     if (typeof value === "string" && context.classified !== true) {
       // Every string is identifying unless a rule recognizes it as
       // structure, wherever it sits; a named field's was replaced with it.
-      const field = classifyValue(
+      const classified = classifyValue(
         context.key,
         context.parent ?? {},
         context.container,
         value,
         application,
       );
+      // Inside a file's own tags, no shape and no listed word is structure.
+      const field =
+        context.tags !== undefined ? tagBlockFieldOf(classified, context.tags, value) : classified;
       if (field !== undefined) {
         return identifying.neutralize(field, value);
       }
@@ -235,5 +288,5 @@ export function createSanitizer(screen, fail, application) {
     return value;
   };
 
-  return { sanitize, replacements };
+  return { sanitize, replacements, keyReplacements };
 }

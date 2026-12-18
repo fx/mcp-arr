@@ -7,12 +7,19 @@ import {
   coversValue,
   factOf,
   identifyingFieldOf,
+  insideTagBlock,
+  isFieldName,
+  isKeyStandIn,
+  isKeyValuePair,
   isListedWord,
   isNeutralFactLeaf,
   isNeutralIdentifyingValue,
   isPathStandIn,
+  isProviderField,
   keptFileExtensions,
   legacyStandInsFor,
+  locationOf,
+  tagBlockFieldOf,
   validateShiftedFacts,
 } from "./identifying-content.mjs";
 
@@ -28,13 +35,17 @@ export {
   fixtureApplications,
   identifyingFieldKeys,
   identifyingFieldOf,
+  insideTagBlock,
+  isKeyValuePair,
   isNeutralIdentifyingValue,
+  isProviderField,
   keptFileExtensions,
   listedVocabularies,
   shippedLanguages,
   structuralAllowlistSize,
   structuralApplicationsOf,
   structuralRules,
+  tagBlockFieldOf,
 } from "./identifying-content.mjs";
 export { providerVocabularies } from "./structural-vocabulary.mjs";
 
@@ -531,7 +542,7 @@ function rejectDuplicateObjectKeys(source, relativePath) {
     }
     if (keys.has(key)) {
       throw new Error(
-        `Fixture contains duplicate JSON object key ${JSON.stringify(key)}: ${relativePath}`,
+        `Fixture contains duplicate JSON object key ${isFieldName(key) ? JSON.stringify(key) : "that is not a field name"}: ${relativePath}`,
       );
     }
     keys.add(key);
@@ -570,7 +581,7 @@ function validateEndpoint(endpoint, apiVersion) {
   }
   const route = endpoint.slice(expectedPrefix.length);
   if (!/^[a-z0-9]+(?:[/-][a-z0-9]+)*$/u.test(route)) {
-    throw new Error(`Fixture endpoint must contain a normalized relative route: ${endpoint}`);
+    throw new Error("Fixture endpoint must contain a normalized relative route");
   }
 }
 
@@ -638,27 +649,40 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     return;
   }
   if (isRecord(value)) {
+    // Inside a provider field's value every key is the operator's, so each
+    // must be the capture's stand-in, save a key-value entry's own two keys.
+    const dictionaryKeys = context.dictionary !== undefined && !isKeyValuePair(value);
     for (const [key, child] of Object.entries(value)) {
+      // Where the key sits, naming it only if it is a field's name and not
+      // an operator's: a message never repeats text an instance chose.
+      const at = dictionaryKeys ? `${location}.<key>` : locationOf(location, key);
+      if (dictionaryKeys && !isKeyStandIn(key)) {
+        throw new Error(`Key that is not a stand-in is not allowed at ${at}`);
+      }
       const normalizedKey = key.toLowerCase().replaceAll(/[^a-z0-9]/gu, "");
       if (secretKeyParts.some((part) => normalizedKey.includes(part))) {
-        throw new Error(`Secret-bearing key is not allowed at ${location}.${key}`);
+        throw new Error(`Secret-bearing key is not allowed at ${at}`);
       }
       if (
         identifyingKeys.has(normalizedKey) ||
         identifyingKeyParts.some((part) => normalizedKey.includes(part))
       ) {
-        throw new Error(`Identifying key is not allowed at ${location}.${key}`);
+        throw new Error(`Identifying key is not allowed at ${at}`);
       }
       // A key is text an instance chose as readily as a value is. Upstream
       // keys a path or a URL where a payload is a dictionary of them, and a key
       // held only to the name lists above would carry one through untouched.
-      screenText(key, `${location}.${key}`);
+      screenText(key, at);
+      // And a key is a field's name, never text: one that is not an
+      // identifier — a file's name, a title, an address — is the instance's.
+      if (!isFieldName(key)) {
+        throw new Error(`Key that is not a field name is not allowed at ${at}`);
+      }
       // A fact's context passes to every descendant, whatever its key.
       const field =
         context.fact === undefined ? identifyingFieldOf(key, value, context.key) : undefined;
       const fact = context.fact ?? factOf(field);
       const covered = fact === undefined && coversValue(field, child);
-      const at = `${location}.${key}`;
       validateSanitizedValue(child, at, legacy, {
         key,
         parent: value,
@@ -667,6 +691,19 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
         // The field that covers the value, whose own check judges it whole.
         coveredBy: covered ? field : undefined,
         fact,
+        // A file's own tags pass their context to every descendant.
+        tags: insideTagBlock(context.tags, key),
+        // So does a provider field's value, whose keys the operator chose:
+        // `value` for the value itself, `object` inside an object it holds.
+        dictionary:
+          context.dictionary !== undefined
+            ? "object"
+            : key === "value" &&
+                context.tags === undefined &&
+                context.fact === undefined &&
+                isProviderField(value)
+              ? "value"
+              : undefined,
         application,
       });
       if (covered && !isNeutralIdentifyingValue(field, child, legacy, application)) {
@@ -694,9 +731,16 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     }
     return;
   }
+  if (typeof value === "number" && context.dictionary === "object" && value !== 0) {
+    // Inside an object a provider field's value holds, a number is the
+    // operator's whatever its renamed key once said.
+    throw new Error(`Identifying text is not neutralized at ${location}`);
+  }
   if (typeof value === "number" && context.classified !== true) {
-    // A number is structural unless a named field holds it, however deeply.
-    const field = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
+    // A number is structural unless a named field holds it, however deeply,
+    // or a file's own tags hold it.
+    const named = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
+    const field = context.tags !== undefined ? tagBlockFieldOf(named, context.tags, value) : named;
     if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy, application)) {
       throw new Error(`Identifying ${field} is not neutralized at ${location}`);
     }
@@ -711,20 +755,36 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     // Only a word judged where it sits, for the body's application, is listed.
     isListedWord:
       context.classified !== true &&
+      context.tags === undefined &&
       isListedWord(context.key, context.parent ?? {}, context.container, value, application),
   });
+  // Inside an object a provider field's value holds, text is a stand-in, or
+  // says a credential is unset or set, and nothing else, digits included.
+  if (context.dictionary === "object") {
+    if (
+      value.trim() !== "" &&
+      !/^\*+$/u.test(value.trim()) &&
+      !isNeutralIdentifyingValue("text", value)
+    ) {
+      throw new Error(`Identifying text is not neutralized at ${location}`);
+    }
+    return;
+  }
   // Every string is identifying unless a rule recognizes it as structure,
   // wherever it sits — under a key, in a list of lists, or at the root — and
   // it is judged after the screens above, so a credential or a host is
   // refused as what it is. A string a named field holds was judged with it.
   if (context.classified !== true) {
-    const field = classifyValue(
+    const classified = classifyValue(
       context.key,
       context.parent ?? {},
       context.container,
       value,
       application,
     );
+    // Inside a file's own tags, no shape and no listed word is structure.
+    const field =
+      context.tags !== undefined ? tagBlockFieldOf(classified, context.tags, value) : classified;
     if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy, application)) {
       throw new Error(`Identifying ${field} is not neutralized at ${location}`);
     }
@@ -798,14 +858,14 @@ export function validateFixture(value, options) {
   if (isRecord(body) && (isSystemStatus || "version" in body)) {
     const bodyVersion = requireString(body, "version", "body");
     if (bodyVersion !== metadata.version) {
-      throw new Error(`Fixture body version does not match metadata: ${bodyVersion}`);
+      throw new Error("Fixture body version does not match metadata");
     }
   }
 
   if (isSystemStatus && isRecord(body)) {
     const expectedAppName = `${metadata.application[0]?.toUpperCase()}${metadata.application.slice(1)}`;
     if (body.appName !== expectedAppName) {
-      throw new Error(`Fixture body appName does not match metadata: ${String(body.appName)}`);
+      throw new Error("Fixture body appName does not match metadata");
     }
   }
 
