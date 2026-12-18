@@ -14,8 +14,9 @@ import {
 /**
  * Which operations serve Lidarr, as their written-out support lists state.
  *
- * Lidarr is served for reads, and for the library writes its profile has
- * builders for. Every operation that searches, grabs, resolves a queue row, changes
+ * Lidarr is served for reads, for the library writes its profile has builders
+ * for, and for the job tools that follow the commands a rename or a move
+ * starts. Every operation that searches, grabs, resolves a queue row, changes
  * activity, imports, or edits a file's metadata leaves it off its list, so a
  * caller naming Lidarr for one is refused as an unsupported capability before
  * anything is read.
@@ -31,7 +32,7 @@ const served = operationDefinitions.filter((operation) =>
   operation.applications.includes("lidarr"),
 );
 
-/** The writes Lidarr is served by. */
+/** The writes Lidarr is served by, and the job tools that follow what they start. */
 const servedWrites = [
   "library.change.add_media",
   "library.change.set_monitoring",
@@ -40,10 +41,11 @@ const servedWrites = [
   "library.change.delete_file",
   "library.change.rename",
   "library.change.move_media",
+  "job.cancel",
 ];
 
 describe("the operations Lidarr is served by", () => {
-  it("are reads, apart from the library writes the change names", () => {
+  it("are reads, apart from the library writes and the job cancellation the changes name", () => {
     expect(served.length).toBeGreaterThan(0);
     for (const operation of served) {
       if (!servedWrites.includes(operation.id)) {
@@ -84,6 +86,7 @@ describe("the operations Lidarr is served by", () => {
       "config.observe.root_folders",
       "config.observe.remote_path_mappings",
       "config.observe.import_list_exclusions",
+      "job.get",
       "library.change.add_media",
       "library.change.set_monitoring",
       "library.change.edit_media",
@@ -91,6 +94,7 @@ describe("the operations Lidarr is served by", () => {
       "library.change.delete_file",
       "library.change.rename",
       "library.change.move_media",
+      "job.cancel",
     ]);
   });
 
@@ -103,12 +107,7 @@ describe("the operations Lidarr is served by", () => {
         expect(refused, operation.id).toContain(operation);
       }
     }
-    for (const id of [
-      "library.change.update_file_metadata",
-      "job.get",
-      "job.cancel",
-      "import.inspect.queue_item",
-    ]) {
+    for (const id of ["library.change.update_file_metadata", "import.inspect.queue_item"]) {
       expect(
         refused.map((operation) => operation.id),
         id,
@@ -143,7 +142,9 @@ describe("arr_capabilities for a configured Lidarr", () => {
         "arr_library_query",
         "arr_activity_query",
         "arr_config_observe",
+        "arr_job_get",
         "arr_library_change",
+        "arr_job_cancel",
       ]),
     );
     expect(

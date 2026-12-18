@@ -421,6 +421,12 @@ const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
  */
 const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
 
+/**
+ * The applications whose jobs the job tools follow: every application that has
+ * an operation able to start an upstream command.
+ */
+const jobApplications = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
+
 const media = mediaOperationApplications;
 const mediaReads = mediaReadApplications;
 const sonarr = ["sonarr"] as const;
@@ -805,7 +811,7 @@ const definitions = [
   ),
 
   // arr_job_get
-  define("job.get", "arr_job_get", undefined, every, "read", {
+  define("job.get", "arr_job_get", undefined, jobApplications, "read", {
     upstream: "local_first",
     handler: jobGetHandler,
   }),
@@ -1027,7 +1033,7 @@ const definitions = [
   ),
 
   // arr_job_cancel
-  define("job.cancel", "arr_job_cancel", undefined, every, "mutate", {
+  define("job.cancel", "arr_job_cancel", undefined, jobApplications, "mutate", {
     upstream: "local_first",
     handler: jobCancelHandler,
     readPreconditions: jobCancelPreconditions,
