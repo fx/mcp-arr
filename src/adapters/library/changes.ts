@@ -103,8 +103,10 @@ export interface LookupCandidate {
 }
 
 export interface AddMediaRequest {
-  readonly rootFolderPath: string;
-  readonly qualityProfileId: number;
+  /** Absent to leave the candidate's own, for a caller that does not choose one. */
+  readonly rootFolderPath?: string | undefined;
+  /** Absent to leave the candidate's own, for a caller that does not choose one. */
+  readonly qualityProfileId?: number | undefined;
   /**
    * The tags to write over the candidate's own, or `undefined` to keep the
    * tags the lookup proposed. An explicit empty list clears them.
@@ -394,8 +396,10 @@ export function addMediaPayload(
   return {
     ...candidate.resource,
     id: 0,
-    rootFolderPath: request.rootFolderPath,
-    qualityProfileId: request.qualityProfileId,
+    ...(request.rootFolderPath === undefined ? {} : { rootFolderPath: request.rootFolderPath }),
+    ...(request.qualityProfileId === undefined
+      ? {}
+      : { qualityProfileId: request.qualityProfileId }),
     monitored: request.monitor !== "none",
     ...(request.tagIds === undefined ? {} : { tags: [...request.tagIds] }),
     addOptions: mediaApplicationProfiles[application].addOptions(request),

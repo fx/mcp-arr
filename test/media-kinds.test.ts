@@ -21,7 +21,7 @@ import {
 import { mediaApplicationProfiles } from "../src/adapters/media-application.js";
 import { mediaApplicationIds } from "../src/applications.js";
 import { kindSettings } from "../src/config/media-kinds.js";
-import type { SettingChoosers } from "../src/tools/media/add.js";
+import { chooseDefaults, type SettingChoosers } from "../src/tools/media/add.js";
 import { mediaToolDefinitions } from "../src/tools/media/definitions.js";
 import { targetKey } from "../src/tools/media/downloads.js";
 import {
@@ -695,5 +695,84 @@ describe("several kinds on one application", () => {
         series: { ...kindProfiles.series, lookup: "movie_lookup" },
       }),
     ).toEqual(["movie", "series"]);
+  });
+});
+
+describe("deployment defaults an add chooses", () => {
+  /** A movie instance serving its recorded root folders and quality profiles. */
+  async function instance() {
+    const bodies: Record<string, unknown> = {
+      rootfolder: await fixtureBody("radarr", "rootfolder"),
+      qualityprofile: await fixtureBody("radarr", "qualityprofile"),
+    };
+    return libraryHarness("radarr", (call) =>
+      jsonResponse(bodies[call.url.pathname.replace(/^.*\/api\/v3\//u, "")] ?? []),
+    );
+  }
+
+  it("choose, read for, and check only the settings a kind declares", async () => {
+    // A test-only kind declaring the quality profile alone: its stale root
+    // folder default is neither read for nor checked.
+    const onlyProfile = await instance();
+    const profileOutcome = await chooseDefaults(
+      onlyProfile.client,
+      "movie",
+      ["qualityProfile"],
+      { qualityProfile: "Example Bluray", rootFolder: "/stale" },
+      undefined,
+    );
+    expect(onlyProfile.calls.map((call) => call.url.pathname)).toEqual(["/api/v3/qualityprofile"]);
+    expect(profileOutcome.ok).toBe(true);
+    if (profileOutcome.ok) {
+      expect(Object.keys(profileOutcome.chosen)).toEqual(["qualityProfile"]);
+      expect(profileOutcome.chosen.qualityProfile?.profile.name).toBe("Example Bluray");
+    }
+
+    // One declaring the root folder alone: two profiles and none configured
+    // would be ambiguous, but a profile is not its to choose.
+    const onlyFolder = await instance();
+    const folderOutcome = await chooseDefaults(
+      onlyFolder.client,
+      "movie",
+      ["rootFolder"],
+      {},
+      undefined,
+    );
+    expect(onlyFolder.calls.map((call) => call.url.pathname)).toEqual([
+      "/api/v3/rootfolder",
+      "/api/v3/qualityprofile",
+    ]);
+    expect(folderOutcome.ok).toBe(true);
+    if (folderOutcome.ok) {
+      expect(folderOutcome.chosen).toEqual({ rootFolder: "/media/example/movies" });
+    }
+  });
+
+  it("report every declared setting's problems, root folder first", async () => {
+    const both = await instance();
+    const outcome = await chooseDefaults(
+      both.client,
+      "movie",
+      kindProfiles.movie.settings,
+      { rootFolder: "/stale" },
+      undefined,
+    );
+    expect(both.calls.map((call) => call.url.pathname)).toEqual([
+      "/api/v3/rootfolder",
+      "/api/v3/qualityprofile",
+    ]);
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.errors.map((error) => [error.code, error.message])).toEqual([
+        [
+          "deployment_configuration",
+          "ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER names a root folder the source of movies does not have",
+        ],
+        [
+          "deployment_configuration",
+          "the source of movies has several quality profiles and ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE is not set",
+        ],
+      ]);
+    }
   });
 });
