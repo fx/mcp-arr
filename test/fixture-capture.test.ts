@@ -6,8 +6,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { createSanitizer } from "../scripts/capture-sanitizer.mjs";
 import { observeChildProcess } from "../scripts/child-process.mjs";
-import { capturedBy, fixturePathFor, validateFixture } from "./support/fixtures.js";
+import {
+  capturedBy,
+  fixturePathFor,
+  validateFixture,
+  validateSanitizedValue,
+} from "./support/fixtures.js";
 
 /**
  * The capture procedure's refusals.
@@ -941,6 +947,86 @@ describe("fixture capture procedure", () => {
     expect(fields?.[9]?.value).toBe("********");
   });
 
+  it("renames a key that is not a field's name inside a provider field's value", async () => {
+    // A provider field's value is redacted rather than judged field by field,
+    // and the keys of an object it holds are text the instance chose too.
+    const fixtureRoot = await temporaryFixtureRoot();
+    const url = await startStub({
+      "/api/v3/system/status": sonarrStatus,
+      "/api/v3/indexer": {
+        body: JSON.stringify([
+          {
+            id: 3,
+            name: "Example Indexer",
+            implementation: "Newznab",
+            fields: [
+              {
+                order: 0,
+                name: "additionalParameters",
+                value: { "Private Track.mp3": "PrivateValue", nested: { "Private/Path": [1] } },
+              },
+            ],
+          },
+        ]),
+      },
+    });
+
+    const { code, stderr } = await runCapture(url, [
+      "--application",
+      "sonarr",
+      "--route",
+      "indexer",
+      "--fixture-root",
+      fixtureRoot,
+    ]);
+
+    expect(code, stderr).toBe(0);
+    expect(stderr).not.toMatch(/private/iu);
+    const written = await readFile(
+      path.join(fixtureRoot, "sonarr/v3/4.0.19.2979/indexer.json"),
+      "utf8",
+    );
+    expect(written).not.toMatch(/private/iu);
+    expect(
+      (JSON.parse(written) as { body: Array<{ fields: Array<{ value: unknown }> }> }).body[0]
+        ?.fields[0]?.value,
+    ).toEqual({ exampleKey1: expect.any(String), exampleKey2: { exampleKey3: [0] } });
+  });
+
+  it("completes a capture whose tags hold an object shaped like a provider field", async () => {
+    // Lidarr cannot be stubbed until its fixtures are recorded, so a body
+    // labelled Sonarr carries the tag block; its rules are every application's.
+    const fixtureRoot = await temporaryFixtureRoot();
+    const url = await startStub({
+      "/api/v3/system/status": sonarrStatus,
+      "/api/v3/episodefile": {
+        body: JSON.stringify([
+          {
+            id: 1,
+            audioTags: { title: "A Song", extra: [{ name: "Comment", value: 123_456_789 }] },
+          },
+        ]),
+      },
+    });
+
+    const { code, stderr } = await runCapture(url, [
+      "--application",
+      "sonarr",
+      "--route",
+      "episodefile",
+      "--fixture-root",
+      fixtureRoot,
+    ]);
+
+    expect(code, stderr).toBe(0);
+    const written = await readFile(
+      path.join(fixtureRoot, fixturePathFor("sonarr", "episodefile")),
+      "utf8",
+    );
+    expect(written).not.toContain("123456789");
+    expect(written).not.toContain("Comment");
+  });
+
   it("writes nothing when the sanitized body still fails a fixture screen", async () => {
     const fixtureRoot = await temporaryFixtureRoot();
     const url = await startStub({
@@ -1003,5 +1089,211 @@ describe("fixture capture procedure", () => {
     expect(stderr).toContain("answered tag with status 502");
     expect(stderr).toContain("do not change the approved route");
     expect(stderr).not.toContain("does not resolve on this application");
+  });
+});
+
+/**
+ * What a capture writes for a music library's body.
+ *
+ * No Lidarr fixture is recorded yet, so no instance can be stubbed through the
+ * capture procedure for one; these run the capture's own sanitizer, labelled
+ * Lidarr, over bodies shaped like the routes a Lidarr capture reads.
+ */
+describe("capture of a music library", () => {
+  const sanitizeLidarr = (body: unknown): unknown =>
+    createSanitizer(
+      validateSanitizedValue,
+      (message) => {
+        throw new Error(message);
+      },
+      "lidarr",
+    ).sanitize(body);
+
+  const artistId = "ABCDEF01-2345-4678-89AB-CDEF01234567";
+  const otherArtistId = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+  const albumId = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+
+  it("replaces one MusicBrainz id with one stand-in under every key it recurs under", () => {
+    const written = sanitizeLidarr({
+      artists: [
+        { id: 1, artistName: "Another Band", foreignArtistId: artistId },
+        { id: 2, artistName: "A Second Band", foreignArtistId: otherArtistId },
+      ],
+      albums: [
+        {
+          id: 5,
+          title: "An Album",
+          foreignAlbumId: albumId,
+          // The same artist, by the same id in another case.
+          artist: { artistName: "Another Band", foreignArtistId: artistId.toLowerCase() },
+        },
+      ],
+      exclusions: [{ id: 9, foreignId: artistId, artistName: "Another Band" }],
+      audioTags: { artistMBId: artistId, albumMBId: albumId },
+    }) as {
+      artists: Array<{ foreignArtistId: string; artistName: string }>;
+      albums: Array<{ foreignAlbumId: string; artist: { foreignArtistId: string } }>;
+      exclusions: Array<{ foreignId: string; artistName: string }>;
+      audioTags: { artistMBId: string; albumMBId: string };
+    };
+
+    const [first, second] = written.artists;
+    // A lowercase UUID, as a MusicBrainz id is written, ending in an ordinal.
+    expect(first?.foreignArtistId).toMatch(/^00000000-0000-4000-8000-\d{12}$/u);
+    expect([
+      written.albums[0]?.artist.foreignArtistId,
+      written.exclusions[0]?.foreignId,
+      written.audioTags.artistMBId,
+    ]).toEqual([first?.foreignArtistId, first?.foreignArtistId, first?.foreignArtistId]);
+    expect(written.audioTags.albumMBId).toBe(written.albums[0]?.foreignAlbumId);
+    // Two different ids get two different stand-ins.
+    expect(
+      new Set([first?.foreignArtistId, second?.foreignArtistId, written.albums[0]?.foreignAlbumId])
+        .size,
+    ).toBe(3);
+    // And the artist an exclusion names still reads as the library's artist.
+    expect(written.exclusions[0]?.artistName).toBe(first?.artistName);
+    const text = JSON.stringify(written);
+    for (const original of [
+      artistId,
+      artistId.toLowerCase(),
+      otherArtistId,
+      albumId,
+      "Band",
+      "An Album",
+    ]) {
+      expect(text, original).not.toContain(original);
+    }
+    expect(() =>
+      validateSanitizedValue(written, "body", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+  });
+
+  it("replaces a music library's identifying text and facts, and keeps Lidarr's own words", () => {
+    const body = [
+      {
+        id: 3,
+        title: "A Song",
+        foreignTrackId: "12345678-0000-4000-8000-123456789abc",
+        trackNumber: "B2",
+        absoluteTrackNumber: 7,
+        mediumNumber: 2,
+        duration: 245_000,
+        ratings: { votes: 12, value: 8.4 },
+        artist: {
+          artistName: "Another Band",
+          sortName: "another band",
+          cleanName: "anotherband",
+          disambiguation: "a band from somewhere",
+          tadbId: 111_239,
+          discogsId: 83_080,
+          status: "continuing",
+          monitorNewItems: "new",
+          links: [{ url: "https://musicbrainz.invalid/artist", name: "discogs" }],
+          members: [{ name: "A Person", instrument: "drums", images: [] }],
+          genres: ["Shoegaze"],
+        },
+        album: {
+          foreignAlbumId: "3c7b0000-0000-4000-8000-000000000def",
+          albumType: "Album",
+          secondaryTypes: ["Live"],
+          duration: 2_400_000,
+          releases: [
+            {
+              foreignReleaseId: "2a1b0000-0000-4000-8000-000000000abc",
+              status: "Official",
+              label: ["A Label"],
+              country: ["Somewhere"],
+              format: "2xVinyl",
+              catalogNumber: "CAT-001",
+              media: [{ mediumNumber: 1, mediumName: "Side A", mediumFormat: "Vinyl" }],
+            },
+          ],
+        },
+        trackFile: {
+          mediaInfo: { audioCodec: "FLAC" },
+          audioTags: { duration: "00:04:05.0000000", year: 1999, label: "A Label" },
+        },
+      },
+    ];
+    const written = sanitizeLidarr(body);
+    const text = JSON.stringify(written);
+    for (const original of [
+      "A Song",
+      "Another Band",
+      "another band",
+      "somewhere",
+      "Somewhere",
+      "111239",
+      "83080",
+      "musicbrainz",
+      "A Person",
+      "drums",
+      "Shoegaze",
+      "A Label",
+      "Vinyl",
+      "CAT-001",
+      "Side A",
+      "B2",
+      "245000",
+      "2400000",
+      "00:04:05",
+      "1999",
+    ]) {
+      expect(text, original).not.toContain(original);
+    }
+    expect(written).toMatchObject([
+      {
+        trackNumber: "0",
+        absoluteTrackNumber: 7,
+        mediumNumber: 2,
+        duration: 0,
+        ratings: { votes: 0, value: 0 },
+        artist: {
+          artistName: "Example Title 2",
+          sortName: "example title 1",
+          cleanName: "exampletitle1",
+          tadbId: 600_001,
+          discogsId: 700_001,
+          status: "continuing",
+          monitorNewItems: "new",
+        },
+        album: {
+          albumType: "Album",
+          secondaryTypes: ["Live"],
+          duration: 0,
+          releases: [{ status: "Official", media: [{ mediumNumber: 1 }] }],
+        },
+        trackFile: { mediaInfo: { audioCodec: "FLAC" }, audioTags: { duration: "00:00:00" } },
+      },
+    ]);
+    expect(() =>
+      validateSanitizedValue(written, "body", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+  });
+
+  it("keeps a track file's audio extension on its stand-in path", () => {
+    for (const extension of ["flac", "mp3", "m4a", "opus", "aiff", "wv"]) {
+      const body = [
+        {
+          id: 4,
+          path: `/music/Another Band/An Album/01 - A Song.${extension}`,
+          audioTags: { title: "A Song" },
+        },
+      ];
+      const written = sanitizeLidarr(body) as Array<{ path: string }>;
+      expect(written[0]?.path, extension).toBe(
+        `/media/example/example-1/example-2/example-3/example-4.${extension}`,
+      );
+      expect(JSON.stringify(written), extension).not.toMatch(/Another|Album|Song/u);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application: "lidarr" }),
+      ).not.toThrow();
+    }
+    // Only the extension is set aside: a hostname wearing one is still refused.
+    const disguised = ["fixture", "example", "invalid"].join(".").concat(".flac");
+    expect(() =>
+      validateSanitizedValue([disguised], "body", undefined, { application: "lidarr" }),
+    ).toThrow("Sensitive hostname is not allowed");
   });
 });

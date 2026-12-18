@@ -7,27 +7,47 @@ import {
   coversValue,
   factOf,
   identifyingFieldOf,
+  insideTagBlock,
+  isFieldName,
+  isKeyStandIn,
+  isKeyValuePair,
+  isListedWord,
   isNeutralFactLeaf,
   isNeutralIdentifyingValue,
+  isPathStandIn,
+  isProviderField,
+  keptFileExtensions,
   legacyStandInsFor,
+  locationOf,
+  tagBlockFieldOf,
   validateShiftedFacts,
 } from "./identifying-content.mjs";
 
 export {
   capturedBy,
   classifyValue,
+  contextualFactProbes,
   contextualFieldProbes,
   coversValue,
   createIdentifyingNeutralizer,
   factFieldKeys,
   factOf,
+  fixtureApplications,
   identifyingFieldKeys,
   identifyingFieldOf,
+  insideTagBlock,
+  isKeyValuePair,
   isNeutralIdentifyingValue,
+  isProviderField,
+  keptFileExtensions,
+  listedVocabularies,
   shippedLanguages,
   structuralAllowlistSize,
+  structuralApplicationsOf,
   structuralRules,
+  tagBlockFieldOf,
 } from "./identifying-content.mjs";
+export { providerVocabularies } from "./structural-vocabulary.mjs";
 
 /**
  * The recorded fixture contract: which fixtures exist, what each one must
@@ -391,20 +411,37 @@ const sensitiveValuePatterns = [
 ];
 
 /**
- * Extensions that a sanitized media file name may end in.
+ * A file's extension, set aside before the hostname patterns run.
  *
- * A file name such as `Example Movie Bluray-1080p.mkv` is structurally
- * indistinguishable from a hostname: a dotted label followed by two or more
- * letters. Media-file fixtures cannot be recorded without one, so a trailing
- * known media extension is removed before the hostname patterns run — and only
- * the extension is, so `evil.example.mkv` still trips the hostname check.
+ * A file name such as `Example Movie Bluray-1080p.mkv` or a stand-in such as
+ * `example-4.flac` is structurally indistinguishable from a hostname: a
+ * dotted label followed by two or more letters. So a known media extension is
+ * removed before those patterns run — but only from a value whose own check
+ * then accepts nothing but a file's: a path in the exact form a capture
+ * writes one, a legacy value listed against the fixture it was recorded in,
+ * or a value a path field holds, which that field refuses unless it is one of
+ * those two. Any other text, and every key, is screened whole, so
+ * `private.flac` is a hostname like any other, and `evil.example.mkv` trips
+ * the check even where the extension is set aside.
  */
-const mediaFileExtensions = ["mkv", "mp4", "m4v", "avi", "srt", "ass", "nfo"];
-
 const mediaFileExtensionPattern = new RegExp(
-  `\\.(?:${mediaFileExtensions.join("|")})(?![a-z0-9-])`,
+  `\\.(?:${keptFileExtensions.join("|")})(?![a-z0-9-])`,
   "giu",
 );
+
+/**
+ * The screens that read a dotted name as a host, which an exact member of a
+ * closed list is not held to: `tvshow.nfo with full series metadata` is a
+ * setting's help text the application publishes, and `ntfy.sh` a product's
+ * name, and neither names anyone's host. Every other screen still applies.
+ */
+const hostnameScreens = new Set(["hostname", "internal hostname"]);
+
+/** Whether a value is text known to be a file's, whose extension the hostname screen sets aside. */
+const isKnownFileText = (text, legacy, field) =>
+  field === "path" ||
+  isPathStandIn(text) ||
+  Object.values(legacy ?? {}).some((values) => Array.isArray(values) && values.includes(text));
 
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -465,7 +502,7 @@ function rejectDuplicateObjectKeys(source, relativePath) {
     }
     if (keys.has(key)) {
       throw new Error(
-        `Fixture contains duplicate JSON object key ${JSON.stringify(key)}: ${relativePath}`,
+        `Fixture contains duplicate JSON object key ${isFieldName(key) ? JSON.stringify(key) : "that is not a field name"}: ${relativePath}`,
       );
     }
     keys.add(key);
@@ -504,7 +541,7 @@ function validateEndpoint(endpoint, apiVersion) {
   }
   const route = endpoint.slice(expectedPrefix.length);
   if (!/^[a-z0-9]+(?:[/-][a-z0-9]+)*$/u.test(route)) {
-    throw new Error(`Fixture endpoint must contain a normalized relative route: ${endpoint}`);
+    throw new Error("Fixture endpoint must contain a normalized relative route");
   }
 }
 
@@ -552,9 +589,12 @@ function validateApprovedRoute(relativePath, endpoint) {
  *
  * Exported so the capture procedure can run the same screens over a captured
  * value and replace what they refuse, rather than carrying its own copy of the
- * rules.
+ * rules. `context.application` is the application the body is recorded from,
+ * which decides every word a closed list admits; with none, no word is
+ * admitted and every string must be a stand-in.
  */
 export function validateSanitizedValue(value, location, legacy = undefined, context = {}) {
+  const { application } = context;
   if (Array.isArray(value)) {
     // A list's items sit where the list does, however deeply lists nest;
     // only its direct items are covered by the field that named the list.
@@ -569,35 +609,64 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     return;
   }
   if (isRecord(value)) {
+    // Inside a provider field's value every key is the operator's, so each
+    // must be the capture's stand-in, save a key-value entry's own two keys.
+    const dictionaryKeys = context.dictionary !== undefined && !isKeyValuePair(value);
     for (const [key, child] of Object.entries(value)) {
+      // Where the key sits, naming it only if it is a field's name and not
+      // an operator's: a message never repeats text an instance chose.
+      const at = dictionaryKeys ? `${location}.<key>` : locationOf(location, key);
+      if (dictionaryKeys && !isKeyStandIn(key)) {
+        throw new Error(`Key that is not a stand-in is not allowed at ${at}`);
+      }
       const normalizedKey = key.toLowerCase().replaceAll(/[^a-z0-9]/gu, "");
       if (secretKeyParts.some((part) => normalizedKey.includes(part))) {
-        throw new Error(`Secret-bearing key is not allowed at ${location}.${key}`);
+        throw new Error(`Secret-bearing key is not allowed at ${at}`);
       }
       if (
         identifyingKeys.has(normalizedKey) ||
         identifyingKeyParts.some((part) => normalizedKey.includes(part))
       ) {
-        throw new Error(`Identifying key is not allowed at ${location}.${key}`);
+        throw new Error(`Identifying key is not allowed at ${at}`);
       }
       // A key is text an instance chose as readily as a value is. Upstream
       // keys a path or a URL where a payload is a dictionary of them, and a key
       // held only to the name lists above would carry one through untouched.
-      screenText(key, `${location}.${key}`);
+      screenText(key, at);
+      // And a key is a field's name, never text: one that is not an
+      // identifier — a file's name, a title, an address — is the instance's.
+      if (!isFieldName(key)) {
+        throw new Error(`Key that is not a field name is not allowed at ${at}`);
+      }
       // A fact's context passes to every descendant, whatever its key.
       const field =
         context.fact === undefined ? identifyingFieldOf(key, value, context.key) : undefined;
       const fact = context.fact ?? factOf(field);
       const covered = fact === undefined && coversValue(field, child);
-      const at = `${location}.${key}`;
       validateSanitizedValue(child, at, legacy, {
         key,
         parent: value,
         container: context.key,
         classified: covered,
+        // The field that covers the value, whose own check judges it whole.
+        coveredBy: covered ? field : undefined,
         fact,
+        // A file's own tags pass their context to every descendant.
+        tags: insideTagBlock(context.tags, key),
+        // So does a provider field's value, whose keys the operator chose:
+        // `value` for the value itself, `object` inside an object it holds.
+        dictionary:
+          context.dictionary !== undefined
+            ? "object"
+            : key === "value" &&
+                context.tags === undefined &&
+                context.fact === undefined &&
+                isProviderField(value)
+              ? "value"
+              : undefined,
+        application,
       });
-      if (covered && !isNeutralIdentifyingValue(field, child, legacy)) {
+      if (covered && !isNeutralIdentifyingValue(field, child, legacy, application)) {
         throw new Error(`Identifying ${field} is not neutralized at ${at}`);
       }
     }
@@ -605,18 +674,34 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
   }
   if (context.fact !== undefined && typeof value !== "object") {
     if (typeof value === "string") {
-      screenText(value, location);
+      screenText(value, location, { isFileText: isKnownFileText(value, legacy) });
     }
     // Only a fixture with its own legacy entry is held to the lenient form.
-    if (!isNeutralFactLeaf(context.fact, context.key, value, legacy === undefined, legacy)) {
+    if (
+      !isNeutralFactLeaf(
+        context.fact,
+        context.key,
+        value,
+        legacy === undefined,
+        legacy,
+        application,
+      )
+    ) {
       throw new Error(`Identifying ${context.fact} is not neutralized at ${location}`);
     }
     return;
   }
+  if (typeof value === "number" && context.dictionary === "object" && value !== 0) {
+    // Inside an object a provider field's value holds, a number is the
+    // operator's whatever its renamed key once said.
+    throw new Error(`Identifying text is not neutralized at ${location}`);
+  }
   if (typeof value === "number" && context.classified !== true) {
-    // A number is structural unless a named field holds it, however deeply.
-    const field = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
-    if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy)) {
+    // A number is structural unless a named field holds it, however deeply,
+    // or a file's own tags hold it.
+    const named = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
+    const field = context.tags !== undefined ? tagBlockFieldOf(named, context.tags, value) : named;
+    if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy, application)) {
       throw new Error(`Identifying ${field} is not neutralized at ${location}`);
     }
     return;
@@ -625,26 +710,75 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     return;
   }
 
-  screenText(value, location);
+  screenText(value, location, {
+    isFileText: isKnownFileText(value, legacy, context.coveredBy),
+    // Only a word judged where it sits, for the body's application, is listed.
+    isListedWord:
+      context.classified !== true &&
+      context.tags === undefined &&
+      isListedWord(context.key, context.parent ?? {}, context.container, value, application),
+  });
+  // Inside an object a provider field's value holds, text is a stand-in, or
+  // says a credential is unset or set, and nothing else, digits included.
+  if (context.dictionary === "object") {
+    if (
+      value.trim() !== "" &&
+      !/^\*+$/u.test(value.trim()) &&
+      !isNeutralIdentifyingValue("text", value)
+    ) {
+      throw new Error(`Identifying text is not neutralized at ${location}`);
+    }
+    return;
+  }
   // Every string is identifying unless a rule recognizes it as structure,
   // wherever it sits — under a key, in a list of lists, or at the root — and
   // it is judged after the screens above, so a credential or a host is
   // refused as what it is. A string a named field holds was judged with it.
   if (context.classified !== true) {
-    const field = classifyValue(context.key, context.parent ?? {}, context.container, value);
-    if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy)) {
+    const classified = classifyValue(
+      context.key,
+      context.parent ?? {},
+      context.container,
+      value,
+      application,
+    );
+    // Inside a file's own tags, no shape and no listed word is structure.
+    const field =
+      context.tags !== undefined ? tagBlockFieldOf(classified, context.tags, value) : classified;
+    if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy, application)) {
       throw new Error(`Identifying ${field} is not neutralized at ${location}`);
     }
   }
 }
 
-/** Refuses one piece of text, whether it arrived as a value or as a key. */
-function screenText(text, location) {
+/**
+ * Which of the sensitive-text screens one piece of text trips, read whole,
+ * for the test that sweeps the closed lists for words that read as a host.
+ */
+export function sensitiveScreensOf(text) {
+  return [
+    ...(containsIpAddress(text) ? ["IP address"] : []),
+    ...sensitiveValuePatterns
+      .filter(([, pattern]) => pattern.test(text))
+      .map(([description]) => description),
+  ];
+}
+
+/**
+ * Refuses one piece of text, whether it arrived as a value or as a key. A
+ * media extension is set aside only from text `isFileText` says is a file's,
+ * and the hostname screens are not applied to a word `isListedWord` says a
+ * closed list holds; a key is neither, and is screened whole.
+ */
+function screenText(text, location, { isFileText = false, isListedWord = false } = {}) {
   if (containsIpAddress(text)) {
     throw new Error(`Sensitive IP address is not allowed at ${location}`);
   }
-  const scanned = text.replaceAll(mediaFileExtensionPattern, "");
+  const scanned = isFileText ? text.replaceAll(mediaFileExtensionPattern, "") : text;
   for (const [description, pattern] of sensitiveValuePatterns) {
+    if (isListedWord && hostnameScreens.has(description)) {
+      continue;
+    }
     if (pattern.test(scanned)) {
       throw new Error(`Sensitive ${description} is not allowed at ${location}`);
     }
@@ -684,14 +818,14 @@ export function validateFixture(value, options) {
   if (isRecord(body) && (isSystemStatus || "version" in body)) {
     const bodyVersion = requireString(body, "version", "body");
     if (bodyVersion !== metadata.version) {
-      throw new Error(`Fixture body version does not match metadata: ${bodyVersion}`);
+      throw new Error("Fixture body version does not match metadata");
     }
   }
 
   if (isSystemStatus && isRecord(body)) {
     const expectedAppName = `${metadata.application[0]?.toUpperCase()}${metadata.application.slice(1)}`;
     if (body.appName !== expectedAppName) {
-      throw new Error(`Fixture body appName does not match metadata: ${String(body.appName)}`);
+      throw new Error("Fixture body appName does not match metadata");
     }
   }
 
@@ -709,7 +843,9 @@ export function validateFixture(value, options) {
   // at any version, and every capture, which validates with the list off — is
   // held to the strict screen and must carry the capture's provenance.
   const legacy = options.legacy === false ? undefined : legacyStandInsFor(relativePath);
-  validateSanitizedValue({ metadata: sanitizedMetadata, body }, "fixture", legacy);
+  validateSanitizedValue({ metadata: sanitizedMetadata, body }, "fixture", legacy, {
+    application: metadata.application,
+  });
   if (legacy === undefined) {
     // A fixture a capture wrote says so; see `capturedBy`.
     if (metadataRecord.capturedBy !== capturedBy) {
@@ -717,7 +853,7 @@ export function validateFixture(value, options) {
         `Fixture recorded at ${version} carries no capture provenance; recapture it rather than copying a body`,
       );
     }
-    validateShiftedFacts(body, "fixture.body");
+    validateShiftedFacts(body, "fixture.body", { application: metadata.application });
   }
 
   return { metadata, body };

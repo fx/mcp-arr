@@ -5,7 +5,7 @@
 Teach the capture and the fixture screen what a music library's recorded body says about the library it came from, before the first Lidarr fixture is captured. A Lidarr body names artists, albums, releases, tracks, and recordings by MusicBrainz ids written as UUID strings, carries track titles, disambiguations, labels, links, and cover art, and uses state, event, and type words neither Sonarr nor Radarr ship. Today the sanitizer knows only integer metadata ids and the Sonarr, Radarr, and Prowlarr vocabularies, and it keys every enumeration by field name across applications, so a Lidarr state word admitted for a field would be admitted in a Sonarr or Radarr body too. This change adds a stand-in for text metadata identifiers, classifies the music identifying and fact fields, lists the words Lidarr ships, and keys each enumeration word to the applications that ship it. [Architecture — Testing Contract](../specs/architecture/#testing-contract) owns the contract.
 
 **Spec:** [Architecture](../specs/architecture/)
-**Status:** draft
+**Status:** complete
 **Depends On:** —
 
 ## Motivation
@@ -71,12 +71,14 @@ Additionally:
   - text: `disambiguation`, `overview`, a link's `url` and `name`, a release's `label` list, `catalogNumber`, `country` list, `format` of a medium, and every field of a manual-import row's tag block not named above;
   - artwork: an image's `url` and `remoteUrl`;
   - paths and download identity: the existing `path` and `downloadId` families already cover a Lidarr artist's `path`, a track file's `path`, and a queue row's `downloadId`.
+- **Audio file extensions.** A stand-in path keeps its last segment's extension when it is one of the audio extensions Lidarr 3.1.6.5079 imports, as its `MediaFileExtensions` lists them, beside the video and subtitle extensions it keeps already; an extension says what kind of file a track is, never whose.
+- **Where the screen sets text aside.** A key is always screened whole, and a key that is not a field's name — an identifier of letters, digits, and underscores — is refused by the screen and replaced by the capture with a field name of its own, so a file's name, a title, or an address never survives as a key. Inside a provider field's value, whose keys the operator chose rather than the application's schema, every key is replaced by the capture's stand-in however it is spelled, and the screen accepts nothing else there, save the two keys of a key-value list entry, which are the schema's. Elsewhere a key shaped like a field's name is kept as one: an application names its own fields, and telling such a key from a field name an instance invented would need every application's full list of field names, which no fixture rule holds. A file's own tags are judged as tags even where one is shaped like a provider field. A known extension is set aside before the hostname check only for a value whose own check then accepts nothing but a file's: a path in the exact form the capture writes one, a legacy value listed against its fixture, or a value a `path` field holds; any other text ending in an extension is screened whole, and `evil.example.flac` is refused even where the extension is set aside. Separately, the two hostname screens do not apply to an exact member of a closed list in the position its rule names, for the application the body is labelled with — a settings schema's `tvshow.nfo with full series metadata` or a provider's `ntfy.sh` — while every other screen still does; the same text anywhere else, or as a key, is screened whole.
 - **Fact fields.** Classify a track's and an album's `duration` (milliseconds) and a manual-import tag block's `year` as facts with neutral forms in their own type, and an artist's and an album's `ratings` as the existing ratings fact. `trackNumber`, which Lidarr writes as text and which may hold a side letter, becomes a number written as text in its neutral form. Counts — `trackCount`, `totalTrackCount`, `mediumCount`, `mediumNumber`, `absoluteTrackNumber` — stay structural. Dates move by the capture's offset as every date does.
 - **Lidarr vocabulary.** List, each from the named Lidarr 3.1.6.5079 source and for Lidarr only unless an existing application ships the same word:
   - `trackedDownloadState`: `downloading`, `downloadFailed`, `downloadFailedPending`, `importBlocked`, `importPending`, `importing`, `importFailed`, `imported`, `ignored`;
   - history `eventType`: `grabbed`, `artistFolderImported`, `trackFileImported`, `downloadFailed`, `trackFileDeleted`, `trackFileRenamed`, `albumImportIncomplete`, `downloadImported`, `trackFileRetagged`, `downloadIgnored`, `unknown`;
-  - an artist's `status` and `artistType`, an album's `albumType` and `secondaryTypes`, a release's `status`, an add's `monitor` (`all`, `future`, `missing`, `existing`, `latest`, `first`, `none`, `unknown`) and `monitorNewItems` (`all`, `none`, `new`);
-  - `protocol`: the two serialized built-ins, `UsenetDownloadProtocol` and `TorrentDownloadProtocol`, and `unknown`. A plug-in's protocol is not listed and is neutralized as text;
+  - an artist's `status`, an album's `albumType` and `secondaryTypes`, a release's `status`, an add's `monitor` (`all`, `future`, `missing`, `existing`, `latest`, `first`, `none`, `unknown`) and `monitorNewItems` (`all`, `none`, `new`). An artist's `artistType` is not listed: Lidarr copies it from the metadata server's response, so its source defines no closed set, and it is neutralized as text;
+  - `protocol`: the two serialized built-ins, `UsenetDownloadProtocol` and `TorrentDownloadProtocol`. Lidarr writes a protocol only as one of the two `DownloadProtocol` class names and never as `unknown`; the `unknown`, `usenet`, and `torrent` enum its bundled `openapi.json` shows is stale. A protocol a plug-in defines is written under its own class name, is not listed, and is neutralized as text;
   - Lidarr's built-in quality names and quality groups, its install-time quality profile names, and the two install-time metadata profile names, `None` and `Standard`;
   - the audio format names its media-information formatter writes, in `codecVocabulary`;
   - its health check classes and its command names, from the classes it registers.
@@ -107,15 +109,15 @@ Additionally:
 
 ## Tasks
 
-- [ ] Screen and capture by application
-  - [ ] Thread the fixture's application through `validateSanitizedValue` in `scripts/fixture-contract.mjs`, the classifier in `scripts/capture-sanitizer.mjs`, and `classifyValue` in `scripts/identifying-content.mjs`, accepting `lidarr` as an application a body is labelled with
-  - [ ] Restate every closed vocabulary the Per-application vocabularies approach lists with the applications that ship each word, by the membership rule: existing words keep today's memberships unless an application's source shows otherwise, each narrowing citing that source, and fixtures used only as the evidence check
-  - [ ] Prove every existing fixture's verdict and every existing sanitizer test result is unchanged
-- [ ] Add the music vocabulary
-  - [ ] Add the `musicBrainzId` field and its stand-in form, assigned by value, and name it from every key listed above
-  - [ ] Classify the music identifying and fact fields listed above
-  - [ ] List Lidarr's state, event, type, monitor, protocol, quality, profile, codec, health-check, and command words, each with a comment naming its Lidarr 3.1.6.5079 source
-  - [ ] Extend the table-driven rule test, and add the recurring-id test and the per-application word test, in `test/fixture-contract.test.ts` and `test/fixture-capture.test.ts`
+- [x] Screen and capture by application
+  - [x] Thread the fixture's application through `validateSanitizedValue` in `scripts/fixture-contract.mjs`, the classifier in `scripts/capture-sanitizer.mjs`, and `classifyValue` in `scripts/identifying-content.mjs`, accepting `lidarr` as an application a body is labelled with
+  - [x] Restate every closed vocabulary the Per-application vocabularies approach lists with the applications that ship each word, by the membership rule: existing words keep today's memberships unless an application's source shows otherwise, each narrowing citing that source, and fixtures used only as the evidence check
+  - [x] Prove every existing fixture's verdict and every existing sanitizer test result is unchanged
+- [x] Add the music vocabulary
+  - [x] Add the `musicBrainzId` field and its stand-in form, assigned by value, and name it from every key listed above
+  - [x] Classify the music identifying and fact fields listed above
+  - [x] List Lidarr's state, event, type, monitor, protocol, quality, profile, codec, health-check, and command words, each with a comment naming its Lidarr 3.1.6.5079 source
+  - [x] Extend the table-driven rule test, and add the recurring-id test and the per-application word test, in `test/fixture-contract.test.ts` and `test/fixture-capture.test.ts`
 - [x] Record the two rules in [Architecture — Testing Contract](../specs/architecture/#testing-contract), with a changelog row
 
 ## Open Questions
