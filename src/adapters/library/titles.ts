@@ -88,7 +88,7 @@ function positiveId(value: number | null | undefined): number | undefined {
 
 function mapTitle(application: MediaApplication, record: TitleUpstream): LibraryTitle {
   const profile = mediaApplicationProfiles[application];
-  const holdsFile = profile.title.recordHoldsFile;
+  const ownFile = profile.title.ownFile;
   return {
     application,
     id: record.id,
@@ -96,12 +96,13 @@ function mapTitle(application: MediaApplication, record: TitleUpstream): Library
     title: text(record.title),
     monitored: flag(record.monitored),
     qualityProfileId: positiveId(record.qualityProfileId),
-    hasFile: holdsFile ? flag(record.hasFile) : undefined,
-    isAvailable: holdsFile ? flag(record.isAvailable) : undefined,
+    hasFile: ownFile === undefined ? undefined : flag(record.hasFile),
+    isAvailable: ownFile === undefined ? undefined : flag(record.isAvailable),
     releaseDates: [record.inCinemas, record.physicalRelease, record.digitalRelease]
       .map((date) => text(date))
       .filter((date): date is string => date !== undefined),
-    fileResolution: holdsFile ? qualityResolution(record.movieFile?.quality) : undefined,
+    fileResolution:
+      ownFile === undefined ? undefined : qualityResolution(record[ownFile.resource]?.quality),
   };
 }
 

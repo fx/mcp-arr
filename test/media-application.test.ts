@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { profileFor } from "../src/adapters/activity/media.js";
 import { recordApplications } from "../src/adapters/library/changes.js";
 import { fileApplications } from "../src/adapters/library/files.js";
-import { mediaLookupKinds } from "../src/adapters/library/model.js";
+import { mediaLookupKinds, mediaRecordKinds } from "../src/adapters/library/model.js";
 import {
+  kindOwners,
   mediaApplicationProfiles,
   perMediaApplication,
 } from "../src/adapters/media-application.js";
@@ -72,5 +73,34 @@ describe("perMediaApplication", () => {
     const routes = perMediaApplication((profile) => profile.record.route);
     expect(Object.keys(routes)).toEqual([...mediaApplicationIds]);
     expect(routes).toEqual({ sonarr: "series", radarr: "movie" });
+  });
+});
+
+describe("kindOwners", () => {
+  it("inverts the kinds the profiles name, in the order the kinds are declared", () => {
+    const owners = kindOwners(mediaRecordKinds, (profile) => profile.recordKinds);
+    expect(Object.keys(owners)).toEqual([...mediaRecordKinds]);
+    expect(owners).toEqual({
+      series: "sonarr",
+      season: "sonarr",
+      episode: "sonarr",
+      movie: "radarr",
+      collection: "radarr",
+    });
+    expect(recordApplications).toEqual(owners);
+  });
+
+  it("refuses a kind that no profile, or more than one, claims", () => {
+    // Every profile claiming one kind claims it twice over.
+    expect(() => kindOwners(["series"], () => ["series"])).toThrow(
+      "media kind series must belong to exactly one application",
+    );
+    // A kind nobody claims is refused at run time as well as by the type check.
+    expect(() =>
+      // @ts-expect-error -- "collection" is claimed by no profile, so the call needs the kind it is missing.
+      kindOwners(["movie", "collection"], (profile) =>
+        profile.application === "radarr" ? ["movie"] : [],
+      ),
+    ).toThrow("media kind collection must belong to exactly one application");
   });
 });

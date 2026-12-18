@@ -49,6 +49,8 @@ export interface MediaRecordProfile {
   readonly field: "seriesId" | "movieId";
   /** The property an upstream row nests the record's own resource under. */
   readonly resource: "series" | "movie";
+  /** The statistics field that counts the files the record holds. */
+  readonly fileCount: "episodeFileCount" | "movieFileCount";
 }
 
 /** The record under the top-level one that a row may also name: a Sonarr episode. */
@@ -94,11 +96,12 @@ export interface MediaActivityProfile {
 /** What a library title record itself reports, rather than its children. */
 export interface MediaTitleProfile {
   /**
-   * Whether the record states whether it has a file, whether it is available,
-   * and its file's quality. A movie does; a series leaves all three to its
-   * episodes.
+   * Where the record itself states whether it has a file, whether it is
+   * available, and its file's quality: the property its one file is nested
+   * under. A movie does; a series leaves all three to its episodes, and has
+   * none.
    */
-  readonly recordHoldsFile: boolean;
+  readonly ownFile?: { readonly resource: "movieFile" } | undefined;
 }
 
 /** The library views whose reader differs by application. */
@@ -117,6 +120,12 @@ export interface MediaLibraryReaders {
 
 export interface MediaApplicationProfile {
   readonly application: MediaApplication;
+  /**
+   * Every library record kind the application models — its top-level record,
+   * and whatever it keeps under or beside it. Each kind belongs to exactly one
+   * application, and the kind-to-application tables are derived from this.
+   */
+  readonly recordKinds: readonly MediaRecordKind[];
   readonly record: MediaRecordProfile;
   /** Absent for an application whose records have no children. */
   readonly child?: MediaChildProfile | undefined;
@@ -166,6 +175,7 @@ const series: MediaRecordProfile = {
   route: "series",
   field: "seriesId",
   resource: "series",
+  fileCount: "episodeFileCount",
 };
 
 const episode: MediaChildProfile = { kind: "episode", field: "episodeId" };
@@ -175,10 +185,12 @@ const movie: MediaRecordProfile = {
   route: "movie",
   field: "movieId",
   resource: "movie",
+  fileCount: "movieFileCount",
 };
 
-const sonarrProfile: MediaApplicationProfile = {
+const sonarrProfile = {
   application: "sonarr",
+  recordKinds: ["series", "season", "episode"],
   record: series,
   child: episode,
   file: { kind: "episode_file", field: "episodeFileId" },
@@ -188,7 +200,7 @@ const sonarrProfile: MediaApplicationProfile = {
     term: (metadataId) => `tvdb:${metadataId}`,
     metadataIdField: "tvdbId",
   },
-  title: { recordHoldsFile: false },
+  title: {},
   activity: {
     application: "sonarr",
     record: series,
@@ -220,10 +232,11 @@ const sonarrProfile: MediaApplicationProfile = {
     seriesId: request.recordId,
   }),
   importRowRecord: (mediaId) => ({ seriesId: mediaId }),
-};
+} satisfies MediaApplicationProfile;
 
-const radarrProfile: MediaApplicationProfile = {
+const radarrProfile = {
   application: "radarr",
+  recordKinds: ["movie", "collection"],
   record: movie,
   file: { kind: "movie_file", field: "movieFileId" },
   lookup: {
@@ -232,7 +245,7 @@ const radarrProfile: MediaApplicationProfile = {
     term: (metadataId) => `tmdb:${metadataId}`,
     metadataIdField: "tmdbId",
   },
-  title: { recordHoldsFile: true },
+  title: { ownFile: { resource: "movieFile" } },
   activity: {
     application: "radarr",
     record: movie,
@@ -262,7 +275,7 @@ const radarrProfile: MediaApplicationProfile = {
     movieId: request.recordId,
   }),
   importRowRecord: (mediaId) => ({ movieId: mediaId }),
-};
+} satisfies MediaApplicationProfile;
 
 /**
  * One profile per declared media application.
@@ -270,11 +283,45 @@ const radarrProfile: MediaApplicationProfile = {
  * Typed as a record over the declared set, so declaring a further application
  * fails to compile here until it is described.
  */
+const profiles = {
+  sonarr: sonarrProfile,
+  radarr: radarrProfile,
+} satisfies Record<MediaApplication, MediaApplicationProfile>;
+
 export const mediaApplicationProfiles: Readonly<Record<MediaApplication, MediaApplicationProfile>> =
-  {
-    sonarr: sonarrProfile,
-    radarr: radarrProfile,
-  };
+  profiles;
+
+/** A profile as it is written, with the literal kinds it names. */
+type WrittenProfile = (typeof profiles)[MediaApplication];
+
+/**
+ * Which application owns each kind, derived from the kinds the profiles name.
+ *
+ * Ownership is stated once, in the profiles; this only inverts it. A kind no
+ * profile names fails to compile at the call, through the trailing parameter
+ * that is required exactly when one is missing, and a kind two profiles name
+ * fails when the module loads — either way before any request could be routed
+ * to an application that does not model it.
+ */
+export function kindOwners<TKind extends string, TOwned extends TKind>(
+  kinds: readonly TKind[],
+  owned: (profile: WrittenProfile) => readonly TOwned[],
+  ...unowned: [Exclude<TKind, TOwned>] extends [never] ? [] : [missing: Exclude<TKind, TOwned>]
+): Readonly<Record<TKind, MediaApplication>> {
+  void unowned;
+  return Object.fromEntries(
+    kinds.map((kind) => {
+      const owners = mediaApplicationIds.filter((application) =>
+        (owned(profiles[application]) as readonly TKind[]).includes(kind),
+      );
+      const [owner] = owners;
+      if (owner === undefined || owners.length > 1) {
+        throw new Error(`media kind ${kind} must belong to exactly one application`);
+      }
+      return [kind, owner];
+    }),
+  ) as Record<TKind, MediaApplication>;
+}
 
 /** One fact read from every profile, as a table over the declared set. */
 export function perMediaApplication<TValue>(

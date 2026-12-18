@@ -1,11 +1,13 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
-import { mediaApplicationProfiles, perMediaApplication } from "../media-application.js";
-import type {
-  ConfigurationPointerKind,
-  MediaApplication,
-  MediaLookupKind,
-  MediaRecordKind,
+import { kindOwners, mediaApplicationProfiles, perMediaApplication } from "../media-application.js";
+import {
+  type ConfigurationPointerKind,
+  type MediaApplication,
+  type MediaLookupKind,
+  type MediaRecordKind,
+  mediaLookupKinds,
+  mediaRecordKinds,
 } from "./model.js";
 import {
   count,
@@ -44,7 +46,8 @@ const configurationRoutes: Readonly<Record<ConfigurationPointerKind, string>> = 
 };
 
 /**
- * Which application answers each lookup kind.
+ * Which application answers each lookup kind, derived from the lookup kind
+ * each application's profile names.
  *
  * A candidate lookup is read through that application's profile, which names
  * the route, the field the metadata identifier is carried in, and the
@@ -53,10 +56,10 @@ const configurationRoutes: Readonly<Record<ConfigurationPointerKind, string>> = 
  * exactly the candidate its reference names rather than searching for the
  * title again and hoping for the same result.
  */
-const lookupApplications: Readonly<Record<MediaLookupKind, MediaApplication>> = {
-  series_lookup: "sonarr",
-  movie_lookup: "radarr",
-};
+const lookupApplications: Readonly<Record<MediaLookupKind, MediaApplication>> = kindOwners(
+  mediaLookupKinds,
+  (profile) => [profile.lookup.kind],
+);
 
 /**
  * One upstream resource, kept whole.
@@ -142,16 +145,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * Which applications model which record kind.
  *
  * A season and an episode belong to Sonarr and a collection to Radarr, so the
- * pairing is stated once here rather than being rediscovered by whichever
- * upstream route happened to answer with a 404.
+ * pairing is stated once, in each application's profile, rather than being
+ * rediscovered by whichever upstream route happened to answer with a 404.
  */
-export const recordApplications: Readonly<Record<MediaRecordKind, MediaApplication>> = {
-  series: "sonarr",
-  season: "sonarr",
-  episode: "sonarr",
-  movie: "radarr",
-  collection: "radarr",
-};
+export const recordApplications: Readonly<Record<MediaRecordKind, MediaApplication>> = kindOwners(
+  mediaRecordKinds,
+  (profile) => profile.recordKinds,
+);
 
 /**
  * The monitor selections each application actually models, as each

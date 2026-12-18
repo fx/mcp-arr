@@ -1,8 +1,13 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
-import { mediaApplicationProfiles } from "../media-application.js";
+import { kindOwners, mediaApplicationProfiles } from "../media-application.js";
 import type { ResourceRewrite, UpstreamResource } from "./changes.js";
-import type { MediaApplication, MediaFileKind, MediaRecordKind } from "./model.js";
+import {
+  type MediaApplication,
+  type MediaFileKind,
+  type MediaRecordKind,
+  mediaFileKinds,
+} from "./model.js";
 import {
   count,
   optionalUpstreamId,
@@ -38,11 +43,14 @@ const fileRoutes: Readonly<Record<MediaFileKind, string>> = {
   movie_file: "moviefile",
 };
 
-/** Which application models which file kind, stated once rather than probed. */
-export const fileApplications: Readonly<Record<MediaFileKind, MediaApplication>> = {
-  episode_file: "sonarr",
-  movie_file: "radarr",
-};
+/**
+ * Which application models which file kind, derived from the file kind each
+ * application's profile names rather than probed.
+ */
+export const fileApplications: Readonly<Record<MediaFileKind, MediaApplication>> = kindOwners(
+  mediaFileKinds,
+  (profile) => [profile.file.kind],
+);
 
 /**
  * The record a file hangs off.
@@ -346,6 +354,7 @@ export function deleteRecordResource(
  * on disk, the same numbers are just an instance doing its job.
  */
 export function recordDeletionState(
+  application: MediaApplication,
   resource: UpstreamResource,
   choices: DeletionChoices,
 ): Readonly<Record<string, unknown>> {
@@ -358,10 +367,15 @@ export function recordDeletionState(
     !Array.isArray(resource.statistics)
       ? (resource.statistics as Record<string, unknown>)
       : undefined;
+  const profile = mediaApplicationProfiles[application];
   return {
     id: resource.id,
-    hasFile: resource.hasFile,
-    fileCount: statistics?.episodeFileCount ?? statistics?.movieFileCount,
+    // Only a record that holds its own file says whether it has one; a series
+    // leaves that to its episodes.
+    hasFile: profile.title.ownFile === undefined ? undefined : resource.hasFile,
+    // An absent count stays absent rather than becoming `null`, exactly as
+    // when the first present one of both applications' fields was taken.
+    fileCount: statistics?.[profile.record.fileCount] ?? undefined,
     sizeOnDisk: statistics?.sizeOnDisk,
   };
 }

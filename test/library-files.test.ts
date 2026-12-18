@@ -205,19 +205,21 @@ describe("deletion", () => {
 
     // Removing only the library record depends on nothing but the record still
     // being there, so a retitled or relocated record does not expire the plan.
-    expect(recordDeletionState(resource, keepingFiles)).toEqual({ id: 14 });
+    expect(recordDeletionState("sonarr", resource, keepingFiles)).toEqual({ id: 14 });
     expect(
-      recordDeletionState({ ...resource, title: "Example Renamed Series" }, keepingFiles),
-    ).toEqual(recordDeletionState(resource, keepingFiles));
+      recordDeletionState("sonarr", { ...resource, title: "Example Renamed Series" }, keepingFiles),
+    ).toEqual(recordDeletionState("sonarr", resource, keepingFiles));
 
     // Taking the files with it is a scope the plan disclosed, so a record that
     // grew files since must not be taken silently.
-    expect(recordDeletionState(resource, { ...keepingFiles, deleteFiles: true })).toEqual({
-      id: 14,
-      hasFile: undefined,
-      fileCount: 2,
-      sizeOnDisk: 1024,
-    });
+    expect(recordDeletionState("sonarr", resource, { ...keepingFiles, deleteFiles: true })).toEqual(
+      {
+        id: 14,
+        hasFile: undefined,
+        fileCount: 2,
+        sizeOnDisk: 1024,
+      },
+    );
   });
 });
 

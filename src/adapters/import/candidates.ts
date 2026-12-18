@@ -915,7 +915,7 @@ export async function reprocessCandidate(
   if (decided === undefined) {
     return { status: "absent", error: scanRefusal(application, "absent") };
   }
-  const candidate = mapCandidate(context, decidedRow(row, decided));
+  const candidate = mapCandidate(context, decidedRow(context.application, row, decided));
   return candidate === undefined
     ? { status: "absent", error: scanRefusal(application, "absent") }
     : { status: "ok", candidate };
@@ -964,14 +964,18 @@ export async function reprocessCandidate(
  * Nothing is weakened by this: the fingerprint comparison still runs against a
  * scan performed now rather than against anything a reference remembered.
  */
-function decidedRow(scanned: UpstreamCandidate, decided: UpstreamCandidate): UpstreamCandidate {
+function decidedRow(
+  application: MediaApplication,
+  scanned: UpstreamCandidate,
+  decided: UpstreamCandidate,
+): UpstreamCandidate {
+  const record = mediaApplicationProfiles[application].record;
   return {
     ...scanned,
     ...stated({
       // The media the answer may name flat, put back in the shape the mapping
       // reads. Sonarr sends only the flat identifier; Radarr sends both.
-      series: decided.series ?? identified(decided.seriesId),
-      movie: decided.movie ?? identified(decided.movieId),
+      [record.resource]: decided[record.resource] ?? identified(decided[record.field]),
       seasonNumber: decided.seasonNumber,
       episodes: decided.episodes,
       quality: decided.quality,
@@ -1019,7 +1023,7 @@ function reprocessRow(
   patch: UpstreamMappingPatch,
 ): UpstreamBody {
   const folderName = text(row.folderName) ?? scannedFolderName(context);
-  const seasonNumber = movesMediaUnnamed(row, patch)
+  const seasonNumber = movesMediaUnnamed(context.application, row, patch)
     ? undefined
     : (count(row.seasonNumber) ?? context.seasonNumber);
   return {
@@ -1056,8 +1060,8 @@ export function importFileFields(
   path: string,
   patch: UpstreamMappingPatch,
 ): UpstreamBody {
-  const mediaId = patch.mediaId ?? count(row.series?.id) ?? count(row.movie?.id);
-  const episodeIds = movesMediaUnnamed(row, patch)
+  const mediaId = patch.mediaId ?? scannedMediaId(context.application, row);
+  const episodeIds = movesMediaUnnamed(context.application, row, patch)
     ? []
     : (patch.episodeIds ??
       (row.episodes ?? []).flatMap((episode) => {
@@ -1112,11 +1116,20 @@ export function importFileFields(
  * the way of it. Radarr reaches this with no episodes and no season to drop, so
  * it needs no case of its own and has none.
  */
-function movesMediaUnnamed(row: UpstreamCandidate, patch: UpstreamMappingPatch): boolean {
+function movesMediaUnnamed(
+  application: MediaApplication,
+  row: UpstreamCandidate,
+  patch: UpstreamMappingPatch,
+): boolean {
   if (patch.mediaId === undefined || patch.episodeIds !== undefined) {
     return false;
   }
-  return patch.mediaId !== (count(row.series?.id) ?? count(row.movie?.id));
+  return patch.mediaId !== scannedMediaId(application, row);
+}
+
+/** The media record a scan row is filed under, read where the application nests it. */
+function scannedMediaId(application: MediaApplication, row: UpstreamCandidate): number | undefined {
+  return count(row[mediaApplicationProfiles[application].record.resource]?.id);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

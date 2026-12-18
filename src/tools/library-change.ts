@@ -1127,7 +1127,7 @@ async function readDeletePreconditions(
     items.push({
       reference,
       requestPath: resourcePath,
-      observation: recordDeletionState(resource, choices),
+      observation: recordDeletionState(application, resource, choices),
     });
   }
 
