@@ -172,6 +172,9 @@ export declare const contextualFactProbes: readonly (ProbePlacement & {
   readonly key: string;
 })[];
 
+/** The file extensions a stand-in path keeps, and the only ones the hostname screen sets aside. */
+export declare const keptFileExtensions: readonly string[];
+
 /** The languages the applications ship, held to their recorded language routes. */
 export declare const shippedLanguages: readonly string[];
 

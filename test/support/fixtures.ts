@@ -38,6 +38,7 @@ export {
   fixtureFileForRoute,
   fixturePathFor,
   identifyingFieldKeys,
+  keptFileExtensions,
   listedVocabularies,
   loadFixture,
   minimumFixtureTuples,

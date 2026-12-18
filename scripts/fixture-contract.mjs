@@ -9,6 +9,8 @@ import {
   identifyingFieldOf,
   isNeutralFactLeaf,
   isNeutralIdentifyingValue,
+  isPathStandIn,
+  keptFileExtensions,
   legacyStandInsFor,
   validateShiftedFacts,
 } from "./identifying-content.mjs";
@@ -26,6 +28,7 @@ export {
   identifyingFieldKeys,
   identifyingFieldOf,
   isNeutralIdentifyingValue,
+  keptFileExtensions,
   listedVocabularies,
   shippedLanguages,
   structuralAllowlistSize,
@@ -395,45 +398,29 @@ const sensitiveValuePatterns = [
 ];
 
 /**
- * Extensions that a sanitized media file name may end in.
+ * A file's extension, set aside before the hostname patterns run.
  *
- * A file name such as `Example Movie Bluray-1080p.mkv` is structurally
- * indistinguishable from a hostname: a dotted label followed by two or more
- * letters. Media-file fixtures cannot be recorded without one, so a trailing
- * known media extension is removed before the hostname patterns run — and only
- * the extension is, so `evil.example.mkv` still trips the hostname check.
+ * A file name such as `Example Movie Bluray-1080p.mkv` or a stand-in such as
+ * `example-4.flac` is structurally indistinguishable from a hostname: a
+ * dotted label followed by two or more letters. So a known media extension is
+ * removed before those patterns run — but only from a value whose own check
+ * then accepts nothing but a file's: a path in the exact form a capture
+ * writes one, a legacy value listed against the fixture it was recorded in,
+ * or a value a path field holds, which that field refuses unless it is one of
+ * those two. Any other text, and every key, is screened whole, so
+ * `private.flac` is a hostname like any other, and `evil.example.mkv` trips
+ * the check even where the extension is set aside.
  */
-const mediaFileExtensions = [
-  "mkv",
-  "mp4",
-  "m4v",
-  "avi",
-  "srt",
-  "ass",
-  "nfo",
-  // The audio files Lidarr 3.1.6.5079 imports, by its `MediaFileExtensions`.
-  "mp2",
-  "mp3",
-  "m4a",
-  "m4b",
-  "m4p",
-  "ogg",
-  "oga",
-  "opus",
-  "wma",
-  "wav",
-  "wv",
-  "flac",
-  "ape",
-  "aif",
-  "aiff",
-  "aifc",
-];
-
 const mediaFileExtensionPattern = new RegExp(
-  `\\.(?:${mediaFileExtensions.join("|")})(?![a-z0-9-])`,
+  `\\.(?:${keptFileExtensions.join("|")})(?![a-z0-9-])`,
   "giu",
 );
+
+/** Whether a value is text known to be a file's, whose extension the hostname screen sets aside. */
+const isKnownFileText = (text, legacy, field) =>
+  field === "path" ||
+  isPathStandIn(text) ||
+  Object.values(legacy ?? {}).some((values) => Array.isArray(values) && values.includes(text));
 
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -627,6 +614,8 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
         parent: value,
         container: context.key,
         classified: covered,
+        // The field that covers the value, whose own check judges it whole.
+        coveredBy: covered ? field : undefined,
         fact,
         application,
       });
@@ -638,7 +627,7 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
   }
   if (context.fact !== undefined && typeof value !== "object") {
     if (typeof value === "string") {
-      screenText(value, location);
+      screenText(value, location, isKnownFileText(value, legacy));
     }
     // Only a fixture with its own legacy entry is held to the lenient form.
     if (!isNeutralFactLeaf(context.fact, context.key, value, legacy === undefined, legacy)) {
@@ -658,7 +647,7 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     return;
   }
 
-  screenText(value, location);
+  screenText(value, location, isKnownFileText(value, legacy, context.coveredBy));
   // Every string is identifying unless a rule recognizes it as structure,
   // wherever it sits — under a key, in a list of lists, or at the root — and
   // it is judged after the screens above, so a credential or a host is
@@ -677,12 +666,15 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
   }
 }
 
-/** Refuses one piece of text, whether it arrived as a value or as a key. */
-function screenText(text, location) {
+/**
+ * Refuses one piece of text, whether it arrived as a value or as a key. A
+ * media extension is set aside only from text `isFileText` says is a file's.
+ */
+function screenText(text, location, isFileText = false) {
   if (containsIpAddress(text)) {
     throw new Error(`Sensitive IP address is not allowed at ${location}`);
   }
-  const scanned = text.replaceAll(mediaFileExtensionPattern, "");
+  const scanned = isFileText ? text.replaceAll(mediaFileExtensionPattern, "") : text;
   for (const [description, pattern] of sensitiveValuePatterns) {
     if (pattern.test(scanned)) {
       throw new Error(`Sensitive ${description} is not allowed at ${location}`);

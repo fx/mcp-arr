@@ -388,8 +388,38 @@ const profileGroupVocabulary = vocabulary(
  * audio files Lidarr 3.1.6.5079 imports, by its `MediaFileExtensions`. An
  * extension says what kind of file it is, never whose.
  */
-const keptExtensions =
-  /\.(?:mkv|mp4|m4v|avi|ts|wmv|iso|srt|ass|sub|idx|nfo|mp2|mp3|m4a|m4b|m4p|ogg|oga|opus|wma|wav|wv|flac|ape|aif|aiff|aifc)$/iu;
+export const keptFileExtensions = [
+  "mkv",
+  "mp4",
+  "m4v",
+  "avi",
+  "ts",
+  "wmv",
+  "iso",
+  "srt",
+  "ass",
+  "sub",
+  "idx",
+  "nfo",
+  "mp2",
+  "mp3",
+  "m4a",
+  "m4b",
+  "m4p",
+  "ogg",
+  "oga",
+  "opus",
+  "wma",
+  "wav",
+  "wv",
+  "flac",
+  "ape",
+  "aif",
+  "aiff",
+  "aifc",
+];
+
+const keptExtensions = new RegExp(`\\.(?:${keptFileExtensions.join("|")})$`, "iu");
 
 const overviewStandIn = "A sanitized overview recorded only to fix the payload shape";
 
@@ -434,6 +464,11 @@ const standInForms = {
   // field's value.
   text: /^(?:Example text \d+|example-value-\d+)$/u,
 };
+
+/** Whether text is exactly a path in the form a capture writes one, extension and all. */
+export function isPathStandIn(text) {
+  return standInForms.path.test(text);
+}
 
 /** The element field of a field that holds a list. */
 const elementFields = {

@@ -16,6 +16,7 @@ import {
   type FixtureVersion,
   fixtureApplications,
   fixturePathFor,
+  keptFileExtensions,
   listedVocabularies,
   loadFixture,
   minimumFixtureTuples,
@@ -1066,4 +1067,73 @@ describe("words keyed by the applications that ship them", () => {
     ).not.toThrow();
     expect(fixtureApplications).toContain("lidarr");
   });
+});
+
+describe("a file's extension and the hostname screen", () => {
+  it("covers the audio files Lidarr imports as well as video and subtitle files", () => {
+    expect(keptFileExtensions).toEqual(
+      expect.arrayContaining(["mkv", "srt", "flac", "mp3", "aiff"]),
+    );
+  });
+
+  // A name ending in an extension of letters alone reads as a hostname; one
+  // with a digit, such as `.mp3`, does not, and is no hostname to refuse.
+  const hostnameShaped = keptFileExtensions.filter((extension) => /^[a-z]+$/u.test(extension));
+
+  it("probes every extension that makes a name read as a hostname", () => {
+    expect(hostnameShaped).toEqual(expect.arrayContaining(["mkv", "srt", "flac", "opus", "aiff"]));
+  });
+
+  for (const extension of hostnameShaped) {
+    const hostname = `private.${extension}`;
+
+    it(`refuses and replaces a hostname ending in .${extension}, as a key and as a value`, () => {
+      const bodies = [
+        { [hostname]: 42 },
+        { nested: { [hostname]: { id: 1 } } },
+        { note: hostname },
+        { relativePath: hostname },
+        { path: `/media/example/${hostname}` },
+      ];
+      for (const body of bodies) {
+        const label = `.${extension} ${JSON.stringify(body)}`;
+        for (const application of fixtureApplications) {
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            `${application} ${label}`,
+          ).toThrow(/is not allowed|is not neutralized/u);
+          const written = sanitizeAs(application, body);
+          expect(JSON.stringify(written), `${application} ${label}`).not.toContain("private");
+          expect(() =>
+            validateSanitizedValue(written, "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    });
+  }
+
+  for (const extension of keptFileExtensions) {
+    it(`accepts a stand-in path ending in .${extension}`, () => {
+      const body = {
+        path: `/media/example/example-1/example-2.${extension}`,
+        relativePath: `example-1/example-2.${extension}`,
+      };
+      for (const application of fixtureApplications) {
+        expect(() =>
+          validateSanitizedValue(body, "body", undefined, { application }),
+        ).not.toThrow();
+        // A capture writes it afresh, in the same form, extension and all.
+        const written = sanitizeAs(application, body) as Record<string, string>;
+        expect(written.path).toMatch(
+          new RegExp(`^/media/example(?:/example-\\d+)+\\.${extension}$`, "u"),
+        );
+        expect(written.relativePath).toMatch(
+          new RegExp(`^example-\\d+/example-\\d+\\.${extension}$`, "u"),
+        );
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    });
+  }
 });
