@@ -6,7 +6,7 @@ import type { MediaContext } from "./context.js";
 import { callError, type MediaError } from "./errors.js";
 import { findTitles, maxFoundTitlesPerKind } from "./find.js";
 import { fixTitle } from "./fix.js";
-import { titleKinds } from "./kinds.js";
+import { kindProfiles, titleKinds } from "./kinds.js";
 import { removeTitle } from "./remove.js";
 import {
   type AddResult,
@@ -206,10 +206,7 @@ function summarizeSearchAgain(result: MediaResult): string {
   if (result.errors.length > 0 || search.searched === undefined) {
     return errorSummary("media_search_again", result);
   }
-  const scope =
-    search.season === undefined
-      ? ""
-      : ` season ${search.season}${search.episode === undefined ? "" : ` episode ${search.episode}`}`;
+  const scope = search.kind === undefined ? "" : kindProfiles[search.kind].describeScope(search);
   return `media_search_again: searched for ${search.searched} in ${search.kind ?? ""} ${search.id ?? ""}${scope}${describeWarnings(result)}`;
 }
 
@@ -292,13 +289,8 @@ export const mediaToolDefinitions: readonly MediaToolDefinition[] = [
       if (!parsed.success) {
         return addFailure(invalidInput());
       }
-      const request = parsed.data;
-      return addTitle(context, {
-        kind: request.kind,
-        id: request.id,
-        resolution: request.resolution,
-        episodes: "episodes" in request ? request.episodes : undefined,
-      });
+      // Whatever options the kind's form carries are the kind's to read.
+      return addTitle(context, parsed.data);
     },
     failure: addFailure,
     summarize: summarizeAdd,

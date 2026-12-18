@@ -154,6 +154,9 @@ export const addVariants = {
 
 export const addInputSchema = variantUnion(z.discriminatedUnion("kind", variantsOf(addVariants)));
 
+/** A validated `media_add` input: one kind's form, with its own options. */
+export type AddInput = z.output<typeof addInputSchema>;
+
 function foundTitleShape<TError extends z.ZodType, TKind extends z.ZodType>(
   leaves: Leaves<TError, TKind>,
 ) {
@@ -347,6 +350,9 @@ export const searchAgainVariants = {
 } as const satisfies KindVariants;
 
 export const searchAgainInputSchema = variantUnion(z.union(variantsOf(searchAgainVariants)));
+
+/** A validated `media_search_again` input: one kind's form, with its own scope. */
+export type SearchAgainInput = z.output<typeof searchAgainInputSchema>;
 
 function searchAgainResultShape<TError extends z.ZodType, TKind extends z.ZodType>(
   leaves: Leaves<TError, TKind>,

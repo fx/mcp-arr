@@ -1,18 +1,12 @@
 import { searchCommandName, startSearchCommand } from "../../adapters/acquisition/commands.js";
 import type { MediaContext } from "./context.js";
 import { mediaError, mediaErrorFor, notInLibraryError } from "./errors.js";
-import { kindProfiles, type TitleKind } from "./kinds.js";
-import type { SearchAgainResult } from "./schemas.js";
+import { kindProfiles } from "./kinds.js";
+import type { SearchAgainInput, SearchAgainResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
 
-export interface SearchAgainRequest {
-  readonly kind: TitleKind;
-  readonly id: number;
-  /** Series only. */
-  readonly season?: number | undefined;
-  /** Series only, and only within a season. */
-  readonly episode?: number | undefined;
-}
+/** One kind's validated form, whose scope only its kind reads. */
+export type SearchAgainRequest = SearchAgainInput;
 
 const nothingInScopeWarning =
   "this series has no such season or episode, so nothing was searched for";
@@ -38,14 +32,14 @@ export async function searchAgain(
 ): Promise<SearchAgainResult> {
   const { kind, id } = request;
   const declared = kindProfiles[kind];
+  const scope = declared.scope(request);
   const resolved = await resolveTitle(context, kind, id);
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
   }
   const named = {
     ...namedTitle(kind, id, resolved.title),
-    ...(request.season === undefined ? {} : { season: request.season }),
-    ...(request.episode === undefined ? {} : { episode: request.episode }),
+    ...scope.fields,
   };
   const record = resolved.record;
   if (record === undefined) {
@@ -55,7 +49,6 @@ export async function searchAgain(
   const client = resolved.adapter.client;
 
   try {
-    const scope = declared.scope(request);
     const scoped = (await declared.units.read(client, record)).filter(scope.includes);
     if (scoped.length === 0 && scope.narrowed) {
       return { ...named, searched: 0, warnings: [nothingInScopeWarning], errors: [] };

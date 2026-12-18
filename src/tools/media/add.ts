@@ -23,15 +23,10 @@ import { kindProfiles, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import { chooseProfile, type RatedProfile, type Resolution, ratedOn } from "./resolution.js";
-import type { AddOutcome, AddResult, EpisodeChoice } from "./schemas.js";
+import type { AddInput, AddOutcome, AddResult } from "./schemas.js";
 
-export interface AddRequest {
-  readonly kind: TitleKind;
-  readonly id: number;
-  readonly resolution?: Resolution | undefined;
-  /** Series only; the schema refuses it for a movie. */
-  readonly episodes?: EpisodeChoice | undefined;
-}
+/** One kind's validated form, whose kind-specific options only its kind reads. */
+export type AddRequest = AddInput;
 
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
@@ -303,7 +298,7 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
     qualityProfileId: chosen.value.profile.profile.id,
     // No tags: the ones the lookup proposed are kept, like every other
     // setting this toolset does not choose.
-    ...route.addOptions(request.episodes),
+    ...route.addOptions(request),
     searchOnAdd: true,
   });
   let created: Awaited<ReturnType<typeof createMedia>>;

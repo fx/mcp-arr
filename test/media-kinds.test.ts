@@ -19,19 +19,23 @@ import {
   downloadKindFor,
   kindProfiles,
   misplacedDownloadKinds,
+  type TitleKind,
   titleKinds,
 } from "../src/tools/media/kinds.js";
 import { profileResolution } from "../src/tools/media/resolution.js";
 import {
+  addInputSchema,
   addVariants,
   findInputSchema,
   fixInputSchema,
   removeInputSchema,
+  searchAgainInputSchema,
   searchAgainVariants,
   statusVariants,
   variantsOf,
 } from "../src/tools/media/schemas.js";
 import { partsOf, type TitleUnit } from "../src/tools/media/units.js";
+import type { MediaToolName } from "../src/tools/names.js";
 import { activityFixture } from "./support/activity.js";
 import {
   calendarEvents,
@@ -236,22 +240,52 @@ describe("the series kind", () => {
   it("narrows to a season, or to one named episode of it", async () => {
     const { client } = libraryHarness("sonarr", () => jsonResponse(episodes));
     const units = await series.units.read(client, record);
-    const selected = (request: { season?: number; episode?: number }) => {
-      const scope = series.scope(request);
+    // Read from the input exactly as the tool validates it.
+    const selected = (asked: { season?: number; episode?: number }) => {
+      const scope = series.scope(searchAgainInputSchema.parse({ kind: "series", id: 1, ...asked }));
       return {
+        fields: scope.fields,
         narrowed: scope.narrowed,
         named: scope.named,
         ids: units.filter(scope.includes).map((unit) => unit.id),
+        summary: series.describeScope(scope.fields),
       };
     };
-    expect(selected({})).toEqual({ narrowed: false, named: false, ids: [1001, 1003, 1004] });
-    expect(selected({ season: 2 })).toEqual({ narrowed: true, named: false, ids: [1003, 1004] });
+    expect(selected({})).toEqual({
+      fields: {},
+      narrowed: false,
+      named: false,
+      ids: [1001, 1003, 1004],
+      summary: "",
+    });
+    expect(selected({ season: 2 })).toEqual({
+      fields: { season: 2 },
+      narrowed: true,
+      named: false,
+      ids: [1003, 1004],
+      summary: " season 2",
+    });
     expect(selected({ season: 2, episode: 1 })).toEqual({
+      fields: { season: 2, episode: 1 },
       narrowed: true,
       named: true,
       ids: [1003],
+      summary: " season 2 episode 1",
     });
-    expect(selected({ season: 7 })).toEqual({ narrowed: true, named: false, ids: [] });
+    expect(selected({ season: 7 })).toEqual({
+      fields: { season: 7 },
+      narrowed: true,
+      named: false,
+      ids: [],
+      summary: " season 7",
+    });
+    // A movie's form is not a series', so it narrows no series.
+    const other = series.scope(searchAgainInputSchema.parse({ kind: "movie", id: 1 }));
+    expect({ fields: other.fields, narrowed: other.narrowed, named: other.named }).toEqual({
+      fields: {},
+      narrowed: false,
+      named: false,
+    });
   });
 
   it("imports, claims, and searches for episodes", () => {
@@ -266,9 +300,11 @@ describe("the series kind", () => {
   });
 
   it("adds a series monitoring all episodes unless only future ones are chosen", () => {
-    expect(series.addOptions(undefined)).toEqual({ monitor: "all" });
-    expect(series.addOptions("all")).toEqual({ monitor: "all" });
-    expect(series.addOptions("future")).toEqual({ monitor: "future" });
+    const add = (input: Record<string, unknown>) =>
+      series.addOptions(addInputSchema.parse({ kind: "series", id: 1, ...input }));
+    expect(add({})).toEqual({ monitor: "all" });
+    expect(add({ episodes: "all" })).toEqual({ monitor: "all" });
+    expect(add({ episodes: "future" })).toEqual({ monitor: "future" });
   });
 
   it("is identified by the TVDB id a lookup result carries", async () => {
@@ -366,11 +402,13 @@ describe("the movie kind", () => {
   });
 
   it("is never narrowed, and imports, claims, and searches for the movie itself", () => {
-    const scope = movie.scope({});
-    expect({ narrowed: scope.narrowed, named: scope.named }).toEqual({
+    const scope = movie.scope(searchAgainInputSchema.parse({ kind: "movie", id: 8 }));
+    expect({ fields: scope.fields, narrowed: scope.narrowed, named: scope.named }).toEqual({
+      fields: {},
       narrowed: false,
       named: false,
     });
+    expect(movie.describeScope(scope.fields)).toBe("");
     expect(movie.units.ofImport(8, [])).toEqual([8]);
     expect(movie.units.ofImport(8, [1001])).toEqual([8]);
     expect(movie.units.claimKey(8)).toBe("radarr\u0000movie:8");
@@ -380,9 +418,13 @@ describe("the movie kind", () => {
     expect(searchCommandName(movie.application, search.target)).toBe("MoviesSearch");
   });
 
-  it("adds a movie monitored, whatever monitoring choice reaches it", () => {
-    expect(movie.addOptions(undefined)).toEqual({ monitor: "all" });
-    expect(movie.addOptions("future")).toEqual({ monitor: "all" });
+  it("adds a movie monitored, whatever form reaches it", () => {
+    expect(movie.addOptions(addInputSchema.parse({ kind: "movie", id: 8 }))).toEqual({
+      monitor: "all",
+    });
+    expect(
+      movie.addOptions(addInputSchema.parse({ kind: "series", id: 1, episodes: "future" })),
+    ).toEqual({ monitor: "all" });
   });
 
   it("is identified by the TMDB id a lookup result carries", async () => {
@@ -427,7 +469,7 @@ const undeclaredKinds = ["music", "episode", ""];
 
 describe("published kinds", () => {
   /** Every form each `media` input validates with. */
-  const forms: Readonly<Record<string, readonly z.ZodObject[]>> = {
+  const formsByTool: Readonly<Record<MediaToolName, readonly z.ZodObject[]>> = {
     media_find: [findInputSchema],
     media_add: variantsOf(addVariants),
     media_status: statusVariants,
@@ -436,31 +478,84 @@ describe("published kinds", () => {
     media_remove: [removeInputSchema],
   };
 
-  it("publish exactly the kinds some form of each input accepts", () => {
-    expect(Object.keys(forms).sort()).toEqual(
+  /**
+   * For each input and each kind, complete requests the tool accepts — one for
+   * every form the kind has. Keyed by kind, so a kind declared later fails to
+   * compile here until its requests are written.
+   */
+  const requests: Readonly<
+    Record<MediaToolName, Readonly<Record<TitleKind, readonly Record<string, unknown>[]>>>
+  > = {
+    media_find: {
+      movie: [{ text: "example", kind: "movie" }],
+      series: [{ text: "example", kind: "series" }],
+    },
+    media_add: {
+      movie: [{ kind: "movie", id: 1, resolution: "1080p" }],
+      series: [{ kind: "series", id: 1, episodes: "future" }],
+    },
+    media_status: { movie: [{ kind: "movie", id: 1 }], series: [{ kind: "series", id: 1 }] },
+    media_fix: { movie: [{ kind: "movie", id: 1 }], series: [{ kind: "series", id: 1 }] },
+    media_search_again: {
+      movie: [{ kind: "movie", id: 1 }],
+      series: [
+        { kind: "series", id: 1, season: 1 },
+        { kind: "series", id: 1, season: 1, episode: 1 },
+      ],
+    },
+    media_remove: {
+      movie: [{ kind: "movie", id: 1, delete_files: true }],
+      series: [{ kind: "series", id: 1 }],
+    },
+  };
+
+  it("publish exactly the kinds a complete request of each input is accepted with", () => {
+    expect(Object.keys(requests).sort()).toEqual(
       mediaToolDefinitions.map((definition) => definition.name).sort(),
     );
     for (const definition of mediaToolDefinitions) {
-      const accepted = new Set<string>();
-      for (const form of forms[definition.name] ?? []) {
-        const kind = form.shape.kind as z.ZodType | undefined;
-        for (const candidate of [...titleKinds, ...undeclaredKinds]) {
-          if (kind?.safeParse(candidate).success === true) {
-            accepted.add(candidate);
+      const accepted: string[] = [];
+      for (const kind of titleKinds) {
+        const samples = requests[definition.name][kind];
+        expect(samples.length, `${definition.name} ${kind}`).toBeGreaterThan(0);
+        for (const request of samples) {
+          // The validator the server itself runs, over the whole request.
+          const parsed = definition.inputSchema.safeParse(request);
+          expect(parsed.success, `${definition.name} ${JSON.stringify(request)}`).toBe(true);
+          expect((parsed.data as { kind?: unknown }).kind, definition.name).toBe(kind);
+          for (const undeclared of undeclaredKinds) {
+            expect(
+              definition.inputSchema.safeParse({ ...request, kind: undeclared }).success,
+              `${definition.name} accepts kind ${JSON.stringify(undeclared)}`,
+            ).toBe(false);
           }
+        }
+        if (!accepted.includes(kind)) {
+          accepted.push(kind);
         }
       }
       const properties = publishedInput(definition.inputSchema).properties as Record<
         string,
         { readonly enum?: readonly string[] }
       >;
-      expect(properties.kind?.enum, definition.name).toEqual(
-        titleKinds.filter((kind) => accepted.has(kind)),
-      );
-      expect([...accepted], definition.name).toEqual(
-        titleKinds.filter((kind) => accepted.has(kind)),
-      );
-      expect(accepted.size, definition.name).toBe(titleKinds.length);
+      expect(properties.kind?.enum, definition.name).toEqual(accepted);
+      expect(accepted, definition.name).toEqual([...titleKinds]);
+    }
+  });
+
+  it("accept a complete request through every form that names a kind", () => {
+    // A form no complete request satisfies would publish its kind and refuse it.
+    for (const [name, forms] of Object.entries(formsByTool)) {
+      const samples = titleKinds.flatMap((kind) => requests[name as MediaToolName][kind]);
+      for (const form of forms) {
+        if (form.shape.kind === undefined) {
+          continue;
+        }
+        expect(
+          samples.some((request) => form.safeParse(request).success),
+          `${name} has a form no request satisfies`,
+        ).toBe(true);
+      }
     }
   });
 

@@ -29,7 +29,7 @@ import {
 import type { UpstreamClient } from "../../http/client.js";
 import type { MonitorSelection } from "../schemas/library.js";
 import { profileResolution, type QualityAxis } from "./resolution.js";
-import type { EpisodeChoice } from "./schemas.js";
+import type { AddInput, SearchAgainInput } from "./schemas.js";
 import { episodesLabel, type NumberedPart, passed, type TitleUnit } from "./units.js";
 
 export { type TitleKind, titleKinds } from "../../config/media-kinds.js";
@@ -104,14 +104,16 @@ export interface KindLabel {
   render(parts: readonly NumberedPart[]): string | undefined;
 }
 
-/** The part of a title `media_search_again` was asked about. */
-export interface ScopeRequest {
+/** The part of a title a `media_search_again` result repeats back, as the call named it. */
+export interface ScopeFields {
   readonly season?: number | undefined;
   readonly episode?: number | undefined;
 }
 
 /** A scope as the units it selects. */
 export interface UnitScope {
+  /** What the result repeats of the scope the call asked for; nothing for a whole title. */
+  readonly fields: ScopeFields;
   /** Whether it narrows the title at all, so selecting nothing is worth a warning. */
   readonly narrowed: boolean;
   /** Whether it names one unit explicitly, which is searched for monitored or not. */
@@ -129,10 +131,12 @@ export interface KindProfile {
   readonly units: KindUnits;
   /** Absent for a kind whose downloads and calendar entries carry no label. */
   readonly label?: KindLabel | undefined;
-  /** How `media_search_again` narrows a title of this kind. */
-  scope(request: ScopeRequest): UnitScope;
-  /** The upstream monitoring an add of this kind sends, from the choice the call made. */
-  addOptions(choice: EpisodeChoice | undefined): { readonly monitor: MonitorSelection };
+  /** How a validated `media_search_again` input of this kind narrows its title. */
+  scope(request: SearchAgainInput): UnitScope;
+  /** How a one-line summary names the scope a result repeats; empty for a whole title. */
+  describeScope(fields: ScopeFields): string;
+  /** The upstream monitoring a validated `media_add` input of this kind sends. */
+  addOptions(request: AddInput): { readonly monitor: MonitorSelection };
   /** The axis a quality profile is chosen on for this kind. */
   readonly qualityAxis: QualityAxis;
   /** The deployment-default settings a new title of this kind is added with. */
@@ -162,9 +166,18 @@ type ServedBy<TApplication extends MediaApplication> = <
   value: TValue,
 ) => value is Served<TValue, TApplication>;
 
-/** What a kind's description is written with: its application's guard and profile. */
-interface KindContext<TApplication extends MediaApplication> {
+/** Whether a validated input is one of the kind's own forms, narrowing it to them. */
+type OwnForm<TKind extends TitleKind> = <TValue extends { readonly kind: TitleKind }>(
+  value: TValue,
+) => value is Extract<TValue, { readonly kind: TKind }>;
+
+/**
+ * What a kind's description is written with: its application's guard and
+ * profile, and the guard that reads a validated input as one of its own forms.
+ */
+interface KindContext<TKind extends TitleKind, TApplication extends MediaApplication> {
   readonly served: ServedBy<TApplication>;
+  readonly own: OwnForm<TKind>;
   readonly profile: MediaApplicationProfile;
 }
 
@@ -177,18 +190,24 @@ type KindDescription = Omit<KindProfile, "application" | "units"> & {
  *
  * The description reads the application's own fields only through `served`,
  * which narrows a value to that application's shape and refuses one from any
- * other, so a kind never reads another application's values as its own. The
- * claim key is derived from the application and the unit's record kind, so it
- * is written once for every kind.
+ * other, so a kind never reads another application's values as its own; and it
+ * reads a validated input's kind-specific options only through `own`, so a
+ * tool hands every input to the kind whole and never looks for an option
+ * itself. The claim key is derived from the application and the unit's record
+ * kind, so it is written once for every kind.
  */
-function declareKind<TApplication extends MediaApplication>(
+function declareKind<TKind extends TitleKind, TApplication extends MediaApplication>(
+  kind: TKind,
   application: TApplication,
-  describe: (context: KindContext<TApplication>) => KindDescription,
+  describe: (context: KindContext<TKind, TApplication>) => KindDescription,
 ): KindProfile {
   const served = <TValue extends { readonly application: MediaApplication }>(
     value: TValue,
   ): value is Served<TValue, TApplication> => value.application === application;
-  const description = describe({ served, profile: mediaApplicationProfiles[application] });
+  const own = <TValue extends { readonly kind: TitleKind }>(
+    value: TValue,
+  ): value is Extract<TValue, { readonly kind: TKind }> => value.kind === kind;
+  const description = describe({ served, own, profile: mediaApplicationProfiles[application] });
   return {
     ...description,
     application,
@@ -219,7 +238,7 @@ function movieUnit(title: LibraryTitle): TitleUnit {
   };
 }
 
-const movie = declareKind("radarr", ({ served, profile }) => ({
+const movie = declareKind("movie", "radarr", ({ served, profile }) => ({
   lookup: "movie_lookup",
   record: "movie",
   identity: {
@@ -239,7 +258,8 @@ const movie = declareKind("radarr", ({ served, profile }) => ({
     ofImport: (mediaId) => [mediaId],
     search: (unitIds) => ({ target: "radarr_movie", movieIds: [...unitIds] }),
   },
-  scope: () => ({ narrowed: false, named: false, includes: () => true }),
+  scope: () => ({ fields: {}, narrowed: false, named: false, includes: () => true }),
+  describeScope: () => "",
   addOptions: () => ({ monitor: "all" }),
   qualityAxis: profileResolution,
   settings: kindSettings.movie,
@@ -265,7 +285,7 @@ const movie = declareKind("radarr", ({ served, profile }) => ({
   pluralSentence: "Movies",
 }));
 
-const series = declareKind("sonarr", ({ served, profile }) => {
+const series = declareKind("series", "sonarr", ({ served, own, profile }) => {
   /** A calendar entry's own episode, where it is one. */
   const episodeOf = (media: MediaItem) =>
     served(media) && media.sonarr.kind === "episode" ? media.sonarr : undefined;
@@ -308,14 +328,26 @@ const series = declareKind("sonarr", ({ served, profile }) => {
       },
       render: episodesLabel,
     },
-    scope: (request) => ({
-      narrowed: request.season !== undefined || request.episode !== undefined,
-      named: request.episode !== undefined,
-      includes: (unit) =>
-        (request.season === undefined || unit.part?.seasonNumber === request.season) &&
-        (request.episode === undefined || unit.part?.episodeNumber === request.episode),
-    }),
-    addOptions: (choice) => ({ monitor: choice ?? "all" }),
+    scope: (request) => {
+      const { season, episode }: ScopeFields = own(request) ? request : {};
+      return {
+        fields: {
+          ...(season === undefined ? {} : { season }),
+          ...(episode === undefined ? {} : { episode }),
+        },
+        narrowed: season !== undefined || episode !== undefined,
+        named: episode !== undefined,
+        includes: (unit) =>
+          (season === undefined || unit.part?.seasonNumber === season) &&
+          (episode === undefined || unit.part?.episodeNumber === episode),
+      };
+    },
+    describeScope: ({ season, episode }) =>
+      season === undefined
+        ? ""
+        : ` season ${season}${episode === undefined ? "" : ` episode ${episode}`}`,
+    // The form defaults the choice to every episode, so it is always stated.
+    addOptions: (request) => ({ monitor: own(request) ? request.episodes : "all" }),
     qualityAxis: profileResolution,
     settings: kindSettings.series,
     recordOf: (media) => episodeOf(media)?.seriesId,
