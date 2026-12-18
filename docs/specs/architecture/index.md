@@ -134,6 +134,28 @@ The feature contracts are split across:
 - **WHEN** capabilities are detected
 - **THEN** the application remains usable
 
+### Media Application Generality
+
+The applications that own a media library — Sonarr and Radarr today — differ in their routes, the fields that associate a row with a record, their commands, their monitoring vocabularies, and the record a download is filed under. Those differences are a description of each application, stated once, rather than conditions scattered through the code that choose between two of them.
+
+- The set of applications that own a media library MUST be declared once, and every other enumeration of that set, published in a schema or held internally, MUST be derived from that declaration.
+- Every behavior that differs between media applications MUST be stated per application in a form that is exhaustive over the declared set, so that an application added to the set and not yet described is refused when the project is built rather than served with another application's routes, fields, commands, or vocabulary.
+- Outside those per-application descriptions, behavior MUST NOT be decided by comparing which media application answered.
+- The `media` toolset MUST select the application, the library record, the unit it counts and searches, and the words a result uses through one declaration per kind of title, owned by [Media Toolset — Kinds](../media-toolset/#kinds), and MUST NOT otherwise consult which application a record came from.
+- Describing a further media application MUST NOT change the published schema or listing of any existing tool except where a change document says so and re-measures the listing bounds the toolsets record.
+
+#### Scenario: Add an application that is not yet described
+
+- **GIVEN** a fourth application is added to the declared set of media applications and no description of it is written
+- **WHEN** the project is built
+- **THEN** the build fails at every place that is exhaustive over the set, and no tool can route the new application to another application's routes, fields, or vocabulary
+
+#### Scenario: A behavior-preserving refactor
+
+- **GIVEN** the two described applications and the published toolsets
+- **WHEN** the per-application and per-kind descriptions replace the conditions that chose between Sonarr and Radarr
+- **THEN** every published tool's name, schema, and description is byte-identical, every recorded fixture is unchanged, and every existing test passes unchanged
+
 ### Ephemeral Local State
 
 - MCP-owned plans, opaque references, job projections, and receipts MUST be held in process memory only.
@@ -253,6 +275,8 @@ Transport and toolset are independent choices made at startup. Either toolset, o
 
 All local state is ephemeral. Long-running upstream commands are projected into process-local job records while the upstream application remains authoritative.
 
+The media applications are described, not special-cased. One declaration names the set, and one profile per member states everything the adapters and the `arr` tool handlers do differently for it: its record and file routes, the fields that file a queue, history, blocklist, or import row under a record, the identifier its metadata source gives a title, its include flags, its commands, its monitoring selections, and the shape of its add payload. Where a difference is a name, the profile carries the name; where it is a shape, the profile carries the function that builds it. The adapters read the profile of the application they were given and compare nothing. Above them, the `media` toolset is organized by kind of title rather than by application; a kind's declaration names its application and everything else the toolset decides from the kind. Both tables are keyed by a closed set, so a member added to the set without a description fails to compile wherever the description is read.
+
 ### Data Models
 
 The cross-cutting model includes configured application identity, application version, opaque process-local references, normalized errors, plan snapshots, and job status. Domain-specific models are owned by the linked feature specifications.
@@ -299,3 +323,4 @@ None.
 | 2026-11-07 | Container image distribution added: built from the packed package, published only as the exact bytes that were smoke-tested, release images only from a merged release, development images never tagged as a release, non-root, and no credentials baked in | [0034-container-image](../../changes/0034-container-image.md) |
 | 2026-11-08 | Fixtures allowed at more than one version per application, each labelled with the version it was captured from; minimum-version fixtures kept as the evidence for the minimum, and a newer-version fixture made evidence only for the version it names | [0035-fixtures-at-newer-versions](../../changes/0035-fixtures-at-newer-versions.md) |
 | 2026-11-08 | Recorded fixtures barred from carrying what identifies a library or the services behind it; the capture replaces it with consistent stand-ins, replaces the facts that place a title, and moves every date by one secret per-capture offset, and the fixture contract refuses anything else | [0032-media-toolset-activity](../../changes/0032-media-toolset-activity.md) |
+| 2026-12-18 | Media applications required to be declared once and described per application exhaustively, with no behavior decided by comparing applications outside those descriptions, and the `media` toolset organized by one declaration per kind | [0036-media-application-profiles](../../changes/0036-media-application-profiles.md) |

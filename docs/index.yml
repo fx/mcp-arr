@@ -286,3 +286,17 @@ changes:
     spec: architecture
     status: complete
     depends_on: []
+  - id: "0036"
+    name: media-application-profiles
+    path: changes/0036-media-application-profiles.md
+    description: Declare the media application set once and describe each application exhaustively, replacing every Sonarr-or-Radarr condition in the adapters and arr handlers with no published change
+    spec: architecture
+    status: draft
+    depends_on: []
+  - id: "0037"
+    name: media-toolset-kind-profiles
+    path: changes/0037-media-toolset-kind-profiles.md
+    description: Complete the per-kind declaration the media toolset decides from and make the application-to-kind table exhaustive, with the published media surface byte-identical
+    spec: media-toolset
+    status: draft
+    depends_on: ["0036"]
