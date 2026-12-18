@@ -189,6 +189,7 @@ const recordedVersions = {
         "rootfolder",
         "remotepathmapping",
         "importlistexclusion",
+        "rename",
       ],
     },
   },
