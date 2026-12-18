@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
+import { isUpstreamError } from "../../http/errors.js";
 import type {
   CalendarEvent,
   LidarrSelectedRelease,
@@ -642,15 +643,55 @@ export async function lookupAlbums(
  * result says which record kind it is a candidate for, because it comes from
  * the route that answers for that kind rather than from a guess at a combined
  * entry.
+ *
+ * A name is answered by both lookups or not at all: a page with one kind
+ * missing would read as a complete answer for a name that matched nothing of
+ * that kind. A MusicBrainz id is different. It names one artist or one album,
+ * so only one lookup can find it, and that lookup is the one an operator is
+ * pointed to when the metadata service is failing, because Lidarr answers it
+ * from its own library. So for an id, a lookup that found the record stands
+ * even when the other failed, and the other's failure is reported beside it
+ * as a warning; with nothing found, the failure is the answer.
  */
 export async function lookupMusic(
   client: UpstreamClient,
   window: PageWindow,
   request: LibraryRequestFor<"lookup">,
 ): Promise<AdapterPage<LookupResult>> {
-  const [artists, albums] = await Promise.all([
+  if (!isIdTerm(request.term)) {
+    const [artists, albums] = await Promise.all([
+      readArtistCandidates(client, request),
+      readAlbumCandidates(client, request),
+    ]);
+    return projectPage({ source: [...artists, ...albums], window, map: (result) => result });
+  }
+
+  const [artists, albums] = await Promise.allSettled([
     readArtistCandidates(client, request),
     readAlbumCandidates(client, request),
   ]);
-  return projectPage({ source: [...artists, ...albums], window, map: (result) => result });
+  const found = [artists, albums].flatMap((settled) =>
+    settled.status === "fulfilled" ? settled.value : [],
+  );
+  const failures = [artists, albums].flatMap((settled) =>
+    settled.status === "rejected" ? [settled.reason as unknown] : [],
+  );
+  const [failure] = failures;
+  if (failure !== undefined && (found.length === 0 || !failures.every(isUpstreamError))) {
+    throw failure;
+  }
+  const page = projectPage({ source: found, window, map: (result) => result });
+  const warnings = failures
+    .filter(isUpstreamError)
+    // An upstream failure's message names the route and the kind of failure,
+    // built from typed parts, and never anything the instance sent.
+    .map((error) => `${error.message}; only the other lookup's match is reported`);
+  return warnings.length === 0
+    ? page
+    : { ...page, warnings: [...(page.warnings ?? []), ...warnings] };
+}
+
+/** Whether a lookup term asks for one MusicBrainz id rather than searching by name. */
+function isIdTerm(term: string): boolean {
+  return term.trim().toLowerCase().startsWith(lidarrLookupTerm(""));
 }
