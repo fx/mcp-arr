@@ -157,6 +157,26 @@ const fieldsByKey = {
   isrc: "catalogId",
   amazonId: "catalogId",
   isrcs: "catalogIds",
+  // What a music metadata source, a parsed release, or a retagged file says,
+  // open-ended whatever shape it takes: an artist's type and aliases, a
+  // release's subgroup and its links, a command's exception, and a tag's
+  // old and new values.
+  artistType: "text",
+  aliases: "texts",
+  subGroup: "text",
+  commentUrl: "text",
+  downloadUrl: "text",
+  infoUrl: "text",
+  magnetUrl: "text",
+  nzbInfoUrl: "text",
+  exception: "text",
+  oldValue: "text",
+  newValue: "text",
+  // A release's torrent hash is its download's id, as `torrentInfoHash` is.
+  infoHash: "downloadId",
+  // The files a history event moved a download's file from and to.
+  sourcePath: "path",
+  destinationPath: "path",
   remoteCover: "artwork",
   folder: "path",
   // A MusicBrainz id names one entity wherever it appears, under any key.
@@ -183,6 +203,19 @@ const fieldsByKey = {
   // Written as text, and on a vinyl release holding the side it is on.
   trackNumber: "trackNumber",
 };
+
+/**
+ * Whether a key takes only words: a type or a status a music metadata source
+ * writes, which is one of the words listed for it or is text, and is never a
+ * shape — a number, a date — that would otherwise pass as structure.
+ */
+function isWordOnly(key, parent) {
+  return (
+    key === "albumType" ||
+    key === "secondaryTypes" ||
+    (key === "status" && "foreignReleaseId" in parent)
+  );
+}
 
 /** Whether a key is a field's name, as the applications' resources name theirs: an identifier. */
 export function isFieldName(key) {
@@ -344,6 +377,23 @@ export function identifyingFieldOf(key, parent, container) {
   if (key === "format" && "foreignReleaseId" in parent) {
     return "text";
   }
+  // A music file's audio as Lidarr formats it, `320 kbps` or `44.1kHz`;
+  // the raw numbers a file's tags hold are judged as tags.
+  if (
+    container === "mediaInfo" &&
+    "audioCodec" in parent &&
+    (key === "audioBitRate" || key === "audioBits" || key === "audioSampleRate")
+  ) {
+    return "text";
+  }
+  // An image's extension, taken from the address its source gave it.
+  if (key === "extension" && "coverType" in parent) {
+    return "text";
+  }
+  // A release profile's terms, which an operator wrote.
+  if ((key === "required" || key === "ignored") && "indexerId" in parent && "enabled" in parent) {
+    return "texts";
+  }
   // How long a track, an album, a release, or a tagged file runs places it;
   // a command's own duration does not.
   if (
@@ -390,9 +440,13 @@ function nameFieldOf(parent, container) {
   ) {
     return "profileName";
   }
-  // An import candidate is named by its file.
-  if ("folderName" in parent) {
+  // An import candidate is named by its file, a music one beside its release.
+  if ("folderName" in parent || "albumReleaseId" in parent) {
     return "path";
+  }
+  // A root folder and a delay profile, each named by an operator.
+  if ("defaultQualityProfileId" in parent || "bypassIfHighestQuality" in parent) {
+    return "text";
   }
   // A quality group inside a profile is labelled by whoever made the group.
   if ("allowed" in parent && "items" in parent && !("quality" in parent)) {
@@ -1920,7 +1974,7 @@ export function classifyValue(key, parent, container, value, application = undef
     }
     return field;
   }
-  if (typeof value !== "string" || isStructuralShape(value)) {
+  if (typeof value !== "string" || (isStructuralShape(value) && !isWordOnly(key, parent))) {
     return undefined;
   }
   const rules = structuralRulesByKey.get(key) ?? [];
@@ -2026,6 +2080,15 @@ export const contextualFieldProbes = [
   { field: "texts", key: "label", parent: { foreignReleaseId: "" } },
   { field: "text", key: "label", parent: { year: 0 }, container: "audioTags" },
   { field: "text", key: "format", parent: { foreignReleaseId: "" } },
+  { field: "text", key: "audioBitRate", parent: { audioCodec: "" }, container: "mediaInfo" },
+  { field: "text", key: "audioBits", parent: { audioCodec: "" }, container: "mediaInfo" },
+  { field: "text", key: "audioSampleRate", parent: { audioCodec: "" }, container: "mediaInfo" },
+  { field: "text", key: "extension", parent: { coverType: "cover" } },
+  { field: "texts", key: "required", parent: { indexerId: 0, enabled: true } },
+  { field: "texts", key: "ignored", parent: { indexerId: 0, enabled: true } },
+  { field: "path", key: "name", parent: { albumReleaseId: 0 } },
+  { field: "text", key: "name", parent: { defaultQualityProfileId: 0 } },
+  { field: "text", key: "name", parent: { bypassIfHighestQuality: false } },
 ];
 
 /**

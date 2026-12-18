@@ -1997,3 +1997,61 @@ describe("an object a fact holds", () => {
     }
   });
 });
+
+describe("an open-ended field a music source, a file, or an operator fills", () => {
+  const placements: ReadonlyArray<readonly [string, (value: string) => Record<string, unknown>]> = [
+    ["artistType", (value) => ({ foreignArtistId: "", artistType: value })],
+    ["aliases", (value) => ({ aliases: [value] })],
+    ...["subGroup", "commentUrl", "downloadUrl", "infoUrl", "magnetUrl", "nzbInfoUrl"].map(
+      (key) => [key, (value: string) => ({ [key]: value })] as const,
+    ),
+    ...["exception", "oldValue", "newValue", "infoHash", "sourcePath", "destinationPath"].map(
+      (key) => [key, (value: string) => ({ [key]: value })] as const,
+    ),
+    ...["audioBitRate", "audioBits", "audioSampleRate"].map(
+      (key) =>
+        [key, (value: string) => ({ mediaInfo: { audioCodec: "FLAC", [key]: value } })] as const,
+    ),
+    ["image extension", (value) => ({ coverType: "poster", extension: value })],
+    ["release profile required", (value) => ({ indexerId: 0, enabled: true, required: [value] })],
+    ["release profile ignored", (value) => ({ indexerId: 0, enabled: true, ignored: [value] })],
+    ["manual import name", (value) => ({ albumReleaseId: 0, name: value })],
+    ["root folder name", (value) => ({ defaultQualityProfileId: 0, name: value })],
+    ["delay profile name", (value) => ({ bypassIfHighestQuality: false, name: value })],
+    // A type or a status a source writes is one of its words, or text.
+    ["albumType", (value) => ({ albumType: value })],
+    ["secondaryTypes", (value) => ({ secondaryTypes: [value] })],
+    ["release status", (value) => ({ foreignReleaseId: "", status: value })],
+  ];
+
+  for (const [name, place] of placements) {
+    it(`refuses and replaces ${name} whatever shape it takes`, () => {
+      for (const value of ["123456", "2019-03-01", "Wordy Private"]) {
+        for (const application of fixtureApplications) {
+          const body = [place(value)];
+          const label = `${application} ${JSON.stringify(body)}`;
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            label,
+          ).toThrow(/is not neutralized|is not allowed/u);
+          const written = sanitizeAs(application, body);
+          expect(JSON.stringify(written), label).not.toContain(JSON.stringify(value));
+          expect(() =>
+            validateSanitizedValue(written, "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    });
+  }
+
+  it("keeps a listed album type, secondary type, and release status for Lidarr", () => {
+    const body = [
+      { albumType: "Album", secondaryTypes: ["Live"] },
+      { foreignReleaseId: "", status: "Official" },
+    ];
+    expect(() =>
+      validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+    expect(sanitizeAs("lidarr", body)).toEqual(body);
+  });
+});
