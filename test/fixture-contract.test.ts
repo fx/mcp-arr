@@ -1567,3 +1567,70 @@ describe("a key that is not a field's name, wherever a capture meets it", () => 
     expect(message).not.toContain("Private");
   });
 });
+
+describe("a catalog id written as digits", () => {
+  // Each value collides with no stand-in of its own field; 100123 and
+  // "100123" read as a TVDB id's stand-in, which a catalog id must not.
+  const catalogFields = [
+    "catalogNumber",
+    "allMusicId",
+    "barcode",
+    "isrc",
+    "amazonId",
+    "discogsId",
+    "tadbId",
+  ];
+  const digits: readonly (number | string)[] = [100_123, "100123", 83_080, "0602537360325"];
+
+  const releaseWith = (key: string, value: unknown) => [
+    { album: { releases: [{ foreignReleaseId: "", [key]: value }] } },
+  ];
+
+  const placements = [
+    ...catalogFields.flatMap((key) => digits.map((value) => ({ key, value }))),
+    ...digits.map((value) => ({ key: "isrcs", value: [value] as unknown })),
+  ];
+
+  for (const { key, value } of placements) {
+    it(`refuses and replaces ${key} ${JSON.stringify(value)} inside a release`, () => {
+      const body = releaseWith(key, value);
+      const original = JSON.stringify(Array.isArray(value) ? value[0] : value);
+      for (const application of fixtureApplications) {
+        const label = `${application} ${JSON.stringify(body)}`;
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          label,
+        ).toThrow(/is not neutralized/u);
+        const written = sanitizeAs(application, body) as Array<{
+          album: { releases: Array<Record<string, unknown>> };
+        }>;
+        const replaced = written[0]?.album.releases[0]?.[key];
+        expect(JSON.stringify(written), label).not.toContain(original.replaceAll('"', ""));
+        // A stand-in of the same type: a number for a number, text for text.
+        const kept = Array.isArray(replaced) ? replaced[0] : replaced;
+        const given = Array.isArray(value) ? value[0] : value;
+        expect(typeof kept, label).toBe(typeof given);
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    });
+  }
+
+  it("refuses digits, as a number or as text, where free text belongs", () => {
+    for (const value of [100_123, "100123", "200001", 7]) {
+      for (const application of fixtureApplications) {
+        const body = releaseWith("disambiguation", value);
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          `${application} ${JSON.stringify(value)}`,
+        ).toThrow("Identifying text is not neutralized");
+        const written = sanitizeAs(application, body);
+        expect(JSON.stringify(written)).not.toContain(String(value));
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    }
+  });
+});

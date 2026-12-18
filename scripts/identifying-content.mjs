@@ -46,6 +46,9 @@ const externalIdBases = {
 
 const maxStandInOrdinal = 9_999;
 
+/** Where a catalog id written as a number starts; the id is the base plus an ordinal. */
+const catalogIdBase = 800_000;
+
 /**
  * A field whose stand-in has room for more than {@link maxStandInOrdinal}
  * distinct values: a MusicBrainz id's twelve digits, since one artist route
@@ -140,12 +143,20 @@ const fieldsByKey = {
   cleanName: "cleanTitle",
   // Text that describes a recording, a release, or the people behind one.
   disambiguation: "text",
-  catalogNumber: "text",
   mediumFormat: "text",
   releaseHash: "text",
   instrument: "text",
-  allMusicId: "text",
   country: "texts",
+  // A catalog's id for a release or a recording, whether written as a
+  // number or as text, digits alone included: a tagged file's catalog
+  // number and an artist's AllMusic id, which Lidarr 3.1.6.5079 carries, and
+  // the barcodes, ISRCs, and Amazon ids a music metadata source may add.
+  catalogNumber: "catalogId",
+  allMusicId: "catalogId",
+  barcode: "catalogId",
+  isrc: "catalogId",
+  amazonId: "catalogId",
+  isrcs: "catalogIds",
   remoteCover: "artwork",
   folder: "path",
   // A MusicBrainz id names one entity wherever it appears, under any key.
@@ -454,6 +465,8 @@ const standInForms = {
   "externalId:tadbId": /^60\d{4}$/u,
   "externalId:discogsId": /^70\d{4}$/u,
   musicBrainzId: /^00000000-0000-4000-8000-\d{12}$/u,
+  catalogId: /^example-catalog-\d+$/u,
+  catalogIdNumber: /^80\d{4}$/u,
   imdbId: /^tt000\d{4}$/u,
   trailer: /^example-trailer-\d+$/u,
   artwork: /^\/media\/example\/artwork-\d+$/u,
@@ -492,6 +505,7 @@ const elementFields = {
   messages: "message",
   musicBrainzIds: "musicBrainzId",
   texts: "text",
+  catalogIds: "catalogId",
 };
 
 /** The fields whose values are facts a stand-in cannot be told apart from; see the fact screen. */
@@ -561,10 +575,20 @@ export function isNeutralIdentifyingValue(
       return standInForms.profileName.test(text) || profileVocabulary.has(text, application);
     case "profileGroup":
       return standInForms.profileGroup.test(text) || profileGroupVocabulary.has(text, application);
+    case "catalogId":
+      // A number takes a numeric stand-in, and text a textual one, so digits
+      // written as text are never mistaken for a stand-in.
+      return typeof value === "number"
+        ? standInForms.catalogIdNumber.test(text)
+        : standInForms.catalogId.test(text);
     case "text":
-      // Text no field names can only have been written by a capture.
+      // Text no field names can only have been written by a capture, which
+      // writes text, never a number, and never digits alone: a numeric
+      // stand-in's form belongs to a numeric field.
       return (
-        text === overviewStandIn || Object.values(standInForms).some((form) => form.test(text))
+        typeof value === "string" &&
+        !isNumericText(text) &&
+        (text === overviewStandIn || Object.values(standInForms).some((form) => form.test(text)))
       );
     default:
       return standInForms[field]?.test(text) === true;
@@ -2044,6 +2068,8 @@ export function createIdentifyingNeutralizer(options = {}) {
         return `example-download-${n}`;
       case "imdbId":
         return `tt${String(n).padStart(7, "0")}`;
+      case "catalogId":
+        return typeof value === "number" ? catalogIdBase + n : `example-catalog-${n}`;
       case "musicBrainzId":
         return `${musicBrainzIdPrefix}${String(n).padStart(12, "0")}`;
       case "trailer":
@@ -2106,6 +2132,10 @@ export function createIdentifyingNeutralizer(options = {}) {
         // A stand-in this capture already wrote, such as a language's name, stays.
         if (isNeutralIdentifyingValue("text", value)) {
           return value;
+        }
+        // A number where text belongs says nothing a fixture needs but its type.
+        if (typeof value === "number") {
+          return 0;
         }
         // Unrecognized text keeps the one shape code may read from it: a path.
         return typeof value === "string" && /^(?:[\\/]|[a-z]:[\\/])/iu.test(value)
