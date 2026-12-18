@@ -102,9 +102,9 @@ A kind of title is the `media` toolset's unit of vocabulary: `movie`, `series`, 
 - Where a folder variable is absent and the instance has exactly one root folder, that one MUST be used; where it is absent and the instance has several, `media_add` MUST fail with `deployment_configuration`.
 - For a call that names no `resolution`, and for every add of a kind with no quality axis, the same rule MUST decide the quality profile: the configured one, else the only one, else `deployment_configuration`. A call that names a `resolution` has its profile chosen by [Resolution](#resolution) instead, and an absent profile variable is then no failure.
 - An artist's metadata profile MUST be the configured one, else the only metadata profile other than the application's reserved empty one, else `deployment_configuration`. An album's MUST be the configured one, else the reserved empty profile, so the artist an album add creates holds only the albums added to it.
-- A variable that names a profile or folder the instance does not have MUST fail every `media_add` that would add a title of that kind with `deployment_configuration`, whether or not the call names a `resolution`, so a stale setting is reported rather than silently bypassed. An add of a title already in the library consults no default and succeeds with `already_in_library` as [Add](#add) requires.
+- A variable that names a profile or folder the instance does not have MUST fail every `media_add` that resolves that kind's defaults with `deployment_configuration`, whether or not the call names a `resolution`, so a stale setting is reported rather than silently bypassed. An add that resolves no default is not failed by a stale variable, because the variable decides nothing it sends: an add of a title already in the library consults no default and succeeds with `already_in_library` as [Add](#add) requires, and an album add whose artist is already in the library consults none either, as below.
 - A `deployment_configuration` failure caused by one of these variables MUST carry a remediation naming the variable the operator has to set or correct, and every `deployment_configuration` failure MUST add nothing.
-- An album add whose artist is already in the library MUST consult no default, so the album kind's variables are read, and a stale one fails an add, only when the add creates the album's artist.
+- An album add whose artist is already in the library — whether the application holds no record of the album or holds it unmonitored — MUST consult no default, so the album kind's variables are read, and a stale one fails an add, only when the add creates the album's artist.
 - These defaults MUST be resolved against the instance when a title is added, not at startup, so an instance that is unreachable when the server starts does not prevent it from starting.
 - `ARR_MCP_MEDIA_ALLOW_REMOVE` MUST accept exactly `true` and `false`.
 
@@ -193,7 +193,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - `media_add` MUST add the title with the [deployment defaults](#deployment-defaults), monitored, with every other new-record setting taken from the metadata the application's own lookup proposes, and MUST start a search for its missing media.
 - Adding a title already in the library MUST succeed with the outcome `already_in_library`, MUST NOT change the existing record, and MUST NOT start a search, including when the title was added by another call between this call's check and its add.
 - An album add MUST leave the album monitored and MUST NOT monitor any other album; where it adds the album's artist, that artist MUST monitor neither its existing albums nor albums the metadata source later reports.
-- An add of an album the application holds no record of, whose artist is in the library, MUST add it monitored under that artist and search for it, MUST NOT change anything about the artist, and reports `added`.
+- An add of an album whose artist is in the library MUST be decided by what the application holds of the album: no record, and the album is added monitored under that artist and searched for, nothing about the artist changes, and the outcome is `added`; an unmonitored record, as the next requirement states; a monitored record, and the album is already in the library, so the outcome is `already_in_library` and nothing is sent.
 - An add of an album the application holds unmonitored MUST monitor it and search for it, change nothing else, and report `added`; where the album's artist is not monitored, the result MUST warn that the album will not be searched for again until it is.
 - An id the metadata source does not know MUST fail with `not_found`.
 - The result MUST carry the title, exactly one outcome, `added` or `already_in_library`, and the resolution of the profile the title now has when that profile has one.
@@ -219,7 +219,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 #### Scenario: Add a second album of the same artist
 
-- **GIVEN** an earlier add of one album created its artist, and another album of that artist is not in the library
+- **GIVEN** an earlier add of one album created its artist, the application holds no record of another album of that artist, and `ARR_MCP_MEDIA_ALBUM_ROOT_FOLDER` now names a folder the instance does not have
 - **WHEN** a caller adds the second album
 - **THEN** the second album is added monitored under the existing artist and searched for, no deployment default is consulted, and the artist's folder, profiles, and monitoring are unchanged
 
