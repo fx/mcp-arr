@@ -73,7 +73,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Reprocessing MUST return new candidate references bound to the corrected mapping and current rejection set.
 - Reprocessing MUST NOT be reported as completed import.
 - Candidates with blocking rejections MUST NOT be eligible for execution.
-- Where an application validates and executes an import by group, as Lidarr does by album, reprocessing and execution MUST group a submission the way the application does, across every inspection its candidates came from, MUST refuse a group whose rows the application would identify against only one of several mappings — for Lidarr, one album's rows naming different releases — and MUST validate each complete group exactly as it will be sent.
+- Where an application validates and executes an import by group, as Lidarr does by album, reprocessing and execution MUST group a submission the way the application does, across every inspection its candidates came from, MUST refuse a group whose rows the application would identify against only one of several mappings — for Lidarr, one album's rows naming different releases — and MUST validate each complete group exactly as it will be sent; inspection MUST present candidates in those same groups and MUST mark such a group as not executable until a reprocess corrects it.
 - A correction the application would discard MUST be refused as unsupported before any request, including a Lidarr track-mapping correction.
 
 #### Scenario: Inspect a library context

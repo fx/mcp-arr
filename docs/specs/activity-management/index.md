@@ -48,7 +48,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `blocklist_and_remove` MUST require an explicit replacement-search choice of allow or suppress.
 - `change_category_mark_imported` MUST be compiled without also requesting client removal.
 - `ignore_tracking` MUST be compiled without removal, blocklist, or category-change flags.
-- A plan to resolve a tracked download that covers several library records, such as a Lidarr download of several albums, MUST list every record the resolution acts on, and where a replacement search is allowed MUST disclose that it may cover the whole artist.
+- A plan to resolve a tracked download, or to mark its history failed, that covers several library records, such as a Lidarr download of several albums or of several artists' albums, MUST list every record the action affects, established from every row or record of that download rather than from one artist's, MUST refuse as `conflict` when that set cannot be read completely within the server's read bound, and where a replacement search is allowed MUST disclose that it may cover each artist the download covers.
 
 #### Scenario: Resolve one album of a multi-album download
 
@@ -155,4 +155,4 @@ None.
 | 2026-08-25 | History/blocklist mutation implementation planned | [0010-history-and-blocklist-mutations](../../changes/0010-history-and-blocklist-mutations.md) |
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-12-18 | Lidarr activity reads added: per-application tracked states and events, unsupported media filters refused, scoped reads kept on paged routes, and unmodelled protocols reported as unknown | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
-| 2026-12-18 | Resolution of a download covering several records required to list every record it acts on | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
+| 2026-12-18 | Resolution of a download covering several records required to list every record it acts on, established from the whole download, and refused when that cannot be read within the bound | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
