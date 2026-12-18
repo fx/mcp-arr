@@ -1,4 +1,8 @@
-import type { ApplicationId } from "../../applications.js";
+import {
+  type ApplicationId,
+  type MediaApplication,
+  mediaApplicationIds,
+} from "../../applications.js";
 
 /**
  * The normalized library model.
@@ -16,13 +20,16 @@ import type { ApplicationId } from "../../applications.js";
  * absent value disappears when the envelope is serialized.
  */
 
-/** The two applications that own a media library. Prowlarr has none. */
-export type MediaApplication = "sonarr" | "radarr";
+/**
+ * The applications that own a media library, derived from the one declaration
+ * in `src/applications.ts`. Prowlarr has none.
+ */
+export type { MediaApplication };
 
-export const mediaApplications: readonly MediaApplication[] = ["sonarr", "radarr"];
+export const mediaApplications: readonly MediaApplication[] = mediaApplicationIds;
 
 export function isMediaApplication(application: ApplicationId): application is MediaApplication {
-  return application === "sonarr" || application === "radarr";
+  return mediaApplications.some((member) => member === application);
 }
 
 /**

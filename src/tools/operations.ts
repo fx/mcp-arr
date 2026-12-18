@@ -4,7 +4,7 @@ import type {
   UpstreamFailure,
 } from "../adapters/registry.js";
 import { meetsMinimumVersion } from "../adapters/version.js";
-import type { ApplicationId } from "../applications.js";
+import type { ApplicationId, MediaApplication } from "../applications.js";
 import type { PlanRecord, PreconditionRead } from "../state/plans.js";
 import type { WorkflowState } from "../state/workflow.js";
 import {
@@ -369,7 +369,16 @@ const searchStart: DefineOptions = {
 const activityQuery: DefineOptions = { handler: activityQueryHandler };
 
 const every = ["sonarr", "radarr", "prowlarr"] as const;
-const media = ["sonarr", "radarr"] as const;
+/**
+ * The media applications the operations below that name `media` serve.
+ *
+ * A support list, not an enumeration of the declared media application set, so
+ * it is written out: a member added to that set is refused as unsupported by
+ * every operation until that operation is deliberately extended to serve it.
+ */
+export const mediaOperationApplications: readonly MediaApplication[] = ["sonarr", "radarr"];
+
+const media = mediaOperationApplications;
 const sonarr = ["sonarr"] as const;
 const radarr = ["radarr"] as const;
 const prowlarr = ["prowlarr"] as const;
