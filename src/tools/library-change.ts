@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { hasPendingAddOptions, withoutAddOptions } from "../adapters/library/add-options.js";
 import {
   type AddMediaRequest,
@@ -53,6 +54,7 @@ import {
   renameCommandPayload,
   rewriteFileResource,
   startCommand,
+  upstreamCommandName,
 } from "../adapters/library/files.js";
 import type {
   ConfigurationPointerKind,
@@ -69,6 +71,7 @@ import {
   isMediaLookupKind,
   mediaRecordKinds,
 } from "../adapters/library/model.js";
+import { parseUpstream, upstreamId, upstreamText } from "../adapters/library/parse.js";
 import {
   type ChildAddParent,
   levelOf,
@@ -78,8 +81,10 @@ import {
   modelsSeasons,
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
+import { isUpstreamError } from "../http/errors.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { titleLockKey } from "../state/title-locks.js";
+import { titleLockKey, type WriteVerification } from "../state/title-locks.js";
+import { canonicalJson } from "../state/tokens.js";
 import {
   createToolError,
   type ToolError,
@@ -93,6 +98,7 @@ import type {
   OperationInvocation,
   OperationOutcome,
   PreconditionReader,
+  UnsettledWrite,
 } from "./operations.js";
 import type { Effect, EffectSeverity, ItemOutcome } from "./results.js";
 import { maxBulkItems } from "./schemas/common.js";
@@ -154,6 +160,8 @@ interface ValidatedItem {
   readonly resource: UpstreamResource;
   /** Whether this item's own change differs from what it was applied to. */
   readonly changed: boolean;
+  /** The claim of the title this item is, or is under, where it holds one. */
+  readonly claim?: string | undefined;
 }
 
 type ItemValidation =
@@ -181,6 +189,8 @@ interface ResourceWrite {
    * application actually did rather than what the one answer implied.
    */
   readonly confirm?: ((client: UpstreamClient) => Promise<ReadonlySet<number>>) | undefined;
+  /** The records a write naming several of them names. */
+  readonly ids?: readonly number[] | undefined;
 }
 
 interface AddContext {
@@ -194,6 +204,8 @@ interface AddContext {
    * on its own, with how it is added and the title it is filed under.
    */
   readonly child?: ChildAdd | undefined;
+  /** The claim of the title this add creates or files under, where it holds one. */
+  readonly claim?: string | undefined;
 }
 
 /** A record added on its own below its title, and the title as the read found it. */
@@ -233,6 +245,8 @@ interface PendingRequest {
 /** One selected file or record, once its reference and current state are read. */
 interface SelectedItem {
   readonly reference: string;
+  /** The claim of the title this item is, or is under, where it holds one. */
+  readonly claim?: string | undefined;
   /** The request this item rests on, absent when the item itself failed. */
   readonly requestPath?: string | undefined;
   readonly error?: ToolError | undefined;
@@ -269,6 +283,8 @@ interface RequestsContext {
  * such rather than sending an empty command.
  */
 interface CommandContext {
+  /** The claim of the title the command acts on, where it holds one. */
+  readonly claim?: string | undefined;
   readonly kind: typeof contextKind;
   readonly form: "command";
   readonly intent: "rename" | "move_media";
@@ -735,6 +751,8 @@ interface SettledGuard {
   refusal(): ToolError | undefined;
   /** Every title found settled, for the read set. */
   observations(): readonly ReadSetObservation[];
+  /** The claim of one title found settled, by its id. */
+  claimOf(titleId: number | undefined): string | undefined;
   /** The claim of every title found settled. */
   claims(): readonly string[];
 }
@@ -813,6 +831,7 @@ function settledGuard(
         key: `settled:${profile.record.kind}:${id}`,
         value: { pendingAdd: false },
       })),
+    claimOf: (titleId) => (titleId === undefined ? undefined : settled.get(titleId)),
     claims: () => [...new Set(settled.values())],
   };
 }
@@ -1122,6 +1141,21 @@ async function readAddPreconditions(
     ? [titleClaim(profile, candidate.metadataId)]
     : [];
   if (childProfile !== undefined) {
+    // The lookup marks a record the library holds only for the spelling it
+    // matched, and only under the title it now names. So the library is asked
+    // for the record itself, by its canonical id and wherever it is filed —
+    // under another title, or one the lookup calls new — and one it holds is
+    // never added again.
+    if (
+      profile.pendingAddOptions &&
+      (await childProfile.findHeld(
+        invocation.adapter.client,
+        application,
+        candidate.metadataId,
+      )) !== undefined
+    ) {
+      return blocked(heldChildConflict(application, candidate.title));
+    }
     const parent = await readChildParent(invocation, application, childProfile, candidate);
     if (!parent.ok) {
       return blocked(parent.error);
@@ -1169,6 +1203,7 @@ async function readAddPreconditions(
     kind: contextKind,
     form: "add",
     intent: "add_media",
+    claim: claims[0],
     candidate,
     request: {
       rootFolderPath,
@@ -1467,6 +1502,7 @@ async function readItems(
       items.push({ status: "error", reference, error: refusal });
       continue;
     }
+    const claim = guard.claimOf(kind === profile.record.kind ? id : titleIdOf(original, profile));
 
     if (bulk !== undefined && bulk.kind === kind) {
       const changed = monitoredFlag(original) !== changes.changes.monitored;
@@ -1484,6 +1520,7 @@ async function readItems(
         resourcePath: changed ? bulk.route : recordPath,
         resource: original,
         changed,
+        claim,
       });
       continue;
     }
@@ -1520,6 +1557,7 @@ async function readItems(
       resourcePath: recordPath,
       resource: original,
       changed: rewrite.changed,
+      claim,
     });
   }
 
@@ -1537,6 +1575,7 @@ async function readItems(
       path: bulk.route,
       payload: bulk.body(ids, monitored),
       changed: ids.length > 0,
+      ids,
       confirm: async (client) => {
         const reread = await bulk.readBack(client, application, ids);
         return new Set(
@@ -1903,6 +1942,11 @@ async function readDeletePreconditions(
     items.push({
       reference,
       requestPath: resourcePath,
+      claim: guard.claimOf(
+        checked.value.kind === profile.record.kind
+          ? checked.value.id
+          : titleIdOf(resource, profile),
+      ),
       observation: recordDeletionState(resource, choices),
       ...(unconfirmedFiles ? { appliedWarnings: [unconfirmedFileDeletion] } : {}),
     });
@@ -2146,7 +2190,11 @@ async function readFiles(
     }
 
     selected.push({ ...identity.value, reference, parentId, resource });
-    items.push({ reference, observation: fileState(identity.value.kind, resource, depends) });
+    items.push({
+      reference,
+      claim: guard.claimOf(titleIdOf(resource, profile)),
+      observation: fileState(identity.value.kind, resource, depends),
+    });
   }
 
   return { items, selected, guard };
@@ -2483,6 +2531,7 @@ async function readRenamePreconditions(
   const title = recordTitle(resource) ?? "the selected record";
   const scope = `${proposals.length} file(s)`;
   const context: CommandContext = {
+    claim: guard.claims()[0],
     kind: contextKind,
     form: "command",
     intent: "rename",
@@ -2594,6 +2643,7 @@ async function readMovePreconditions(
   const settled = destinationPath === sourcePath;
   const title = recordTitle(resource) ?? "the selected record";
   const context: CommandContext = {
+    claim: guard.claims()[0],
     kind: contextKind,
     form: "command",
     intent: "move_media",
@@ -2633,6 +2683,224 @@ async function readMovePreconditions(
       ...guard.observations(),
     ],
     claims: guard.claims(),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Settling a write whose answer was lost                                      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * How a later call establishes what writes this call sent and lost the answer
+ * to did, by reading upstream and sending nothing.
+ *
+ * Each reading is the write's own effect: an add's record now in the library,
+ * a monitoring or record change now holding the requested values, a deleted
+ * record now gone, a started command now known to the instance. Every reading
+ * says `applied`, `absent`, or `unknown`, and the call's is `applied` once any
+ * of its writes is seen to have landed — something of it happened, so it is
+ * not one to send again — `absent` only when every one is provably absent,
+ * and `unknown` otherwise.
+ */
+function combined(readings: readonly WriteVerification[], noun: string): WriteVerification {
+  const applied = readings.filter((reading) => reading.status === "applied").length;
+  const absent = readings.filter((reading) => reading.status === "absent").length;
+  if (applied > 0) {
+    return {
+      status: "applied",
+      evidence: `a later re-read found ${applied} of ${readings.length} ${noun}(s) this write sent in effect`,
+    };
+  }
+  if (readings.length > 0 && absent === readings.length) {
+    return {
+      status: "absent",
+      evidence: `a later re-read found none of the ${readings.length} ${noun}(s) this write sent in effect`,
+    };
+  }
+  return { status: "unknown", evidence: "" };
+}
+
+/** A record read as the instance now holds it, or `undefined` where it is gone. */
+async function readIfPresent(
+  client: UpstreamClient,
+  application: MediaApplication,
+  path: string,
+): Promise<UpstreamResource | undefined> {
+  try {
+    return parseUpstream(
+      z.looseObject({ id: upstreamId }),
+      await client.get(path),
+      application,
+      path,
+    );
+  } catch (error) {
+    if (isUpstreamError(error) && error.kind === "not-found") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function addSettlement(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  context: AddContext,
+): UnsettledWrite | undefined {
+  if (context.claim === undefined) {
+    return undefined;
+  }
+  const client = invocation.adapter.client;
+  const { candidate, child } = context;
+  return {
+    claims: [context.claim],
+    verify: async () => {
+      const found =
+        child === undefined
+          ? await findTitleByMetadataId(client, application, candidate.metadataId)
+          : await child.profile.findHeld(client, application, candidate.metadataId);
+      return found === undefined
+        ? {
+            status: "absent",
+            evidence: `a later re-read found no “${candidate.title}” in the library`,
+          }
+        : {
+            status: "applied",
+            evidence: `a later re-read found “${candidate.title}” in the library`,
+          };
+    },
+  };
+}
+
+function itemsSettlement(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  context: ItemsContext,
+  unresolved: ReadonlySet<string>,
+): UnsettledWrite | undefined {
+  const claims = context.items.flatMap((item) =>
+    item.status === "ok" && item.claim !== undefined && unresolved.has(item.resourcePath)
+      ? [item.claim]
+      : [],
+  );
+  if (claims.length === 0) {
+    return undefined;
+  }
+  const client = invocation.adapter.client;
+  const profile = mediaApplicationProfiles[application];
+  const writes = context.writes.filter((write) => unresolved.has(write.path));
+  const originals = new Map(
+    context.items.flatMap((item) =>
+      item.status === "ok" ? [[item.resourcePath, item.resource] as const] : [],
+    ),
+  );
+  return {
+    claims: [...new Set(claims)],
+    verify: async () => {
+      const readings: WriteVerification[] = [];
+      for (const write of writes) {
+        if (write.ids !== undefined && profile.childMonitoring !== undefined) {
+          const wanted = (write.payload as { monitored?: unknown }).monitored;
+          const reread = await profile.childMonitoring.readBack(client, application, write.ids);
+          for (const record of reread) {
+            readings.push({
+              status: record.monitored === wanted ? "applied" : "absent",
+              evidence: "",
+            });
+          }
+          continue;
+        }
+        const now = await readIfPresent(client, application, write.path);
+        const original = originals.get(write.path);
+        const state = (resource: UpstreamResource) =>
+          canonicalJson(recordState(application, resource));
+        readings.push({
+          status:
+            now === undefined
+              ? "unknown"
+              : state(now) === state(write.payload as UpstreamResource)
+                ? "applied"
+                : original !== undefined && state(now) === state(original)
+                  ? "absent"
+                  : "unknown",
+          evidence: "",
+        });
+      }
+      return combined(readings, "change");
+    },
+  };
+}
+
+function requestsSettlement(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  context: RequestsContext,
+  unresolved: ReadonlySet<string>,
+): UnsettledWrite | undefined {
+  const claims = context.items.flatMap((item) =>
+    item.claim !== undefined && item.requestPath !== undefined && unresolved.has(item.requestPath)
+      ? [item.claim]
+      : [],
+  );
+  if (claims.length === 0) {
+    return undefined;
+  }
+  const client = invocation.adapter.client;
+  const paths = context.requests
+    .map((request) => request.path)
+    .filter((path) => unresolved.has(path));
+  return {
+    claims: [...new Set(claims)],
+    // Each of these requests deletes what its path names, so it has landed
+    // exactly when the path no longer answers.
+    verify: async () => {
+      const readings: WriteVerification[] = [];
+      for (const path of paths) {
+        const now = await readIfPresent(client, application, path);
+        readings.push({ status: now === undefined ? "applied" : "absent", evidence: "" });
+      }
+      return combined(readings, "deletion");
+    },
+  };
+}
+
+const startedCommandSchema = z.array(
+  z.looseObject({ name: upstreamText, body: z.record(z.string(), z.unknown()).nullish() }),
+);
+
+function commandSettlement(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  context: CommandContext,
+): UnsettledWrite | undefined {
+  const payload = context.payload;
+  if (context.claim === undefined || payload === undefined) {
+    return undefined;
+  }
+  const client = invocation.adapter.client;
+  const field = mediaApplicationProfiles[application].record.field;
+  const name = upstreamCommandName(application, context.workflow);
+  return {
+    claims: [context.claim],
+    // A command the instance accepted is listed among its commands, under the
+    // allowlisted name, for the record it was sent for.
+    verify: async () => {
+      const route = "command";
+      const commands = parseUpstream(
+        startedCommandSchema,
+        await client.get(route),
+        application,
+        route,
+      );
+      const known = commands.some(
+        (command) => command.name === name && command.body?.[field] === payload[field],
+      );
+      return known
+        ? { status: "applied", evidence: `a later re-read found the ${name} command it started` }
+        : {
+            status: "absent",
+            evidence: `a later re-read found no ${name} command for the record it named`,
+          };
+    },
   };
 }
 
@@ -2901,6 +3169,8 @@ function itemOutcome(
 
 interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
+  /** The requests, by path, whose outcome no answer established. */
+  readonly unresolvedPaths?: ReadonlySet<string> | undefined;
   /**
    * The failure, if any, that leaves this mutation's outcome unknown.
    *
@@ -2947,6 +3217,7 @@ async function applyItems(
   let dispatched = 0;
 
   const confirmed = new Map<string, ReadonlySet<number>>();
+  const unresolvedPaths = new Set<string>();
   let confirmedNoEffect = 0;
 
   for (const write of context.writes) {
@@ -2959,8 +3230,9 @@ async function applyItems(
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       failures.set(write.path, failure);
-      if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
-        unresolved = failure;
+      if (!toolErrorProvesNoEffect(failure.code)) {
+        unresolved ??= failure;
+        unresolvedPaths.add(write.path);
       }
       continue;
     }
@@ -2979,6 +3251,7 @@ async function applyItems(
         const failure = toolErrorForThrown(error, application);
         failures.set(write.path, failure);
         unresolved ??= failure;
+        unresolvedPaths.add(write.path);
       }
     }
   }
@@ -3015,6 +3288,7 @@ async function applyItems(
     outcomes,
     unresolved,
     dispatched,
+    unresolvedPaths,
     noEffect: dispatched > 0 && confirmedNoEffect === dispatched && unresolved === undefined,
   };
 }
@@ -3036,6 +3310,8 @@ async function applyRequests(
   let unresolved: ToolError | undefined;
   let dispatched = 0;
 
+  const unresolvedPaths = new Set<string>();
+
   for (const request of context.requests) {
     dispatched += 1;
     try {
@@ -3043,8 +3319,9 @@ async function applyRequests(
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       failures.set(request.path, failure);
-      if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
-        unresolved = failure;
+      if (!toolErrorProvesNoEffect(failure.code)) {
+        unresolved ??= failure;
+        unresolvedPaths.add(request.path);
       }
     }
   }
@@ -3061,7 +3338,7 @@ async function applyRequests(
     );
   });
 
-  return { outcomes, unresolved, dispatched };
+  return { outcomes, unresolved, dispatched, unresolvedPaths };
 }
 
 /**
@@ -3107,12 +3384,23 @@ async function applyCommand(
     return { status: "ok", items: [itemOutcome(context.reference, undefined, context.warnings)] };
   }
 
-  const accepted: CommandAcceptance | undefined = await startCommand(
-    invocation.adapter.client,
-    application,
-    context.workflow,
-    context.payload,
-  );
+  const unsettled = commandSettlement(invocation, application, context);
+  let accepted: CommandAcceptance | undefined;
+  try {
+    accepted = await startCommand(
+      invocation.adapter.client,
+      application,
+      context.workflow,
+      context.payload,
+    );
+  } catch (error) {
+    const failure = toolErrorForThrown(error, application);
+    return {
+      status: "error",
+      error: failure,
+      ...(toolErrorProvesNoEffect(failure.code) || unsettled === undefined ? {} : { unsettled }),
+    };
+  }
   if (accepted === undefined) {
     return {
       status: "ok",
@@ -3122,6 +3410,7 @@ async function applyCommand(
         invocation,
         "the command was sent but the instance returned nothing to confirm it",
       ),
+      ...(unsettled === undefined ? {} : { unsettled }),
     };
   }
 
@@ -3229,18 +3518,29 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     }
 
     const child = context.child;
-    const created =
-      child === undefined
-        ? await createMedia(
-            invocation.adapter.client,
-            application.value,
-            addMediaPayload(application.value, context.candidate, context.request),
-          )
-        : await createChildRecord(
-            invocation.adapter.client,
-            child.profile.kind,
-            child.profile.payload(context.candidate, child.parent, context.request),
-          );
+    const unsettled = addSettlement(invocation, application.value, context);
+    let created: UpstreamResource | undefined;
+    try {
+      created =
+        child === undefined
+          ? await createMedia(
+              invocation.adapter.client,
+              application.value,
+              addMediaPayload(application.value, context.candidate, context.request),
+            )
+          : await createChildRecord(
+              invocation.adapter.client,
+              child.profile.kind,
+              child.profile.payload(context.candidate, child.parent, context.request),
+            );
+    } catch (error) {
+      const failure = toolErrorForThrown(error, application.value);
+      return {
+        status: "error",
+        error: failure,
+        ...(toolErrorProvesNoEffect(failure.code) || unsettled === undefined ? {} : { unsettled }),
+      };
+    }
     return {
       status: "ok",
       effects,
@@ -3254,6 +3554,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
               invocation,
               "the add was sent but the instance returned no record to confirm it",
             ),
+            ...(unsettled === undefined ? {} : { unsettled }),
           }
         : {}),
     };
@@ -3283,6 +3584,15 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
 
     const sent = await applyRequests(invocation, application.value, context);
     const unattempted = unattemptedFailure(sent);
+    const unsettled =
+      sent.unresolved === undefined
+        ? undefined
+        : requestsSettlement(
+            invocation,
+            application.value,
+            context,
+            sent.unresolvedPaths ?? new Set(),
+          );
     return {
       status: "ok",
       items: sent.outcomes,
@@ -3290,6 +3600,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
       warnings: context.warnings,
       ...(sent.unresolved === undefined ? {} : { outcomeUnknown: sent.unresolved }),
       ...(unattempted === undefined ? {} : { unattempted }),
+      ...(unsettled === undefined ? {} : { unsettled }),
     };
   }
 
@@ -3308,6 +3619,15 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
 
   const applied = await applyItems(invocation, application.value, context);
   const unattempted = unattemptedFailure(applied);
+  const unsettled =
+    applied.unresolved === undefined
+      ? undefined
+      : itemsSettlement(
+          invocation,
+          application.value,
+          context,
+          applied.unresolvedPaths ?? new Set(),
+        );
 
   return {
     status: "ok",
@@ -3316,5 +3636,6 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     warnings: context.warnings,
     ...(applied.unresolved === undefined ? {} : { outcomeUnknown: applied.unresolved }),
     ...(unattempted === undefined ? {} : { unattempted }),
+    ...(unsettled === undefined ? {} : { unsettled }),
   };
 };

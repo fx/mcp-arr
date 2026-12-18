@@ -141,6 +141,15 @@ export interface MediaChildAddProfile {
   readonly parentMetadataIdField: "foreignArtistId";
   /** The field a record of the added kind names itself in its metadata source by. */
   readonly metadataIdField: "foreignAlbumId";
+  /**
+   * The record of the added kind the library holds under this metadata id,
+   * wherever it is filed, or `undefined`.
+   */
+  readonly findHeld: (
+    client: UpstreamClient,
+    application: MediaApplication,
+    metadataId: string | number,
+  ) => Promise<UpstreamResource | undefined>;
   /** The records of the added kind the library holds under one title. */
   readonly readHeld: (
     client: UpstreamClient,
@@ -653,6 +662,8 @@ const lidarrProfile = {
     parentResource: "artist",
     parentMetadataIdField: "foreignArtistId",
     metadataIdField: "foreignAlbumId",
+    findHeld: (client, application, metadataId) =>
+      lidarrWrites.findAlbum(client, application, metadataId),
     readHeld: (client, application, titleId) =>
       lidarrWrites.readArtistAlbums(client, application, titleId),
     payload: (candidate, parent, request) =>

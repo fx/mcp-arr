@@ -4,7 +4,7 @@ import type { ChildAddParent } from "../media-application.js";
 import { withoutAddOptions } from "./add-options.js";
 import type { AddMediaRequest, LookupCandidate, UpstreamResource } from "./changes.js";
 import { lidarrRoutes } from "./lidarr.js";
-import type { MediaApplication } from "./model.js";
+import { canonicalMetadataId, type MediaApplication } from "./model.js";
 import { parseUpstream, upstreamId } from "./parse.js";
 
 /**
@@ -131,4 +131,34 @@ export async function readArtistAlbums(
   const route = lidarrRoutes.album;
   const body = await client.get(route, { artistId });
   return parseUpstream(z.array(heldAlbumSchema), body, application, route);
+}
+
+/**
+ * The album the library holds under a MusicBrainz id, wherever it is filed,
+ * or `undefined`.
+ *
+ * Lidarr 3.1.6.5079 answers `album?foreignAlbumId=` with the album stored
+ * under exactly that spelling, and with nothing for any other. So the id is
+ * asked for as the lookup spelled it and in its canonical form, which is how
+ * the metadata source writes one, and an album stored under either is found
+ * whichever artist it is filed under — the artist of the album's own lookup
+ * result, another, or none the library holds.
+ */
+export async function findAlbum(
+  client: UpstreamClient,
+  application: MediaApplication,
+  metadataId: string | number,
+): Promise<UpstreamResource | undefined> {
+  const route = lidarrRoutes.album;
+  const wanted = canonicalMetadataId(metadataId);
+  for (const spelling of new Set([String(metadataId), wanted])) {
+    const body = await client.get(route, { foreignAlbumId: spelling });
+    const found = parseUpstream(z.array(heldAlbumSchema), body, application, route).find(
+      (album) => canonicalMetadataId(album.foreignAlbumId) === wanted,
+    );
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
 }

@@ -117,6 +117,12 @@ export interface UpstreamClient {
    * still a configured value, so keep it out of tool results and diagnostics.
    */
   readonly apiBaseUrl: string;
+  /**
+   * How long this client waits for one answer. A request abandoned at this
+   * deadline may still be running upstream, which is what a caller deciding
+   * whether a lost write can still land has to know.
+   */
+  readonly timeoutMs?: number | undefined;
   get(path: string, query?: UpstreamQuery): Promise<unknown>;
   /** Creates an upstream resource. Only a mutation adapter may call this. */
   post(path: string, body: UpstreamRequestBody, query?: UpstreamQuery): Promise<unknown>;
@@ -473,6 +479,7 @@ export function createUpstreamClient(options: UpstreamClientOptions): UpstreamCl
   return {
     application,
     apiBaseUrl,
+    timeoutMs,
 
     get(path: string, query?: UpstreamQuery): Promise<unknown> {
       return send("GET", path, query, undefined);

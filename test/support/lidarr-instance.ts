@@ -94,6 +94,11 @@ export interface LidarrInstance {
   delayWrites(ms: number): void;
   /** Applies every write and then drops the connection, as a lost answer would. */
   loseWriteAnswers(lose: boolean): void;
+  /**
+   * Drops the connection on every write before applying it, as a request lost
+   * on its way, or one the instance never got to, would leave things.
+   */
+  dropWrites(drop: boolean): void;
   close(): Promise<void>;
 }
 
@@ -161,6 +166,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let monitoredOnly: readonly number[] | undefined;
   let exactLookups = false;
   let loseAnswers = false;
+  let dropWriteRequests = false;
   // Well clear of every identifier the recorded fixtures use, so a created
   // record is always distinguishable from one that was already there.
   let nextId = 90_001;
@@ -320,6 +326,10 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     if (writeDelay > 0) {
       await new Promise((resolve) => setTimeout(resolve, writeDelay));
     }
+    if (dropWriteRequests) {
+      response.socket?.destroy();
+      return;
+    }
 
     if (method === "POST" && route === "artist" && isRecord(body)) {
       const problem = artistProblem(body);
@@ -474,12 +484,16 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       case "album": {
         const ids = query.getAll("albumIds").map(Number);
         const artistId = query.get("artistId");
+        // Lidarr answers this one with the album stored under exactly that
+        // spelling, and with nothing for any other.
+        const foreignAlbumId = query.get("foreignAlbumId");
         send(
           response,
           200,
           albums
             .filter((album) => ids.length === 0 || ids.includes(Number(album.id)))
             .filter((album) => artistId === null || String(album.artistId) === artistId)
+            .filter((album) => foreignAlbumId === null || album.foreignAlbumId === foreignAlbumId)
             .map(albumResource),
         );
         return;
@@ -641,6 +655,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     loseWriteAnswers(lose) {
       loseAnswers = lose;
+    },
+    dropWrites(drop) {
+      dropWriteRequests = drop;
     },
     close: () =>
       new Promise<void>((resolve, reject) => {

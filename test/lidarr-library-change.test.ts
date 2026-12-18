@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createManualClock } from "../src/state/clock.js";
+import { createWorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -521,6 +523,32 @@ describe("adding an album under an artist the library holds", () => {
     expect(sent("POST", "album")).toEqual([]);
   });
 
+  it("refuses an album held under another artist than the lookup now names", async () => {
+    // An instance whose lookups match exactly, holding the recorded album 63
+    // under the recorded artist, and a candidate for it — spelled padded —
+    // nesting a new artist: an unobserved state.
+    lidarr.matchLookupsExactly(true);
+    const album = lidarr.albums().find((record) => record.id === albumOne);
+    const id = String(album?.foreignAlbumId);
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Record<string, unknown>[];
+    const newArtistOf = recorded.find((record) => record.foreignAlbumId === newAlbum)?.artist;
+    lidarr.replaceAlbumCandidates(
+      recorded.map((record) =>
+        record.foreignAlbumId === id
+          ? { ...record, foreignAlbumId: ` ${id} `, artist: newArtistOf }
+          : record,
+      ),
+    );
+
+    const result = await change(await addArgs(id, "album"));
+
+    expect(errorCode(result)).toBe("conflict");
+    expect(outcome(result).error?.remediation).toContain("set_monitoring");
+    expect(sent("POST", "album")).toEqual([]);
+    expect(sent("POST", "artist")).toEqual([]);
+  });
+
   it("refuses an add it cannot prove new because a held record names no MusicBrainz id", async () => {
     // A candidate nesting the held artist, beside held records whose ids are
     // missing or blank: unobserved states.
@@ -871,9 +899,17 @@ describe("one writer per artist", () => {
     expect(sent("POST", "artist")).toEqual([]);
   });
 
-  it("refuses a write to an artist an earlier write left unsettled, until that one is reconciled", async () => {
-    // Two album candidates nesting the recorded artist, which the library
-    // holds: an unobserved state built from recorded records.
+  /**
+   * Two album candidates nesting the recorded artist, which the library
+   * holds — an unobserved state built from recorded records — on a context
+   * whose clock the test moves.
+   */
+  async function twoAlbumsOfTheHeldArtist() {
+    const clock = createManualClock(Date.parse("2026-12-18T00:00:00.000Z"));
+    context = createTestToolContext({
+      environment: lidarrInstanceEnvironment(lidarr),
+      state: createWorkflowState({ clock }),
+    });
     const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
     const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
       .body as Record<string, unknown>[];
@@ -884,30 +920,123 @@ describe("one writer per artist", () => {
           : record,
       ),
     );
-    const first = await addArgs(newAlbum, "album");
-    const second = await addArgs(otherNewAlbum, "album");
+    return {
+      clock,
+      first: await addArgs(newAlbum, "album"),
+      second: await addArgs(otherNewAlbum, "album"),
+    };
+  }
 
-    // The first add reaches the instance and its answer is lost.
+  it("settles a lost add the instance did perform by reading it, and lets the next write proceed", async () => {
+    const { first, second } = await twoAlbumsOfTheHeldArtist();
     lidarr.loseWriteAnswers(true);
     const lost = await change(first);
     lidarr.loseWriteAnswers(false);
     expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-    const receipt = String(lost.mutation?.receipt?.reference);
 
-    // A different add for the same artist is refused, sending nothing.
-    const before = lidarr.requests.length;
-    const refused = await change(second);
-    expect(errorCode(refused)).toBe("conflict");
-    expect(outcome(refused).error?.message).toContain("has not settled");
-    expect(writesSince(before)).toEqual([]);
-    // The first add's own repeat is still answered from its receipt.
-    expect((await change(first)).mutation?.receipt?.reference).toBe(receipt);
-
-    // Once the first add's outcome is established, the second proceeds.
-    await context.state.applies.reconcile(receipt, async () => ({ status: "succeeded" }));
+    // The next write to the artist reads that the album is there, settles the
+    // first add from it, and proceeds; the first add is never sent again.
     const proceeded = await change(second);
     expect(proceeded.status).toBe("ok");
+    expect(sent("POST", "album").map((request) => bodyOf(request).foreignAlbumId)).toEqual([
+      newAlbum,
+      otherNewAlbum,
+    ]);
+
+    // Its repeat is answered from the settled receipt, with what settled it.
+    const repeated = await change(first);
+    expect(repeated.mutation?.receipt).toEqual({
+      reference: lost.mutation?.receipt?.reference,
+      state: "succeeded",
+    });
+    expect(outcome(repeated).warnings.join("\n")).toMatch(
+      /a later re-read found “[^”]+” in the library/u,
+    );
     expect(sent("POST", "album")).toHaveLength(2);
+  });
+
+  it("settles a lost add on its own repeat by reading it, without sending it again", async () => {
+    const { first } = await twoAlbumsOfTheHeldArtist();
+    lidarr.loseWriteAnswers(true);
+    const lost = await change(first);
+    lidarr.loseWriteAnswers(false);
+
+    const repeated = await change(first);
+    expect(repeated.mutation?.receipt).toEqual({
+      reference: lost.mutation?.receipt?.reference,
+      state: "succeeded",
+    });
+    expect(sent("POST", "album")).toHaveLength(1);
+  });
+
+  it("refuses the next write while a lost add is absent but could still land, and settles it failed after", async () => {
+    const { clock, first, second } = await twoAlbumsOfTheHeldArtist();
+    // The request never reaches the library.
+    lidarr.dropWrites(true);
+    const lost = await change(first);
+    lidarr.dropWrites(false);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    const posts = sent("POST", "album").length;
+
+    const early = await change(second);
+    expect(errorCode(early)).toBe("conflict");
+    expect(outcome(early).error?.message).toContain("has not settled");
+    expect(outcome(early).error?.remediation).toMatch(/^Retry after \d{4}-\d{2}-\d{2}T/u);
+    expect(sent("POST", "album")).toHaveLength(posts);
+
+    // Once it can no longer be landing, still absent, it settles failed and
+    // the next write proceeds; nothing was re-sent for it.
+    clock.advance(30_000 + 120_000);
+    const later = await change(second);
+    expect(later.status).toBe("ok");
+    expect(
+      sent("POST", "album")
+        .slice(posts)
+        .map((request) => bodyOf(request).foreignAlbumId),
+    ).toEqual([otherNewAlbum]);
+    const settled = context.state.applies.resolve(String(lost.mutation?.receipt?.reference));
+    expect(settled.ok && settled.record.state).toBe("failed");
+    expect(settled.ok && settled.record.evidence).toContain("found no");
+  });
+
+  it("holds back only the artist a lost request was sent for", async () => {
+    const { clock } = await twoAlbumsOfTheHeldArtist();
+    void clock;
+    const artist = await artistRecord();
+    const other = await artistRecord("1");
+    // The other artist already matches, so nothing is sent for it.
+    const held = lidarr.artists().find((record) => record.id === 1);
+    if (held !== undefined) {
+      held.monitored = false;
+    }
+    lidarr.dropWrites(true);
+    const lost = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [artist.reference, other.reference],
+      monitored: false,
+    });
+    lidarr.dropWrites(false);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(sent("PUT", /^artist\//u).map((request) => request.route)).toEqual([
+      `artist/${recordedArtist}`,
+    ]);
+
+    // The artist it sent nothing for is not held back.
+    const free = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [other.reference],
+      monitored: true,
+    });
+    expect(free.status).toBe("ok");
+    const blocked = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [artist.reference],
+      monitored: true,
+    });
+    expect(errorCode(blocked)).toBe("conflict");
   });
 
   it("runs an artist deletion and an album add of that artist one after the other", async () => {

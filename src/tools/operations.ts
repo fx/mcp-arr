@@ -6,6 +6,7 @@ import type {
 import { meetsMinimumVersion } from "../adapters/version.js";
 import type { ApplicationId, MediaApplication } from "../applications.js";
 import type { PlanRecord, PreconditionRead } from "../state/plans.js";
+import type { WriteVerification } from "../state/title-locks.js";
 import type { WorkflowState } from "../state/workflow.js";
 import {
   releaseGrabHandler,
@@ -97,6 +98,16 @@ export interface OperationPlan {
   readonly warnings?: readonly string[];
 }
 
+/**
+ * A write whose outcome is unknown, as the operation that sent it describes it:
+ * the claims of exactly the titles its unresolved requests touched, and how a
+ * later call can establish what it did by reading upstream, sending nothing.
+ */
+export interface UnsettledWrite {
+  readonly claims: readonly string[];
+  readonly verify: () => Promise<WriteVerification>;
+}
+
 export type OperationOutcome =
   | {
       readonly status: "ok";
@@ -143,6 +154,8 @@ export type OperationOutcome =
        * and {@link outcomeUnknown} disagree, the unknown outcome wins.
        */
       readonly unattempted?: ToolError;
+      /** Set beside {@link outcomeUnknown} by an operation that takes claims. */
+      readonly unsettled?: UnsettledWrite;
     }
   | {
       readonly status: "error";
@@ -156,6 +169,11 @@ export type OperationOutcome =
        * first.
        */
       readonly items?: readonly ItemOutcome[];
+      /**
+       * Set by an operation that takes claims when the failure leaves what it
+       * sent unknown.
+       */
+      readonly unsettled?: UnsettledWrite;
     };
 
 /**

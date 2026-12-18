@@ -1,5 +1,6 @@
 import type { AdapterRegistry, ApplicationCapability } from "../adapters/registry.js";
 import { type ApplicationId, applicationIds } from "../applications.js";
+import { defaultUpstreamTimeoutMs } from "../http/client.js";
 import type { ApplyRecord, ApplySettlement, BeginApplyInput } from "../state/apply-records.js";
 import {
   compareReadSet,
@@ -25,6 +26,7 @@ import {
   type OperationInvocation,
   type OperationMode,
   type OperationRegistry,
+  type UnsettledWrite,
 } from "./operations.js";
 import {
   type ApplicationOutcome,
@@ -273,6 +275,8 @@ interface OperationRun {
   readonly plan?: string;
   readonly job?: string;
   readonly receipt?: Receipt;
+  /** How the write a receipt left `outcome_unknown` can be settled later. */
+  readonly unsettled?: UnsettledWrite;
 }
 
 /**
@@ -468,6 +472,7 @@ function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun
       status: existing.state === "outcome_unknown" ? "error" : "ok",
       warnings: [
         "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+        ...(existing.evidence === undefined ? [] : [existing.evidence]),
       ],
       // Replayed rather than recomputed: a bulk mutation that partly failed
       // must repeat as the partial result it was, not as a clean success.
@@ -544,7 +549,12 @@ async function runApply(
   // refused it, so re-running is a retry rather than a duplicate, and it goes
   // through current-state validation again like any other apply.
   if (existing !== undefined && existing.state !== "failed") {
-    return replayReceipt(options, existing);
+    // A repeat of a write whose answer was lost first tries to establish what
+    // it did, by reading; one now shown not to have landed is retried below.
+    const current = await settleByReading(options, existing);
+    if (current.state !== "failed") {
+      return replayReceipt(options, current);
+    }
   }
 
   // The titles this apply writes to are claimed before its current state is
@@ -577,15 +587,31 @@ async function runApply(
       // that apply left behind.
       const settled = options.context.state.applies.find(claim);
       if (settled !== undefined && settled.state !== "failed") {
-        return replayReceipt(options, settled);
+        const current = await settleByReading(options, settled);
+        if (current.state !== "failed") {
+          return replayReceipt(options, current);
+        }
       }
-      const unsettled = unsettledWrite(options, held);
+      const unsettled = await unsettledWrite(options, held);
       if (unsettled !== undefined) {
         return runFor(errorOutcome(options.application, unsettled));
       }
       const result = await validateAndApply(options, invocation, claim, held);
       if (!("unheld" in result) && result.receipt?.state === "outcome_unknown") {
-        options.context.state.titleLocks.markUnsettled(held, result.receipt.reference);
+        // Only the titles the unresolved requests touched stay held back: a
+        // title this call claimed and sent nothing to is not at risk. The
+        // whole claim is the fallback where the operation could not say.
+        const timeoutMs = invocation.adapter.client.timeoutMs ?? defaultUpstreamTimeoutMs;
+        options.context.state.titleLocks.markUnsettled(
+          result.unsettled?.claims ?? held,
+          result.receipt.reference,
+          result.unsettled === undefined
+            ? undefined
+            : {
+                verify: result.unsettled.verify,
+                landsBy: options.context.state.clock.now() + timeoutMs + landingMarginMs,
+              },
+        );
       }
       return result;
     });
@@ -607,34 +633,102 @@ async function runApply(
 }
 
 /**
+ * How long after an abandoned request's deadline a write is still taken to be
+ * able to land. An instance finishing a slow add — one that re-reads its
+ * metadata service first — can answer well after this server stopped waiting.
+ */
+const landingMarginMs = 120_000;
+
+/**
+ * Tries to settle a write whose answer was lost by reading upstream, sending
+ * nothing.
+ *
+ * The operation that sent it said how to read what it did. A write whose
+ * effect is there is settled `succeeded`; one whose effect is provably absent,
+ * once it can no longer be landing, is settled `failed`, which a repeat may
+ * retry; anything else is left as it was. Whatever settled it is kept as the
+ * receipt's evidence. A receipt with no way to read it is returned unchanged.
+ */
+async function settleByReading(options: RunOptions, record: ApplyRecord): Promise<ApplyRecord> {
+  if (record.state !== "outcome_unknown") {
+    return record;
+  }
+  const locks = options.context.state.titleLocks;
+  const check = locks.unsettledCheck(record.reference);
+  if (check === undefined) {
+    return record;
+  }
+  const verified = await check.verify().catch(() => ({ status: "unknown" as const, evidence: "" }));
+  const now = options.context.state.clock.now();
+  const settled = await options.context.state.applies.reconcile(record.reference, async (held) => {
+    if (verified.status === "applied") {
+      return { status: "succeeded", evidence: verified.evidence };
+    }
+    if (verified.status === "absent" && now >= check.landsBy) {
+      return {
+        status: "failed",
+        evidence: verified.evidence,
+        error:
+          held.error ??
+          createToolError({
+            code: "unexpected_response",
+            message: `${options.application}: the earlier write was not answered`,
+            application: options.application,
+          }),
+      };
+    }
+    return { status: "indeterminate" };
+  });
+  if (settled.status === "unresolved") {
+    locks.clearUnsettled(record.reference);
+    return record;
+  }
+  if (settled.record.state !== "outcome_unknown") {
+    locks.clearUnsettled(record.reference);
+  }
+  return settled.record;
+}
+
+/**
  * The refusal of an apply to a title an earlier write left unsettled.
  *
- * Only a receipt still `outcome_unknown` stands in the way: one reconciliation
- * has settled, or one the process no longer holds, no longer marks anything,
- * and its mark is cleared here. A title another write may still be changing
- * upstream is not one this write can read and act on, so it is refused before
- * anything is read or sent, and the caller retries once the earlier write is
- * settled.
+ * Each earlier write still `outcome_unknown` is first settled by reading, if
+ * it can be; one that settles, and one the process no longer holds, stands in
+ * the way no longer. A title another write may still be changing upstream is
+ * not one this write can read and act on, so it is refused before anything is
+ * read or sent, naming when the earlier write can no longer be landing.
  */
-function unsettledWrite(options: RunOptions, held: readonly string[]): ToolError | undefined {
+async function unsettledWrite(
+  options: RunOptions,
+  held: readonly string[],
+): Promise<ToolError | undefined> {
   const locks = options.context.state.titleLocks;
-  const open = locks.unsettledReceipts(held).filter((receipt) => {
+  const open: ApplyRecord[] = [];
+  for (const receipt of locks.unsettledReceipts(held)) {
     const resolution = options.context.state.applies.resolve(receipt);
-    if (resolution.ok && resolution.record.state === "outcome_unknown") {
-      return true;
+    if (!resolution.ok || resolution.record.state !== "outcome_unknown") {
+      locks.clearUnsettled(receipt);
+      continue;
     }
-    locks.clearUnsettled(receipt);
-    return false;
+    const current = await settleByReading(options, resolution.record);
+    if (current.state === "outcome_unknown") {
+      open.push(current);
+    }
+  }
+  if (open.length === 0) {
+    return undefined;
+  }
+  const landsBy = Math.max(
+    ...open.map((record) => locks.unsettledCheck(record.reference)?.landsBy ?? Number.NaN),
+  );
+  return createToolError({
+    code: "conflict",
+    message: `${options.application}: an earlier write to a title this change touches has not settled, and acting before it does could repeat it; nothing was sent`,
+    application: options.application,
+    remediation: Number.isFinite(landsBy)
+      ? `Retry after ${new Date(landsBy).toISOString()}, when the earlier write can no longer be landing; a retry then reads whether it did.`
+      : "Retry once the earlier write's receipt has been reconciled; read the title's current state first.",
   });
-  return open.length === 0
-    ? undefined
-    : createToolError({
-        code: "conflict",
-        message: `${options.application}: an earlier write to a title this change touches has not settled, and acting before it does could repeat it; nothing was sent`,
-        application: options.application,
-        remediation:
-          "Retry once the earlier write's receipt has been reconciled or has expired; read the title's current state first.",
-      });
 }
 
 /** How many times an apply takes its claims: the first time, and once more if the titles moved. */
@@ -697,6 +791,7 @@ async function validateAndApply(
       requestedEffects: [],
       predictedEffects: [],
       receipt: { reference: attempt.record.reference, state: settled?.state ?? "failed" },
+      ...(outcome.unsettled === undefined ? {} : { unsettled: outcome.unsettled }),
     });
   }
 
@@ -731,6 +826,7 @@ async function validateAndApply(
       predictedEffects: [],
       ...(outcome.job === undefined ? {} : { job: outcome.job }),
       receipt: { reference: attempt.record.reference, state: settled?.state ?? "succeeded" },
+      ...(outcome.unsettled === undefined ? {} : { unsettled: outcome.unsettled }),
     },
   );
 }
