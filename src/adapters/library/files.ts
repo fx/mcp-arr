@@ -6,6 +6,7 @@ import {
   type MediaApplication,
   type MediaFileKind,
   type MediaRecordKind,
+  mediaApplications,
   mediaFileKinds,
 } from "./model.js";
 import {
@@ -341,6 +342,19 @@ export function deleteRecordResource(
 }
 
 /**
+ * Every media application's file-count field, in the order the set is declared.
+ *
+ * A deletion's read set is a fingerprint, not a choice of one application's
+ * field: it observes the first count a record reports under any of these names,
+ * which is application-independent and hashes exactly what it always has. A
+ * record that reports a count under another application's name is a record
+ * whose data changed, and a plan that disclosed destroying it must notice.
+ */
+const fileCountFields: readonly string[] = mediaApplications.map(
+  (application) => mediaApplicationProfiles[application].record.fileCount,
+);
+
+/**
  * The state a deletion's read set is built from.
  *
  * Which record is removed is settled by the reference, not by this: what is
@@ -355,7 +369,6 @@ export function deleteRecordResource(
  * on disk, the same numbers are just an instance doing its job.
  */
 export function recordDeletionState(
-  application: MediaApplication,
   resource: UpstreamResource,
   choices: DeletionChoices,
 ): Readonly<Record<string, unknown>> {
@@ -368,15 +381,13 @@ export function recordDeletionState(
     !Array.isArray(resource.statistics)
       ? (resource.statistics as Record<string, unknown>)
       : undefined;
-  const profile = mediaApplicationProfiles[application];
   return {
     id: resource.id,
-    // Only a record that holds its own file says whether it has one; a series
-    // leaves that to its episodes.
-    hasFile: profile.title.ownFile === undefined ? undefined : resource.hasFile,
-    // An absent count stays absent rather than becoming `null`, exactly as
-    // when the first present one of both applications' fields was taken.
-    fileCount: statistics?.[profile.record.fileCount] ?? undefined,
+    hasFile: resource.hasFile,
+    fileCount: fileCountFields.reduce<unknown>(
+      (found, field) => found ?? statistics?.[field],
+      undefined,
+    ),
     sizeOnDisk: statistics?.sizeOnDisk,
   };
 }
