@@ -23,6 +23,7 @@ import {
   customFormatSchema,
   flatRecordSchema,
   isUpstreamId,
+  itemizedDelayProfileSchema,
   metadataProfileSchema,
   parseConfiguration,
   providerResourceSchema,
@@ -97,6 +98,13 @@ function flag(value: boolean | null | undefined): boolean | undefined {
  * secrets are expected would be one upstream shape change away from inspecting
  * nothing.
  */
+/** How an application names its download protocols, where it names them its own way. */
+function protocolsOf(application: ApplicationId) {
+  return isMediaApplication(application)
+    ? mediaApplicationProfiles[application].activity.protocols
+    : undefined;
+}
+
 function topLevelSecrets(raw: Record<string, unknown>): readonly ConfiguredSecret[] {
   return Object.keys(raw)
     .filter((key) => isSecretFieldName(key))
@@ -202,12 +210,7 @@ export function serializeProvider(
     implementation: text(resource.implementation) ?? text(resource.implementationName),
     configContract: text(resource.configContract),
     // A provider's protocol in the server's words, as an activity row's is.
-    protocol: protocolOf(
-      isMediaApplication(context.application)
-        ? mediaApplicationProfiles[context.application].activity.protocols
-        : undefined,
-      text(resource.protocol),
-    ),
+    protocol: protocolOf(protocolsOf(context.application), text(resource.protocol)),
     priority: number(resource.priority),
     enabled: providerEnabled(resource),
     syncLevel: text(resource.syncLevel),
@@ -262,7 +265,7 @@ const domainPropertyAllowlist: Readonly<Record<ConfigurationDomain, readonly str
   app_profiles: ["enableRss", "enableAutomaticSearch", "enableInteractiveSearch", "minimumSeeders"],
   tags: [],
   // The defaults Lidarr adds an artist under this folder with: pointers at its
-  // quality and metadata profiles, and the monitoring words it applies.
+  // quality and metadata profiles and tags, and the monitoring words it applies.
   root_folders: [
     "path",
     "accessible",
@@ -272,6 +275,7 @@ const domainPropertyAllowlist: Readonly<Record<ConfigurationDomain, readonly str
     "defaultMetadataProfileId",
     "defaultMonitorOption",
     "defaultNewItemMonitorOption",
+    "defaultTags",
   ],
   remote_path_mappings: ["remotePath", "localPath"],
   import_list_exclusions: [
@@ -374,6 +378,23 @@ function profileEntries(
         : [{ name, allowed: typeof allowed === "boolean" ? allowed : undefined }];
     });
   }
+  if (context.domain === "delay_profiles" && Array.isArray(raw.items)) {
+    // The policy is per protocol, in preference order, so each protocol is an
+    // entry: its name in the server's words, whether it is allowed, and its
+    // delay. A plug-in's protocol is `unknown`, never its own class name.
+    const profile = parseConfiguration(
+      itemizedDelayProfileSchema,
+      raw,
+      context.application,
+      context.route,
+    );
+    return (profile.items ?? []).flatMap((item): ProfileEntry[] => {
+      const name = protocolOf(protocolsOf(context.application), text(item.protocol));
+      return name === undefined
+        ? []
+        : [{ name, allowed: flag(item.allowed), delayMinutes: number(item.delay) }];
+    });
+  }
   if (context.domain === "custom_formats") {
     const format = parseConfiguration(customFormatSchema, raw, context.application, context.route);
     return (format.specifications ?? []).flatMap((specification): ProfileEntry[] => {
@@ -390,6 +411,9 @@ function structuralKeysFor(domain: ConfigurationDomain): readonly string[] {
   }
   if (domain === "metadata_profiles") {
     return ["primaryAlbumTypes", "secondaryAlbumTypes", "releaseStatuses"];
+  }
+  if (domain === "delay_profiles") {
+    return ["items"];
   }
   return domain === "custom_formats" ? ["specifications"] : [];
 }

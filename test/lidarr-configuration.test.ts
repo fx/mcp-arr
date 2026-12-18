@@ -113,6 +113,54 @@ describe("lidarr configuration domains", () => {
     expect(standard?.withheld).toEqual({ count: 0 });
   });
 
+  it("observes a delay profile's per-protocol policy as its entries, in preference order", async () => {
+    const profiles = (await load("delayprofile")) as Record<string, unknown>[];
+    const observeDelay = async (body: unknown) => {
+      const view = expectObserved(
+        (await observe("lidarr", observationRequest("delay_profiles"), () => jsonResponse(body)))
+          .outcome,
+      ).data;
+      if (view.family !== "profile") {
+        throw new Error("Expected profiles");
+      }
+      return view.records;
+    };
+
+    const [recorded] = await observeDelay(profiles);
+    // The recorded instance allows every protocol with no delay: its two
+    // built-ins first, then the seven a plug-in adds, each reported as
+    // unknown rather than by its own class name.
+    expect(recorded?.entries).toEqual([
+      { name: "usenet", allowed: true, delayMinutes: 0 },
+      { name: "torrent", allowed: true, delayMinutes: 0 },
+      ...Array.from({ length: 7 }, () => ({ name: "unknown", allowed: true, delayMinutes: 0 })),
+    ]);
+    expect(recorded?.fields).toEqual(
+      expect.arrayContaining([
+        { name: "bypassIfHighestQuality", value: true },
+        { name: "order", value: 2_147_483_647 },
+      ]),
+    );
+    // Every key is accounted for but the tags, which no delay profile publishes.
+    expect(recorded?.withheld).toEqual({ count: 1 });
+
+    // A different policy observes differently: the record's own items, with
+    // torrent preferred, usenet refused, and a delay.
+    const [first] = profiles;
+    const items = (first?.items ?? []) as Record<string, unknown>[];
+    const [usenet, torrent, ...rest] = items;
+    const [changed] = await observeDelay([
+      {
+        ...first,
+        items: [{ ...torrent, delay: 120 }, { ...usenet, allowed: false }, ...rest],
+      },
+    ]);
+    expect(changed?.entries?.slice(0, 2)).toEqual([
+      { name: "torrent", allowed: true, delayMinutes: 120 },
+      { name: "usenet", allowed: false, delayMinutes: 0 },
+    ]);
+  });
+
   it("publishes a root folder's add defaults as pointers and words", async () => {
     const folders = await load("rootfolder");
     const { outcome } = await observe("lidarr", observationRequest("root_folders"), () =>
@@ -125,6 +173,7 @@ describe("lidarr configuration domains", () => {
         { name: "defaultMetadataProfileId", value: 1 },
         { name: "defaultMonitorOption", value: "all" },
         { name: "defaultNewItemMonitorOption", value: "all" },
+        { name: "defaultTags", value: [] },
       ]),
     );
   });

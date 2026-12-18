@@ -140,13 +140,15 @@ const propertyKeyPattern = /^[a-zA-Z0-9_.-]{1,64}$/u;
  * 419 in `arr_activity_query` (the album and track associations), 47 for the
  * metadata-profile domain, and 9 in each of five tools whose `application`
  * enumeration names Lidarr. `metadata_unavailable` added nothing, for the reason
- * above. The ceiling is that measurement plus 557 bytes.
+ * above. A delay-profile entry's `delayMinutes`, which Lidarr's per-protocol
+ * delay policy is observed through, then added 30 in `arr_config_observe`, for
+ * 61,473 bytes. The ceiling is 62,000: that measurement plus 527 bytes.
  *
  * The margin is sized against what it has to catch. The cheapest way for the
  * bulk to come back is one tool publishing its payload schema again, and the
  * smallest of those is `arr_job_get`'s at 1,483 bytes — so a margin under that
  * cannot hide even the least expensive regression, while still leaving room for
- * a tool description or a few payload fields. The 557 bytes here are well
+ * a tool description or a few payload fields. The 527 bytes here are well
  * inside it.
  *
  * The number moves in both directions, and lowering it is as deliberate as
