@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { assertNever } from "../src/adapters/media-application.js";
 import type { MediaApplication } from "../src/applications.js";
@@ -38,20 +39,70 @@ const excludedDirectories = ["src/tools/media"] as const;
  */
 const allowedFiles = ["src/adapters/media-application.ts"] as const;
 
-/**
- * A comparison of anything to one of the media application names, with the
- * name on either side and any whitespace — a line break included — around the
- * operator, in any quoting.
- */
-const comparison =
-  /(?:[!=]==\s*(["'`])(?:sonarr|radarr)\1)|(?:(["'`])(?:sonarr|radarr)\2\s*[!=]==)/gu;
+/** The names a comparison must not test an application against. */
+const applicationNames: ReadonlySet<string> = new Set(["sonarr", "radarr"]);
 
-/** The line and text of every comparison in one source text. */
+/** Strict and loose equality and inequality alike. */
+const equalityOperators: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+
+/** An operand with the parentheses and type-only wrappers around it removed. */
+function unwrapped(node: ts.Expression): ts.Expression {
+  let inner = node;
+  while (
+    ts.isParenthesizedExpression(inner) ||
+    ts.isAsExpression(inner) ||
+    ts.isSatisfiesExpression(inner) ||
+    ts.isTypeAssertionExpression(inner) ||
+    ts.isNonNullExpression(inner)
+  ) {
+    inner = inner.expression;
+  }
+  return inner;
+}
+
+/** Whether an operand is one of the names, in any quoting. */
+function namesAnApplication(node: ts.Expression): boolean {
+  const inner = unwrapped(node);
+  return (
+    (ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner)) &&
+    applicationNames.has(inner.text)
+  );
+}
+
+/**
+ * The line and text of every comparison of anything to one of the media
+ * application names in one source text.
+ *
+ * Read from the parsed syntax tree rather than the characters: a comparison is
+ * an equality expression whatever whitespace, line breaks, or comments sit
+ * between its tokens and whichever side the name is on, and text that only
+ * looks like one — inside a string or a comment — is not one.
+ */
 function comparisonsIn(source: string): readonly { line: number; text: string }[] {
-  return [...source.matchAll(comparison)].map((match) => ({
-    line: source.slice(0, match.index).split("\n").length,
-    text: match[0].replace(/\s+/gu, " "),
-  }));
+  const file = ts.createSourceFile("scanned.ts", source, ts.ScriptTarget.Latest, true);
+  const found: { line: number; text: string }[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isBinaryExpression(node) &&
+      equalityOperators.has(node.operatorToken.kind) &&
+      (namesAnApplication(node.left) || namesAnApplication(node.right))
+    ) {
+      found.push({
+        line: file.getLineAndCharacterOfPosition(node.operatorToken.getStart(file)).line + 1,
+        text: [node.left, node.operatorToken, node.right]
+          .map((part) => part.getText(file))
+          .join(" "),
+      });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
 }
 
 function isExcluded(file: string): boolean {
@@ -82,30 +133,53 @@ describe("media application generality", () => {
     // The matcher is checked on its own first: one that matched nothing would
     // make the scan below pass over exactly the conditions it exists to find.
     const written = [
+      // Every operator, the name on the right.
       'application === "sonarr"',
       'application !== "radarr"',
-      'profile.application==="sonarr"',
-      "application === 'radarr'",
-      "application === `sonarr`",
+      'application == "sonarr"',
+      'application != "radarr"',
+      // The name on the left.
       '"sonarr" === application',
       '"radarr" !== candidate.application',
+      '"sonarr" == application',
+      '"radarr" != application',
+      // No whitespace, or any whitespace including line breaks.
+      'profile.application==="sonarr"',
       'application ===\n      "sonarr"',
+      '"radarr"\n  !==\n  application',
+      // Comments between the tokens, block and line, on either side.
+      'application === /* the series app */ "sonarr"',
+      'application /* x */ !== /* y */ "radarr"',
+      '"sonarr" /* x */ === application',
+      'application === // the series app\n  "sonarr"',
+      '"radarr" // movies\n  !== application',
+      // Any quoting, and wrappers that do not change the value.
+      "application === 'radarr'",
+      "application === `sonarr`",
+      'application === ("sonarr")',
+      'application === ("radarr" as const)',
+      '(<string>"sonarr") === application',
     ];
     for (const text of written) {
       expect(comparisonsIn(text), text).toHaveLength(1);
     }
-    expect(comparisonsIn('application === "sonarr" ? a : b;\nx === "radarr";')).toEqual([
-      { line: 1, text: '=== "sonarr"' },
-      { line: 2, text: '=== "radarr"' },
+    expect(comparisonsIn('application === "sonarr" ? a : b;\nx /* y */ !=\n "radarr";')).toEqual([
+      { line: 1, text: 'application === "sonarr"' },
+      { line: 2, text: 'x != "radarr"' },
     ]);
 
     const notComparisons = [
       'mediaRef("sonarr", "episode", id)',
-      'case "sonarr":',
-      'application: "radarr"',
+      'switch (application) { case "sonarr": break; }',
+      'const target = { application: "radarr" };',
       'kind === "series"',
       'name === "sonarrish"',
       'application === "prowlarr"',
+      // Text that only looks like a comparison.
+      "const sample = 'application === \"sonarr\"';",
+      '// application === "sonarr"',
+      '/* "radarr" !== application */',
+      "const message = `application === 'radarr'`;",
     ];
     for (const text of notComparisons) {
       expect(comparisonsIn(text), text).toEqual([]);
