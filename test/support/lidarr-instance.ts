@@ -231,9 +231,13 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     const matching =
       id === undefined
         ? albumCandidates
-        : albumCandidates.filter((candidate) => candidate.foreignAlbumId === id);
+        : albumCandidates.filter((candidate) => sameId(candidate.foreignAlbumId, id));
     const answered = matching.map((candidate) => {
-      const held = albums.find((album) => album.foreignAlbumId === candidate.foreignAlbumId);
+      const held = albums.find((album) =>
+        exactLookups
+          ? album.foreignAlbumId === candidate.foreignAlbumId
+          : sameId(album.foreignAlbumId, candidate.foreignAlbumId),
+      );
       if (held !== undefined) {
         return albumResource(held);
       }
@@ -246,7 +250,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         : { ...unheld, artistId: heldArtist.id, artist: heldArtist };
     });
     if (id !== undefined && answered.length === 0) {
-      const held = albums.find((album) => album.foreignAlbumId === id);
+      const held = albums.find((album) =>
+        exactLookups ? album.foreignAlbumId === id : sameId(album.foreignAlbumId, id),
+      );
       return held === undefined ? [] : [albumResource(held)];
     }
     return answered;

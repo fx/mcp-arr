@@ -139,6 +139,14 @@ export interface MediaChildAddProfile {
   readonly parentResource: "artist";
   /** The field of that nested resource that names the title in its metadata source. */
   readonly parentMetadataIdField: "foreignArtistId";
+  /** The field a record of the added kind names itself in its metadata source by. */
+  readonly metadataIdField: "foreignAlbumId";
+  /** The records of the added kind the library holds under one title. */
+  readonly readHeld: (
+    client: UpstreamClient,
+    application: MediaApplication,
+    titleId: number,
+  ) => Promise<readonly UpstreamResource[]>;
   readonly payload: (
     candidate: LookupCandidate,
     parent: ChildAddParent,
@@ -644,6 +652,9 @@ const lidarrProfile = {
     kind: album.kind,
     parentResource: "artist",
     parentMetadataIdField: "foreignArtistId",
+    metadataIdField: "foreignAlbumId",
+    readHeld: (client, application, titleId) =>
+      lidarrWrites.readArtistAlbums(client, application, titleId),
     payload: (candidate, parent, request) =>
       lidarrWrites.albumAddPayload(candidate, parent, request),
   },

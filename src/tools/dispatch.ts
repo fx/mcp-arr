@@ -571,14 +571,23 @@ async function runApply(
   // a title that keeps changing under a call is not one it can act on.
   for (let attempt = 0; attempt < maxClaimAttempts; attempt += 1) {
     const held = keys;
-    const run = await options.context.state.titleLocks.runAll(held, () => {
+    const run = await options.context.state.titleLocks.runAll(held, async () => {
       // An identical apply may have run while this one waited for the claims;
       // its receipt is the answer, rather than a validation against the state
       // that apply left behind.
       const settled = options.context.state.applies.find(claim);
-      return settled !== undefined && settled.state !== "failed"
-        ? Promise.resolve(replayReceipt(options, settled))
-        : validateAndApply(options, invocation, claim, held);
+      if (settled !== undefined && settled.state !== "failed") {
+        return replayReceipt(options, settled);
+      }
+      const unsettled = unsettledWrite(options, held);
+      if (unsettled !== undefined) {
+        return runFor(errorOutcome(options.application, unsettled));
+      }
+      const result = await validateAndApply(options, invocation, claim, held);
+      if (!("unheld" in result) && result.receipt?.state === "outcome_unknown") {
+        options.context.state.titleLocks.markUnsettled(held, result.receipt.reference);
+      }
+      return result;
     });
     if (!("unheld" in run)) {
       return run;
@@ -595,6 +604,37 @@ async function runApply(
       }),
     ),
   );
+}
+
+/**
+ * The refusal of an apply to a title an earlier write left unsettled.
+ *
+ * Only a receipt still `outcome_unknown` stands in the way: one reconciliation
+ * has settled, or one the process no longer holds, no longer marks anything,
+ * and its mark is cleared here. A title another write may still be changing
+ * upstream is not one this write can read and act on, so it is refused before
+ * anything is read or sent, and the caller retries once the earlier write is
+ * settled.
+ */
+function unsettledWrite(options: RunOptions, held: readonly string[]): ToolError | undefined {
+  const locks = options.context.state.titleLocks;
+  const open = locks.unsettledReceipts(held).filter((receipt) => {
+    const resolution = options.context.state.applies.resolve(receipt);
+    if (resolution.ok && resolution.record.state === "outcome_unknown") {
+      return true;
+    }
+    locks.clearUnsettled(receipt);
+    return false;
+  });
+  return open.length === 0
+    ? undefined
+    : createToolError({
+        code: "conflict",
+        message: `${options.application}: an earlier write to a title this change touches has not settled, and acting before it does could repeat it; nothing was sent`,
+        application: options.application,
+        remediation:
+          "Retry once the earlier write's receipt has been reconciled or has expired; read the title's current state first.",
+      });
 }
 
 /** How many times an apply takes its claims: the first time, and once more if the titles moved. */

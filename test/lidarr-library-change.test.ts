@@ -497,6 +497,30 @@ describe("adding an album under an artist the library holds", () => {
     expect(bodyOf(sent("POST", "album")[0]).artist).toEqual(heldArtist(heldArtistId));
   });
 
+  it("refuses an album the artist holds under another spelling of its id", async () => {
+    // An instance whose lookups match ids exactly, holding the recorded album
+    // under a padded id, and a candidate for it nesting its held artist: an
+    // unobserved state.
+    lidarr.matchLookupsExactly(true);
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    const album = lidarr.albums().find((record) => record.id === albumOne);
+    const id = String(album?.foreignAlbumId);
+    lidarr.patchAlbum(albumOne, { foreignAlbumId: `  ${id.toUpperCase()} ` });
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Record<string, unknown>[];
+    lidarr.replaceAlbumCandidates(
+      recorded.map((record) =>
+        record.foreignAlbumId === id ? { ...record, artist: { ...held } } : record,
+      ),
+    );
+
+    const result = await change(await addArgs(id, "album"));
+
+    expect(errorCode(result)).toBe("conflict");
+    expect(outcome(result).error?.remediation).toContain("set_monitoring");
+    expect(sent("POST", "album")).toEqual([]);
+  });
+
   it("neither reads nor needs a configuration it does not use", async () => {
     const before = lidarr.requests.length;
     const planned = await change(await addArgs(heldArtistAlbum, "album", { mode: "plan" }));
@@ -805,6 +829,45 @@ describe("one writer per artist", () => {
 
     expect(errorCode(result)).toBe("conflict");
     expect(sent("POST", "artist")).toEqual([]);
+  });
+
+  it("refuses a write to an artist an earlier write left unsettled, until that one is reconciled", async () => {
+    // Two album candidates nesting the recorded artist, which the library
+    // holds: an unobserved state built from recorded records.
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Record<string, unknown>[];
+    lidarr.replaceAlbumCandidates(
+      recorded.map((record) =>
+        record.foreignAlbumId === newAlbum || record.foreignAlbumId === otherNewAlbum
+          ? { ...record, artist: { ...held } }
+          : record,
+      ),
+    );
+    const first = await addArgs(newAlbum, "album");
+    const second = await addArgs(otherNewAlbum, "album");
+
+    // The first add reaches the instance and its answer is lost.
+    lidarr.loseWriteAnswers(true);
+    const lost = await change(first);
+    lidarr.loseWriteAnswers(false);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    const receipt = String(lost.mutation?.receipt?.reference);
+
+    // A different add for the same artist is refused, sending nothing.
+    const before = lidarr.requests.length;
+    const refused = await change(second);
+    expect(errorCode(refused)).toBe("conflict");
+    expect(outcome(refused).error?.message).toContain("has not settled");
+    expect(writesSince(before)).toEqual([]);
+    // The first add's own repeat is still answered from its receipt.
+    expect((await change(first)).mutation?.receipt?.reference).toBe(receipt);
+
+    // Once the first add's outcome is established, the second proceeds.
+    await context.state.applies.reconcile(receipt, async () => ({ status: "succeeded" }));
+    const proceeded = await change(second);
+    expect(proceeded.status).toBe("ok");
+    expect(sent("POST", "album")).toHaveLength(2);
   });
 
   it("runs an artist deletion and an album add of that artist one after the other", async () => {
@@ -1614,6 +1677,32 @@ describe("Lidarr renames and moves", () => {
 });
 
 describe("the Lidarr plan-and-apply matrix", () => {
+  it("keeps a plan valid when the source respells an id it names", async () => {
+    const planned = await change(await addArgs(newAlbum, "album", { mode: "plan" }));
+    expect(planned.status).toBe("ok");
+    // The same album and artist, written padded and upper-cased: an
+    // unobserved state.
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Record<string, unknown>[];
+    lidarr.replaceAlbumCandidates(
+      recorded.map((record) =>
+        record.foreignAlbumId === newAlbum
+          ? {
+              ...record,
+              foreignAlbumId: ` ${newAlbum.toUpperCase()} `,
+              artist: {
+                ...(record.artist as object),
+                foreignArtistId: ` ${newAlbumArtist.toUpperCase()} `,
+              },
+            }
+          : record,
+      ),
+    );
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(applied.status).toBe("ok");
+  });
+
   it("refuses a plan whose disclosed artist has since become a different one", async () => {
     const planned = await change(await addArgs(newAlbum, "album", { mode: "plan" }));
     const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))

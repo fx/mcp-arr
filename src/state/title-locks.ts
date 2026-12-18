@@ -44,12 +44,30 @@ export interface TitleLocks {
    * one the other is waiting for.
    */
   runAll<TResult>(keys: readonly string[], action: () => Promise<TResult>): Promise<TResult>;
+  /**
+   * Marks titles as written to by an apply whose outcome nothing established,
+   * under that apply's receipt.
+   *
+   * Releasing a claim says the write returned, not that it took effect or did
+   * not: a create whose answer was lost may still be running upstream, and a
+   * different write to the same title, reading the title before it lands,
+   * would act as if it never happened. So the mark outlives the claim, and a
+   * later write holding any of these titles is refused while it stands.
+   */
+  markUnsettled(keys: readonly string[], receipt: string): void;
+  /** The receipts marked on any of these titles, until each is cleared. */
+  unsettledReceipts(keys: readonly string[]): readonly string[];
+  /** Clears one receipt's marks, once its outcome is established or it is gone. */
+  clearUnsettled(receipt: string): void;
   /** How many titles have an action running or waiting. */
   readonly size: number;
 }
 
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
+  // Title key to the receipts of unsettled writes to it. Bounded by the
+  // writes whose outcome is unknown, each cleared once it settles or expires.
+  const unsettled = new Map<string, Set<string>>();
 
   const run = <TResult>(key: string, action: () => Promise<TResult>): Promise<TResult> => {
     const previous = tails.get(key) ?? Promise.resolve();
@@ -78,6 +96,24 @@ export function createTitleLocks(): TitleLocks {
         held = () => run(key, inner);
       }
       return held();
+    },
+    markUnsettled(keys, receipt) {
+      for (const key of keys) {
+        const receipts = unsettled.get(key) ?? new Set<string>();
+        receipts.add(receipt);
+        unsettled.set(key, receipts);
+      }
+    },
+    unsettledReceipts(keys) {
+      return [...new Set(keys.flatMap((key) => [...(unsettled.get(key) ?? [])]))];
+    },
+    clearUnsettled(receipt) {
+      for (const [key, receipts] of unsettled) {
+        receipts.delete(receipt);
+        if (receipts.size === 0) {
+          unsettled.delete(key);
+        }
+      }
     },
     get size() {
       return tails.size;

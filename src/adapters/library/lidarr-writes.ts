@@ -108,3 +108,20 @@ export async function readAlbums(
     .refine((records) => ids.every((id) => records.some((record) => record.id === id)));
   return parseUpstream(complete, body, application, route);
 }
+
+const heldAlbumSchema = z.looseObject({ id: upstreamId });
+
+/**
+ * The albums the library holds under one artist, read bounded by naming the
+ * artist: what an album add compares its candidate against, so an album
+ * held under another spelling of its MusicBrainz id is never added again.
+ */
+export async function readArtistAlbums(
+  client: UpstreamClient,
+  application: MediaApplication,
+  artistId: number,
+): Promise<readonly UpstreamResource[]> {
+  const route = lidarrRoutes.album;
+  const body = await client.get(route, { artistId });
+  return parseUpstream(z.array(heldAlbumSchema), body, application, route);
+}

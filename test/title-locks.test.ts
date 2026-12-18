@@ -94,4 +94,18 @@ describe("title locks", () => {
     // The key the `media` toolset's removal of a movie or series has always taken.
     expect(titleLockKey("movie", 603)).toBe("movie:603");
   });
+
+  it("keeps an unsettled write's mark on its titles until that receipt is cleared", () => {
+    const locks = createTitleLocks();
+    locks.markUnsettled(["artist:a", "artist:b"], "apl_one");
+    locks.markUnsettled(["artist:b"], "apl_two");
+
+    expect(locks.unsettledReceipts(["artist:a"])).toEqual(["apl_one"]);
+    expect(locks.unsettledReceipts(["artist:b", "artist:c"])).toEqual(["apl_one", "apl_two"]);
+
+    locks.clearUnsettled("apl_one");
+    expect(locks.unsettledReceipts(["artist:a", "artist:b"])).toEqual(["apl_two"]);
+    locks.clearUnsettled("apl_two");
+    expect(locks.unsettledReceipts(["artist:b"])).toEqual([]);
+  });
 });

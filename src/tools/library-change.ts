@@ -959,7 +959,9 @@ async function readChildParent(
     child: { profile: childProfile, parent, parentTitle: parentCandidate.title },
     claim: titleClaim(profile, parentId),
     observation: {
-      key: `${profile.record.kind}:${parentId}`,
+      // Keyed by the id's canonical form, so the same artist spelled
+      // differently on a later read leaves an unchanged plan valid.
+      key: `${profile.record.kind}:${canonicalMetadataId(parentId)}`,
       value: {
         title: parentCandidate.title,
         existing: existingId ?? null,
@@ -969,6 +971,25 @@ async function readChildParent(
       },
     },
   };
+}
+
+/** The refusal of an add of a record below a title that the library already holds. */
+function heldChildConflict(application: MediaApplication, title: string): ToolError {
+  return createToolError({
+    code: "conflict",
+    message: `${application}: “${title}” is already in this library, monitored or not; set its monitoring instead of adding it again`,
+    application,
+    remediation:
+      "Read the record from arr_library_query and call arr_library_change with intent set_monitoring on its reference.",
+  });
+}
+
+/** Whether a value read from a record is this canonical metadata id. */
+function sameMetadataId(value: unknown, canonical: string): boolean {
+  return (
+    (typeof value === "string" || typeof value === "number") &&
+    canonicalMetadataId(value) === canonical
+  );
 }
 
 /**
@@ -1089,13 +1110,7 @@ async function readAddPreconditions(
             invocation,
             `“${candidate.title}” is already in this library; edit the existing record instead of adding it again`,
           )
-        : createToolError({
-            code: "conflict",
-            message: `${application}: “${candidate.title}” is already in this library, monitored or not; set its monitoring instead of adding it again`,
-            application,
-            remediation:
-              "Read the record from arr_library_query and call arr_library_change with intent set_monitoring on its reference.",
-          }),
+        : heldChildConflict(application, candidate.title),
     );
   }
 
@@ -1114,6 +1129,20 @@ async function readAddPreconditions(
     child = parent.child;
     childObservations.push(parent.observation);
     claims = [parent.claim];
+    // The lookup marks a record the library holds only for the spelling it
+    // matched, so under a held title the title's own records are compared by
+    // canonical id too: one held under another spelling is not added again.
+    if (child.parent.status === "existing" && profile.pendingAddOptions) {
+      const wanted = canonicalMetadataId(candidate.metadataId);
+      const held = await childProfile.readHeld(
+        invocation.adapter.client,
+        application,
+        child.parent.resource.id,
+      );
+      if (held.some((record) => sameMetadataId(record[childProfile.metadataIdField], wanted))) {
+        return blocked(heldChildConflict(application, candidate.title));
+      }
+    }
     if (child.parent.status === "new") {
       dependencies = await readAddDependencies();
       if (!dependencies.ok) {
@@ -1172,7 +1201,10 @@ async function readAddPreconditions(
         // from their own source when the record is created, so a refreshed
         // overview or rating changes nothing about the effect.
         value: {
-          metadataId: candidate.metadataId,
+          metadataId:
+            lookupProfiles[kind].metadataIdForm === "text"
+              ? canonicalMetadataId(candidate.metadataId)
+              : candidate.metadataId,
           title: candidate.title,
           existing: candidate.existingId ?? null,
         },
