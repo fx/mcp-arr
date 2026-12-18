@@ -364,6 +364,9 @@ const identifyingKeyParts = ["host", "instance", "ipaddress", "localaddress", "u
 
 const identifyingKeys = new Set(["ip"]);
 
+/** What every key a recorded body may hold looks like: a field's name, as the applications' resources name theirs. */
+const fieldNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+
 /**
  * What may precede an absolute path for it to read as one.
  *
@@ -613,6 +616,11 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
       // keys a path or a URL where a payload is a dictionary of them, and a key
       // held only to the name lists above would carry one through untouched.
       screenText(key, `${location}.${key}`);
+      // And a key is a field's name, never text: one that is not an
+      // identifier — a file's name, a title, an address — is the instance's.
+      if (!fieldNamePattern.test(key)) {
+        throw new Error(`Key that is not a field name is not allowed at ${location}.${key}`);
+      }
       // A fact's context passes to every descendant, whatever its key.
       const field =
         context.fact === undefined ? identifyingFieldOf(key, value, context.key) : undefined;

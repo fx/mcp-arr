@@ -36,6 +36,7 @@ import {
  */
 export function createSanitizer(screen, fail, application) {
   const replacements = new Map();
+  const keyReplacements = new Map();
   const identifying = createIdentifyingNeutralizer({ application });
 
   /** `keep`, `drop` — the name itself is the disclosure — or `rename`. */
@@ -88,6 +89,20 @@ export function createSanitizer(screen, fail, application) {
       value.startsWith("/") || /^[a-z]:[\\/]/iu.test(value) || value.startsWith("\\\\");
     const fresh = isPath ? `/media/example/example-${ordinal}` : `example-value-${ordinal}`;
     replacements.set(value, fresh);
+    return fresh;
+  };
+
+  /**
+   * A key's stand-in: a field name, since a key the screens refuse may be
+   * replaced only by one they accept, and the same for every recurrence.
+   */
+  const replaceKey = (key) => {
+    const existing = keyReplacements.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const fresh = `exampleKey${keyReplacements.size + 1}`;
+    keyReplacements.set(key, fresh);
     return fresh;
   };
 
@@ -162,11 +177,11 @@ export function createSanitizer(screen, fail, application) {
           continue;
         }
         // A key is text the instance chose too. Where a payload is a dictionary
-        // its keys carry paths and URLs, and one held only to the name lists
-        // would be written verbatim — so such a key is replaced exactly as a
-        // value is rather than dropped, which would take its value with it and
-        // lose a field the shape has.
-        const sanitizedKey = disposition === "rename" ? replace(key) : key;
+        // its keys carry paths, URLs, and file names, and one held only to the
+        // name lists would be written verbatim — so such a key is replaced
+        // with a field name of its own rather than dropped, which would take
+        // its value with it and lose a field the shape has.
+        const sanitizedKey = disposition === "rename" ? replaceKey(key) : key;
         const field =
           disposition === "keep" && context.fact === undefined
             ? identifyingFieldOf(key, value, context.key)
@@ -235,5 +250,5 @@ export function createSanitizer(screen, fail, application) {
     return value;
   };
 
-  return { sanitize, replacements };
+  return { sanitize, replacements, keyReplacements };
 }

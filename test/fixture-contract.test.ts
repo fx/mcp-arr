@@ -1078,24 +1078,18 @@ describe("a file's extension and the hostname screen", () => {
     );
   });
 
-  // A name ending in an extension of letters alone reads as a hostname; one
-  // with a digit, such as `.mp3`, does not, and is no hostname to refuse.
-  const hostnameShaped = keptFileExtensions.filter((extension) => /^[a-z]+$/u.test(extension));
+  for (const extension of keptFileExtensions) {
+    // Digit-bearing extensions such as `.mp3` do not read as a hostname, and
+    // must be refused all the same: as a key, a file's name is not a field's.
+    const fileName = `PrivateTrack.${extension}`;
 
-  it("probes every extension that makes a name read as a hostname", () => {
-    expect(hostnameShaped).toEqual(expect.arrayContaining(["mkv", "srt", "flac", "opus", "aiff"]));
-  });
-
-  for (const extension of hostnameShaped) {
-    const hostname = `private.${extension}`;
-
-    it(`refuses and replaces a hostname ending in .${extension}, as a key and as a value`, () => {
+    it(`refuses and replaces a file name ending in .${extension}, as a key and as a value`, () => {
       const bodies = [
-        { [hostname]: 42 },
-        { nested: { [hostname]: { id: 1 } } },
-        { note: hostname },
-        { relativePath: hostname },
-        { path: `/media/example/${hostname}` },
+        { [fileName]: 42 },
+        { nested: { [fileName]: { id: 1 } } },
+        { note: fileName },
+        { relativePath: fileName },
+        { path: `/media/example/${fileName}` },
       ];
       for (const body of bodies) {
         const label = `.${extension} ${JSON.stringify(body)}`;
@@ -1105,7 +1099,7 @@ describe("a file's extension and the hostname screen", () => {
             `${application} ${label}`,
           ).toThrow(/is not allowed|is not neutralized/u);
           const written = sanitizeAs(application, body);
-          expect(JSON.stringify(written), `${application} ${label}`).not.toContain("private");
+          expect(JSON.stringify(written), `${application} ${label}`).not.toMatch(/private/iu);
           expect(() =>
             validateSanitizedValue(written, "body", undefined, { application }),
           ).not.toThrow();
@@ -1113,6 +1107,29 @@ describe("a file's extension and the hostname screen", () => {
       }
     });
   }
+
+  it("refuses and replaces every key that is not a field's name", () => {
+    for (const key of [
+      "My Private Movie",
+      "private-movie",
+      "private.movie",
+      "Private/Movie",
+      "1st",
+    ]) {
+      for (const application of fixtureApplications) {
+        const body = [{ id: 1, [key]: { id: 2 } }];
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          `${application} ${key}`,
+        ).toThrow("is not allowed");
+        const written = sanitizeAs(application, body);
+        expect(written, `${application} ${key}`).toEqual([{ id: 1, exampleKey1: { id: 2 } }]);
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    }
+  });
 
   for (const extension of keptFileExtensions) {
     it(`accepts a stand-in path ending in .${extension}`, () => {
@@ -1336,4 +1353,144 @@ describe("text a fact keeps, and a fixture's own labels, keyed by application", 
       ).toThrow("Identifying text is not neutralized");
     }
   });
+});
+
+describe("every word only Lidarr ships, where it sits", () => {
+  /** Where a word of each list sits in a body, by the list's name in `listedVocabularies`. */
+  const placementOf = (list: string, word: string): Record<string, unknown> | undefined => {
+    if (list.startsWith("enum ")) {
+      return { [list.slice("enum ".length)]: word };
+    }
+    if (list.startsWith("descriptor ")) {
+      const key = list.slice("descriptor ".length);
+      switch (key) {
+        case "optionName":
+          return { selectOptions: [{ value: 0, name: word }] };
+        case "optionHint":
+          return { selectOptions: [{ value: 0, name: "", hint: word }] };
+        case "name":
+          return { fields: [{ order: 0, name: word }] };
+        default:
+          return { fields: [{ order: 0, name: "", [key]: word }] };
+      }
+    }
+    switch (list) {
+      case "application":
+        return { appName: word };
+      case "healthCheck":
+        return { source: word };
+      case "command":
+        return { name: word, commandName: word.replace(/(?<=[a-z0-9])(?=[A-Z])/gu, " ") };
+      case "sortKey":
+        return { sortKey: word };
+      case "quality":
+        return { quality: { id: 1, name: word } };
+      case "codec":
+        return { mediaInfo: { audioCodec: word } };
+      case "profile":
+        return { items: [], cutoff: 1, name: word };
+      case "profileGroup":
+        return { id: 1001, allowed: true, items: [], name: word };
+      case "indexerFlagName":
+        return { id: 1, name: word, nameLower: word.toLowerCase() };
+      case "albumTypeName":
+        return { albumType: { id: 0, name: word } };
+      case "releaseStatusName":
+        return { releaseStatus: { id: 0, name: word } };
+      case "delayProtocolName":
+        return { name: word, delay: 0, allowed: true };
+      case "implementation":
+        return { implementation: word };
+      case "apiVersion":
+        return { metadata: { apiVersion: word } };
+      default:
+        return undefined;
+    }
+  };
+
+  /** Every word listed for Lidarr and for no other application, by list. */
+  const lidarrOnlyWords = Object.entries(listedVocabularies).flatMap(([list, groups]) => {
+    const others = new Set(
+      groups
+        .filter(([applications]) => applications.some((application) => application !== "lidarr"))
+        .flatMap(([, words]) => words),
+    );
+    return [
+      ...new Set(
+        groups
+          .filter(([applications]) => applications.includes("lidarr"))
+          .flatMap(([, words]) => words)
+          .filter((word) => !others.has(word)),
+      ),
+    ].map((word) => ({ list, word }));
+  });
+
+  it("knows where a word of every list that holds one sits", () => {
+    const unplaced = [
+      ...new Set(
+        lidarrOnlyWords
+          .filter(({ list, word }) => placementOf(list, word) === undefined)
+          .map(({ list }) => list),
+      ),
+    ];
+    expect(unplaced).toEqual([]);
+    // The lists the change adds for Lidarr alone are all among them.
+    for (const list of [
+      "enum monitor",
+      "enum monitorNewItems",
+      "enum defaultMonitorOption",
+      "enum defaultNewItemMonitorOption",
+      "enum priority",
+      "enum addType",
+      "enum hidden",
+      "enum albumType",
+      "enum secondaryTypes",
+      "enum status",
+      "enum trackedDownloadState",
+      "enum eventType",
+      "enum protocol",
+      "albumTypeName",
+      "releaseStatusName",
+      "delayProtocolName",
+      "indexerFlagName",
+      "quality",
+      "profile",
+      "profileGroup",
+      "codec",
+      "healthCheck",
+      "command",
+      "sortKey",
+      "application",
+      "implementation",
+      "descriptor name",
+    ]) {
+      expect(
+        lidarrOnlyWords.some((entry) => entry.list === list),
+        list,
+      ).toBe(true);
+    }
+  });
+
+  for (const { list, word } of lidarrOnlyWords) {
+    it(`keeps ${list} ${JSON.stringify(word)} for Lidarr alone`, () => {
+      const record = placementOf(list, word) ?? {};
+      const body = [record];
+      expect(() =>
+        validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
+      ).not.toThrow();
+      expect(sanitizeAs("lidarr", body)).toEqual(body);
+      for (const application of ["sonarr", "radarr", "prowlarr"]) {
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          application,
+        ).toThrow(/is not allowed|is not neutralized/u);
+        const written = sanitizeAs(application, body);
+        // Gone from every value it held; a key may share its spelling.
+        expect(JSON.stringify(written), application).not.toContain(`:${JSON.stringify(word)}`);
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    });
+  }
 });
