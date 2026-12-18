@@ -17,7 +17,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_library_query` MUST support typed views for Sonarr series, seasons, episodes, episode files, missing episodes, cutoff-unmet episodes, and calendar entries.
 - `arr_library_query` MUST support typed views for Radarr movies, collections, movie files, missing movies, cutoff-unmet movies, and calendar entries.
 - `arr_library_query` MUST support typed views for Lidarr artists, an artist's albums, an album's tracks, an artist's or album's track files, missing albums, cutoff-unmet albums, and calendar entries.
-- A view over a route that answers an unfiltered request with the whole library, or refuses one, MUST always send the filter that bounds it: a Lidarr album read names an artist or albums, and a track read names an album.
+- A view over a record's children, on a route that answers an unfiltered request with the whole library or refuses one, MUST always send the filter that bounds it: a Lidarr album read names an artist or albums, a track read names an album, and a track-file read names an artist or album. A top-level collection the application offers in no paged or filtered form, such as Lidarr's artists, is read whole and windowed by the server.
 - Library queries MUST support application filtering, identifier filtering, monitored-state filtering, bounded pagination, and supported detail levels.
 - A view unsupported by the selected application MUST return an unsupported-capability error.
 - A calendar entry MUST be anchored to the date that placed it inside the requested window: where any of a record's candidate dates falls inside that window, the anchor MUST be one of them, and MUST be the earliest of them where several qualify.
