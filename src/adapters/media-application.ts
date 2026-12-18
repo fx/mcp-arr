@@ -319,6 +319,12 @@ export interface MediaApplicationProfile {
    * name and an edit may change.
    */
   readonly metadataProfiles: boolean;
+  /**
+   * Whether a root folder is matched and sent by its path even where it also
+   * carries a display name. Lidarr's root folders are named for display, and
+   * a record points at, and an add sends, the path.
+   */
+  readonly rootFoldersByPath: boolean;
   /** The `addOptions` an add payload carries. Search-on-add is never defaulted. */
   readonly addOptions: (request: AddMediaRequest) => UpstreamBody;
   /** How a record below the title is added on its own, where one can be. */
@@ -442,6 +448,7 @@ const sonarrProfile = {
   monitorSelections: ["none", "all", "future", "missing", "existing"],
   newItemMonitorSelections: [],
   metadataProfiles: false,
+  rootFoldersByPath: false,
   addOptions: (request) => ({
     monitor: request.monitor,
     searchForMissingEpisodes: request.searchOnAdd,
@@ -512,6 +519,7 @@ const radarrProfile = {
   monitorSelections: ["none", "all"],
   newItemMonitorSelections: [],
   metadataProfiles: false,
+  rootFoldersByPath: false,
   addOptions: (request) => ({
     monitor: request.monitor !== "none" ? "movieOnly" : "none",
     searchForMovie: request.searchOnAdd,
@@ -622,6 +630,7 @@ const lidarrProfile = {
   monitorSelections: ["none", "all", "future", "missing", "existing", "latest", "first"],
   newItemMonitorSelections: ["all", "none", "new"],
   metadataProfiles: true,
+  rootFoldersByPath: true,
   // An artist add. `AddArtistService` creates the artist unmonitored whenever
   // `monitor` is `none`, whatever `monitored` says, and an empty
   // `albumsToMonitor` leaves the album selection to `monitor`.

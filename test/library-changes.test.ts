@@ -132,6 +132,27 @@ describe("library mutation reads", () => {
     ]);
   });
 
+  it("names a root folder by its display name on Sonarr and Radarr, and by its path on Lidarr", async () => {
+    // A root folder carrying both a name and a path. Sonarr and Radarr keep
+    // naming it as they always have; only Lidarr, whose root folders are named
+    // for display, is matched and sent by the path a record points at.
+    const folder = [{ id: 1, name: "Example display name", path: "/media/example/music" }];
+    for (const application of ["sonarr", "radarr"] as const) {
+      const harness = libraryHarness(application, () => jsonResponse(folder));
+      await expect(
+        readConfigurationRecords(harness.client, application, "root_folder"),
+      ).resolves.toEqual([{ id: 1, name: "Example display name" }]);
+    }
+    const lidarr = libraryHarness("lidarr", () => jsonResponse(folder));
+    await expect(readConfigurationRecords(lidarr.client, "lidarr", "root_folder")).resolves.toEqual(
+      [{ id: 1, name: "/media/example/music" }],
+    );
+    // A profile is named by its name everywhere.
+    await expect(
+      readConfigurationRecords(lidarr.client, "lidarr", "quality_profile"),
+    ).resolves.toEqual([{ id: 1, name: "Example display name" }]);
+  });
+
   it("reads a season through the series resource that holds it", async () => {
     const harness = harnessFor("sonarr", () => jsonResponse(firstSeries()));
     await readRecordResource(harness.client, "sonarr", "season", 12);

@@ -255,14 +255,12 @@ export async function readConfigurationRecords(
     application,
     route,
   );
-  // A root folder is named by its path, which is what a record points at and a
-  // write sends; Lidarr's root folders also carry a display name, which is not.
+  const byPath = kind === "root_folder" && mediaApplicationProfiles[application].rootFoldersByPath;
   return records.map((record) => ({
     id: record.id,
-    name:
-      kind === "root_folder"
-        ? (text(record.path) ?? text(record.name))
-        : (text(record.name) ?? text(record.label) ?? text(record.path)),
+    name: byPath
+      ? (text(record.path) ?? text(record.name))
+      : (text(record.name) ?? text(record.label) ?? text(record.path)),
   }));
 }
 
