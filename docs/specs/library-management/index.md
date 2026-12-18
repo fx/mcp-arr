@@ -2,11 +2,11 @@
 
 ## Overview
 
-This specification defines observable library discovery, query, monitoring, metadata, file, and mutation behavior for Sonarr and Radarr. Prowlarr has no media-library contract in this domain. Its requirements govern the `arr` toolset. The `media` toolset acts on the same upstream records under [Media Toolset](../media-toolset/) alone, and none of the requirements here binds a `media` tool.
+This specification defines observable library discovery, query, monitoring, metadata, file, and mutation behavior for Sonarr, Radarr, and Lidarr. Prowlarr has no media-library contract in this domain. Its requirements govern the `arr` toolset. The `media` toolset acts on the same upstream records under [Media Toolset](../media-toolset/) alone, and none of the requirements here binds a `media` tool.
 
 ## Background
 
-Sonarr models series, seasons, episodes, and episode files. Radarr models movies, collections, and movie files. Their APIs overlap but are not identical, so the MCP exposes normalized concepts with application-specific fields where needed.
+Sonarr models series, seasons, episodes, and episode files. Radarr models movies, collections, and movie files. Lidarr models artists, albums (MusicBrainz release groups) with one selected release each, tracks, and track files, monitors only artists and albums, and names every record by a MusicBrainz id written as a UUID. Their APIs overlap but are not identical, so the MCP exposes normalized concepts with application-specific fields where needed.
 
 Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
@@ -16,6 +16,8 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 - `arr_library_query` MUST support typed views for Sonarr series, seasons, episodes, episode files, missing episodes, cutoff-unmet episodes, and calendar entries.
 - `arr_library_query` MUST support typed views for Radarr movies, collections, movie files, missing movies, cutoff-unmet movies, and calendar entries.
+- `arr_library_query` MUST support typed views for Lidarr artists, an artist's albums, an album's tracks, an artist's or album's track files, missing albums, cutoff-unmet albums, and calendar entries.
+- A view over a route that answers an unfiltered request with the whole library, or refuses one, MUST always send the filter that bounds it: a Lidarr album read names an artist or albums, and a track read names an album.
 - Library queries MUST support application filtering, identifier filtering, monitored-state filtering, bounded pagination, and supported detail levels.
 - A view unsupported by the selected application MUST return an unsupported-capability error.
 - A calendar entry MUST be anchored to the date that placed it inside the requested window: where any of a record's candidate dates falls inside that window, the anchor MUST be one of them, and MUST be the earliest of them where several qualify.
@@ -28,6 +30,12 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - **WHEN** missing media is queried for both applications
 - **THEN** bounded Sonarr episode results and Radarr movie results are returned with their application identity
 
+#### Scenario: Read an artist's albums
+
+- **GIVEN** Lidarr is configured
+- **WHEN** a caller queries the albums of an artist reference
+- **THEN** only that artist's albums are requested and returned, each with its MusicBrainz id, type, release date, and selected release, and no request for the whole album collection is sent
+
 #### Scenario: Anchor a movie with several release dates
 
 - **GIVEN** a Radarr movie whose cinema, digital, and physical release dates differ, and only its physical release falls inside the requested calendar window
@@ -38,8 +46,17 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 - `arr_library_query` MUST support metadata lookup without adding the result.
 - `arr_library_change` MUST support adding a Sonarr series or Radarr movie from a lookup result with explicit root, quality profile, monitoring, and application-specific options.
+- `arr_library_change` MUST support adding a Lidarr artist, or one Lidarr album, from a lookup result with explicit root, quality profile, metadata profile, monitoring, and new-album monitoring.
+- A Lidarr album add MUST leave that album monitored after the application has applied its add options, MUST NOT monitor any other album an artist it adds already has, and MUST leave whether that artist monitors albums the metadata source reports later to the caller's explicit choice.
+- A Lidarr lookup MUST answer by name and by MusicBrainz id, and each result MUST say whether it is an artist or an album.
 - Add operations MUST detect existing library records and MUST NOT create duplicates silently.
 - Search-on-add MUST be an explicit input rather than an implicit default.
+
+#### Scenario: Add one album of a new artist
+
+- **GIVEN** an album whose artist is not in the Lidarr library
+- **WHEN** the caller applies an album add
+- **THEN** the artist is added with only that album monitored and, unless the caller chose otherwise, new albums unmonitored, and the plan disclosed the artist it adds and that any import-list exclusion of the album or artist is removed
 
 #### Scenario: Add without automatic search
 
@@ -49,7 +66,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 ### Monitoring and Bulk Editing
 
-- `arr_library_change` MUST support setting monitoring for Sonarr series, seasons, or episodes and for Radarr movies or collections.
+- `arr_library_change` MUST support setting monitoring for Sonarr series, seasons, or episodes, for Radarr movies or collections, and for Lidarr artists or albums.
 - Profile, root-folder, tag, series-type, minimum-availability, and other application-specific changes MUST be represented by typed fields.
 - Bulk changes MUST report an outcome for each selected item and MUST NOT claim transactional behavior.
 
@@ -64,6 +81,8 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Deleting a library record MUST require an explicit choice about deleting physical media where the upstream API offers that choice.
 - A deletion plan MUST distinguish database-record removal, physical file removal, import-list exclusion, and follow-on list behavior.
 - The server MUST NOT default physical-file deletion to true.
+- A Lidarr album deletion plan that does not add an import-list exclusion MUST disclose that the album returns at its artist's next refresh.
+- A plan MUST disclose every effect the application performs that its request does not name, including a move the application queues on every Lidarr artist edit.
 
 #### Scenario: Remove a series but preserve files
 
@@ -73,7 +92,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 ### Media File Operations
 
-- `arr_library_query` MUST support reading normalized episode-file and movie-file metadata.
+- `arr_library_query` MUST support reading normalized episode-file, movie-file, and track-file metadata.
 - `arr_library_change` MUST support typed metadata updates, deletion, rename preview, and rename execution for supported files.
 - Physical file deletion and move/rename effects MUST be disclosed in plan results.
 - Bulk file operations MUST reject application-incompatible or cross-parent combinations that upstream handlers cannot process safely.
@@ -88,6 +107,8 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 - Sonarr results MAY include season numbers, episode numbers, absolute numbers, air dates, and series type.
 - Radarr results MAY include collection identity, minimum availability, editions, credits, and alternative titles.
+- Lidarr results MAY include MusicBrainz ids, artist type and disambiguation, album types, release dates, the selected release, medium and track numbers, durations, and the metadata profile.
+- A metadata identifier MUST be published in the form its source writes it, an integer or a string, and a library reference MUST name the application's own library id.
 - Application-specific fields MUST remain namespaced or discriminated so consumers can distinguish them from normalized shared fields.
 
 #### Scenario: Preserve Sonarr episode identity
@@ -100,11 +121,11 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 ### Architecture
 
-A shared library service coordinates Sonarr and Radarr adapters. Normalized media references always include the application kind so overlapping numeric IDs cannot collide.
+A shared library service coordinates the Sonarr, Radarr, and Lidarr adapters, each described by its application profile. Normalized media references always include the application kind so overlapping numeric IDs cannot collide.
 
 ### Data Models
 
-Core models include media summary, media detail, monitoring state, profile/root/tag references, file summary, wanted state, and calendar event. Sonarr and Radarr extensions are discriminated by application.
+Core models include media summary, media detail, monitoring state, profile/root/tag references, file summary, wanted state, and calendar event. Sonarr, Radarr, and Lidarr extensions are discriminated by application.
 
 ### API Surface
 
@@ -139,3 +160,5 @@ None.
 | 2026-08-26 | Calendar entries required to anchor inside the requested window and name their anchor | [0014-calendar-anchoring](../../changes/0014-calendar-anchoring.md) |
 | 2026-08-27 | Earliest in-window candidate fixed as the anchor, and the out-of-window residual case defined | [0014-calendar-anchoring](../../changes/0014-calendar-anchoring.md) |
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
+| 2026-12-18 | Lidarr library views, lookup by name and MusicBrainz id, bounded album and track reads, string metadata ids, and track-file metadata added | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
+| 2026-12-18 | Lidarr artist and album adds with a metadata profile and the album-stays-monitored rule, artist and album monitoring, and the album-refresh and queued-move disclosures added | [0040-lidarr-library-mutations](../../changes/0040-lidarr-library-mutations.md) |

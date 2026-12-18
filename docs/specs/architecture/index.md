@@ -2,7 +2,7 @@
 
 ## Overview
 
-This specification defines the project-level contract for a TypeScript MCP server that manages Sonarr, Radarr, and Prowlarr through their HTTP APIs. It runs either as a local process a host launches over stdio, or as a long-lived remote service over Streamable HTTP that holds the instance credentials so its clients never see them.
+This specification defines the project-level contract for a TypeScript MCP server that manages Sonarr, Radarr, Lidarr, and Prowlarr through their HTTP APIs. It runs either as a local process a host launches over stdio, or as a long-lived remote service over Streamable HTTP that holds the instance credentials so its clients never see them.
 
 ## Background
 
@@ -54,7 +54,7 @@ The feature contracts are split across:
 
 ### Environment-Only Instance Configuration
 
-- The server MUST read instance connection settings exclusively from `SONARR_URL`, `SONARR_API_KEY`, `RADARR_URL`, `RADARR_API_KEY`, `PROWLARR_URL`, and `PROWLARR_API_KEY`.
+- The server MUST read instance connection settings exclusively from `SONARR_URL`, `SONARR_API_KEY`, `RADARR_URL`, `RADARR_API_KEY`, `LIDARR_URL`, `LIDARR_API_KEY`, `PROWLARR_URL`, and `PROWLARR_API_KEY`.
 - Each application MUST support at most one configured instance.
 - Each application MAY be omitted by leaving both of its environment variables unset.
 - The server MUST reject startup when only one member of an application's URL/API-key pair is set.
@@ -123,6 +123,7 @@ The feature contracts are split across:
 ### Version Compatibility
 
 - The initial minimum supported versions MUST be Sonarr 4.0.19.2979 using API v3, Radarr 6.3.0.10514 using API v3, and Prowlarr 2.5.2.5491 using API v1.
+- The minimum supported version of Lidarr MUST be 3.1.6.5079 using API v1.
 - The server MUST allow connection to versions newer than the recorded minimum.
 - A newer version MUST NOT be rejected solely because it has not been previously observed.
 - The recorded minimum MUST be raised only when the implementation knowingly depends on behavior unavailable in an older supported version.
@@ -136,7 +137,7 @@ The feature contracts are split across:
 
 ### Media Application Generality
 
-The applications that own a media library — Sonarr and Radarr today — differ in their routes, the fields that associate a row with a record, their commands, their monitoring vocabularies, and the record a download is filed under. Those differences are a description of each application, stated once, rather than conditions scattered through the code that choose between two of them.
+The applications that own a media library — Sonarr, Radarr, and Lidarr — differ in their routes, the depth of their record hierarchy, the form of their metadata identifiers, the fields that associate a row with a record, their commands, their monitoring vocabularies, and the record a download is filed under. Those differences are a description of each application, stated once, rather than conditions scattered through the code that choose between two of them.
 
 - The set of applications that own a media library MUST be declared once, and every other enumeration of that set, published in a schema or held internally, MUST be derived from that declaration.
 - A list of the applications one operation supports is not an enumeration of the set. It MUST be written out for that operation, MUST name only members of the set, and MUST NOT be derived from the set, so that an application added to the set is refused as unsupported by every operation that has not been extended to serve it, rather than served by it.
@@ -190,6 +191,8 @@ The applications that own a media library — Sonarr and Radarr today — differ
 - A recorded upstream fixture MUST correspond to a response the application it names genuinely produces at the version and route it names, and MUST NOT be authored from documentation or inferred from another application's shape.
 - Refreshing the recorded fixtures against a live instance MUST be a repeatable procedure that sanitizes what it captures, and MUST remain outside the test suite so that running the tests never requires an instance.
 - A recorded fixture MUST NOT carry what identifies the library it was captured from or the services behind it — titles, overviews, artwork, metadata ids, ratings, file and folder paths and names, release names, groups, and guids, application messages, tag, disk, profile, and format labels, the names of indexers, download clients, and other providers, and download ids. Every string a recorded body holds, at any depth, MUST be treated as identifying unless an explicit structural rule lists its exact value in a closed set, never a pattern — an enumeration word, a product or contract name, a built-in quality name, a settings-schema descriptor, or a closed vocabulary the application ships — so a field an upstream adds later fails closed; a shape such as a date is structural only when it is the whole string. The capture MUST replace each identifying value with a stand-in of the same type, the same for every recurrence within one capture, and the fixture contract MUST refuse any value there that is not in the exact form the capture writes, except for the legacy values listed against the one minimum-version fixture each was recorded in.
+- A metadata identifier a source writes as text, such as a MusicBrainz id, MUST be replaced by a stand-in of the same form, and one value MUST take one stand-in wherever it recurs within a capture, under any key, since such an id names the same entity in every field that carries it.
+- An enumeration word MUST be listed against the applications that ship it, and MUST be treated as structural only in a body recorded from one of them, so a fixture cannot carry a state, event, or type word its application never produces.
 - A capture MUST also replace the facts that place a title — its year, air time, runtime, and language, with every byte count scaled by one factor — and MUST move every date it records by one offset of whole days, chosen afresh for each capture and recorded nowhere, so that order and spacing survive and the real calendar does not. A fact's context MUST pass to every descendant of a fact field at any depth, and the capture MUST normalize every leaf under it to the fact's neutral form — a number, a number written as text, a language by name, record, or id, at any nesting — keeping the original's type. Leniency MUST be limited to the fixtures recorded before captures neutralized anything, each listed by file, and to validation that uses that list; every other fixture, at any version, and every capture's validation of its own output, MUST hold every fact in its neutral form where that form is checkable — shifted dates and years, the stand-in runtime and air time, example languages, and zeroed ratings and popularity — and MUST carry the provenance mark the capture writes into its metadata, since a scaled byte count cannot be told from a real one.
 - Fixtures MAY be recorded at more than one version of an application. Each fixture MUST be labelled with the exact version it was captured from, and one fixture MUST exist for at most one combination of application, version, and route.
 - The fixtures recorded at an application's minimum supported version MUST remain the evidence for that minimum. Recording a fixture at a newer version MUST NOT replace or remove a minimum-version fixture, and MUST NOT by itself raise the minimum supported version.
@@ -200,6 +203,12 @@ The applications that own a media library — Sonarr and Radarr today — differ
 - **GIVEN** a recorded fixture declares an application, a version, and a route
 - **WHEN** that route is read from a real instance of that application at that version
 - **THEN** the recorded body carries the same field shapes the instance returns, so a shape the instance never sends cannot stand as the recorded contract
+
+#### Scenario: Another application's state word
+
+- **GIVEN** a state word only Lidarr ships
+- **WHEN** a body labelled Sonarr carries it
+- **THEN** the fixture contract refuses the body and a capture would have replaced the word as text, while the same word in a body labelled Lidarr passes
 
 #### Scenario: Record a route at a newer version
 
@@ -282,7 +291,7 @@ Transport and toolset are independent choices made at startup. Either toolset, o
 
 All local state is ephemeral. Long-running upstream commands are projected into process-local job records while the upstream application remains authoritative.
 
-The media applications are described, not special-cased. One declaration names the set, and one profile per member states everything the adapters and the `arr` tool handlers do differently for it: its record and file routes, the fields that file a queue, history, blocklist, or import row under a record, the identifier its metadata source gives a title, its include flags, its commands, its monitoring selections, and the shape of its add payload. Where a difference is a name, the profile carries the name; where it is a shape, the profile carries the function that builds it. The adapters read the profile of the application they were given and compare nothing. Above them, the `media` toolset is organized by kind of title rather than by application; a kind's declaration names its application and everything else the toolset decides from the kind. Both tables are keyed by a closed set, so a member added to the set without a description fails to compile wherever the description is read.
+The media applications are described, not special-cased. One declaration names the set, and one profile per member states everything the adapters and the `arr` tool handlers do differently for it: its record, the levels of records beneath it, and its file routes, the form of its metadata identifier, the fields that file a queue, history, blocklist, or import row under a record, the identifier its metadata source gives a title, its include flags, its commands, its monitoring selections, and the shape of its add payload. Where a difference is a name, the profile carries the name; where it is a shape, the profile carries the function that builds it. The adapters read the profile of the application they were given and compare nothing. Above them, the `media` toolset is organized by kind of title rather than by application; a kind's declaration names its application and everything else the toolset decides from the kind. Both tables are keyed by a closed set, so a member added to the set without a description fails to compile wherever the description is read.
 
 ### Data Models
 
@@ -290,7 +299,7 @@ The cross-cutting model includes configured application identity, application ve
 
 ### API Surface
 
-The inbound runtime surface is MCP over stdio, or MCP over the HTTP endpoint plus its health path defined by [HTTP Transport](../http-transport/#api-surface). Outbound calls target the configured Sonarr API v3, Radarr API v3, or Prowlarr API v1 base path.
+The inbound runtime surface is MCP over stdio, or MCP over the HTTP endpoint plus its health path defined by [HTTP Transport](../http-transport/#api-surface). Outbound calls target the configured Sonarr API v3, Radarr API v3, Lidarr API v1, or Prowlarr API v1 base path.
 
 ### Business Logic
 
@@ -331,3 +340,5 @@ None.
 | 2026-11-08 | Fixtures allowed at more than one version per application, each labelled with the version it was captured from; minimum-version fixtures kept as the evidence for the minimum, and a newer-version fixture made evidence only for the version it names | [0035-fixtures-at-newer-versions](../../changes/0035-fixtures-at-newer-versions.md) |
 | 2026-11-08 | Recorded fixtures barred from carrying what identifies a library or the services behind it; the capture replaces it with consistent stand-ins, replaces the facts that place a title, and moves every date by one secret per-capture offset, and the fixture contract refuses anything else | [0032-media-toolset-activity](../../changes/0032-media-toolset-activity.md) |
 | 2026-12-18 | Media applications required to be declared once and described per application exhaustively, with no behavior decided by comparing applications outside those descriptions, and the `media` toolset organized by one declaration per kind | [0036-media-application-profiles](../../changes/0036-media-application-profiles.md) |
+| 2026-12-18 | Text metadata identifiers given consistent same-form stand-ins, and enumeration words keyed to the applications that ship them | [0038-music-fixture-vocabulary](../../changes/0038-music-fixture-vocabulary.md) |
+| 2026-12-18 | Lidarr added as a media application: its instance variables, its 3.1.6.5079 minimum on API v1, and its outbound base path | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |

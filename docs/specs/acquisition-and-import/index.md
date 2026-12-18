@@ -2,11 +2,11 @@
 
 ## Overview
 
-This specification defines interactive release search and grab across Sonarr, Radarr, and Prowlarr, plus guarded manual import for Sonarr and Radarr. Search results and import candidates are carried through opaque, expiring references. Its requirements govern the `arr` toolset. The `media` toolset acts on the same upstream records under [Media Toolset](../media-toolset/) alone, and none of the requirements here binds a `media` tool.
+This specification defines interactive release search and grab across Sonarr, Radarr, Lidarr, and Prowlarr, plus guarded manual import for Sonarr, Radarr, and Lidarr. Search results and import candidates are carried through opaque, expiring references. Its requirements govern the `arr` toolset. The `media` toolset acts on the same upstream records under [Media Toolset](../media-toolset/) alone, and none of the requirements here binds a `media` tool.
 
 ## Background
 
-Search and grab are stateful upstream workflows: each application caches search results for a limited period, and a later grab relies on that cache. Manual import has separate discovery, reprocessing, and command-execution stages; the reprocessing endpoint does not import files.
+Search and grab are stateful upstream workflows: each application caches search results for a limited period, and a later grab relies on that cache. Manual import has separate discovery, reprocessing, and command-execution stages; the reprocessing endpoint does not import files. Lidarr judges an import by album: its reprocessing validates a whole album group and ignores the track mapping it is sent, its import command re-validates nothing, and an import may switch the album's selected release and rewrite the files' tags.
 
 Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
@@ -14,7 +14,8 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 ### Release Search
 
-- `arr_release_search` MUST support Sonarr episode and season search, Radarr movie search, and Prowlarr aggregate search.
+- `arr_release_search` MUST support Sonarr episode and season search, Radarr movie search, Lidarr album and artist search, and Prowlarr aggregate search.
+- A release search MUST always name its target; a request an application would answer as a feed of recent releases MUST NOT be sent.
 - Search results MUST include normalized quality, languages, protocol, indexer, custom-format information where available, approval/rejection state, and safe rejection reasons.
 - Prowlarr search results MUST report per-indexer success, failure, timeout, or blocked state and overall completeness.
 - Search results MUST replace protected download URLs and cache keys with opaque process-local release references.
@@ -42,7 +43,8 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 ### Automatic Search
 
-- `arr_search_start` MUST expose supported automatic searches as typed episode, season, series, movie, missing, or cutoff-unmet intents.
+- `arr_search_start` MUST expose supported automatic searches as typed episode, season, series, movie, album, artist, missing, or cutoff-unmet intents.
+- A search option an application's command cannot honor, such as searching unmonitored media through a Lidarr missing or cutoff-unmet search, MUST be refused as unsupported rather than ignored, and a plan MUST disclose whether a search covers unmonitored media.
 - Automatic search MUST return a job reference when the upstream application queues work.
 - Wanted-list reads MUST remain separate from starting searches.
 
@@ -54,7 +56,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 ### Manual Import Discovery
 
-- `arr_import_inspect` MUST discover candidates from either an opaque tracked queue reference or an application-qualified media reference returned by `arr_library_query` that identifies a Sonarr series/season or Radarr movie library context.
+- `arr_import_inspect` MUST discover candidates from either an opaque tracked queue reference or an application-qualified media reference returned by `arr_library_query` that identifies a Sonarr series/season, Radarr movie, or Lidarr artist library context.
 - The default tool surface MUST NOT accept arbitrary filesystem paths.
 - Candidate results MUST include proposed media mapping, episode mapping where applicable, file size/fingerprint, quality, languages, release group/type, custom formats, indexer flags, and structured rejections.
 - Canonical server filesystem paths and raw download IDs MUST remain internal.
@@ -71,6 +73,8 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Reprocessing MUST return new candidate references bound to the corrected mapping and current rejection set.
 - Reprocessing MUST NOT be reported as completed import.
 - Candidates with blocking rejections MUST NOT be eligible for execution.
+- Where an application validates an import by group, as Lidarr does by album release, inspection, reprocessing, and execution MUST treat every candidate of one group from one scan as one unit.
+- A correction the application would discard MUST be refused as unsupported before any request, including a Lidarr track-mapping correction.
 
 #### Scenario: Inspect a library context
 
@@ -92,6 +96,15 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Execution MUST submit the allowlisted `ManualImport` workflow rather than expose arbitrary command names.
 - Every tracked-download import MUST be presented as potentially source-consuming unless the adapter can prove otherwise from current state.
 - Import results MUST preserve per-file success, failure, and outcome-unknown state.
+- A request MUST NOT ask an application to replace every existing file of the record it imports into; where the application defaults to that, the server MUST send the non-destructive value explicitly on every scan, reprocessing, and import.
+- Where an application's import command does not re-validate the mapping it is given, execution MUST refuse unless the mapping a fresh reprocessing returned is, element for element, the mapping the command will send.
+- A plan MUST disclose every effect an import may have that its request does not name: a switch of the album's selected release, a rewrite of the files' tags, and the replacement of any file the library already holds for a mapped track.
+
+#### Scenario: Import an album whose reprocessing changed its tracks
+
+- **GIVEN** a Lidarr album group was validated with one track mapping
+- **WHEN** the reprocessing run immediately before execution returns a different mapping for any row
+- **THEN** the server refuses the import without sending the command
 
 #### Scenario: Candidate becomes stale
 
@@ -151,3 +164,4 @@ None.
 | 2026-08-25 | Initial desired-state specification created | [0005-release-search-and-grab](../../changes/0005-release-search-and-grab.md) |
 | 2026-08-25 | Guarded manual-import implementation planned | [0007-manual-import](../../changes/0007-manual-import.md) |
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
+| 2026-12-18 | Lidarr album and artist search, monitored-only search refusal, album-group import, the explicit non-destructive replace value, the mapping equality guard, and the import side-effect disclosures added | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |

@@ -2,13 +2,13 @@
 
 ## Overview
 
-This specification defines the `media` toolset: the smallest set of tools that manages a media library across the supported applications, talking about movies, TV series, and downloads rather than about Sonarr, Radarr, and Prowlarr. Inputs and results carry only what a caller needs for its next step. A caller finds a title, adds it, asks how it is going, and asks for a stuck download to be fixed. The server decides which application handles the request, which quality profile and root folder to use, and which upstream steps to run. Which toolset a process publishes, and the conventions every published tool shares, are owned by [Tool Contracts](../tool-contracts/).
+This specification defines the `media` toolset: the smallest set of tools that manages a media library across the supported applications, talking about movies, TV series, artists, albums, and downloads rather than about Sonarr, Radarr, Lidarr, and Prowlarr. Inputs and results carry only what a caller needs for its next step. A caller finds a title, adds it, asks how it is going, and asks for a stuck download to be fixed. The server decides which application handles the request, which quality profile and root folder to use, and which upstream steps to run. Which toolset a process publishes, and the conventions every published tool shares, are owned by [Tool Contracts](../tool-contracts/).
 
 ## Background
 
 The `arr` toolset exposes the applications' own model: application names, quality profile and root folder references, queue item kinds, plan and apply, and fourteen tools whose inputs presuppose knowing how the three applications divide the work. That suits an operator who knows them. It costs everyone else several calls and several decisions before anything happens: to add a show, a caller looks it up, observes quality profiles, observes root folders, plans the add, and applies the plan.
 
-Most requests are simpler than that model: get this movie, how is that show doing, why is this stuck. The `media` toolset serves those requests and leaves the full model to the `arr` toolset.
+Most requests are simpler than that model: get this movie, follow this artist, how is that show doing, why is this album stuck. The `media` toolset serves those requests and leaves the full model to the `arr` toolset.
 
 The toolset is built on the same adapters, upstream client, and error contract as the `arr` toolset. It changes what a caller has to know, not how the server talks to the applications.
 
@@ -24,7 +24,7 @@ Related behavior:
 
 - The `media` toolset MUST publish `media_find`, `media_add`, `media_status`, `media_fix`, and `media_search_again`.
 - The `media` toolset MUST publish `media_remove` if and only if `ARR_MCP_MEDIA_ALLOW_REMOVE` is `true`.
-- A `media` tool's name, title, description, input properties, and result fields MUST NOT name Sonarr, Radarr, Prowlarr, or any of their concepts that a caller would have to understand to use the tool: application, quality profile, root folder, indexer, download client, tag, command, plan, or opaque reference.
+- A `media` tool's name, title, description, input properties, and result fields MUST NOT name Sonarr, Radarr, Lidarr, Prowlarr, or any of their concepts that a caller would have to understand to use the tool: application, quality profile, metadata profile, root folder, indexer, download client, tag, command, plan, or opaque reference.
 - Text an upstream application wrote MAY be carried in a result only as explanatory detail, never as a value a caller must interpret to choose its next call.
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
@@ -41,23 +41,24 @@ The toolset exists to be the smallest surface that manages a library across the 
 - A `media` tool MUST accept only the inputs this specification names for it, and its result MUST carry only the fields this specification names for it plus the shared errors and warnings.
 - A `media` tool MUST NOT offer detail levels, projections, paging, or continuation; every list it returns is bounded by this specification instead.
 - A `media` tool's text summary MUST be a single line.
-- The complete `tools/list` response for the `media` toolset, with `media_remove` published, MUST be at most 12 000 bytes.
+- The complete `tools/list` response for the `media` toolset, with `media_remove` published, MUST be at most 13 500 bytes.
 
 #### Scenario: The whole toolset is cheap to list
 
 - **GIVEN** the `media` toolset is selected and removal is enabled
 - **WHEN** a caller lists tools
-- **THEN** the response is at most 12 000 bytes, and every input property it publishes is one this specification names
+- **THEN** the response is at most 13 500 bytes, and every input property it publishes is one this specification names
 
 ### Kinds
 
-A kind of title is the `media` toolset's unit of vocabulary: `movie` and `series` today. Everything a `media` tool decides about a title, it decides from the kind.
+A kind of title is the `media` toolset's unit of vocabulary: `movie`, `series`, `artist`, and `album`. Everything a `media` tool decides about a title, it decides from the kind.
 
-- The kinds MUST be `movie` and `series`, and every `media` tool that accepts or returns a kind MUST accept or return exactly the declared kinds.
+- The kinds MUST be `movie`, `series`, `artist`, and `album`, and every `media` tool that accepts or returns a kind MUST accept or return exactly the declared kinds.
 - Each kind MUST be declared once, and that declaration MUST name the one application that serves it, the library record a title of it becomes, the metadata lookup that answers for it, the unit the library counts and searches for it, how a download's parts are labelled, the deployment-default settings a new title of it needs, and the words a result uses for it.
 - Several kinds MAY be served by one application; a kind MUST NOT be served by more than one.
 - A `media` tool MUST decide what to do with a title from its kind's declaration alone, never from which application answered, so a kind added later is served by its own declaration or not at all.
 - A kind whose application is not configured MUST be refused with `unconfigured_application` and a remediation naming the kind rather than the application.
+- Whether a title is in the library MUST be decided by its kind's declaration: a movie, a series, or an artist is in the library when its application holds its record, and an album is in the library when its application holds it monitored, since the application keeps an unmonitored record for every album of an artist it holds.
 
 #### Scenario: Ask for a kind the deployment does not serve
 
@@ -67,7 +68,8 @@ A kind of title is the `media` toolset's unit of vocabulary: `movie` and `series
 
 ### Media Identity
 
-- Each kind MUST be identified by `kind` and the identifier its metadata source gives a title: a movie by `kind: "movie"` and its TMDB id, a series by `kind: "series"` and its TVDB id.
+- Each kind MUST be identified by `kind` and the identifier its metadata source gives a title: a movie by `kind: "movie"` and its TMDB id, a series by `kind: "series"` and its TVDB id, an artist by `kind: "artist"` and its MusicBrainz artist id, and an album by `kind: "album"` and its MusicBrainz release-group id.
+- An `id` MUST be a positive integer for a movie or a series and a lowercase MusicBrainz UUID for an artist or an album; an `id` of the other form MUST be refused with `invalid_input` before any upstream request.
 - Every `media` tool that acts on a title MUST accept that pair as its only identification of the title.
 - Every title a `media` tool returns MUST carry its kind and id, so any result can be passed to any other `media` tool without translation.
 - A `media` tool MUST NOT require a value that an earlier call minted, and an id MUST remain valid across server restarts.
@@ -80,8 +82,8 @@ A kind of title is the `media` toolset's unit of vocabulary: `movie` and `series
 
 ### Deployment Defaults
 
-- Each kind's declaration names the settings a new title of it needs — a quality profile and a root folder for both kinds today — and each setting MUST be read from the variable `ARR_MCP_MEDIA_<KIND>_<SETTING>`, with the kind and the setting written in upper case as the table shows, and from nothing else.
-- The quality profile and root folder used for a new title MUST come from these environment variables, read once at startup:
+- Each kind's declaration names the settings a new title of it needs — a quality profile and a root folder for every kind, and a metadata profile for an artist or an album — and each setting MUST be read from the variable `ARR_MCP_MEDIA_<KIND>_<SETTING>`, with the kind and the setting written in upper case as the table shows, and from nothing else.
+- The quality profile, root folder, and metadata profile used for a new title MUST come from these environment variables, read once at startup:
 
   | Variable | Meaning |
   |---|---|
@@ -89,12 +91,20 @@ A kind of title is the `media` toolset's unit of vocabulary: `movie` and `series
   | `ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER` | Root folder path for new movies |
   | `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` | Quality profile name for new series |
   | `ARR_MCP_MEDIA_SERIES_ROOT_FOLDER` | Root folder path for new series |
+  | `ARR_MCP_MEDIA_ARTIST_QUALITY_PROFILE` | Quality profile name for new artists |
+  | `ARR_MCP_MEDIA_ARTIST_ROOT_FOLDER` | Root folder path for new artists |
+  | `ARR_MCP_MEDIA_ARTIST_METADATA_PROFILE` | Metadata profile name for new artists |
+  | `ARR_MCP_MEDIA_ALBUM_QUALITY_PROFILE` | Quality profile name for the artist an album add creates |
+  | `ARR_MCP_MEDIA_ALBUM_ROOT_FOLDER` | Root folder path for the artist an album add creates |
+  | `ARR_MCP_MEDIA_ALBUM_METADATA_PROFILE` | Metadata profile name for the artist an album add creates |
   | `ARR_MCP_MEDIA_ALLOW_REMOVE` | `true` publishes `media_remove`; absent or `false` does not |
 
 - Where a folder variable is absent and the instance has exactly one root folder, that one MUST be used; where it is absent and the instance has several, `media_add` MUST fail with `deployment_configuration`.
-- For a call that names no `resolution`, the same rule MUST decide the quality profile: the configured one, else the only one, else `deployment_configuration`. A call that names a `resolution` has its profile chosen by [Resolution](#resolution) instead, and an absent profile variable is then no failure.
+- For a call that names no `resolution`, and for every add of a kind with no quality axis, the same rule MUST decide the quality profile: the configured one, else the only one, else `deployment_configuration`. A call that names a `resolution` has its profile chosen by [Resolution](#resolution) instead, and an absent profile variable is then no failure.
+- An artist's metadata profile MUST be the configured one, else the only metadata profile other than the application's reserved empty one, else `deployment_configuration`. An album's MUST be the configured one, else the reserved empty profile, so the artist an album add creates holds only the albums added to it.
 - A variable that names a profile or folder the instance does not have MUST fail every `media_add` that would add a title of that kind with `deployment_configuration`, whether or not the call names a `resolution`, so a stale setting is reported rather than silently bypassed. An add of a title already in the library consults no default and succeeds with `already_in_library` as [Add](#add) requires.
 - A `deployment_configuration` failure caused by one of these variables MUST carry a remediation naming the variable the operator has to set or correct, and every `deployment_configuration` failure MUST add nothing.
+- An album add whose artist is already in the library MUST consult no default, so the album kind's variables are read, and a stale one fails an add, only when the add creates the album's artist.
 - These defaults MUST be resolved against the instance when a title is added, not at startup, so an instance that is unreachable when the server starts does not prevent it from starting.
 - `ARR_MCP_MEDIA_ALLOW_REMOVE` MUST accept exactly `true` and `false`.
 
@@ -106,6 +116,12 @@ Setting any of these variables while the `media` toolset is not selected, or set
 - **WHEN** a caller adds a movie
 - **THEN** the movie is added under that root folder
 
+#### Scenario: One album needs no metadata profile setting
+
+- **GIVEN** `ARR_MCP_MEDIA_ALBUM_METADATA_PROFILE` is absent and the album's artist is not in the library
+- **WHEN** a caller adds the album
+- **THEN** the artist is added with the application's reserved empty metadata profile, so no other album of the artist joins the library
+
 #### Scenario: Ambiguous defaults
 
 - **GIVEN** the series instance has two quality profiles and `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` is absent
@@ -114,12 +130,13 @@ Setting any of these variables while the `media` toolset is not selected, or set
 
 ### Resolution
 
-A caller asks for a resolution, never for a quality profile. The server turns one into the other. Resolution is the axis on which both of today's kinds measure quality; a kind's declaration names the axis its profiles are chosen on.
+A caller asks for a resolution, never for a quality profile. The server turns one into the other. Resolution is the axis on which movies and series measure quality; artists and albums have no such axis. A kind's declaration names the axis its profiles are chosen on, or that it has none.
 
 - The accepted resolutions MUST be `480p`, `576p`, `720p`, `1080p`, and `2160p`.
 - A quality profile's resolution MUST be the resolution of its cutoff quality, or of the highest-resolution quality in its cutoff group. A profile whose cutoff has no known resolution has no resolution, and MUST NOT be chosen by resolution.
 - Asked for a resolution, the server MUST choose among the profiles of the title's kind whose resolution equals it. Where none does, it MUST choose among those whose resolution is nearest to it, and the lower of two equally near resolutions wins.
 - Among several candidates, the server MUST prefer the configured [deployment default](#deployment-defaults) profile when one is configured and it is one of them, then the profile allowing the fewest qualities, then the profile whose name sorts first.
+- A call that names a `resolution` for a kind with no quality axis MUST be refused with `invalid_input` before any upstream request, and that kind's profile MUST be chosen by [Deployment Defaults](#deployment-defaults) alone.
 - Where no profile of the kind has a resolution, a request for one MUST fail with `deployment_configuration`, with a remediation saying the operator has to give a quality profile a cutoff with a known resolution.
 
 #### Scenario: Ask for 4K
@@ -139,7 +156,8 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - `media_find` MUST accept `text`, a search text of 1 to 200 characters containing at least one character that is not whitespace, and an optional `kind`, and MUST search every configured kind when `kind` is absent.
 - Whitespace surrounding `text` MUST be ignored: the search MUST be for the text without it.
 - A `text` that is only whitespace MUST be refused with `invalid_input` before any upstream request, since it names nothing to search for.
-- Each returned title MUST carry exactly its kind, id, title, year when known, and `in_library`.
+- Where `text` is a MusicBrainz UUID, the artist and album kinds MUST look that id up rather than search for it by name; every other kind searches the text as it would any other.
+- Each returned title MUST carry exactly its kind, id, title, year when known, and `in_library`. An album's title MUST name its artist and the album, so two albums of one name can be told apart.
 - `media_find` MUST return at most 5 titles per kind, in the order the metadata source ranked them.
 - A kind that could not be searched MUST be named in the result as unavailable, with its normalized error, beside the titles of the kinds that could, rather than failing the call.
 - `media_find` MUST NOT change any upstream state.
@@ -149,6 +167,12 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - **GIVEN** both kinds are configured
 - **WHEN** a caller finds "The Office" with no kind
 - **THEN** movie and series matches are returned together, each with its kind, id, title, year, and whether it is already in the library
+
+#### Scenario: Find an album by its MusicBrainz id
+
+- **GIVEN** the music kinds are served and the metadata service's name search is failing
+- **WHEN** a caller finds an album's MusicBrainz release-group id with `kind: "album"`
+- **THEN** the album is returned with its kind, id, title naming its artist, year, and whether it is in the library
 
 #### Scenario: One kind's source is down
 
@@ -164,10 +188,12 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 ### Add
 
-- `media_add` MUST accept a title's kind and id, an optional `resolution`, and, for a series only, an optional `episodes` choice of `all` or `future`, defaulting to `all`.
+- `media_add` MUST accept a title's kind and id, an optional `resolution` for a kind whose quality axis is resolution, for a series only an optional `episodes` choice of `all` or `future`, and for an artist only an optional `albums` choice of `all` or `future`, each defaulting to `all`.
 - The quality profile MUST be the one [Resolution](#resolution) chooses when the call names a `resolution`, and the one [Deployment Defaults](#deployment-defaults) decides otherwise.
 - `media_add` MUST add the title with the [deployment defaults](#deployment-defaults), monitored, with every other new-record setting taken from the metadata the application's own lookup proposes, and MUST start a search for its missing media.
 - Adding a title already in the library MUST succeed with the outcome `already_in_library`, MUST NOT change the existing record, and MUST NOT start a search, including when the title was added by another call between this call's check and its add.
+- An album add MUST leave the album monitored and MUST NOT monitor any other album; where it adds the album's artist, that artist MUST monitor neither its existing albums nor albums the metadata source later reports.
+- An add of an album the application holds unmonitored MUST monitor it and search for it, change nothing else, and report `added`; where the album's artist is not monitored, the result MUST warn that the album will not be searched for again until it is.
 - An id the metadata source does not know MUST fail with `not_found`.
 - The result MUST carry the title, exactly one outcome, `added` or `already_in_library`, and the resolution of the profile the title now has when that profile has one.
 - An add of a title already in the library MUST NOT change its profile, whatever `resolution` asked for; the result reports the existing profile's resolution, so the caller can see it differs.
@@ -184,6 +210,18 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - **WHEN** a caller adds it again
 - **THEN** the outcome is `already_in_library`, and the existing series' monitoring and settings are unchanged
 
+#### Scenario: Add one album
+
+- **GIVEN** an album whose artist is not in the library
+- **WHEN** a caller adds the album
+- **THEN** the album and its artist are added, only that album is monitored, a search for it is started, and the album is still monitored after the application's first refresh of the artist
+
+#### Scenario: Follow an artist's new albums
+
+- **GIVEN** an artist that is not in the library
+- **WHEN** a caller adds it with `albums: "future"`
+- **THEN** the artist is added with only albums released after the add monitored
+
 #### Scenario: Add a series for new episodes only
 
 - **GIVEN** a series that is not in the library
@@ -194,12 +232,12 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 - `media_status` MUST accept either nothing, for an overview, or a title's kind and id, for that title.
 - A download the applications list once per episode it covers, such as a season pack, MUST be reported as one download, identified by the download rather than by any one of its rows.
-- Every download it reports MUST carry the movie or series title, for a series download an `episodes` label naming every episode it covers as comma-separated runs (`S02E03`, `S02E01–E10`, `S01E09–E10, S02E01`), and exactly one state: `queued`, `downloading`, `waiting`, `importing`, or `stuck`.
+- Every download it reports MUST carry its title — a movie's, a series', or an album's — for a series download an `episodes` label naming every episode it covers as comma-separated runs (`S02E03`, `S02E01–E10`, `S01E09–E10, S02E01`), and exactly one state: `queued`, `downloading`, `waiting`, `importing`, or `stuck`.
 - A download MUST carry its release's resolution when the release's quality names one.
 - A `downloading` download MUST also carry its progress as a whole percentage, and a `stuck` download MUST also carry a one-sentence reason and the remedy `media_fix` would apply to it if state did not change: `replace`, `import`, or `none`.
 - A download for which this process has started an import that has not yet finished MUST be reported `importing`.
 - The overview MUST carry the kinds this deployment serves, its downloads, the titles imported in the last 7 days with their dates, and the titles or episodes due in the next 14 days with their dates.
-- A title's status MUST carry `in_library`; for a title in the library it MUST also carry whether it is monitored, the resolution its profile targets when it has one, the distinct resolutions of the files the library holds for it, how many of its movies or episodes the library has, how many of its monitored, released ones it lacks, its downloads, and its next due date when one is known. An episode is monitored only when it and its series both are; a movie or episode the library does not monitor is never counted as lacking, however long it has been released.
+- A title's status MUST carry `in_library`; for a title in the library it MUST also carry whether it is monitored, the resolution its profile targets when it has one, the distinct resolutions of the files the library holds for it, how many of its units the library has and how many of its monitored, released units it lacks — a movie is its own unit, a series' units are its episodes, an artist's are its albums, and an album is its own — its downloads, and its next due date when one is known. An episode is monitored only when it and its series both are, and an album only when it and its artist both are; a unit the library does not monitor is never counted as lacking, however long it has been released. An album the library has some but not every track of is lacking.
 - Every list in a status result MUST hold at most 10 entries, and a list cut short MUST carry the total it was cut from.
 - `media_status` MUST NOT change any upstream state.
 
@@ -223,14 +261,15 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 ### Fix
 
-- `media_fix` MUST accept a title's kind and id and MUST act on the title's downloads that are `stuck` when the call re-reads them, at most 10 per call, in the order the queue lists them, acting once per download however many episode rows the applications list for it.
+- `media_fix` MUST accept a title's kind and id and MUST act on the title's downloads that are `stuck` when the call re-reads them, at most 10 per call, in the order the queue lists them, acting once per download however many episode or album rows the applications list for it.
 - Where the applications do not identify which rows belong to one download, the remedy for those rows MUST NOT be `import`.
 - A `stuck` download whose remedy is `replace` MUST be blocklisted, removed from the download client together with its downloaded data, and replaced by the application's own search for another release.
-- A `stuck` download whose remedy is `import` MUST have its import started, and that remedy MUST apply only when every file the download holds is importable without any correction and the library's own records show no file for any movie or episode those files map to.
-- Where the library's records cannot establish that a mapped movie or episode has no file, the remedy MUST be `none`.
+- A `stuck` download whose remedy is `import` MUST have its import started, and that remedy MUST apply only when every file the download holds is importable without any correction and the library's own records show no file for any movie, episode, or track those files map to.
+- Where the library's records cannot establish that a mapped movie, episode, or track has no file, the remedy MUST be `none`.
+- For an album, the remedy MUST NOT be `import` unless the files map to the album's selected release and form the whole album group the application would validate, and MUST be `none` for a download whose rows cover an album that is neither the title nor, for an artist, one of its albums.
 - A `stuck` download whose remedy is `none` MUST be left untouched.
 - A remedy `media_fix` chooses MUST NOT delete or replace any file already in the library; `media_fix` MUST NOT act on a download in any state other than `stuck`, and MUST NOT act on any other title's downloads.
-- Immediately before an import is sent, `media_fix` MUST check once more that the library's records show no file for every movie or episode the import is for, and MUST otherwise not send it and report the download `none` with its reason. A file that appears for one of those movies or episodes after that final check and before the instance runs the import, for example from the instance's own automatic import of another download, is outside what this server can observe or prevent, because the applications' manual import cannot be told to refuse an existing file when it runs; that case is accepted.
+- Immediately before an import is sent, `media_fix` MUST check once more that the library's records show no file for every movie, episode, or track the import is for, and MUST otherwise not send it and report the download `none` with its reason. A file that appears for one of those movies, episodes, or tracks after that final check and before the instance runs the import, for example from the instance's own automatic import of another download, is outside what this server can observe or prevent, because the applications' manual import cannot be told to refuse an existing file when it runs; that case is accepted.
 - `media_fix` MUST re-read each download immediately before acting on it, and MUST decide its remedy from that reading rather than from any earlier status result.
 - The result MUST carry, for each download the call considered, its title and `episodes` label exactly as [Status](#status) reports them, and either the action taken, `replaced` or `import_started`, or `none` with a one-sentence reason, and MUST carry how many stuck downloads it left for a later call; a title with nothing stuck MUST produce an empty list.
 - While one call in this process is acting on a download, or has started an import for it that has not been seen to finish, no other `media_fix` call MUST act on that download; a call that meets such a download MUST report it `none` with a reason saying it is already being fixed.
@@ -257,12 +296,12 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 ### Search Again
 
 - `media_search_again` MUST accept a title's kind and id and, for a series, an optional `season` and an optional `episode` within that season.
-- For a movie, a whole series, or a season, it MUST start the application's own search for exactly the released, monitored movies or episodes within that scope that the library has no file for, an episode being monitored only when it and its series both are; it MUST NOT search for a movie or episode the library does not monitor.
+- For a movie, a whole series, a season, an artist, or an album, it MUST start the application's own search for exactly the released, monitored units within that scope that the library lacks, an episode being monitored only when it and its series both are and an album only when it and its artist both are; it MUST NOT search for a unit the library does not monitor.
 - For one episode named by its `season` and `episode`, it MUST start the search for that episode when it is released and the library has no file for it, whether or not it is monitored: naming it is an explicit request.
 - It MUST NOT search for media the library already has or choose or download a specific release itself.
 - When nothing in scope is missing, it MUST start no search.
 - A title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
-- The result MUST carry only the title, the scope, and how many movies or episodes were searched for; the search's outcome is observed through [Status](#status).
+- The result MUST carry only the title, the scope, and how many units were searched for; the search's outcome is observed through [Status](#status).
 
 #### Scenario: Search one season again
 
@@ -292,6 +331,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 - `media_remove` MUST accept a title's kind and id and an optional `delete_files` flag that defaults to `false`.
 - It MUST remove the title from the library, MUST delete the title's files only when `delete_files` is `true`, and MUST NOT exclude the title from future additions.
+- Removing an album MUST stop the library monitoring it and MUST NOT delete its record, which the application would re-create; it MUST delete the album's files only when `delete_files` is `true`.
 - Removing a title that is not in the library, including one another call removed in the meantime, MUST succeed with the outcome `not_in_library` and change nothing.
 - The result MUST carry the title, exactly one outcome, `removed` or `not_in_library`, and whether files were deleted.
 
@@ -316,10 +356,11 @@ flowchart LR
   adapters --> client[Upstream client]
   client --> sonarr[Sonarr]
   client --> radarr[Radarr]
+  client --> lidarr[Lidarr]
   client --> prowlarr[Prowlarr]
 ```
 
-Kind selects the application: movies go to Radarr and series to Sonarr. Each kind is declared once, as [Kinds](#kinds) requires, and the declaration carries everything a tool decides from it: the application, the lookup and the library record, the identifier a title is named by, the unit the library counts and searches — a movie is its own unit, a series is counted and searched by episode — how a download's parts are labelled, the monitoring choice an add accepts, the axis a quality profile is chosen on, the deployment-default settings a new title needs, and the words a result uses. Where a decision is a name, the declaration holds the name; where it is a shape, such as reading a title's units from the library, it holds the function. The tools read the declaration of the kind they were given and never ask which application answered. The one table that runs the other way — which kind a download of a given application is reported as — is exhaustive over the applications, so an application described below the toolset but not placed in a kind fails to compile rather than being reported as the wrong kind. Prowlarr is never addressed by a `media` tool directly; its indexer status may inform an explanation that search sources are failing.
+Kind selects the application: movies go to Radarr, series to Sonarr, and artists and albums to Lidarr. Each kind is declared once, as [Kinds](#kinds) requires, and the declaration carries everything a tool decides from it: the application, the lookup and the library record, the identifier a title is named by, the unit the library counts and searches — a movie is its own unit, a series is counted and searched by episode, an artist by album, and an album is its own unit — how a download's parts are labelled, the monitoring choice an add accepts, the axis a quality profile is chosen on, the deployment-default settings a new title needs, and the words a result uses. Where a decision is a name, the declaration holds the name; where it is a shape, such as reading a title's units from the library, it holds the function. The tools read the declaration of the kind they were given and never ask which application answered. The one table that runs the other way — which kind a download of a given application is reported as — is exhaustive over the applications, so an application described below the toolset but not placed in a kind fails to compile rather than being reported as the wrong kind. Prowlarr is never addressed by a `media` tool directly; its indexer status may inform an explanation that search sources are failing.
 
 ### Download States
 
@@ -332,31 +373,31 @@ The five states are this toolset's own vocabulary over the applications' queue e
 | Downloading with no warning or error | `downloading` |
 | Downloaded and importing, or pending import with no warning | `importing` |
 | An import this process started for it is still queued or running | `importing` |
-| Failed, failed pending, import blocked, client unavailable, or a client warning such as a stalled download | `stuck` |
+| Failed, failed pending, import blocked, import failed, client unavailable, or a client warning such as a stalled download | `stuck` |
 
 And the remedy for a `stuck` download:
 
 | Stuck because | Remedy |
 |---|---|
 | The download failed, or the client reports it stalled | `replace` |
-| Import blocked, a scan finds every file importable with no correction, and the library's records show no file for any movie or episode the files map to | `import` |
-| Import blocked for any other reason, including that the library already has a file for a mapped movie or episode or its records cannot say | `none`, with the reason |
+| Import blocked, a scan finds every file importable with no correction, and the library's records show no file for any movie, episode, or track the files map to — for an album, into its selected release and as its whole album group | `import` |
+| Import blocked or failed for any other reason, including that the library already has a file for a mapped movie, episode, or track or its records cannot say | `none`, with the reason |
 | The download client is unavailable | `none`, because no change can reach the client |
 
 ### Business Logic
 
 `media_add` reuses the `arr` toolset's lookup-by-id and duplicate detection, so an add can never create a second record for a title. Its idempotency comes from that state check rather than from an apply record: repeating an add finds the record the first call made.
 
-`media_fix` gets the same property from a per-download claim plus its re-read. Before acting on a download, a call claims it in process memory, keyed by the download rather than by any one queue row, since a season pack is listed once per episode, and a concurrent call that finds the claim leaves the download alone; so two overlapping calls cannot both act on one download, whichever remedy applies. A replacement's claim lasts until its removal request has returned, after which the download has left the queue and a later call's re-read finds nothing to act on. An import's claim lasts longer, because starting one only queues work upstream and until it runs the download still looks stuck: the claim is held, and the download reported `importing`, until the upstream work is seen to finish. A repeated or concurrent call therefore cannot act twice on the same download within one process lifetime. After a restart that memory is gone. By then the first import has normally finished, and the library-file check refuses to import files into movies or episodes the library now holds; the residual case, a restart while an import is still queued upstream, is accepted. The library-file check is made once more immediately before the import is sent, but it cannot close the gap after it: a file the instance imports from another download for the same movie or episode, between that check and running this import, is replaced, and [Fix](#fix) accepts that case.
+`media_fix` gets the same property from a per-download claim plus its re-read. Before acting on a download, a call claims it in process memory, keyed by the download rather than by any one queue row, since a season pack is listed once per episode, and a concurrent call that finds the claim leaves the download alone; so two overlapping calls cannot both act on one download, whichever remedy applies. A replacement's claim lasts until its removal request has returned, after which the download has left the queue and a later call's re-read finds nothing to act on. An import's claim lasts longer, because starting one only queues work upstream and until it runs the download still looks stuck: the claim is held, and the download reported `importing`, until the upstream work is seen to finish. A repeated or concurrent call therefore cannot act twice on the same download within one process lifetime. After a restart that memory is gone. By then the first import has normally finished, and the library-file check refuses to import files into movies, episodes, or tracks the library now holds; the residual case, a restart while an import is still queued upstream, is accepted. The library-file check is made once more immediately before the import is sent, but it cannot close the gap after it: a file the instance imports from another download for the same movie, episode, or track, between that check and running this import, is replaced, and [Fix](#fix) accepts that case.
 
-Whether a mapped movie or episode already has a file is read from the library's own movie and episode records, never from the import scan. The scan's own existing-file marker depends on fields the supported versions do not send; see [tasks](../../tasks.md).
+Whether a mapped movie, episode, or track already has a file is read from the library's own movie, episode, and track records, never from the import scan. The scan's own existing-file marker depends on fields the supported versions do not send; see [tasks](../../tasks.md).
 
 ### Safety Without Plan and Apply
 
 The `arr` toolset's plan and apply exist so a caller can inspect effects before committing to them. The `media` toolset trades that for a narrower set of effects, each of which is either additive or confined to a download that is already failing:
 
-- Without `media_remove`, which is published only when the operator enables it, no `media` tool chooses to delete or replace a library file. `media_fix` removes only a stuck download and its incomplete data from the download client, and imports only into movies and episodes the library's records show no file for when it checks them one last time, immediately before sending the import.
-- One narrow case remains: if, in the seconds between that last check and the instance running the import, the instance itself imports another download for the same movie or episode, this import replaces that file, because the applications' manual import cannot be told to refuse an existing file. That case is accepted.
+- Without `media_remove`, which is published only when the operator enables it, no `media` tool chooses to delete or replace a library file. `media_fix` removes only a stuck download and its incomplete data from the download client, and imports only into movies, episodes, and tracks the library's records show no file for when it checks them one last time, immediately before sending the import.
+- One narrow case remains: if, in the seconds between that last check and the instance running the import, the instance itself imports another download for the same movie, episode, or track, this import replaces that file, because the applications' manual import cannot be told to refuse an existing file. That case is accepted.
 - Removal from the library exists only when the operator enables it, and deletes files only when the call asks.
 - Every remedy is decided from a reading taken immediately before it is applied.
 
@@ -368,14 +409,15 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 - Anime, daily, and standard series types, minimum availability, season folders, and tags are taken from the lookup's proposal or the application's defaults and cannot be chosen per call.
 - Choosing a specific release, manual import with corrections, history and blocklist editing, configuration observation, and library edits other than add and remove are `arr` toolset features only.
 - Media results are bounded by the fixed limits above. Projections, detail levels, and paging are `arr` toolset features only.
-- Adding a title always starts a search for it, and adding never chooses monitoring finer than all or future episodes. A caller who needs anything else uses the `arr` toolset.
-- A kind is a declaration, and the toolset has two. Serving another kind of media is a change to this specification that declares the kind, states its identity, its units, its monitoring choice, its quality axis, and its settings, and re-measures the listing against [Minimal Footprint](#minimal-footprint).
+- Adding a title always starts a search for it, and adding never chooses monitoring finer than all or future episodes or albums. A caller who needs anything else uses the `arr` toolset.
+- A kind is a declaration, and the toolset has four. Serving another kind of media is a change to this specification that declares the kind, states its identity, its units, its monitoring choice, its quality axis, and its settings, and re-measures the listing against [Minimal Footprint](#minimal-footprint).
 
 ## Open Questions
 
 - **Changing a title's resolution.** `media_add` never changes an existing title's profile, and no `media` tool can. Default: not offered. A deployment that publishes both toolsets lets a caller use `arr_library_change`; otherwise removal and re-adding, where removal is enabled, is the only route.
 
 - **Upgrades.** `media_search_again` searches for media the title lacks. Searching for better versions of media it already has, the cutoff-unmet search, is not offered. Default: not offered until a caller asks for it.
+- **Quality for music.** Artists and albums have no quality axis, so their quality profile is always the deployment default. Default: not offered until a caller asks for a choice such as lossless or lossy.
 - **Stalled-download threshold.** A client warning is treated as stuck as soon as the application reports it. Some stalls recover on their own. Default: no grace period; revisit if live use shows premature replacements.
 
 ## References
@@ -395,3 +437,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-11-08 | `media_find` refuses search text that is only whitespace and ignores surrounding whitespace | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-11-08 | What a title lacks, and what a movie, series, or season search covers, are the monitored, released media only; one named episode is searched monitored or not | [0032-media-toolset-activity](../../changes/0032-media-toolset-activity.md) |
 | 2026-12-18 | Kinds made a declared contract: one declaration per kind names its application, record, lookup, unit, labels, settings, and words, tools decide from the kind alone, identity is each kind's metadata identifier, and default variables follow `ARR_MCP_MEDIA_<KIND>_<SETTING>` | [0037-media-toolset-kind-profiles](../../changes/0037-media-toolset-kind-profiles.md) |
+| 2026-12-18 | Artist and album kinds served by Lidarr: MusicBrainz identity, album membership as monitoring, metadata-profile defaults, resolution refused for kinds with no quality axis, find by id, the one-album add, the album as the unit, and the listing cap raised to 13 500 bytes | [0042-music-media-kinds](../../changes/0042-music-media-kinds.md) |
