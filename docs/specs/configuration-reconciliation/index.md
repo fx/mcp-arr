@@ -8,17 +8,19 @@ The exposed surface is observation only. The write surface is withdrawn, and the
 
 ## Background
 
-Sonarr, Radarr, and Prowlarr expose dynamic provider schemas and full-resource updates for indexers, download clients, applications, notifications, lists, metadata, proxies, profiles, formats, roots, tags, and related settings. Unknown, masked, and version-specific fields must be preserved even when they are not shown to the calling agent.
+Sonarr, Radarr, Lidarr, and Prowlarr expose dynamic provider schemas and full-resource updates for indexers, download clients, applications, notifications, lists, metadata, proxies, profiles, formats, roots, tags, and related settings. Unknown, masked, and version-specific fields must be preserved even when they are not shown to the calling agent.
 
 ## Requirements
 
 ### Observe Configuration
 
 - `arr_config_observe` MUST expose sanitized current-state views for supported provider, profile, format, tag, root, remote-path, list, exclusion, and application-sync configuration.
+- Lidarr's metadata profiles, which decide the album types and release statuses an artist's library holds, MUST be observable as their own domain.
 - Observation MUST use explicit output allowlists and MUST drop unknown fields from model-facing results.
 - Secret fields MUST be represented as configured or unconfigured rather than returning their current values.
 - Observation MUST distinguish unsupported, unavailable, and unconfigured capabilities.
 - Every part of an observation payload MUST be governed by the query's page bound, so no detail level makes a result grow without one.
+- A collection an application does not page, such as Lidarr's import-list exclusions, MUST be windowed by the query's page bound after it is read.
 - An observation MUST NOT return the instance's provider template catalogue, and any provider-schema read an operation needs MUST be internal to that operation rather than published to the caller.
 
 #### Scenario: Observe a provider domain at full detail
@@ -181,3 +183,4 @@ None.
 | 2026-08-28 | Provider template derivation made internal; observation payloads required to be bounded in every part | [0016-bounded-provider-schema-observation](../../changes/0016-bounded-provider-schema-observation.md) |
 | 2026-08-28 | Write surface withdrawn; reconciliation requirements retained as design rather than current behavior | [0020-withdraw-configuration-writes](../../changes/0020-withdraw-configuration-writes.md) |
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
+| 2026-12-18 | Lidarr metadata profiles made an observable domain, and unpaged collections required to be windowed by the page bound | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |

@@ -300,3 +300,38 @@ changes:
     spec: media-toolset
     status: complete
     depends_on: ["0036"]
+  - id: "0038"
+    name: music-fixture-vocabulary
+    path: changes/0038-music-fixture-vocabulary.md
+    description: Teach the capture and fixture screen a music library's identifying fields, MusicBrainz id stand-ins, and Lidarr's vocabulary, with enumeration words keyed to the applications that ship them
+    spec: architecture
+    status: draft
+    depends_on: []
+  - id: "0039"
+    name: lidarr-library-and-activity-reads
+    path: changes/0039-lidarr-library-and-activity-reads.md
+    description: Add Lidarr 3.1.6.5079 as a read-only media application of the arr toolset, with its descriptor, fixtures, profile, library views, activity, configuration, jobs, and the metadata_unavailable error
+    spec: library-management
+    status: draft
+    depends_on: ["0036", "0037", "0038"]
+  - id: "0040"
+    name: lidarr-library-mutations
+    path: changes/0040-lidarr-library-mutations.md
+    description: Extend arr library changes to Lidarr artists, albums, and track files, with the one-album add that stays monitored and every unnamed effect disclosed
+    spec: library-management
+    status: draft
+    depends_on: ["0036", "0039"]
+  - id: "0041"
+    name: lidarr-acquisition-and-import
+    path: changes/0041-lidarr-acquisition-and-import.md
+    description: Extend release search, grab, automatic search, queue resolution, history and blocklist changes, and album-group manual import with a non-destructive replace flag and a mapping guard to Lidarr
+    spec: acquisition-and-import
+    status: draft
+    depends_on: ["0036", "0039"]
+  - id: "0042"
+    name: music-media-kinds
+    path: changes/0042-music-media-kinds.md
+    description: Serve artists and albums through the media toolset with MusicBrainz identity, metadata-profile defaults, the album as the unit, and a re-measured listing cap
+    spec: media-toolset
+    status: draft
+    depends_on: ["0037", "0039", "0040", "0041"]

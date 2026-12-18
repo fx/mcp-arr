@@ -8,7 +8,7 @@ This specification defines the stable MCP tool surface, how a deployment selects
 
 Mirroring upstream HTTP operations produces a large, brittle tool catalog. Conversely, one generic dispatcher hides the same catalog inside an untyped argument object. The desired surface uses a small set of explicitly typed domain tools.
 
-The server offers two such surfaces. The `arr` toolset exposes the applications' own model — fourteen tools with application selection, configuration references, and plan/apply — for operators who know Sonarr, Radarr, and Prowlarr. The `media` toolset, owned by [Media Toolset](../media-toolset/), talks about movies, series, and downloads and makes those choices itself. A process publishes either of them, or both side by side. Unless a requirement here names the `arr` toolset, it applies to every published tool in both. The domain specifications — Library Management, Activity Management, Acquisition and Import, and Configuration Reconciliation — govern the `arr` toolset only.
+The server offers two such surfaces. The `arr` toolset exposes the applications' own model — fourteen tools with application selection, configuration references, and plan/apply — for operators who know Sonarr, Radarr, Lidarr, and Prowlarr. The `media` toolset, owned by [Media Toolset](../media-toolset/), talks about movies, series, artists, albums, and downloads and makes those choices itself. A process publishes either of them, or both side by side. Unless a requirement here names the `arr` toolset, it applies to every published tool in both. The domain specifications — Library Management, Activity Management, Acquisition and Import, and Configuration Reconciliation — govern the `arr` toolset only.
 
 Related behavior:
 
@@ -146,7 +146,9 @@ This parity is about the argument schema only. Cross-property correlations discl
 
 ### Error Contract
 
-- Tool execution errors MUST use stable error codes for invalid input, unconfigured application, unsupported capability, unavailable application, upstream authentication, upstream rejection, rate limit, timeout, stale reference, stale plan, conflict, partial failure, unexpected response, not found, and deployment configuration.
+- Tool execution errors MUST use stable error codes for invalid input, unconfigured application, unsupported capability, unavailable application, upstream authentication, upstream rejection, rate limit, timeout, stale reference, stale plan, conflict, partial failure, unexpected response, not found, deployment configuration, and metadata unavailable.
+- A response that an application's own description identifies as the failure of a metadata service it depends on, from an instance that is reachable and authenticated the request, MUST be reported as `metadata_unavailable`, MUST be recoverable, and its remediation MUST say to retry later and name any lookup that application can still answer without that service.
+- A response with the same status that the application's description does not identify as a metadata-service failure MUST keep the code it would otherwise have, so no other failure is reported as `metadata_unavailable`.
 - A failure that only the operator can correct, because the deployment's configuration does not determine a choice the call needs, MUST be reported as `deployment_configuration`, and its remediation MUST say that the operator has to act and name what to change: the environment variable, or the setting on the instance.
 - Recoverable tool errors MUST include a safe remediation hint.
 - An error result's text summary MUST carry the stable error code and the remediation hint, because a caller may see only the summary when a call reports failure.
@@ -166,6 +168,12 @@ This parity is about the argument schema only. Cross-property correlations discl
 - **GIVEN** a caller invokes a tool whose selected variant the target application does not support
 - **WHEN** the caller reads only the result's text summary
 - **THEN** the summary names the error code and the remediation hint rather than reporting an unqualified failure
+
+#### Scenario: A metadata service is failing
+
+- **GIVEN** a configured music application is reachable and its metadata service is failing
+- **WHEN** a caller looks a title up by name
+- **THEN** the result reports `metadata_unavailable`, carries none of the application's error text or trace, and its remediation says to retry later or look the title up by its metadata id
 
 #### Scenario: Recover from an expired release reference
 
@@ -317,3 +325,4 @@ None.
 | 2026-08-28 | Remediation required to be actionable by the caller; a failure in a request the server composed classified as an unexpected response | [0023-radarr-exclusion-route](../../changes/0023-radarr-exclusion-route.md) |
 | 2026-11-07 | Toolset selection added; plan/apply, references, receipts, jobs, and projection scoped to the `arr` toolset; `not_found` and `deployment_configuration` error codes added | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-11-07 | `media` made the default toolset | [0033-media-default-toolset](../../changes/0033-media-default-toolset.md) |
+| 2026-12-18 | `metadata_unavailable` error code added for a failing metadata service behind a reachable application | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |

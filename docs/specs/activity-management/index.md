@@ -6,7 +6,7 @@ This specification defines queue, history, blocklist, health, command, and job b
 
 ## Background
 
-Sonarr and Radarr queues contain tracked download-client items and pending delayed/fallback releases with different valid actions. Their delete flags have consequential precedence and can delete client data or trigger replacement searches. Prowlarr contributes history, indexer status/statistics, health, scheduled tasks, and command activity.
+Sonarr, Radarr, and Lidarr queues contain tracked download-client items and pending delayed/fallback releases with different valid actions. Their delete flags have consequential precedence and can delete client data or trigger replacement searches. A Lidarr queue row is one album of a download, and deleting it acts on the whole download. Prowlarr contributes history, indexer status/statistics, health, scheduled tasks, and command activity.
 
 Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
@@ -18,6 +18,10 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Prowlarr activity views MUST include indexer status and sanitized performance aggregates without returning caller hosts or user-agent aggregates.
 - Activity output MUST preserve status messages, tracked download status/state, download identity through opaque references, and normalized application/media associations.
 - Activity queries MUST use bounded upstream paging and MUST NOT fetch an entire queue merely to emulate a page.
+- Where an application offers a paged route that serves the same media filter as an unpaged one, as Lidarr's paged history does for an artist or album, a scoped activity read MUST use the paged route with the query's page bound.
+- A media filter that an application's route does not offer, such as a Lidarr blocklist filtered by artist, MUST be refused as unsupported rather than emulated by reading the whole collection.
+- Tracked states and history events MUST be reported in each application's own vocabulary, including Lidarr's failed, failed-pending, and import-failed states and its track and album events.
+- A download protocol the server does not model, including one a plug-in adds, MUST be reported as unknown rather than refused, guessed, or echoed.
 
 #### Scenario: Diagnose a blocked import
 
@@ -44,6 +48,13 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `blocklist_and_remove` MUST require an explicit replacement-search choice of allow or suppress.
 - `change_category_mark_imported` MUST be compiled without also requesting client removal.
 - `ignore_tracking` MUST be compiled without removal, blocklist, or category-change flags.
+- A plan to resolve a tracked download, or to mark its history failed, that covers several library records, such as a Lidarr download of several albums or of several artists' albums, MUST list every record the action affects, established from every row or record of that download rather than from one artist's, MUST refuse as `conflict` when that set cannot be read completely within the server's read bound, and where a replacement search is allowed MUST disclose that it may cover each artist the download covers.
+
+#### Scenario: Resolve one album of a multi-album download
+
+- **GIVEN** a failed Lidarr download covers two albums and is listed as two queue rows
+- **WHEN** the caller plans `blocklist_and_remove` for one row
+- **THEN** the plan lists both albums as removed from the queue, and the request sends all four delete flags explicitly
 
 #### Scenario: Blocklist without replacement search
 
@@ -143,3 +154,5 @@ None.
 | 2026-08-25 | Queue-resolution implementation planned | [0006-queue-resolution](../../changes/0006-queue-resolution.md) |
 | 2026-08-25 | History/blocklist mutation implementation planned | [0010-history-and-blocklist-mutations](../../changes/0010-history-and-blocklist-mutations.md) |
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
+| 2026-12-18 | Lidarr activity reads added: per-application tracked states and events, unsupported media filters refused, scoped reads kept on paged routes, and unmodelled protocols reported as unknown | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
+| 2026-12-18 | Resolution of a download covering several records required to list every record it acts on, established from the whole download, and refused when that cannot be read within the bound | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
