@@ -28,7 +28,18 @@ export const fixtureRoot = fileURLToPath(new URL("../fixtures", import.meta.url)
 export const testApiKeys: Readonly<Record<ApplicationId, string>> = {
   sonarr: "sonarr-secret-key",
   radarr: "radarr-secret-key",
+  lidarr: "lidarr-secret-key",
   prowlarr: "prowlarr-secret-key",
+};
+
+/**
+ * The Lidarr instance a test adds beside the others, kept apart from
+ * {@link allApplicationsEnvironment} so a test that enumerates the applications
+ * it configured is not changed by an application it never meant to configure.
+ */
+export const lidarrEnvironment: EnvironmentRecord = {
+  LIDARR_URL: "https://lidarr.example.invalid/lidarr",
+  LIDARR_API_KEY: testApiKeys.lidarr,
 };
 
 export const allApplicationsEnvironment: EnvironmentRecord = {
@@ -209,6 +220,12 @@ export const sampleBranchInputs: Readonly<Record<ToolName, readonly Record<strin
     { view: "movie_files", movie: sampleReferences.media },
     { view: "missing_movies" },
     { view: "cutoff_unmet_movies" },
+    { view: "artists" },
+    { view: "albums", artist: sampleReferences.media },
+    { view: "tracks", album: sampleReferences.media },
+    { view: "track_files", artist: sampleReferences.media },
+    { view: "missing_albums" },
+    { view: "cutoff_unmet_albums" },
     { view: "calendar", start: "2026-01-01", end: "2026-01-31" },
     { view: "lookup", term: "example" },
   ],

@@ -9,6 +9,8 @@ import type { EnvironmentConfiguration, InstanceConfiguration } from "../config/
 import { findInstance } from "../config/environment.js";
 import { createUpstreamClient, type FetchLike, type UpstreamClient } from "../http/client.js";
 import { isUpstreamError, type UpstreamErrorKind } from "../http/errors.js";
+import { isMediaApplication } from "./library/model.js";
+import { mediaApplicationProfiles } from "./media-application.js";
 import { meetsMinimumVersion } from "./version.js";
 
 export const systemStatusPath = "system/status";
@@ -212,6 +214,9 @@ export function createAdapterRegistry(
       timeoutMs: configuration.upstreamTimeoutMs,
       fetch: dependencies.fetch,
       signal: dependencies.signal,
+      metadataFailure: isMediaApplication(descriptor.id)
+        ? mediaApplicationProfiles[descriptor.id].metadataFailure
+        : undefined,
     });
 
   // Every configured key, held only so text can be checked against them. They

@@ -4,6 +4,7 @@ import { createToolError, type ToolError, toolErrorForThrown } from "../../tools
 import { type Continuation, isCalendarWindow, maxPageSize } from "../../tools/schemas/common.js";
 import { kindFacts, mediaApplicationProfiles } from "../media-application.js";
 import { lookupApplications } from "./changes.js";
+import * as lidarr from "./lidarr.js";
 import {
   type CalendarEvent,
   isMediaApplication,
@@ -61,6 +62,12 @@ export type LibraryViewData =
   | { readonly view: "cutoff_unmet_episodes"; readonly items: readonly WantedItem[] }
   | { readonly view: "missing_movies"; readonly items: readonly WantedItem[] }
   | { readonly view: "cutoff_unmet_movies"; readonly items: readonly WantedItem[] }
+  | { readonly view: "artists"; readonly items: readonly MediaItem[] }
+  | { readonly view: "albums"; readonly items: readonly MediaItem[] }
+  | { readonly view: "tracks"; readonly items: readonly MediaItem[] }
+  | { readonly view: "track_files"; readonly items: readonly MediaFile[] }
+  | { readonly view: "missing_albums"; readonly items: readonly WantedItem[] }
+  | { readonly view: "cutoff_unmet_albums"; readonly items: readonly WantedItem[] }
   | { readonly view: "calendar"; readonly items: readonly CalendarEvent[] }
   | { readonly view: "lookup"; readonly items: readonly LookupResult[] };
 
@@ -159,6 +166,27 @@ async function runView(
       const page = await radarr.listWantedMovies(client, window, request);
       return viewResult({ view: request.view, items: page.items }, page);
     }
+    case "artists": {
+      const page = await lidarr.listArtists(client, window, request);
+      return viewResult({ view: request.view, items: page.items }, page);
+    }
+    case "albums": {
+      const page = await lidarr.listAlbums(client, window, request);
+      return viewResult({ view: request.view, items: page.items }, page);
+    }
+    case "tracks": {
+      const page = await lidarr.listTracks(client, window, request);
+      return viewResult({ view: request.view, items: page.items }, page);
+    }
+    case "track_files": {
+      const page = await lidarr.listTrackFiles(client, window, request);
+      return viewResult({ view: request.view, items: page.items }, page);
+    }
+    case "missing_albums":
+    case "cutoff_unmet_albums": {
+      const page = await lidarr.listWantedAlbums(client, window, request);
+      return viewResult({ view: request.view, items: page.items }, page);
+    }
     case "calendar": {
       const page = await mediaApplicationProfiles[application].library.calendar(
         client,
@@ -197,8 +225,9 @@ export function runLibraryQuery(
 }
 
 /** The reader each lookup kind is answered by, from the profile of the application that owns it. */
-const lookupReaders = kindFacts(lookupApplications, (profile, kind) =>
-  profile.lookup.kind === kind ? profile.library.lookup : undefined,
+const lookupReaders = kindFacts(
+  lookupApplications,
+  (profile, kind) => profile.lookups.find((lookup) => lookup.kind === kind)?.read,
 );
 
 /**

@@ -10,9 +10,25 @@ export const upstreamErrorKinds = [
   "not-found",
   "rate-limit",
   "unexpected-response",
+  "metadata-unavailable",
 ] as const;
 
 export type UpstreamErrorKind = (typeof upstreamErrorKinds)[number];
+
+/**
+ * The answer an application gives when the metadata service it depends on
+ * failed, rather than the instance, the request, or something in front of it:
+ * a status, and a JSON error body whose `message` names the service.
+ *
+ * Stated per application by its profile, so only the application whose own
+ * description identifies the answer is ever read this way, and a matching
+ * status alone is never enough.
+ */
+export interface MetadataFailure {
+  readonly status: number;
+  /** Text the error body's `message` carries exactly when the service failed. */
+  readonly messageNames: string;
+}
 
 /** Why a request body could not be sent. Currently one case, kept typed. */
 export type UpstreamBodyProblem = "unserializable";
@@ -88,6 +104,8 @@ function formatMessage(kind: UpstreamErrorKind, details: UpstreamErrorDetails): 
       return `${subject} was rate limited by the instance${describeStatus(details.status)}`;
     case "unexpected-response":
       return `${subject} returned an unexpected response${describeStatus(details.status)}`;
+    case "metadata-unavailable":
+      return `${subject} failed because the instance's metadata service is unavailable${describeStatus(details.status)}`;
   }
 }
 

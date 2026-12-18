@@ -134,11 +134,21 @@ const propertyKeyPattern = /^[a-zA-Z0-9_.-]{1,64}$/u;
  * `deployment_configuration`, and did not move: the published envelope carries
  * its errors unconstrained, so no code reaches the listing.
  *
+ * Lidarr's reads raised it. Re-measured off a spawned server at 61,443 bytes,
+ * up 6,588 from 54,855: 6,077 in `arr_library_query` (5,534 of them the six
+ * music views' payload paths in its output documentation, 543 their inputs),
+ * 419 in `arr_activity_query` (the album and track associations), 47 for the
+ * metadata-profile domain, and 9 in each of five tools whose `application`
+ * enumeration names Lidarr. `metadata_unavailable` added nothing, for the reason
+ * above. A delay-profile entry's `delayMinutes`, which Lidarr's per-protocol
+ * delay policy is observed through, then added 30 in `arr_config_observe`, for
+ * 61,473 bytes. The ceiling is 62,000: that measurement plus 527 bytes.
+ *
  * The margin is sized against what it has to catch. The cheapest way for the
  * bulk to come back is one tool publishing its payload schema again, and the
  * smallest of those is `arr_job_get`'s at 1,483 bytes — so a margin under that
  * cannot hide even the least expensive regression, while still leaving room for
- * a tool description or a few payload fields. The 535 bytes here are well
+ * a tool description or a few payload fields. The 527 bytes here are well
  * inside it.
  *
  * The number moves in both directions, and lowering it is as deliberate as
@@ -146,7 +156,7 @@ const propertyKeyPattern = /^[a-zA-Z0-9_.-]{1,64}$/u;
  * old measurement would keep the shape of a guard while admitting several times
  * the regression it was written to catch.
  */
-const listingByteCeiling = 55_400;
+const listingByteCeiling = 62_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -613,7 +623,9 @@ describe("built stdio tool surface", () => {
     const properties = isRecord(schema.properties) ? schema.properties : {};
     const application = isRecord(properties.application) ? properties.application : {};
     expect(application.type).toBe("string");
-    expect(application.enum).toEqual(["sonarr", "radarr"]);
+    // The declared media application set, which this enumeration is derived
+    // from; the wanted search's own support list is what refuses Lidarr.
+    expect(application.enum).toEqual(["sonarr", "radarr", "lidarr"]);
   });
 
   it("returns the unsupported_capability error without contacting an instance", async () => {
@@ -688,7 +700,7 @@ describe("built stdio tool surface", () => {
       await child.initializeSession(1, LATEST_PROTOCOL_VERSION);
       // Only Sonarr is configured and its reserved `.invalid` host cannot
       // resolve, so the report is deterministic: one unreachable instance and
-      // two unconfigured ones, with the whole result still succeeding.
+      // three unconfigured ones, with the whole result still succeeding.
       const called = (await child.request(2, "tools/call", {
         name: "arr_capabilities",
         arguments: {},
@@ -705,13 +717,14 @@ describe("built stdio tool surface", () => {
       ).toEqual([
         ["sonarr", "ok", "unavailable"],
         ["radarr", "ok", "unconfigured"],
+        ["lidarr", "ok", "unconfigured"],
         ["prowlarr", "ok", "unconfigured"],
       ]);
       // The summary has to agree with the structured half. Asserting only that
       // it mentions the tool name is what let it claim "sonarr ok" while the
       // report beside it said the instance was unreachable.
       expect(called.result?.content?.[0]?.text).toBe(
-        "arr_capabilities: no application available; sonarr unavailable, radarr unconfigured, prowlarr unconfigured",
+        "arr_capabilities: no application available; sonarr unavailable, radarr unconfigured, lidarr unconfigured, prowlarr unconfigured",
       );
 
       await child.terminateGracefully();

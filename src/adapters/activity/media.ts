@@ -24,9 +24,13 @@ import {
 import type { DetailLevel } from "../library/requests.js";
 import {
   episodesOf,
+  levelOf,
   type MediaActivityProfile,
+  type MediaChildProfile,
   mediaApplicationProfiles,
+  protocolOf,
 } from "../media-application.js";
+import { UnservedOperationError } from "../unserved.js";
 import type {
   BlocklistRecord,
   DiskCondition,
@@ -128,6 +132,8 @@ const queueRecordSchema = z.object({
   seriesId: optionalUpstreamId,
   episodeId: optionalUpstreamId,
   movieId: optionalUpstreamId,
+  artistId: optionalUpstreamId,
+  albumId: optionalUpstreamId,
 });
 
 type QueueUpstream = z.infer<typeof queueRecordSchema>;
@@ -158,6 +164,8 @@ export const blocklistRecordSchema = z.object({
   seriesId: optionalUpstreamId,
   episodeIds: z.array(upstreamId).nullish(),
   movieId: optionalUpstreamId,
+  artistId: optionalUpstreamId,
+  albumIds: z.array(upstreamId).nullish(),
 });
 
 const diskSpaceSchema = z.object({
@@ -173,6 +181,7 @@ function mediaIdOf(
   record: {
     readonly seriesId?: number | null | undefined;
     readonly movieId?: number | null | undefined;
+    readonly artistId?: number | null | undefined;
   },
 ): number | undefined {
   const id = count(record[profile.record.field]);
@@ -188,16 +197,57 @@ function mediaAssociation(profile: MediaProfile, id: number | undefined): MediaR
   return mediaRef(profile.application, profile.record.kind, id);
 }
 
+/**
+ * The record of one level beneath the top-level one that a row names, where
+ * the application has that level.
+ */
+function levelAssociation(
+  level: MediaChildProfile | undefined,
+  application: MediaApplication,
+  value: number | null | undefined,
+): MediaRef | undefined {
+  const id = count(value);
+  if (level === undefined || id === undefined || id <= 0) {
+    return undefined;
+  }
+  return mediaRef(application, level.kind, id);
+}
+
 function episodeAssociation(
   profile: MediaProfile,
   value: number | null | undefined,
 ): MediaRef | undefined {
-  const id = count(value);
-  const episodes = episodesOf(profile);
-  if (episodes === undefined || id === undefined || id <= 0) {
-    return undefined;
-  }
-  return mediaRef(profile.application, episodes.kind, id);
+  return levelAssociation(episodesOf(profile), profile.application, value);
+}
+
+function albumAssociation(
+  profile: MediaProfile,
+  value: number | null | undefined,
+): MediaRef | undefined {
+  return levelAssociation(levelOf(profile, "album"), profile.application, value);
+}
+
+/** One member, only where it has a value. */
+function defined<TKey extends string, TValue>(
+  key: TKey,
+  value: TValue | undefined,
+): { [K in TKey]?: TValue } {
+  return (value === undefined ? {} : { [key]: value }) as { [K in TKey]?: TValue };
+}
+
+/**
+ * The download protocol a row names, in the server's words.
+ *
+ * Where the application writes the normalized words itself, the word is passed
+ * through the sanitizer as every other label is. Where it writes words of its
+ * own, the profile maps them, and any other word — a plug-in's protocol — is
+ * `unknown`: never refused, guessed at, or echoed.
+ */
+export function protocolWord(
+  profile: MediaProfile,
+  value: string | null | undefined,
+): string | undefined {
+  return protocolOf(profile.protocols, safeLabel(value));
 }
 
 /**
@@ -208,16 +258,14 @@ function episodeAssociation(
  * back — so the whole list is mapped, and an empty one is absent rather than
  * reported as a record that names no episode at all.
  */
-function episodeAssociations(
-  profile: MediaProfile,
+function levelAssociations(
+  associate: (value: number) => MediaRef | undefined,
   values: readonly number[] | null | undefined,
 ): readonly MediaRef[] | undefined {
   if (!Array.isArray(values)) {
     return undefined;
   }
-  const refs = values
-    .map((value) => episodeAssociation(profile, value))
-    .filter((ref): ref is MediaRef => ref !== undefined);
+  const refs = values.map(associate).filter((ref): ref is MediaRef => ref !== undefined);
   return refs.length === 0 ? undefined : refs;
 }
 
@@ -283,6 +331,9 @@ export function mapQueueItem(
     title: safeText(record.title, maxTitleLength) ?? `queue item ${record.id}`,
     media: mediaAssociation(profile, mediaId),
     episode: episodeAssociation(profile, record.episodeId),
+    // Present only where the application names one, so a row from an
+    // application with no albums carries no such member at all.
+    ...defined("album", albumAssociation(profile, record.albumId)),
     quality: qualityName(record.quality),
     resolution: qualityResolution(record.quality),
     evidence: {
@@ -311,7 +362,7 @@ export function mapQueueItem(
     // the salted digest of it, which is enough to recognize the same download
     // in a history record and nothing more.
     origin: present({
-      protocol: safeLabel(record.protocol),
+      protocol: protocolWord(profile, record.protocol),
       indexer: safeLabel(record.indexer),
       downloadClient: safeLabel(record.downloadClient),
       downloadIdentity: downloadIdentity(record.downloadId),
@@ -393,6 +444,9 @@ export async function readQueueDetails(
   request: ActivityRequestFor<"queue_details">,
   profile: MediaProfile,
 ): Promise<QueueItem | undefined> {
+  if (request.mediaId === undefined && profile.unscopedDetail === "paged_queue") {
+    return findOnQueuePage(client, request, profile);
+  }
   const body = await client.get(mediaRoutes.queueDetails, {
     ...profile.queueInclude,
     ...(request.mediaId === undefined ? {} : { [profile.detailParameter]: request.mediaId }),
@@ -410,6 +464,37 @@ export async function readQueueDetails(
     map: (record) => mapQueueItem(profile, record, request.detail),
   });
   return page.items[0];
+}
+
+/**
+ * A row that names no record, found on the paged queue.
+ *
+ * Lidarr answers an unscoped `queue/details` with the whole queue, so a row it
+ * never associated with an artist is looked for on one page of the paged
+ * `queue` instead, which carries rows of unknown artists and is bounded by the
+ * projection's scan bound. A row beyond that page is reported absent, as a row
+ * beyond the bound of an unscoped `queue/details` is.
+ */
+async function findOnQueuePage(
+  client: UpstreamClient,
+  request: ActivityRequestFor<"queue_details">,
+  profile: MediaProfile,
+): Promise<QueueItem | undefined> {
+  const body = await client.get(mediaRoutes.queue, {
+    ...profile.queueInclude,
+    page: 1,
+    pageSize: defaultScanLimit,
+    sortKey: "timeleft",
+    sortDirection: "ascending",
+  });
+  const envelope = parseActivity(
+    pagedEnvelope(queueRecordSchema),
+    body,
+    profile.application,
+    mediaRoutes.queue,
+  );
+  const record = envelope.records.find((candidate) => candidate.id === request.queueItemId);
+  return record === undefined ? undefined : mapQueueItem(profile, record, request.detail);
 }
 
 /** Every queue row filed under one series or movie, in the order upstream listed them. */
@@ -487,9 +572,13 @@ export function mapBlocklistRecord(
     title: safeText(record.sourceTitle, maxTitleLength),
     date: safeLabel(record.date),
     media: mediaAssociation(profile, mediaId),
-    episodes: episodeAssociations(profile, record.episodeIds),
+    episodes: levelAssociations((value) => episodeAssociation(profile, value), record.episodeIds),
+    ...defined(
+      "albums",
+      levelAssociations((value) => albumAssociation(profile, value), record.albumIds),
+    ),
     quality: qualityName(record.quality),
-    protocol: safeLabel(record.protocol),
+    protocol: protocolWord(profile, record.protocol),
     indexer: safeLabel(record.indexer),
     message: safeText(record.message),
   };
@@ -508,6 +597,10 @@ export async function readBlocklist(
   request: ActivityRequestFor<"blocklist">,
   profile: MediaProfile,
 ): Promise<AdapterPage<BlocklistRecord>> {
+  if (request.mediaIds !== undefined && !profile.blocklistMediaFilter) {
+    // Emulating the filter would mean reading the whole blocklist.
+    throw new UnservedOperationError(profile.application, "filtering the blocklist by media");
+  }
   const body = await client.get(mediaRoutes.blocklist, {
     page: pageNumberFor(window),
     pageSize: window.pageSize,
@@ -595,11 +688,21 @@ export function mapMediaHistoryRecord(
     title: safeText(record.sourceTitle, maxTitleLength),
     media: mediaAssociation(profile, mediaId),
     episode: episodeAssociation(profile, record.episodeId),
+    ...defined("album", albumAssociation(profile, record.albumId)),
+    ...defined("track", levelAssociation(levelOf(profile, "track"), application, record.trackId)),
     quality: qualityName(record.quality),
     downloadIdentity: downloadIdentity(record.downloadId),
     successful: flag(record.successful),
-    data: detail === "full" ? mediaHistoryData(record.data) : undefined,
+    data: detail === "full" ? historyData(profile, record.data) : undefined,
   };
+}
+
+/** A history record's allowlisted data, with its protocol in the server's words. */
+function historyData(profile: MediaProfile, bag: HistoryUpstream["data"]) {
+  const data = mediaHistoryData(bag);
+  return data === undefined || data.protocol === undefined
+    ? data
+    : { ...data, protocol: protocolWord(profile, data.protocol) };
 }
 
 export async function readMediaHistory(
@@ -609,20 +712,45 @@ export async function readMediaHistory(
   profile: MediaProfile,
 ): Promise<AdapterPage<HistoryRecord>> {
   const application = profile.application;
-  const only = request.mediaIds?.length === 1 ? request.mediaIds[0] : undefined;
   const wanted = request.mediaIds === undefined ? undefined : new Set(request.mediaIds);
 
   const map = (record: HistoryUpstream): HistoryRecord =>
     mapMediaHistoryRecord(profile, record, request.detail);
 
+  const history = profile.history;
+  if (history.paged) {
+    // Every record the query names goes in one request to the paged route, or
+    // the one album it names; never a route of its own, and never
+    // `history/since`, both of which answer unpaged.
+    return readHistory(client, window, request, {
+      application,
+      filter:
+        request.albumId !== undefined
+          ? { [history.childParameter]: request.albumId }
+          : request.mediaIds === undefined
+            ? undefined
+            : { [history.parameter]: [...request.mediaIds] },
+      since: false,
+      include:
+        wanted === undefined
+          ? undefined
+          : (record) => {
+              const mediaId = mediaIdOf(profile, record);
+              return mediaId !== undefined && wanted.has(mediaId);
+            },
+      map,
+    });
+  }
+
+  const only = request.mediaIds?.length === 1 ? request.mediaIds[0] : undefined;
   return readHistory(client, window, request, {
     application,
     scoped:
       only === undefined
         ? undefined
         : {
-            route: profile.history.route,
-            query: { [profile.history.parameter]: only },
+            route: history.route,
+            query: { [history.parameter]: only },
           },
     include:
       wanted === undefined

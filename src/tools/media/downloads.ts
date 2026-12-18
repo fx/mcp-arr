@@ -21,7 +21,7 @@ import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { PendingAction, PendingOutcome } from "../../state/download-claims.js";
 import type { UpstreamCommandObservation } from "../../state/jobs.js";
 import type { MediaContext } from "./context.js";
-import { downloadKindFor, type KindUnits, kindProfiles, type TitleKind } from "./kinds.js";
+import { downloadKindOf, type KindUnits, kindProfiles, type TitleKind } from "./kinds.js";
 import { type Resolution, resolutionOf } from "./resolution.js";
 import type { DownloadState, ReportedDownload } from "./schemas.js";
 import type { NumberedPart, UnitParts } from "./units.js";
@@ -366,7 +366,7 @@ export interface ImportGuard {
  * downloads is for: the key the unit's own kind claims it by.
  */
 export function targetKey(application: MediaApplication, id: number): string {
-  return kindProfiles[downloadKindFor[application]].units.claimKey(id);
+  return kindProfiles[downloadKindOf(application)].units.claimKey(id);
 }
 
 /** Whether another download being imported covers any of these units. */
@@ -594,7 +594,7 @@ async function everyTargetHasFile(
   application: MediaApplication,
   claimed: PendingOutcome,
 ): Promise<boolean> {
-  const units = kindProfiles[downloadKindFor[application]].units;
+  const units = kindProfiles[downloadKindOf(application)].units;
   const targets = units.ofImport(claimed.mediaId, claimed.episodeIds);
   const files = await units.fileStates(adapter.client, claimed.mediaId);
   return targets.length > 0 && targets.every((id) => files.get(id) === true);

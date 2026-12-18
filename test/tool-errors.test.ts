@@ -99,6 +99,7 @@ describe("tool error contract", () => {
       ["not-found", "stale_reference"],
       ["rate-limit", "rate_limit"],
       ["unexpected-response", "unexpected_response"],
+      ["metadata-unavailable", "metadata_unavailable"],
     ]);
     for (const [, code] of mapped) {
       expect(toolErrorCodes).toContain(code);

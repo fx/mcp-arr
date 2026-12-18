@@ -1,0 +1,76 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/delayprofile",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": [
+    {
+      "name": "Example text 1",
+      "items": [
+        {
+          "name": "Usenet",
+          "protocol": "UsenetDownloadProtocol",
+          "allowed": true,
+          "delay": 0
+        },
+        {
+          "name": "Torrent",
+          "protocol": "TorrentDownloadProtocol",
+          "allowed": true,
+          "delay": 0
+        },
+        {
+          "name": "Example text 2",
+          "protocol": "Example text 3",
+          "allowed": true,
+          "delay": 0
+        },
+        {
+          "name": "Example text 4",
+          "protocol": "Example text 5",
+          "allowed": true,
+          "delay": 0
+        },
+        {
+          "name": "Example text 6",
+          "protocol": "Example text 7",
+          "allowed": true,
+          "delay": 0
+        },
+        {
+          "name": "Example text 8",
+          "protocol": "Example text 9",
+          "allowed": true,
+          "delay": 0
+        },
+        {
+          "name": "Example text 10",
+          "protocol": "Example text 11",
+          "allowed": true,
+          "delay": 0
+        },
+        {
+          "name": "Example text 12",
+          "protocol": "Example text 13",
+          "allowed": true,
+          "delay": 0
+        },
+        {
+          "name": "Example text 14",
+          "protocol": "Example text 15",
+          "allowed": true,
+          "delay": 0
+        }
+      ],
+      "bypassIfHighestQuality": true,
+      "bypassIfAboveCustomFormatScore": false,
+      "minimumCustomFormatScore": 0,
+      "order": 2147483647,
+      "tags": [],
+      "id": 1
+    }
+  ]
+}

@@ -108,6 +108,7 @@ describe("arr_capabilities", () => {
     ).toEqual([
       ["sonarr", "available"],
       ["radarr", "unavailable"],
+      ["lidarr", "unconfigured"],
       ["prowlarr", "unsupported"],
     ]);
     expect(capabilitiesOutputSchema.safeParse(result).success).toBe(true);
@@ -148,6 +149,7 @@ describe("arr_capabilities", () => {
     expect(reports.map((report) => report?.state)).toEqual([
       "available",
       "unavailable",
+      "unconfigured",
       "unsupported",
       "unconfigured",
     ]);
@@ -591,7 +593,7 @@ describe("arr_capabilities", () => {
 
     expect(result.applications.every((outcome) => outcome.status === "ok")).toBe(true);
     expect(summarizeToolResult(capabilitiesToolName, result, capabilitySummary)).toBe(
-      "arr_capabilities: no application available; sonarr unavailable, radarr unavailable, prowlarr unconfigured",
+      "arr_capabilities: no application available; sonarr unavailable, radarr unavailable, lidarr unconfigured, prowlarr unconfigured",
     );
   });
 
@@ -616,7 +618,7 @@ describe("arr_capabilities", () => {
     // the one they meant to configure, and an unsupported release is named as
     // unsupported rather than folded into "not available".
     expect(summarizeToolResult(capabilitiesToolName, result, capabilitySummary)).toBe(
-      "arr_capabilities: 1 of 3 application(s) available; sonarr available 4.0.19.2979, radarr unavailable, prowlarr unsupported",
+      "arr_capabilities: 1 of 4 application(s) available; sonarr available 4.0.19.2979, radarr unavailable, lidarr unconfigured, prowlarr unsupported",
     );
   });
 

@@ -118,7 +118,7 @@ export function referenceMinter(references: ReferenceStore): (ref: Configuration
 }
 
 /**
- * The three configuration domains a library record can also point at, in the
+ * The configuration domains a library record can also point at, in the
  * vocabulary that surface already publishes. Every other domain has no pointer
  * kind, and its reference carries only the domain it came from.
  */
@@ -126,6 +126,7 @@ const pointerKinds: Readonly<Partial<Record<ConfigurationDomain, string>>> = {
   tags: "tag",
   root_folders: "root_folder",
   quality_profiles: "quality_profile",
+  metadata_profiles: "metadata_profile",
 };
 
 function publishRecord(

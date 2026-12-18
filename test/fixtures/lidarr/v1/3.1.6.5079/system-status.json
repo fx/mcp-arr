@@ -1,0 +1,40 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/system/status",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": {
+    "appName": "Lidarr",
+    "version": "3.1.6.5079",
+    "buildTime": "2246-03-17T15:55:45Z",
+    "isDebug": false,
+    "isProduction": true,
+    "isAdmin": false,
+    "startupPath": "/media/example/example-1/example-2/example-3",
+    "appData": "/media/example/example-4",
+    "osName": "Example text 1",
+    "osVersion": "3.24.4",
+    "isNetCore": true,
+    "isLinux": true,
+    "isOsx": false,
+    "isWindows": false,
+    "isDocker": false,
+    "isContainerized": false,
+    "mode": "Example text 2",
+    "branch": "Example text 3",
+    "databaseType": "Example text 4",
+    "databaseVersion": "3.53.4",
+    "authentication": "Example text 5",
+    "migrationVersion": 81,
+    "urlBase": "",
+    "runtimeVersion": "8.0.27",
+    "runtimeName": "Example text 6",
+    "startTime": "2246-06-18T21:42:52Z",
+    "packageVersion": "Example text 7",
+    "packageAuthor": "Example text 8",
+    "packageUpdateMechanism": "Example text 9"
+  }
+}

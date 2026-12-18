@@ -19,6 +19,7 @@ export const configObserveInputSchema = variantUnion(
     z.strictObject({ domain: z.literal("metadata"), ...queryBaseShape }),
     z.strictObject({ domain: z.literal("proxies"), ...queryBaseShape }),
     z.strictObject({ domain: z.literal("quality_profiles"), ...queryBaseShape }),
+    z.strictObject({ domain: z.literal("metadata_profiles"), ...queryBaseShape }),
     z.strictObject({ domain: z.literal("custom_formats"), ...queryBaseShape }),
     z.strictObject({ domain: z.literal("release_profiles"), ...queryBaseShape }),
     z.strictObject({ domain: z.literal("delay_profiles"), ...queryBaseShape }),

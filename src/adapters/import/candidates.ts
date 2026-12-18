@@ -143,15 +143,18 @@ const candidateSchema = z.object({
     .nullish(),
   series: z.object({ id: optionalUpstreamId }).nullish(),
   movie: z.object({ id: optionalUpstreamId }).nullish(),
+  artist: z.object({ id: optionalUpstreamId }).nullish(),
   // The flat identifier a reprocess *answer* names its media by. A scan row
   // carries the nested object above and never these, so reading both is what
   // lets one schema describe both answers rather than two schemas that would
   // then have to be kept in step.
   seriesId: optionalUpstreamId,
   movieId: optionalUpstreamId,
+  artistId: optionalUpstreamId,
   episodes: z.array(z.object({ id: optionalUpstreamId })).nullish(),
   episodeFileId: optionalUpstreamId,
   movieFileId: optionalUpstreamId,
+  trackFileId: optionalUpstreamId,
   rejections: z.array(rejectionSchema).nullish(),
 });
 
@@ -163,6 +166,7 @@ const queueRowSchema = z.object({
   outputPath: upstreamText,
   seriesId: optionalUpstreamId,
   movieId: optionalUpstreamId,
+  artistId: optionalUpstreamId,
 });
 
 const libraryRecordSchema = z.object({ id: upstreamId, path: upstreamText });

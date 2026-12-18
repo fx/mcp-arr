@@ -91,6 +91,7 @@ function chooseProjection(inventory: PayloadInventory, data: Payload): readonly 
 
 let sonarr: FixtureInstance;
 let radarr: FixtureInstance;
+let lidarr: FixtureInstance;
 let prowlarr: FixtureInstance;
 let context: ToolContext;
 
@@ -124,13 +125,16 @@ async function referenceFor(
 beforeAll(async () => {
   sonarr = await startFixtureInstance("sonarr");
   radarr = await startFixtureInstance("radarr");
+  lidarr = await startFixtureInstance("lidarr");
   prowlarr = await startFixtureInstance("prowlarr");
   context = createTestToolContext({
-    environment: instanceEnvironment([sonarr, radarr, prowlarr]),
+    environment: instanceEnvironment([sonarr, radarr, lidarr, prowlarr]),
   });
 
   const series = await referenceFor("series", ["sonarr"], "12");
   const movie = await referenceFor("movies", ["radarr"], "8");
+  const artist = await referenceFor("artists", ["lidarr"], "17");
+  const album = await referenceFor("albums", ["lidarr"], "64", { artist });
   const queue = await referenceFor("queue", ["sonarr"], "502");
 
   variants = [
@@ -156,6 +160,20 @@ beforeAll(async () => {
       tool: "arr_library_query",
       label: "cutoff_unmet_movies",
       args: { view: "cutoff_unmet_movies" },
+    },
+    { tool: "arr_library_query", label: "artists", args: { view: "artists" } },
+    { tool: "arr_library_query", label: "albums", args: { view: "albums", artist } },
+    { tool: "arr_library_query", label: "tracks", args: { view: "tracks", album } },
+    {
+      tool: "arr_library_query",
+      label: "track_files",
+      args: { view: "track_files", artist },
+    },
+    { tool: "arr_library_query", label: "missing_albums", args: { view: "missing_albums" } },
+    {
+      tool: "arr_library_query",
+      label: "cutoff_unmet_albums",
+      args: { view: "cutoff_unmet_albums" },
     },
     {
       tool: "arr_library_query",
@@ -210,7 +228,7 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  await Promise.all([sonarr?.close(), radarr?.close(), prowlarr?.close()]);
+  await Promise.all([sonarr?.close(), radarr?.close(), lidarr?.close(), prowlarr?.close()]);
 });
 
 describe("the projection argument", () => {

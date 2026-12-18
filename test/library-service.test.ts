@@ -29,6 +29,12 @@ const requestForView: Readonly<Record<LibraryView, LibraryQueryRequest>> = {
   movie_files: { view: "movie_files", detail: "summary", movieId: 8, paging: paging(25) },
   missing_movies: { view: "missing_movies", detail: "summary", paging: paging(25) },
   cutoff_unmet_movies: { view: "cutoff_unmet_movies", detail: "summary", paging: paging(25) },
+  artists: { view: "artists", detail: "summary", paging: paging(25) },
+  albums: { view: "albums", detail: "summary", artistId: 17, paging: paging(25) },
+  tracks: { view: "tracks", detail: "summary", albumId: 64, paging: paging(25) },
+  track_files: { view: "track_files", detail: "summary", artistId: 17, paging: paging(25) },
+  missing_albums: { view: "missing_albums", detail: "summary", paging: paging(25) },
+  cutoff_unmet_albums: { view: "cutoff_unmet_albums", detail: "summary", paging: paging(25) },
   calendar: {
     view: "calendar",
     detail: "summary",

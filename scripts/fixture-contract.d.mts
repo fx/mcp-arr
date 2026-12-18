@@ -9,6 +9,7 @@
 export type MinimumFixtureTuple =
   | { readonly application: "sonarr"; readonly apiVersion: "v3"; readonly version: "4.0.19.2979" }
   | { readonly application: "radarr"; readonly apiVersion: "v3"; readonly version: "6.3.0.10514" }
+  | { readonly application: "lidarr"; readonly apiVersion: "v1"; readonly version: "3.1.6.5079" }
   | {
       readonly application: "prowlarr";
       readonly apiVersion: "v1";

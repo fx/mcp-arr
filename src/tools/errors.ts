@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UnservedOperationError } from "../adapters/unserved.js";
 import type { ApplicationId } from "../applications.js";
 import { isUpstreamError, type UpstreamErrorKind } from "../http/errors.js";
 import type { ReferenceFailureReason } from "../state/references.js";
@@ -25,6 +26,7 @@ export const toolErrorCodes = [
   "unexpected_response",
   "not_found",
   "deployment_configuration",
+  "metadata_unavailable",
 ] as const;
 
 export type ToolErrorCode = (typeof toolErrorCodes)[number];
@@ -135,6 +137,12 @@ const toolErrorPolicies: Readonly<Record<ToolErrorCode, ToolErrorPolicy>> = {
       "The server's operator has to change its configuration before this call can succeed.",
     provesNoEffect: true,
   },
+  metadata_unavailable: {
+    recoverable: true,
+    remediation:
+      "The application's metadata source is failing; retry later, or look the title up by its MusicBrainz id (lidarr:<id>), which Lidarr answers from its own library for a title it holds.",
+    provesNoEffect: false,
+  },
 };
 
 export function toolErrorPolicy(code: ToolErrorCode): ToolErrorPolicy {
@@ -213,6 +221,7 @@ const upstreamErrorCodes: Readonly<Record<UpstreamErrorKind, ToolErrorCode>> = {
   "not-found": "stale_reference",
   "rate-limit": "rate_limit",
   "unexpected-response": "unexpected_response",
+  "metadata-unavailable": "metadata_unavailable",
 };
 
 /**
@@ -307,6 +316,13 @@ export function toolErrorForThrown(
 ): ToolError {
   if (isUpstreamError(error)) {
     return toolErrorForUpstreamFailure(error, error.application, origin);
+  }
+  if (error instanceof UnservedOperationError) {
+    return createToolError({
+      code: "unsupported_capability",
+      message: error.message,
+      application: error.application,
+    });
   }
   return createToolError({
     code: "unexpected_response",

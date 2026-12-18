@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
 import { kindFacts, kindOwners, mediaApplicationProfiles } from "../media-application.js";
+import { UnservedOperationError } from "../unserved.js";
 import type { ResourceRewrite, UpstreamResource } from "./changes.js";
 import {
   type MediaApplication,
@@ -83,6 +84,7 @@ const fileResourceSchema = z.looseObject({
   id: upstreamId,
   seriesId: optionalUpstreamId,
   movieId: optionalUpstreamId,
+  artistId: optionalUpstreamId,
   seasonNumber: optionalUpstreamId,
   relativePath: upstreamText,
   releaseGroup: upstreamText,
@@ -384,8 +386,12 @@ export function recordDeletionState(
   return {
     id: resource.id,
     hasFile: resource.hasFile,
+    // A field the record does not carry never replaces a null one it does, so
+    // an application added to the list leaves what a record of the others
+    // hashes unchanged.
     fileCount: fileCountFields.reduce<unknown>(
-      (found, field) => found ?? statistics?.[field],
+      (found, field) =>
+        found ?? (statistics !== undefined && field in statistics ? statistics[field] : found),
       undefined,
     ),
     sizeOnDisk: statistics?.sizeOnDisk,
@@ -444,6 +450,7 @@ export interface RenameProposal {
 const renameProposalSchema = z.looseObject({
   episodeFileId: optionalUpstreamId,
   movieFileId: optionalUpstreamId,
+  trackFileId: optionalUpstreamId,
   existingPath: upstreamText,
   newPath: upstreamText,
 });
@@ -505,12 +512,18 @@ export function upstreamCommandName(
   application: MediaApplication,
   workflow: CommandWorkflow,
 ): string {
-  return mediaApplicationProfiles[application].commands[workflow];
+  const commands = mediaApplicationProfiles[application].commands;
+  if (commands === null) {
+    throw new UnservedOperationError(application, "starting a command");
+  }
+  return commands[workflow];
 }
 
 /** Names every command this server can start, so a test can hold it to the set. */
 export function allowedCommandNames(application: MediaApplication): readonly string[] {
-  return commandWorkflows.map((workflow) => upstreamCommandName(application, workflow));
+  return mediaApplicationProfiles[application].commands === null
+    ? []
+    : commandWorkflows.map((workflow) => upstreamCommandName(application, workflow));
 }
 
 /** The rename command's payload: one parent record and the files to rename. */

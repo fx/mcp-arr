@@ -33,10 +33,14 @@ export type ActivityView = (typeof activityViews)[number];
  * member added to that set is refused by these views until they are extended
  * to serve it, rather than served by them on another application's terms.
  */
-export const mediaActivityApplications: readonly MediaApplication[] = ["sonarr", "radarr"];
+export const mediaActivityApplications: readonly MediaApplication[] = [
+  "sonarr",
+  "radarr",
+  "lidarr",
+];
 
 const media = mediaActivityApplications;
-const every = ["sonarr", "radarr", "prowlarr"] as const;
+const every = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
 const prowlarr = ["prowlarr"] as const;
 
 /**
@@ -102,6 +106,12 @@ export type ActivityQueryRequest =
   | (ActivityQueryBase & {
       readonly view: "history";
       readonly mediaIds?: readonly number[] | undefined;
+      /**
+       * One Lidarr album the history is narrowed to, already resolved from a
+       * media reference. Lidarr's paged history filters by one album as well
+       * as by artists.
+       */
+      readonly albumId?: number | undefined;
     } & DateWindow)
   | (ActivityQueryBase & {
       readonly view: "blocklist";
@@ -143,6 +153,14 @@ export function digestPartsFor(
     case "queue_details":
       return [...shared, request.queueItemId, request.mediaId];
     case "history":
+      return [
+        ...shared,
+        request.since,
+        request.until,
+        ...[...(request.mediaIds ?? [])].sort((a, b) => a - b),
+        // Marked so an album id can never read as one more media identifier.
+        ...(request.albumId === undefined ? [] : ["album", request.albumId]),
+      ];
     case "blocklist":
       return [
         ...shared,

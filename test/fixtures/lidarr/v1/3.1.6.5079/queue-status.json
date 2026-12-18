@@ -1,0 +1,18 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/queue/status",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": {
+    "totalCount": 8,
+    "count": 8,
+    "unknownCount": 0,
+    "errors": false,
+    "warnings": true,
+    "unknownErrors": false,
+    "unknownWarnings": false
+  }
+}

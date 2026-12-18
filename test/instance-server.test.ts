@@ -65,6 +65,7 @@ async function post(
 const grabRoutes: Readonly<Record<ApplicationId, string>> = {
   sonarr: "release",
   radarr: "release",
+  lidarr: "release",
   prowlarr: "search",
 };
 

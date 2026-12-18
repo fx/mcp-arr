@@ -49,11 +49,15 @@ describe("release grab requests", () => {
     const routes: Readonly<Record<ApplicationId, string>> = {
       sonarr: "release",
       radarr: "release",
+      lidarr: "release",
       prowlarr: "search",
     };
     expect(releaseGrabRoutes).toEqual(routes);
 
-    for (const [application, route] of Object.entries(routes) as [ApplicationId, string][]) {
+    // Lidarr's grab is not served yet, and no Lidarr release search is
+    // recorded to take an identity from; its route is asserted above.
+    const searched = Object.entries(routes).filter(([application]) => application !== "lidarr");
+    for (const [application, route] of searched as [ApplicationId, string][]) {
       const searchRoute = application === "prowlarr" ? "search" : "release";
       const identities = await fixtureIdentities(application, searchRoute);
       const first = identities[0];

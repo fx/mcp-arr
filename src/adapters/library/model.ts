@@ -41,9 +41,18 @@ export function isMediaApplication(application: ApplicationId): application is M
  * has to be placed in one set or the other, which is what keeps it from
  * silently widening a contract that was written against the whole list.
  */
-export const mediaRecordKinds = ["series", "season", "episode", "movie", "collection"] as const;
+export const mediaRecordKinds = [
+  "series",
+  "season",
+  "episode",
+  "movie",
+  "collection",
+  "artist",
+  "album",
+  "track",
+] as const;
 
-export const mediaFileKinds = ["episode_file", "movie_file"] as const;
+export const mediaFileKinds = ["episode_file", "movie_file", "track_file"] as const;
 
 /**
  * The metadata candidates a lookup answers with.
@@ -54,7 +63,12 @@ export const mediaFileKinds = ["episode_file", "movie_file"] as const;
  * given something a lookup produced, and so a candidate reference can never be
  * supplied where a record reference is required.
  */
-export const mediaLookupKinds = ["series_lookup", "movie_lookup"] as const;
+export const mediaLookupKinds = [
+  "series_lookup",
+  "movie_lookup",
+  "artist_lookup",
+  "album_lookup",
+] as const;
 
 export const mediaKinds = [...mediaRecordKinds, ...mediaFileKinds, ...mediaLookupKinds] as const;
 
@@ -77,6 +91,12 @@ export function isMediaLookupKind(kind: unknown): kind is MediaLookupKind {
 }
 
 /**
+ * A metadata source's identifier for a title, in the form the source writes
+ * it: an integer TVDB or TMDB id, or a MusicBrainz id written as a UUID.
+ */
+export type MetadataId = number | string;
+
+/**
  * An application-qualified upstream identity.
  *
  * The identifier is kept as a string so a composite identity — a season, which
@@ -95,8 +115,9 @@ export interface MediaRecordRef extends MediaRef {
 
 /**
  * An identity that names a metadata candidate. Its `id` is the metadata
- * source's identifier — a TVDB id for Sonarr, a TMDB id for Radarr — because a
- * candidate that is not in the library has no library id to be named by.
+ * source's identifier — a TVDB id for Sonarr, a TMDB id for Radarr, a
+ * MusicBrainz id for Lidarr — because a candidate that is not in the library
+ * has no library id to be named by.
  */
 export interface MediaLookupRef extends MediaRef {
   readonly kind: MediaLookupKind;
@@ -138,7 +159,12 @@ export function mediaRefKey(ref: MediaRef): string {
   return `${ref.application}:${ref.kind}:${ref.id}`;
 }
 
-export const configurationPointerKinds = ["quality_profile", "root_folder", "tag"] as const;
+export const configurationPointerKinds = [
+  "quality_profile",
+  "root_folder",
+  "tag",
+  "metadata_profile",
+] as const;
 
 export type ConfigurationPointerKind = (typeof configurationPointerKinds)[number];
 
@@ -203,7 +229,11 @@ interface MediaItemBase {
   readonly title: string;
   readonly sortTitle?: string | undefined;
   readonly year?: number | undefined;
-  readonly monitoring: MonitoringState;
+  /**
+   * Absent only for a record the application does not monitor at all, such as
+   * a Lidarr track, which is monitored through its album.
+   */
+  readonly monitoring?: MonitoringState | undefined;
   /** The application's own status word, passed through rather than remapped. */
   readonly status?: string | undefined;
   readonly added?: string | undefined;
@@ -297,6 +327,55 @@ export type RadarrMediaFields =
       readonly searchOnAdd?: boolean | undefined;
     };
 
+/** The release of an album Lidarr has selected, of the several it knows. */
+export interface LidarrSelectedRelease {
+  /** The MusicBrainz release id, as the metadata source writes it. */
+  readonly musicBrainzId?: string | undefined;
+  readonly trackCount?: number | undefined;
+  readonly mediumCount?: number | undefined;
+}
+
+/**
+ * Lidarr's own fields, discriminated by which library record they describe.
+ *
+ * Every MusicBrainz id is text, published in the form the metadata source
+ * writes it; the record's own reference names the library id Lidarr assigned,
+ * which is what every Lidarr route takes.
+ */
+export type LidarrMediaFields =
+  | {
+      readonly kind: "artist";
+      readonly musicBrainzId?: string | undefined;
+      readonly artistType?: string | undefined;
+      readonly disambiguation?: string | undefined;
+      readonly ended?: boolean | undefined;
+      readonly monitorNewItems?: string | undefined;
+      readonly metadataProfile?: ConfigurationPointer | undefined;
+      readonly albumCount?: number | undefined;
+    }
+  | {
+      readonly kind: "album";
+      readonly artistId: number;
+      readonly musicBrainzId?: string | undefined;
+      readonly albumType?: string | undefined;
+      readonly secondaryTypes?: readonly string[] | undefined;
+      readonly releaseDate?: string | undefined;
+      readonly selectedRelease?: LidarrSelectedRelease | undefined;
+      readonly trackCount?: number | undefined;
+    }
+  | {
+      readonly kind: "track";
+      readonly artistId: number;
+      readonly albumId: number;
+      readonly mediumNumber?: number | undefined;
+      /** Lidarr writes a track number as text, and it may carry a side letter. */
+      readonly trackNumber?: string | undefined;
+      readonly absoluteTrackNumber?: number | undefined;
+      readonly durationMs?: number | undefined;
+      readonly hasFile: boolean;
+      readonly trackFileId?: number | undefined;
+    };
+
 /**
  * One library record. The `application` discriminant selects which namespaced
  * extension property is present, so `item.sonarr` is reachable exactly when the
@@ -304,7 +383,8 @@ export type RadarrMediaFields =
  */
 export type MediaItem =
   | (MediaItemBase & { readonly application: "sonarr"; readonly sonarr: SonarrMediaFields })
-  | (MediaItemBase & { readonly application: "radarr"; readonly radarr: RadarrMediaFields });
+  | (MediaItemBase & { readonly application: "radarr"; readonly radarr: RadarrMediaFields })
+  | (MediaItemBase & { readonly application: "lidarr"; readonly lidarr: LidarrMediaFields });
 
 export interface MediaFileInfo {
   readonly videoCodec?: string | undefined;
@@ -346,9 +426,21 @@ export interface RadarrFileFields {
   readonly edition?: string | undefined;
 }
 
+/**
+ * A Lidarr track file's own fields. The file resource names its artist and
+ * album; which of the album's tracks it holds is stated on each track, as
+ * `trackFileId`, and Lidarr 3.1.6.5079's file resource does not list them.
+ */
+export interface LidarrFileFields {
+  readonly artistId: number;
+  readonly albumId: number;
+  readonly qualityCutoffNotMet?: boolean | undefined;
+}
+
 export type MediaFile =
   | (MediaFileBase & { readonly application: "sonarr"; readonly sonarr: SonarrFileFields })
-  | (MediaFileBase & { readonly application: "radarr"; readonly radarr: RadarrFileFields });
+  | (MediaFileBase & { readonly application: "radarr"; readonly radarr: RadarrFileFields })
+  | (MediaFileBase & { readonly application: "lidarr"; readonly lidarr: LidarrFileFields });
 
 export const wantedReasons = ["missing", "cutoff_unmet"] as const;
 
@@ -424,4 +516,26 @@ export type LookupResult =
         readonly imdbId?: string | undefined;
         readonly studio?: string | undefined;
       };
+    })
+  | (LookupResultBase & {
+      readonly application: "lidarr";
+      /**
+       * Which lookup answered: an artist and an album are different
+       * candidates, and each says which it is rather than leaving a caller to
+       * guess from its fields.
+       */
+      readonly lidarr:
+        | {
+            readonly kind: "artist";
+            readonly musicBrainzId?: string | undefined;
+            readonly artistType?: string | undefined;
+            readonly disambiguation?: string | undefined;
+          }
+        | {
+            readonly kind: "album";
+            readonly musicBrainzId?: string | undefined;
+            readonly artistName?: string | undefined;
+            readonly albumType?: string | undefined;
+            readonly releaseDate?: string | undefined;
+          };
     });

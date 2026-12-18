@@ -1,0 +1,531 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/artist/lookup",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": [
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 1",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000001",
+      "tadbId": 0,
+      "discogsId": 0,
+      "artistType": "Example text 1",
+      "disambiguation": "Example text 2",
+      "links": [
+        {
+          "url": "Example text 3",
+          "name": "Example text 4"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [],
+      "qualityProfileId": 0,
+      "metadataProfileId": 0,
+      "monitored": false,
+      "monitorNewItems": "all",
+      "folder": "example-1",
+      "genres": [],
+      "tags": [],
+      "added": "0001-01-01T07:53:00Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      }
+    },
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 1",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000002",
+      "tadbId": 0,
+      "discogsId": 0,
+      "artistType": "Example text 5",
+      "disambiguation": "Example text 6",
+      "links": [
+        {
+          "url": "Example text 7",
+          "name": "Example text 8"
+        },
+        {
+          "url": "Example text 9",
+          "name": "Example text 10"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [],
+      "qualityProfileId": 0,
+      "metadataProfileId": 0,
+      "monitored": false,
+      "monitorNewItems": "all",
+      "folder": "example-1",
+      "genres": [],
+      "tags": [],
+      "added": "0001-01-01T07:53:00Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      }
+    },
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 1",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000003",
+      "tadbId": 0,
+      "discogsId": 0,
+      "artistType": "Example text 5",
+      "disambiguation": "Example text 11",
+      "links": [
+        {
+          "url": "Example text 12",
+          "name": "Example text 13"
+        },
+        {
+          "url": "Example text 14",
+          "name": "Example text 8"
+        },
+        {
+          "url": "Example text 15",
+          "name": "Example text 10"
+        },
+        {
+          "url": "Example text 16",
+          "name": "Example text 4"
+        },
+        {
+          "url": "Example text 17",
+          "name": "Example text 18"
+        },
+        {
+          "url": "Example text 19",
+          "name": "Example text 20"
+        },
+        {
+          "url": "Example text 21",
+          "name": "Example text 22"
+        },
+        {
+          "url": "Example text 23",
+          "name": "Example text 24"
+        },
+        {
+          "url": "Example text 25",
+          "name": "Example text 26"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [
+        {
+          "coverType": "clearlogo",
+          "url": "/media/example/artwork-1",
+          "remoteUrl": "/media/example/artwork-2",
+          "extension": "Example text 27"
+        },
+        {
+          "coverType": "poster",
+          "url": "/media/example/artwork-3",
+          "remoteUrl": "/media/example/artwork-4",
+          "extension": "Example text 28"
+        },
+        {
+          "coverType": "banner",
+          "url": "/media/example/artwork-5",
+          "remoteUrl": "/media/example/artwork-6",
+          "extension": "Example text 28"
+        },
+        {
+          "coverType": "fanart",
+          "url": "/media/example/artwork-7",
+          "remoteUrl": "/media/example/artwork-8",
+          "extension": "Example text 28"
+        }
+      ],
+      "path": "/media/example/example-2/example-3/example-1",
+      "qualityProfileId": 1,
+      "metadataProfileId": 1,
+      "monitored": true,
+      "monitorNewItems": "all",
+      "folder": "example-1",
+      "genres": ["Example Genre 1"],
+      "cleanName": "exampletitle1",
+      "sortName": "example title 1",
+      "tags": [],
+      "added": "2255-01-30T23:56:40Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "id": 5
+    },
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 1",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000004",
+      "tadbId": 0,
+      "discogsId": 0,
+      "artistType": "Example text 5",
+      "disambiguation": "Example text 29",
+      "links": [
+        {
+          "url": "Example text 30",
+          "name": "Example text 8"
+        },
+        {
+          "url": "Example text 31",
+          "name": "Example text 10"
+        },
+        {
+          "url": "Example text 32",
+          "name": "Example text 13"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [],
+      "qualityProfileId": 0,
+      "metadataProfileId": 0,
+      "monitored": false,
+      "monitorNewItems": "all",
+      "folder": "example-1",
+      "genres": [],
+      "tags": [],
+      "added": "0001-01-01T07:53:00Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      }
+    },
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 1",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000005",
+      "tadbId": 0,
+      "discogsId": 0,
+      "artistType": "Example text 1",
+      "disambiguation": "Example text 33",
+      "links": [
+        {
+          "url": "Example text 34",
+          "name": "Example text 10"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [],
+      "qualityProfileId": 0,
+      "metadataProfileId": 0,
+      "monitored": false,
+      "monitorNewItems": "all",
+      "folder": "example-1",
+      "genres": [],
+      "tags": [],
+      "added": "0001-01-01T07:53:00Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      }
+    },
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 1",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000006",
+      "tadbId": 0,
+      "discogsId": 0,
+      "artistType": "Example text 5",
+      "disambiguation": "Example text 35",
+      "links": [
+        {
+          "url": "Example text 36",
+          "name": "Example text 4"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [],
+      "qualityProfileId": 0,
+      "metadataProfileId": 0,
+      "monitored": false,
+      "monitorNewItems": "all",
+      "folder": "example-1",
+      "genres": [],
+      "tags": [],
+      "added": "0001-01-01T07:53:00Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      }
+    },
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 2",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000007",
+      "tadbId": 0,
+      "discogsId": 0,
+      "artistType": "Example text 5",
+      "disambiguation": "Example text 37",
+      "links": [
+        {
+          "url": "Example text 38",
+          "name": "Example text 20"
+        },
+        {
+          "url": "Example text 39",
+          "name": "Example text 24"
+        },
+        {
+          "url": "Example text 40",
+          "name": "Example text 22"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [],
+      "qualityProfileId": 0,
+      "metadataProfileId": 0,
+      "monitored": false,
+      "monitorNewItems": "all",
+      "folder": "example-4",
+      "genres": ["Example Genre 2", "Example Genre 3", "Example Genre 4", "Example Genre 5"],
+      "tags": [],
+      "added": "0001-01-01T07:53:00Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      }
+    },
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 1",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000008",
+      "tadbId": 0,
+      "discogsId": 0,
+      "artistType": "Example text 5",
+      "disambiguation": "Example text 41",
+      "links": [
+        {
+          "url": "Example text 42",
+          "name": "Example text 4"
+        },
+        {
+          "url": "Example text 43",
+          "name": "Example text 44"
+        },
+        {
+          "url": "Example text 45",
+          "name": "Example text 46"
+        },
+        {
+          "url": "Example text 47",
+          "name": "Example text 48"
+        },
+        {
+          "url": "Example text 49",
+          "name": "Example text 50"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [],
+      "qualityProfileId": 0,
+      "metadataProfileId": 0,
+      "monitored": false,
+      "monitorNewItems": "all",
+      "folder": "example-1",
+      "genres": [],
+      "tags": [],
+      "added": "0001-01-01T07:53:00Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      }
+    },
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 3",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000009",
+      "tadbId": 0,
+      "discogsId": 0,
+      "artistType": "Example text 5",
+      "disambiguation": "Example text 51",
+      "links": [
+        {
+          "url": "Example text 52",
+          "name": "Example text 4"
+        },
+        {
+          "url": "Example text 53",
+          "name": "Example text 20"
+        },
+        {
+          "url": "Example text 54",
+          "name": "Example text 55"
+        },
+        {
+          "url": "Example text 56",
+          "name": "Example text 57"
+        },
+        {
+          "url": "Example text 58",
+          "name": "Example text 26"
+        },
+        {
+          "url": "Example text 59",
+          "name": "Example text 22"
+        },
+        {
+          "url": "Example text 60",
+          "name": "Example text 46"
+        },
+        {
+          "url": "Example text 61",
+          "name": "Example text 50"
+        },
+        {
+          "url": "Example text 61",
+          "name": "Example text 50"
+        },
+        {
+          "url": "Example text 62",
+          "name": "Example text 63"
+        },
+        {
+          "url": "Example text 64",
+          "name": "Example text 65"
+        },
+        {
+          "url": "Example text 64",
+          "name": "Example text 65"
+        },
+        {
+          "url": "Example text 66",
+          "name": "Example text 48"
+        },
+        {
+          "url": "Example text 67",
+          "name": "Example text 50"
+        },
+        {
+          "url": "Example text 68",
+          "name": "Example text 44"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [],
+      "qualityProfileId": 0,
+      "metadataProfileId": 0,
+      "monitored": false,
+      "monitorNewItems": "all",
+      "folder": "example-5",
+      "genres": ["Example Genre 6", "Example Genre 7"],
+      "tags": [],
+      "added": "0001-01-01T07:53:00Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      }
+    },
+    {
+      "status": "continuing",
+      "ended": false,
+      "artistName": "Example Title 4",
+      "foreignArtistId": "00000000-0000-4000-8000-000000000010",
+      "tadbId": 0,
+      "discogsId": 0,
+      "overview": "A sanitized overview recorded only to fix the payload shape",
+      "artistType": "Example text 5",
+      "disambiguation": "",
+      "links": [
+        {
+          "url": "Example text 69",
+          "name": "Example text 70"
+        },
+        {
+          "url": "Example text 71",
+          "name": "Example text 72"
+        },
+        {
+          "url": "Example text 73",
+          "name": "Example text 4"
+        },
+        {
+          "url": "Example text 74",
+          "name": "Example text 26"
+        },
+        {
+          "url": "Example text 75",
+          "name": "Example text 76"
+        },
+        {
+          "url": "Example text 77",
+          "name": "Example text 10"
+        },
+        {
+          "url": "Example text 78",
+          "name": "Example text 79"
+        },
+        {
+          "url": "Example text 80",
+          "name": "Example text 81"
+        },
+        {
+          "url": "Example text 82",
+          "name": "Example text 13"
+        },
+        {
+          "url": "Example text 83",
+          "name": "Example text 48"
+        }
+      ],
+      "nextAlbum": null,
+      "lastAlbum": null,
+      "images": [
+        {
+          "coverType": "poster",
+          "url": "/media/example/artwork-9",
+          "remoteUrl": "/media/example/artwork-10",
+          "extension": "Example text 28"
+        },
+        {
+          "coverType": "clearlogo",
+          "url": "/media/example/artwork-11",
+          "remoteUrl": "/media/example/artwork-12",
+          "extension": "Example text 27"
+        },
+        {
+          "coverType": "fanart",
+          "url": "/media/example/artwork-13",
+          "remoteUrl": "/media/example/artwork-14",
+          "extension": "Example text 28"
+        }
+      ],
+      "remotePoster": "/media/example/artwork-10",
+      "qualityProfileId": 0,
+      "metadataProfileId": 0,
+      "monitored": false,
+      "monitorNewItems": "all",
+      "folder": "example-6",
+      "genres": [],
+      "tags": [],
+      "added": "0001-01-01T07:53:00Z",
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      }
+    }
+  ]
+}

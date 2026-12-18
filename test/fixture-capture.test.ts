@@ -1095,9 +1095,10 @@ describe("fixture capture procedure", () => {
 /**
  * What a capture writes for a music library's body.
  *
- * No Lidarr fixture is recorded yet, so no instance can be stubbed through the
- * capture procedure for one; these run the capture's own sanitizer, labelled
- * Lidarr, over bodies shaped like the routes a Lidarr capture reads.
+ * These run the capture's own sanitizer, labelled Lidarr, over bodies shaped
+ * like the routes a Lidarr capture reads, so each word can be put in every
+ * position a route writes it rather than only where a recorded instance
+ * happened to hold one.
  */
 describe("capture of a music library", () => {
   const sanitizeLidarr = (body: unknown): unknown =>
@@ -1270,6 +1271,45 @@ describe("capture of a music library", () => {
     expect(() =>
       validateSanitizedValue(written, "body", undefined, { application: "lidarr" }),
     ).not.toThrow();
+  });
+
+  it("keeps Lidarr's two built-in protocol names wherever a route writes one, and no other", () => {
+    const builtIns = ["UsenetDownloadProtocol", "TorrentDownloadProtocol"];
+    const plugin = "ExamplePluginDownloadProtocol";
+    // Every position a Lidarr route this project records writes a protocol in.
+    const positions: Readonly<Record<string, (word: string) => unknown>> = {
+      queue: (word) => ({ page: 1, totalRecords: 1, records: [{ id: 1, protocol: word }] }),
+      "queue/details": (word) => [{ id: 1, protocol: word }],
+      history: (word) => ({ page: 1, records: [{ id: 1, data: { protocol: word } }] }),
+      blocklist: (word) => ({ page: 1, records: [{ id: 1, protocol: word }] }),
+      delayprofile: (word) => [{ id: 1, items: [{ protocol: word, allowed: true, delay: 0 }] }],
+      indexer: (word) => [{ id: 1, protocol: word }],
+      downloadclient: (word) => [{ id: 1, protocol: word }],
+    };
+    const protocolOf = (written: unknown): unknown =>
+      /"protocol":"([^"]*)"/u.exec(JSON.stringify(written))?.[1];
+
+    for (const [route, shape] of Object.entries(positions)) {
+      for (const word of builtIns) {
+        const written = sanitizeLidarr(shape(word));
+        expect(protocolOf(written), `${route} ${word}`).toBe(word);
+        expect(() =>
+          validateSanitizedValue(shape(word), "body", undefined, { application: "lidarr" }),
+        ).not.toThrow();
+        // The same class name in a body labelled Sonarr is not Sonarr's word.
+        expect(
+          () => validateSanitizedValue(shape(word), "body", undefined, { application: "sonarr" }),
+          `${route} ${word} as sonarr`,
+        ).toThrow();
+      }
+      // A plug-in names its own class, which no closed list can hold.
+      const written = sanitizeLidarr(shape(plugin));
+      expect(protocolOf(written), `${route} plug-in`).toMatch(/^Example text \d+$/u);
+      expect(JSON.stringify(written)).not.toContain(plugin);
+      expect(() =>
+        validateSanitizedValue(shape(plugin), "body", undefined, { application: "lidarr" }),
+      ).toThrow();
+    }
   });
 
   it("keeps a track file's audio extension on its stand-in path", () => {

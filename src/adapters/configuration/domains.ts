@@ -24,6 +24,7 @@ export const providerDomains = [
 
 export const profileDomains = [
   "quality_profiles",
+  "metadata_profiles",
   "custom_formats",
   "release_profiles",
   "delay_profiles",
@@ -78,35 +79,56 @@ export function familyOf(domain: ConfigurationDomain): ConfigurationFamily {
  * source of truth, so a domain can never be advertised for an application no
  * route was ever written for.
  *
- * Sonarr and Radarr have no indexer-proxy provider list, and Prowlarr has no
- * media library, so neither gets an entry it could not answer.
+ * Sonarr, Radarr, and Lidarr have no indexer-proxy provider list, and Prowlarr
+ * has no media library, so neither gets an entry it could not answer. Only
+ * Lidarr has metadata profiles.
  */
 export const configurationRoutes: Readonly<
   Record<ConfigurationDomain, Readonly<Partial<Record<ApplicationId, string>>>>
 > = {
-  indexers: { sonarr: "indexer", radarr: "indexer", prowlarr: "indexer" },
+  indexers: { sonarr: "indexer", radarr: "indexer", lidarr: "indexer", prowlarr: "indexer" },
   download_clients: {
     sonarr: "downloadclient",
     radarr: "downloadclient",
+    lidarr: "downloadclient",
     prowlarr: "downloadclient",
   },
   applications: { prowlarr: "applications" },
-  notifications: { sonarr: "notification", radarr: "notification", prowlarr: "notification" },
-  import_lists: { sonarr: "importlist", radarr: "importlist" },
-  metadata: { sonarr: "metadata", radarr: "metadata" },
+  notifications: {
+    sonarr: "notification",
+    radarr: "notification",
+    lidarr: "notification",
+    prowlarr: "notification",
+  },
+  import_lists: { sonarr: "importlist", radarr: "importlist", lidarr: "importlist" },
+  metadata: { sonarr: "metadata", radarr: "metadata", lidarr: "metadata" },
   proxies: { prowlarr: "indexerproxy" },
-  quality_profiles: { sonarr: "qualityprofile", radarr: "qualityprofile" },
-  custom_formats: { sonarr: "customformat", radarr: "customformat" },
-  release_profiles: { sonarr: "releaseprofile" },
-  delay_profiles: { sonarr: "delayprofile", radarr: "delayprofile" },
+  quality_profiles: {
+    sonarr: "qualityprofile",
+    radarr: "qualityprofile",
+    lidarr: "qualityprofile",
+  },
+  metadata_profiles: { lidarr: "metadataprofile" },
+  custom_formats: { sonarr: "customformat", radarr: "customformat", lidarr: "customformat" },
+  release_profiles: { sonarr: "releaseprofile", lidarr: "releaseprofile" },
+  delay_profiles: { sonarr: "delayprofile", radarr: "delayprofile", lidarr: "delayprofile" },
   app_profiles: { prowlarr: "appprofile" },
-  tags: { sonarr: "tag", radarr: "tag", prowlarr: "tag" },
-  root_folders: { sonarr: "rootfolder", radarr: "rootfolder" },
-  remote_path_mappings: { sonarr: "remotepathmapping", radarr: "remotepathmapping" },
+  tags: { sonarr: "tag", radarr: "tag", lidarr: "tag", prowlarr: "tag" },
+  root_folders: { sonarr: "rootfolder", radarr: "rootfolder", lidarr: "rootfolder" },
+  remote_path_mappings: {
+    sonarr: "remotepathmapping",
+    radarr: "remotepathmapping",
+    lidarr: "remotepathmapping",
+  },
   // Radarr names this resource `exclusions` and answers `importlistexclusion`
   // with a 404; Sonarr does the reverse. Verified against both recorded
-  // minimum versions, in both the plain and the paged form.
-  import_list_exclusions: { sonarr: "importlistexclusion", radarr: "exclusions" },
+  // minimum versions, in both the plain and the paged form. Lidarr names it as
+  // Sonarr does and serves no paged form of it at 3.1.6.5079.
+  import_list_exclusions: {
+    sonarr: "importlistexclusion",
+    radarr: "exclusions",
+    lidarr: "importlistexclusion",
+  },
 };
 
 /**
@@ -114,9 +136,9 @@ export const configurationRoutes: Readonly<
  *
  * The paged route is derived from the entry above rather than written out, so
  * it can never name a collection the application does not answer the domain
- * from. Only the exclusion domain offers one on either application; every other
- * configuration route returns its whole collection at once, which the service
- * pages itself.
+ * from. Only the exclusion domain offers one, on Sonarr and Radarr; every other
+ * configuration route, Lidarr's exclusions among them, returns its whole
+ * collection at once, which the service windows itself.
  */
 const upstreamPagedDomains: Readonly<
   Partial<Record<ConfigurationDomain, readonly ApplicationId[]>>

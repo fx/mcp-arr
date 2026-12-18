@@ -5,7 +5,7 @@
 Make Lidarr the third media application of the `arr` toolset, read-only. Lidarr 3.1.6.5079 becomes a supported application on API v1, configured by `LIDARR_URL` and `LIDARR_API_KEY`, with its minimum-version fixtures captured live through the sanitizing capture. It joins the media application set [0036](./0036-media-application-profiles.md) declares, with a profile that describes a three-level record (artist, album, track), string metadata identifiers, its activity routes, and its error for a failing metadata source. The `arr` toolset gains the music library views, serves queue, history, blocklist, health, command, and disk-space reads for Lidarr, and observes its configuration including the new metadata-profile domain. Nothing here writes to a Lidarr instance or starts or cancels a Lidarr job: library mutations, and the job tools for the commands they start, are [0040](./0040-lidarr-library-mutations.md), and search, grab, queue resolution, and import are [0041](./0041-lidarr-acquisition-and-import.md). [Library Management](../specs/library-management/) owns the views; [Architecture](../specs/architecture/), [Activity Management](../specs/activity-management/), [Configuration Reconciliation](../specs/configuration-reconciliation/), and [Tool Contracts](../specs/tool-contracts/) own the rest.
 
 **Spec:** [Library Management](../specs/library-management/)
-**Status:** draft
+**Status:** complete
 **Depends On:** 0036, 0037, 0038
 
 ## Motivation
@@ -156,17 +156,17 @@ What implementing them requires of this change:
 
 ## Tasks
 
-- [ ] Declare Lidarr and record its minimum
-  - [ ] Capture the Lidarr 3.1.6.5079 fixtures this change reads, one per route from the variant the Fixtures table names, with `--route` and `--query`, approve each route in `scripts/fixture-contract.mjs`, and register them in `test/fixture-contract.test.ts`, listing in the PR every state no live instance held
-  - [ ] Add the Lidarr descriptor, `lidarr` in `applicationIds` and the media application set, and the environment variables in `test/support/spawned-stdio.ts`, `scripts/verify-package.mjs`, and `README.md`, with `test/applications.test.ts` holding the descriptor to the fixtures
-  - [ ] Write Lidarr's profile in full, generalize the profile's children into a list of levels with Sonarr and Radarr unchanged, and state the not-yet-served members and Lidarr's `downloadKindFor` entry as refused
-  - [ ] Add `metadata_unavailable` with its policy and upstream mapping, chosen from the profile's body condition, with tests for a qualifying Lidarr 503, a non-qualifying Lidarr 503, and Sonarr's and Radarr's unchanged 503
-  - [ ] Report Lidarr in `arr_capabilities`, and extend `arr_config_observe` with the `metadata_profiles` domain and Lidarr's routes, with tests over the fixtures for every domain and the adapter-side exclusion window
-- [ ] Read Lidarr's library
-  - [ ] Add the `artists`, `albums`, `tracks`, `track_files`, `missing_albums`, and `cutoff_unmet_albums` views and extend `calendar` and `lookup` to Lidarr, with namespaced extensions and string metadata ids, and tests over the fixtures for every view, the bounding filters, and lookup by name and by `lidarr:` id, the id form asserted by the request it sends over the same captured lookup body
-- [ ] Read Lidarr's activity
-  - [ ] Serve the queue, queue status, queue details, history, blocklist, health, command, and disk-space views for Lidarr, with the tracked-state, event-type, and protocol normalization and the blocklist media-filter refusal, tested over the fixtures and inline rows for unobserved states
-  - [ ] Re-measure the `arr` listing and raise its recorded ceiling as the Testing Requirements state, and record in the PR that the `media` listing is byte-identical
+- [x] Declare Lidarr and record its minimum
+  - [x] Capture the Lidarr 3.1.6.5079 fixtures this change reads, one per route from the variant the Fixtures table names, with `--route` and `--query`, approve each route in `scripts/fixture-contract.mjs`, and register them in `test/fixture-contract.test.ts`, listing in the PR every state no live instance held
+  - [x] Add the Lidarr descriptor, `lidarr` in `applicationIds` and the media application set, and the environment variables in `test/support/spawned-stdio.ts`, `scripts/verify-package.mjs`, and `README.md`, with `test/applications.test.ts` holding the descriptor to the fixtures
+  - [x] Write Lidarr's profile in full, generalize the profile's children into a list of levels with Sonarr and Radarr unchanged, and state the not-yet-served members and Lidarr's `downloadKindFor` entry as refused
+  - [x] Add `metadata_unavailable` with its policy and upstream mapping, chosen from the profile's body condition, with tests for a qualifying Lidarr 503, a non-qualifying Lidarr 503, and Sonarr's and Radarr's unchanged 503
+  - [x] Report Lidarr in `arr_capabilities`, and extend `arr_config_observe` with the `metadata_profiles` domain and Lidarr's routes, with tests over the fixtures for every domain and the adapter-side exclusion window
+- [x] Read Lidarr's library
+  - [x] Add the `artists`, `albums`, `tracks`, `track_files`, `missing_albums`, and `cutoff_unmet_albums` views and extend `calendar` and `lookup` to Lidarr, with namespaced extensions and string metadata ids, and tests over the fixtures for every view, the bounding filters, and lookup by name and by `lidarr:` id, the id form asserted by the request it sends over the same captured lookup body
+- [x] Read Lidarr's activity
+  - [x] Serve the queue, queue status, queue details, history, blocklist, health, command, and disk-space views for Lidarr, with the tracked-state, event-type, and protocol normalization and the blocklist media-filter refusal, tested over the fixtures and inline rows for unobserved states
+  - [x] Re-measure the `arr` listing and raise its recorded ceiling as the Testing Requirements state, and record in the PR that the `media` listing is byte-identical
 - [x] Amend [Architecture](../specs/architecture/), [Library Management](../specs/library-management/), [Activity Management](../specs/activity-management/), [Configuration Reconciliation](../specs/configuration-reconciliation/), and [Tool Contracts](../specs/tool-contracts/) with changelog rows
 
 ## Open Questions

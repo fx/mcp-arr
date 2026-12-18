@@ -31,6 +31,14 @@ describe("applicationDescriptors", () => {
         apiKeyVariable: "RADARR_API_KEY",
       },
       {
+        id: "lidarr",
+        apiVersion: "v1",
+        apiBasePath: "/api/v1",
+        minimumVersion: "3.1.6.5079",
+        urlVariable: "LIDARR_URL",
+        apiKeyVariable: "LIDARR_API_KEY",
+      },
+      {
         id: "prowlarr",
         apiVersion: "v1",
         apiBasePath: "/api/v1",
@@ -58,8 +66,8 @@ describe("describeApplication", () => {
     for (const id of applicationIds) {
       expect(describeApplication(id).id).toBe(id);
     }
-    expect(() => describeApplication("lidarr" as (typeof applicationIds)[number])).toThrow(
-      "Unknown application: lidarr",
+    expect(() => describeApplication("readarr" as (typeof applicationIds)[number])).toThrow(
+      "Unknown application: readarr",
     );
   });
 });

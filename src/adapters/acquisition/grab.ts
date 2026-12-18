@@ -37,6 +37,7 @@ export const upstreamSearchCacheMs = 30 * 60_000;
 export const releaseGrabRoutes: Readonly<Record<ApplicationId, string>> = {
   sonarr: "release",
   radarr: "release",
+  lidarr: "release",
   prowlarr: "search",
 };
 

@@ -312,7 +312,7 @@ changes:
     path: changes/0039-lidarr-library-and-activity-reads.md
     description: Add Lidarr 3.1.6.5079 as a read-only media application of the arr toolset, with its descriptor, fixtures, profile, library views, activity, configuration, jobs, and the metadata_unavailable error
     spec: library-management
-    status: draft
+    status: complete
     depends_on: ["0036", "0037", "0038"]
   - id: "0040"
     name: lidarr-library-mutations

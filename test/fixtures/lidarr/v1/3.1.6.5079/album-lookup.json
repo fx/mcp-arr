@@ -1,0 +1,1167 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/album/lookup",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": [
+    {
+      "title": "Example Title 1",
+      "disambiguation": "",
+      "overview": "",
+      "artistId": 5,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000001",
+      "monitored": true,
+      "anyReleaseOk": true,
+      "profileId": 1,
+      "duration": 0,
+      "albumType": "Album",
+      "secondaryTypes": [],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2228-11-23T00:00:00Z",
+      "releases": [
+        {
+          "id": 75,
+          "albumId": 19,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000002",
+          "title": "Example Title 1",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 7,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 1"
+            }
+          ],
+          "disambiguation": "",
+          "country": ["Example text 2"],
+          "label": ["Example text 3"],
+          "format": "Example text 1",
+          "monitored": true
+        }
+      ],
+      "genres": ["Example Genre 1", "Example Genre 2"],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 1"
+        }
+      ],
+      "artist": {
+        "status": "continuing",
+        "ended": false,
+        "artistName": "Example Title 2",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000003",
+        "tadbId": 0,
+        "discogsId": 0,
+        "artistType": "Example text 4",
+        "disambiguation": "Example text 5",
+        "links": [
+          {
+            "url": "Example text 6",
+            "name": "Example text 7"
+          },
+          {
+            "url": "Example text 8",
+            "name": "Example text 9"
+          },
+          {
+            "url": "Example text 10",
+            "name": "Example text 11"
+          },
+          {
+            "url": "Example text 12",
+            "name": "Example text 13"
+          },
+          {
+            "url": "Example text 14",
+            "name": "Example text 15"
+          },
+          {
+            "url": "Example text 16",
+            "name": "Example text 17"
+          },
+          {
+            "url": "Example text 18",
+            "name": "Example text 19"
+          },
+          {
+            "url": "Example text 20",
+            "name": "Example text 21"
+          },
+          {
+            "url": "Example text 22",
+            "name": "Example text 23"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "path": "/media/example/example-1/example-2/example-3",
+        "qualityProfileId": 1,
+        "metadataProfileId": 1,
+        "monitored": true,
+        "monitorNewItems": "all",
+        "genres": ["Example Genre 3"],
+        "cleanName": "exampletitle1",
+        "sortName": "example title 1",
+        "tags": [],
+        "added": "2248-04-13T23:56:40Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        },
+        "id": 5
+      },
+      "images": [
+        {
+          "coverType": "cover",
+          "url": "/media/example/artwork-1",
+          "remoteUrl": "/media/example/artwork-2",
+          "extension": "Example text 24"
+        }
+      ],
+      "links": [
+        {
+          "url": "Example text 25",
+          "name": "Example text 26"
+        }
+      ],
+      "lastSearchTime": "2248-04-13T23:57:21Z",
+      "remoteCover": "/media/example/artwork-2",
+      "id": 19
+    },
+    {
+      "title": "Example Title 3",
+      "disambiguation": "",
+      "artistId": 0,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000004",
+      "monitored": false,
+      "anyReleaseOk": true,
+      "profileId": 0,
+      "duration": 0,
+      "albumType": "Broadcast",
+      "secondaryTypes": ["Spokenword"],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2241-06-11T00:00:00Z",
+      "releases": [
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000005",
+          "title": "Example Title 3",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 1,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 27"
+            }
+          ],
+          "disambiguation": "",
+          "country": ["Example text 28"],
+          "label": ["Example text 29"],
+          "format": "Example text 27",
+          "monitored": true
+        }
+      ],
+      "genres": [],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 27"
+        }
+      ],
+      "artist": {
+        "status": "continuing",
+        "ended": false,
+        "artistName": "Example Title 4",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000006",
+        "tadbId": 0,
+        "discogsId": 0,
+        "artistType": "Example text 30",
+        "disambiguation": "Example text 31",
+        "links": [
+          {
+            "url": "Example text 32",
+            "name": "Example text 33"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "qualityProfileId": 0,
+        "metadataProfileId": 0,
+        "monitored": false,
+        "monitorNewItems": "all",
+        "genres": [],
+        "tags": [],
+        "added": "0001-01-01T07:53:00Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        }
+      },
+      "images": [],
+      "links": []
+    },
+    {
+      "title": "Example Title 5",
+      "disambiguation": "",
+      "artistId": 0,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000007",
+      "monitored": false,
+      "anyReleaseOk": true,
+      "profileId": 0,
+      "duration": 0,
+      "albumType": "Album",
+      "secondaryTypes": ["Remix"],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2226-12-19T00:00:00Z",
+      "releases": [
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000008",
+          "title": "Example Title 5",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 9,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 27"
+            }
+          ],
+          "disambiguation": "",
+          "country": ["Example text 28"],
+          "label": ["Example text 34"],
+          "format": "Example text 27",
+          "monitored": true
+        },
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000009",
+          "title": "Example Title 5",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 9,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 1"
+            }
+          ],
+          "disambiguation": "",
+          "country": ["Example text 35"],
+          "label": ["Example text 34"],
+          "format": "Example text 1",
+          "monitored": false
+        }
+      ],
+      "genres": [
+        "Example Genre 4",
+        "Example Genre 5",
+        "Example Genre 6",
+        "Example Genre 7",
+        "Example Genre 8"
+      ],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 27"
+        }
+      ],
+      "artist": {
+        "status": "continuing",
+        "ended": false,
+        "artistName": "Example Title 6",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000010",
+        "tadbId": 0,
+        "discogsId": 0,
+        "artistType": "Example text 4",
+        "disambiguation": "",
+        "links": [
+          {
+            "url": "Example text 36",
+            "name": "Example text 37"
+          },
+          {
+            "url": "Example text 38",
+            "name": "Example text 39"
+          },
+          {
+            "url": "Example text 40",
+            "name": "Example text 17"
+          },
+          {
+            "url": "Example text 41",
+            "name": "Example text 15"
+          },
+          {
+            "url": "Example text 42",
+            "name": "Example text 43"
+          },
+          {
+            "url": "Example text 44",
+            "name": "Example text 23"
+          },
+          {
+            "url": "Example text 45",
+            "name": "Example text 46"
+          },
+          {
+            "url": "Example text 47",
+            "name": "Example text 13"
+          },
+          {
+            "url": "Example text 48",
+            "name": "Example text 21"
+          },
+          {
+            "url": "Example text 49",
+            "name": "Example text 50"
+          },
+          {
+            "url": "Example text 51",
+            "name": "Example text 52"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "qualityProfileId": 0,
+        "metadataProfileId": 0,
+        "monitored": false,
+        "monitorNewItems": "all",
+        "genres": [],
+        "tags": [],
+        "added": "0001-01-01T07:53:00Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        }
+      },
+      "images": [
+        {
+          "coverType": "cover",
+          "url": "/media/example/artwork-3",
+          "remoteUrl": "/media/example/artwork-4",
+          "extension": "Example text 24"
+        },
+        {
+          "coverType": "disc",
+          "url": "/media/example/artwork-5",
+          "remoteUrl": "/media/example/artwork-6",
+          "extension": "Example text 24"
+        }
+      ],
+      "links": [
+        {
+          "url": "Example text 53",
+          "name": "Example text 37"
+        }
+      ],
+      "remoteCover": "/media/example/artwork-4"
+    },
+    {
+      "title": "Example Title 7",
+      "disambiguation": "",
+      "artistId": 0,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000011",
+      "monitored": false,
+      "anyReleaseOk": true,
+      "profileId": 0,
+      "duration": 0,
+      "albumType": "EP",
+      "secondaryTypes": [],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2228-11-24T00:00:00Z",
+      "releases": [
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000012",
+          "title": "Example Title 7",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 7,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 27"
+            }
+          ],
+          "disambiguation": "",
+          "country": ["Example text 28"],
+          "label": [],
+          "format": "Example text 27",
+          "monitored": true
+        }
+      ],
+      "genres": [
+        "Example Genre 5",
+        "Example Genre 9",
+        "Example Genre 10",
+        "Example Genre 11",
+        "Example Genre 12",
+        "Example Genre 13",
+        "Example Genre 14",
+        "Example Genre 15",
+        "Example Genre 16",
+        "Example Genre 17"
+      ],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 27"
+        }
+      ],
+      "artist": {
+        "status": "continuing",
+        "ended": false,
+        "artistName": "Example Title 8",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000013",
+        "tadbId": 0,
+        "discogsId": 0,
+        "artistType": "Example text 54",
+        "disambiguation": "",
+        "links": [
+          {
+            "url": "Example text 55",
+            "name": "Example text 11"
+          },
+          {
+            "url": "Example text 56",
+            "name": "Example text 13"
+          },
+          {
+            "url": "Example text 57",
+            "name": "Example text 58"
+          },
+          {
+            "url": "Example text 59",
+            "name": "Example text 39"
+          },
+          {
+            "url": "Example text 60",
+            "name": "Example text 21"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "qualityProfileId": 0,
+        "metadataProfileId": 0,
+        "monitored": false,
+        "monitorNewItems": "all",
+        "genres": [
+          "Example Genre 18",
+          "Example Genre 19",
+          "Example Genre 17",
+          "Example Genre 5",
+          "Example Genre 12",
+          "Example Genre 13",
+          "Example Genre 20",
+          "Example Genre 21",
+          "Example Genre 16"
+        ],
+        "tags": [],
+        "added": "0001-01-01T07:53:00Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        }
+      },
+      "images": [
+        {
+          "coverType": "cover",
+          "url": "/media/example/artwork-7",
+          "remoteUrl": "/media/example/artwork-8",
+          "extension": "Example text 24"
+        }
+      ],
+      "links": [],
+      "remoteCover": "/media/example/artwork-8"
+    },
+    {
+      "title": "Example Title 7",
+      "disambiguation": "",
+      "artistId": 0,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000014",
+      "monitored": false,
+      "anyReleaseOk": true,
+      "profileId": 0,
+      "duration": 0,
+      "albumType": "EP",
+      "secondaryTypes": [],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2229-08-04T00:00:00Z",
+      "releases": [
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000015",
+          "title": "Example Title 7",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 5,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 27"
+            }
+          ],
+          "disambiguation": "",
+          "country": ["Example text 28"],
+          "label": [],
+          "format": "Example text 27",
+          "monitored": true
+        }
+      ],
+      "genres": [],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 27"
+        }
+      ],
+      "artist": {
+        "status": "continuing",
+        "ended": false,
+        "artistName": "Example Title 9",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000016",
+        "tadbId": 0,
+        "discogsId": 0,
+        "artistType": "Example text 54",
+        "disambiguation": "Example text 61",
+        "links": [
+          {
+            "url": "Example text 62",
+            "name": "Example text 21"
+          },
+          {
+            "url": "Example text 63",
+            "name": "Example text 64"
+          },
+          {
+            "url": "Example text 65",
+            "name": "Example text 11"
+          },
+          {
+            "url": "Example text 66",
+            "name": "Example text 17"
+          },
+          {
+            "url": "Example text 67",
+            "name": "Example text 68"
+          },
+          {
+            "url": "Example text 69",
+            "name": "Example text 13"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "qualityProfileId": 0,
+        "metadataProfileId": 0,
+        "monitored": false,
+        "monitorNewItems": "all",
+        "genres": [],
+        "tags": [],
+        "added": "0001-01-01T07:53:00Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        }
+      },
+      "images": [],
+      "links": []
+    },
+    {
+      "title": "Example Title 10",
+      "disambiguation": "",
+      "artistId": 0,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000017",
+      "monitored": false,
+      "anyReleaseOk": true,
+      "profileId": 0,
+      "duration": 0,
+      "albumType": "EP",
+      "secondaryTypes": [],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2231-11-25T00:00:00Z",
+      "releases": [
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000018",
+          "title": "Example Title 10",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 5,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 1"
+            }
+          ],
+          "disambiguation": "",
+          "country": ["Example text 35"],
+          "label": [],
+          "format": "Example text 1",
+          "monitored": true
+        }
+      ],
+      "genres": [],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 1"
+        }
+      ],
+      "artist": {
+        "status": "continuing",
+        "ended": false,
+        "artistName": "Example Title 11",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000019",
+        "tadbId": 0,
+        "discogsId": 0,
+        "artistType": "Example text 54",
+        "disambiguation": "",
+        "links": [
+          {
+            "url": "Example text 70",
+            "name": "Example text 71"
+          },
+          {
+            "url": "Example text 72",
+            "name": "Example text 73"
+          },
+          {
+            "url": "Example text 74",
+            "name": "Example text 43"
+          },
+          {
+            "url": "Example text 75",
+            "name": "Example text 11"
+          },
+          {
+            "url": "Example text 76",
+            "name": "Example text 23"
+          },
+          {
+            "url": "Example text 77",
+            "name": "Example text 50"
+          },
+          {
+            "url": "Example text 78",
+            "name": "Example text 79"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "qualityProfileId": 0,
+        "metadataProfileId": 0,
+        "monitored": false,
+        "monitorNewItems": "all",
+        "genres": [],
+        "tags": [],
+        "added": "0001-01-01T07:53:00Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        }
+      },
+      "images": [],
+      "links": []
+    },
+    {
+      "title": "Example Title 12",
+      "disambiguation": "",
+      "artistId": 0,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000020",
+      "monitored": false,
+      "anyReleaseOk": true,
+      "profileId": 0,
+      "duration": 0,
+      "albumType": "EP",
+      "secondaryTypes": [],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2232-01-13T00:00:00Z",
+      "releases": [
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000021",
+          "title": "Example Title 12",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 12,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 1"
+            }
+          ],
+          "disambiguation": "Example text 80",
+          "country": ["Example text 35"],
+          "label": ["Example text 81"],
+          "format": "Example text 1",
+          "monitored": true
+        }
+      ],
+      "genres": ["Example Genre 22"],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 1"
+        }
+      ],
+      "artist": {
+        "status": "ended",
+        "ended": true,
+        "artistName": "Example Title 13",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000022",
+        "tadbId": 0,
+        "discogsId": 0,
+        "artistType": "Example text 4",
+        "disambiguation": "Example text 82",
+        "links": [
+          {
+            "url": "Example text 83",
+            "name": "Example text 84"
+          },
+          {
+            "url": "Example text 85",
+            "name": "Example text 17"
+          },
+          {
+            "url": "Example text 86",
+            "name": "Example text 23"
+          },
+          {
+            "url": "Example text 87",
+            "name": "Example text 88"
+          },
+          {
+            "url": "Example text 89",
+            "name": "Example text 90"
+          },
+          {
+            "url": "Example text 91",
+            "name": "Example text 68"
+          },
+          {
+            "url": "Example text 92",
+            "name": "Example text 79"
+          },
+          {
+            "url": "Example text 93",
+            "name": "Example text 94"
+          },
+          {
+            "url": "Example text 95",
+            "name": "Example text 13"
+          },
+          {
+            "url": "Example text 96",
+            "name": "Example text 15"
+          },
+          {
+            "url": "Example text 97",
+            "name": "Example text 50"
+          },
+          {
+            "url": "Example text 98",
+            "name": "Example text 99"
+          },
+          {
+            "url": "Example text 98",
+            "name": "Example text 99"
+          },
+          {
+            "url": "Example text 100",
+            "name": "Example text 101"
+          },
+          {
+            "url": "Example text 100",
+            "name": "Example text 101"
+          },
+          {
+            "url": "Example text 102",
+            "name": "Example text 99"
+          },
+          {
+            "url": "Example text 102",
+            "name": "Example text 99"
+          },
+          {
+            "url": "Example text 103",
+            "name": "Example text 79"
+          },
+          {
+            "url": "Example text 104",
+            "name": "Example text 105"
+          },
+          {
+            "url": "Example text 106",
+            "name": "Example text 107"
+          },
+          {
+            "url": "Example text 108",
+            "name": "Example text 109"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "qualityProfileId": 0,
+        "metadataProfileId": 0,
+        "monitored": false,
+        "monitorNewItems": "all",
+        "genres": ["Example Genre 23"],
+        "tags": [],
+        "added": "0001-01-01T07:53:00Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        }
+      },
+      "images": [
+        {
+          "coverType": "cover",
+          "url": "/media/example/artwork-9",
+          "remoteUrl": "/media/example/artwork-10",
+          "extension": "Example text 24"
+        }
+      ],
+      "links": [
+        {
+          "url": "Example text 110",
+          "name": "Example text 111"
+        },
+        {
+          "url": "Example text 112",
+          "name": "Example text 23"
+        }
+      ],
+      "remoteCover": "/media/example/artwork-10"
+    },
+    {
+      "title": "Example Title 12",
+      "disambiguation": "",
+      "artistId": 0,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000023",
+      "monitored": false,
+      "anyReleaseOk": true,
+      "profileId": 0,
+      "duration": 0,
+      "albumType": "Album",
+      "secondaryTypes": [],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2235-05-08T00:00:00Z",
+      "releases": [
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000024",
+          "title": "Example Title 12",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 13,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 1"
+            }
+          ],
+          "disambiguation": "",
+          "country": ["Example text 2"],
+          "label": [],
+          "format": "Example text 1",
+          "monitored": true
+        }
+      ],
+      "genres": [],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 1"
+        }
+      ],
+      "artist": {
+        "status": "continuing",
+        "ended": false,
+        "artistName": "Example Title 14",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000025",
+        "tadbId": 0,
+        "discogsId": 0,
+        "artistType": "Example text 4",
+        "disambiguation": "",
+        "links": [
+          {
+            "url": "Example text 113",
+            "name": "Example text 114"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "qualityProfileId": 0,
+        "metadataProfileId": 0,
+        "monitored": false,
+        "monitorNewItems": "all",
+        "genres": [],
+        "tags": [],
+        "added": "0001-01-01T07:53:00Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        }
+      },
+      "images": [],
+      "links": []
+    },
+    {
+      "title": "Example Title 7",
+      "disambiguation": "",
+      "artistId": 0,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000026",
+      "monitored": false,
+      "anyReleaseOk": true,
+      "profileId": 0,
+      "duration": 0,
+      "albumType": "Album",
+      "secondaryTypes": [],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2221-05-07T00:00:00Z",
+      "releases": [
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000027",
+          "title": "Example Title 7",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 11,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 1"
+            }
+          ],
+          "disambiguation": "",
+          "country": [],
+          "label": [],
+          "format": "Example text 1",
+          "monitored": true
+        }
+      ],
+      "genres": [],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 1"
+        }
+      ],
+      "artist": {
+        "status": "ended",
+        "ended": true,
+        "artistName": "Example Title 15",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000028",
+        "tadbId": 0,
+        "discogsId": 0,
+        "artistType": "Example text 4",
+        "disambiguation": "Example text 115",
+        "links": [
+          {
+            "url": "Example text 116",
+            "name": "Example text 117"
+          },
+          {
+            "url": "Example text 118",
+            "name": "Example text 119"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "qualityProfileId": 0,
+        "metadataProfileId": 0,
+        "monitored": false,
+        "monitorNewItems": "all",
+        "genres": [],
+        "tags": [],
+        "added": "0001-01-01T07:53:00Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        }
+      },
+      "images": [],
+      "links": []
+    },
+    {
+      "title": "Example Title 16",
+      "disambiguation": "",
+      "artistId": 0,
+      "foreignAlbumId": "00000000-0000-4000-8000-000000000029",
+      "monitored": false,
+      "anyReleaseOk": true,
+      "profileId": 0,
+      "duration": 0,
+      "albumType": "EP",
+      "secondaryTypes": [],
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "releaseDate": "2243-11-15T00:00:00Z",
+      "releases": [
+        {
+          "id": 0,
+          "albumId": 0,
+          "foreignReleaseId": "00000000-0000-4000-8000-000000000030",
+          "title": "Example Title 16",
+          "status": "Official",
+          "duration": 0,
+          "trackCount": 5,
+          "mediumCount": 1,
+          "media": [
+            {
+              "mediumNumber": 1,
+              "mediumName": "",
+              "mediumFormat": "Example text 27"
+            }
+          ],
+          "disambiguation": "",
+          "country": ["Example text 28"],
+          "label": ["Example text 120"],
+          "format": "Example text 27",
+          "monitored": true
+        }
+      ],
+      "genres": ["Example Genre 5", "Example Genre 11", "Example Genre 24", "Example Genre 25"],
+      "mediumCount": 1,
+      "media": [
+        {
+          "mediumNumber": 1,
+          "mediumName": "",
+          "mediumFormat": "Example text 27"
+        }
+      ],
+      "artist": {
+        "status": "continuing",
+        "ended": false,
+        "artistName": "Example Title 17",
+        "foreignArtistId": "00000000-0000-4000-8000-000000000031",
+        "tadbId": 0,
+        "discogsId": 0,
+        "disambiguation": "",
+        "links": [
+          {
+            "url": "Example text 121",
+            "name": "Example text 13"
+          }
+        ],
+        "nextAlbum": null,
+        "lastAlbum": null,
+        "images": [],
+        "qualityProfileId": 0,
+        "metadataProfileId": 0,
+        "monitored": false,
+        "monitorNewItems": "all",
+        "genres": [],
+        "tags": [],
+        "added": "0001-01-01T07:53:00Z",
+        "ratings": {
+          "votes": 0,
+          "value": 0
+        }
+      },
+      "images": [
+        {
+          "coverType": "cover",
+          "url": "/media/example/artwork-11",
+          "remoteUrl": "/media/example/artwork-12",
+          "extension": "Example text 24"
+        }
+      ],
+      "links": [],
+      "remoteCover": "/media/example/artwork-12"
+    }
+  ]
+}

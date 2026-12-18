@@ -118,6 +118,9 @@ export async function readCommandRecord(
       case "timeout":
       case "rate-limit":
       case "unexpected-response":
+      // The instance answered, but a service it depends on did not; that
+      // passes like an outage does.
+      case "metadata-unavailable":
         return { status: "unreachable", failure: { kind: error.kind, message: error.message } };
 
       // A refused API key and a request the instance called invalid. The read

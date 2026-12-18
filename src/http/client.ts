@@ -1,6 +1,11 @@
 import type { ApplicationId } from "../applications.js";
 import { describeUpstreamPathProblem, joinUpstreamUrl } from "../config/base-url.js";
-import { UpstreamError, type UpstreamErrorKind, upstreamErrorKindForStatus } from "./errors.js";
+import {
+  type MetadataFailure,
+  UpstreamError,
+  type UpstreamErrorKind,
+  upstreamErrorKindForStatus,
+} from "./errors.js";
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -25,9 +30,19 @@ export interface UpstreamClientOptions {
    * here names the route and nothing else.
    */
   readonly signal?: AbortSignal | undefined;
+  /**
+   * The answer that means the application's metadata service failed, from the
+   * application's own description. A failing response with that status has its
+   * body read to classify it and for nothing else: no part of it is kept.
+   */
+  readonly metadataFailure?: MetadataFailure | undefined;
 }
 
-export type UpstreamQueryValue = string | number | boolean;
+/**
+ * One query parameter's value. A list is sent as the parameter repeated once
+ * per member, which is how the applications bind a list of identifiers.
+ */
+export type UpstreamQueryValue = string | number | boolean | readonly (string | number)[];
 
 /**
  * The query parameters one upstream read may carry.
@@ -162,7 +177,11 @@ function buildQueryString(query: UpstreamQuery): string {
   const params = new URLSearchParams();
   for (const name of Object.keys(query).sort()) {
     const value = query[name];
-    if (value !== undefined) {
+    if (Array.isArray(value)) {
+      for (const member of value) {
+        params.append(name, String(member));
+      }
+    } else if (value !== undefined) {
       params.append(name, String(value));
     }
   }
@@ -197,6 +216,36 @@ function readJson(text: string): ReadBody {
 
 function discardBody(response: Response): void {
   void response.body?.cancel().catch(() => undefined);
+}
+
+/**
+ * Whether a failing answer is the one an application's description names for
+ * its metadata service failing.
+ *
+ * The body is read here only to classify the answer, and nothing of it leaves
+ * this function but the verdict: it carries the application's exception text
+ * and trace. A body that is absent, unreadable, not JSON, or whose `message`
+ * does not name the service is not that failure, and keeps the code its status
+ * gives.
+ */
+async function isMetadataFailure(
+  response: Response,
+  condition: MetadataFailure | undefined,
+): Promise<boolean> {
+  if (condition === undefined || response.status !== condition.status) {
+    discardBody(response);
+    return false;
+  }
+  let answered: string;
+  try {
+    answered = await response.text();
+  } catch {
+    return false;
+  }
+  const body = readJson(answered).value;
+  const message =
+    typeof body === "object" && body !== null ? (body as { message?: unknown }).message : undefined;
+  return typeof message === "string" && message.includes(condition.messageNames);
 }
 
 /**
@@ -364,13 +413,11 @@ export function createUpstreamClient(options: UpstreamClientOptions): UpstreamCl
             retainedUnreadable: read.unreadable,
           } satisfies RetainedAnswer;
         }
-        discardBody(response);
-        throw new UpstreamError(upstreamErrorKindForStatus(response.status), {
-          application,
-          operation: path,
-          status: response.status,
-          timeoutMs,
-        });
+        const metadataFailed = await isMetadataFailure(response, options.metadataFailure);
+        throw new UpstreamError(
+          metadataFailed ? "metadata-unavailable" : upstreamErrorKindForStatus(response.status),
+          { application, operation: path, status: response.status, timeoutMs },
+        );
       }
 
       let answered: string;

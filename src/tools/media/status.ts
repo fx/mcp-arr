@@ -347,7 +347,7 @@ export interface OverviewGroup<TKind extends string> {
 export function overviewGroups<TKind extends string>(
   kinds: readonly TKind[],
   profiles: Readonly<Record<TKind, { readonly application: MediaApplication }>>,
-  downloadKinds: Readonly<Record<MediaApplication, TKind>>,
+  downloadKinds: Readonly<Record<MediaApplication, TKind | null>>,
 ): readonly OverviewGroup<TKind>[] {
   const groups = new Map<MediaApplication, TKind[]>();
   for (const kind of kinds) {
@@ -359,7 +359,7 @@ export function overviewGroups<TKind extends string>(
     return {
       application,
       kinds: served,
-      ...(served.includes(downloads) ? { downloads } : {}),
+      ...(downloads !== null && served.includes(downloads) ? { downloads } : {}),
     };
   });
 }

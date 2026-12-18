@@ -21,6 +21,12 @@ export const libraryViews = [
   "movie_files",
   "missing_movies",
   "cutoff_unmet_movies",
+  "artists",
+  "albums",
+  "tracks",
+  "track_files",
+  "missing_albums",
+  "cutoff_unmet_albums",
   "calendar",
   "lookup",
 ] as const;
@@ -48,8 +54,14 @@ export const libraryViewApplications: Readonly<Record<LibraryView, readonly Medi
   movie_files: ["radarr"],
   missing_movies: ["radarr"],
   cutoff_unmet_movies: ["radarr"],
-  calendar: ["sonarr", "radarr"],
-  lookup: ["sonarr", "radarr"],
+  artists: ["lidarr"],
+  albums: ["lidarr"],
+  tracks: ["lidarr"],
+  track_files: ["lidarr"],
+  missing_albums: ["lidarr"],
+  cutoff_unmet_albums: ["lidarr"],
+  calendar: ["sonarr", "radarr", "lidarr"],
+  lookup: ["sonarr", "radarr", "lidarr"],
 };
 
 /**
@@ -57,7 +69,7 @@ export const libraryViewApplications: Readonly<Record<LibraryView, readonly Medi
  * application's own recorded minimum.
  *
  * Every view here is served by an endpoint that already exists in Sonarr
- * 4.0.19.2979 and Radarr 6.3.0.10514, so the map is empty: the recorded
+ * 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079, so the map is empty: the recorded
  * application minimums are sufficient, and raising one without a behavior this
  * code knowingly depends on would reject instances that work.
  */
@@ -128,6 +140,33 @@ export type LibraryQueryRequest =
       readonly monitored?: boolean | undefined;
     })
   | (LibraryQueryBase & {
+      readonly view: "artists";
+      readonly monitored?: boolean | undefined;
+      /** Upstream artist identifiers, already resolved from media references. */
+      readonly ids?: readonly number[] | undefined;
+    })
+  | (LibraryQueryBase & {
+      readonly view: "albums";
+      readonly artistId: number;
+      /** Upstream album identifiers, where the caller named albums of the artist. */
+      readonly albumIds?: readonly number[] | undefined;
+      readonly monitored?: boolean | undefined;
+    })
+  | (LibraryQueryBase & { readonly view: "tracks"; readonly albumId: number })
+  | (LibraryQueryBase & {
+      readonly view: "track_files";
+      readonly artistId: number;
+      readonly albumId?: number | undefined;
+    })
+  | (LibraryQueryBase & {
+      readonly view: "missing_albums";
+      readonly monitored?: boolean | undefined;
+    })
+  | (LibraryQueryBase & {
+      readonly view: "cutoff_unmet_albums";
+      readonly monitored?: boolean | undefined;
+    })
+  | (LibraryQueryBase & {
       readonly view: "calendar";
       /** An inclusive ISO-8601 date window; the tool schema bounds its width. */
       readonly start: string;
@@ -157,7 +196,21 @@ export function digestPartsFor(
   switch (request.view) {
     case "series":
     case "movies":
+    case "artists":
       return [...shared, request.monitored, ...[...(request.ids ?? [])].sort((a, b) => a - b)];
+    case "albums":
+      return [
+        ...shared,
+        request.artistId,
+        request.monitored,
+        // Marked so naming no albums and naming none of a list cannot collide.
+        request.albumIds === undefined ? undefined : "albums",
+        ...[...(request.albumIds ?? [])].sort((a, b) => a - b),
+      ];
+    case "tracks":
+      return [...shared, request.albumId];
+    case "track_files":
+      return [...shared, request.artistId, request.albumId];
     case "seasons":
       return [...shared, request.seriesId, request.monitored];
     case "episodes":
@@ -170,6 +223,8 @@ export function digestPartsFor(
     case "cutoff_unmet_episodes":
     case "missing_movies":
     case "cutoff_unmet_movies":
+    case "missing_albums":
+    case "cutoff_unmet_albums":
     case "collections":
       return [...shared, request.monitored];
     case "calendar":

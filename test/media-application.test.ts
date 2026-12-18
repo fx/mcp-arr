@@ -50,13 +50,18 @@ describe("mediaApplicationProfiles", () => {
     for (const application of mediaApplicationIds) {
       const profile = mediaApplicationProfiles[application];
       expect(recordApplications[profile.record.kind]).toBe(application);
-      if (profile.child !== undefined) {
-        expect(recordApplications[profile.child.kind]).toBe(application);
+      for (const level of profile.children) {
+        expect(recordApplications[level.kind]).toBe(application);
       }
       expect(fileApplications[profile.file.kind]).toBe(application);
+      for (const lookup of profile.lookups) {
+        expect(recordApplications[lookup.record]).toBe(application);
+      }
     }
     expect(
-      mediaApplicationIds.map((application) => mediaApplicationProfiles[application].lookup.kind),
+      mediaApplicationIds.flatMap((application) =>
+        mediaApplicationProfiles[application].lookups.map((lookup) => lookup.kind),
+      ),
     ).toEqual([...mediaLookupKinds]);
   });
 
@@ -65,14 +70,19 @@ describe("mediaApplicationProfiles", () => {
       const profile = mediaApplicationProfiles[application];
       expect(profileFor(application)).toBe(profile.activity);
       expect(profile.activity.record).toBe(profile.record);
-      expect(profile.activity.child).toBe(profile.child);
-      expect(profile.activity.history.parameter).toBe(profile.record.field);
+      expect(profile.activity.children).toEqual(profile.children);
       expect(profile.activity.detailParameter).toBe(profile.record.field);
+      // A record's own history route is filtered by the record's own field;
+      // the paged route names every record a query names, in one list.
+      const history = profile.activity.history;
+      expect(history.parameter).toBe(
+        history.paged ? `${profile.record.field}s` : profile.record.field,
+      );
     }
   });
 
   it("builds every payload that names a record with the record's own field", () => {
-    for (const application of mediaApplicationIds) {
+    for (const application of ["sonarr", "radarr"] as const) {
       const profile = mediaApplicationProfiles[application];
       const field = profile.record.field;
       expect(profile.importRowRecord(7)).toEqual({ [field]: 7 });
@@ -91,7 +101,7 @@ describe("perMediaApplication", () => {
   it("reads one fact from every profile, keyed in declaration order", () => {
     const routes = perMediaApplication((profile) => profile.record.route);
     expect(Object.keys(routes)).toEqual([...mediaApplicationIds]);
-    expect(routes).toEqual({ sonarr: "series", radarr: "movie" });
+    expect(routes).toEqual({ sonarr: "series", radarr: "movie", lidarr: "artist" });
   });
 });
 
@@ -105,6 +115,9 @@ describe("kindOwners", () => {
       episode: "sonarr",
       movie: "radarr",
       collection: "radarr",
+      artist: "lidarr",
+      album: "lidarr",
+      track: "lidarr",
     });
     expect(recordApplications).toEqual(owners);
   });
@@ -132,12 +145,15 @@ describe("kindFacts", () => {
       episode: "episode",
       movie: "movie",
       collection: "collection",
+      artist: "artist",
+      album: "album",
+      track: "track",
     });
     for (const application of mediaApplicationIds) {
       const profile = mediaApplicationProfiles[application];
       expect(recordRoutes[profile.record.kind]).toBe(profile.record.route);
-      if (profile.child !== undefined) {
-        expect(recordRoutes[profile.child.kind]).toBe(profile.child.route);
+      for (const level of profile.children) {
+        expect(recordRoutes[level.kind]).toBe(level.route);
       }
       expect(fileResourcePath(profile.file.kind, 7)).toBe(`${profile.file.route}/7`);
       expect(fileParentKinds[profile.file.kind]).toBe(profile.record.kind);
@@ -165,20 +181,25 @@ describe("episodesOf and modelsSeasons", () => {
     const children = mediaRecordKinds.filter((kind) => kind !== "episode");
     expect(children.length).toBeGreaterThan(0);
     for (const kind of children) {
-      expect(episodesOf({ child: { kind, route: "child", field: "episodeId" } }), kind).toBe(
+      expect(episodesOf({ children: [{ kind, route: "child", field: "episodeId" }] }), kind).toBe(
         undefined,
       );
     }
-    expect(episodesOf({})).toBeUndefined();
+    expect(episodesOf({ children: [] })).toBeUndefined();
   });
 });
 
 describe("lookupApplications", () => {
   it("is the inversion of the lookup kind each profile names", () => {
     expect(lookupApplications).toEqual(
-      kindOwners(mediaLookupKinds, (profile) => [profile.lookup.kind]),
+      kindOwners(mediaLookupKinds, (profile) => profile.lookups.map((lookup) => lookup.kind)),
     );
-    expect(lookupApplications).toEqual({ series_lookup: "sonarr", movie_lookup: "radarr" });
+    expect(lookupApplications).toEqual({
+      series_lookup: "sonarr",
+      movie_lookup: "radarr",
+      artist_lookup: "lidarr",
+      album_lookup: "lidarr",
+    });
   });
 });
 

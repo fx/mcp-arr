@@ -1,0 +1,1418 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/blocklist",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": {
+    "page": 1,
+    "pageSize": 10,
+    "sortKey": "date",
+    "sortDirection": "descending",
+    "totalRecords": 85,
+    "records": [
+      {
+        "artistId": 12,
+        "albumIds": [46],
+        "sourceTitle": "Example Title 1",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:54:18Z",
+        "protocol": "Example text 1",
+        "indexer": "Example Service 1",
+        "message": "Example message 1",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 2",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000001",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 3",
+          "links": [
+            {
+              "url": "Example text 4",
+              "name": "Example text 5"
+            },
+            {
+              "url": "Example text 6",
+              "name": "Example text 7"
+            },
+            {
+              "url": "Example text 8",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 10",
+              "name": "Example text 11"
+            },
+            {
+              "url": "Example text 12",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 14",
+              "name": "Example text 15"
+            },
+            {
+              "url": "Example text 16",
+              "name": "Example text 17"
+            },
+            {
+              "url": "Example text 18",
+              "name": "Example text 19"
+            },
+            {
+              "url": "Example text 20",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 22",
+              "name": "Example text 23"
+            },
+            {
+              "url": "Example text 24",
+              "name": "Example text 25"
+            },
+            {
+              "url": "Example text 26",
+              "name": "Example text 27"
+            },
+            {
+              "url": "Example text 28",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 30",
+              "name": "Example text 31"
+            },
+            {
+              "url": "Example text 32",
+              "name": "Example text 33"
+            },
+            {
+              "url": "Example text 34",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 36",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 37",
+              "name": "Example text 38"
+            },
+            {
+              "url": "Example text 39",
+              "name": "Example text 40"
+            },
+            {
+              "url": "Example text 41",
+              "name": "Example text 42"
+            },
+            {
+              "url": "Example text 43",
+              "name": "Example text 44"
+            },
+            {
+              "url": "Example text 45",
+              "name": "Example text 46"
+            },
+            {
+              "url": "Example text 47",
+              "name": "Example text 48"
+            },
+            {
+              "url": "Example text 49",
+              "name": "Example text 50"
+            },
+            {
+              "url": "Example text 51",
+              "name": "Example text 52"
+            },
+            {
+              "url": "Example text 53",
+              "name": "Example text 54"
+            },
+            {
+              "url": "Example text 55",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 56",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 59",
+              "name": "Example text 11"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-3",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": ["Example Genre 1", "Example Genre 2", "Example Genre 3"],
+          "cleanName": "exampletitle1",
+          "sortName": "example title 1",
+          "tags": [],
+          "added": "2249-09-13T01:52:22Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 12
+        },
+        "id": 85
+      },
+      {
+        "artistId": 12,
+        "albumIds": [46],
+        "sourceTitle": "Example Title 3",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:52:18Z",
+        "protocol": "UsenetDownloadProtocol",
+        "indexer": "Example Service 2",
+        "message": "Example message 2",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 2",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000001",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 3",
+          "links": [
+            {
+              "url": "Example text 4",
+              "name": "Example text 5"
+            },
+            {
+              "url": "Example text 6",
+              "name": "Example text 7"
+            },
+            {
+              "url": "Example text 8",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 10",
+              "name": "Example text 11"
+            },
+            {
+              "url": "Example text 12",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 14",
+              "name": "Example text 15"
+            },
+            {
+              "url": "Example text 16",
+              "name": "Example text 17"
+            },
+            {
+              "url": "Example text 18",
+              "name": "Example text 19"
+            },
+            {
+              "url": "Example text 20",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 22",
+              "name": "Example text 23"
+            },
+            {
+              "url": "Example text 24",
+              "name": "Example text 25"
+            },
+            {
+              "url": "Example text 26",
+              "name": "Example text 27"
+            },
+            {
+              "url": "Example text 28",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 30",
+              "name": "Example text 31"
+            },
+            {
+              "url": "Example text 32",
+              "name": "Example text 33"
+            },
+            {
+              "url": "Example text 34",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 36",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 37",
+              "name": "Example text 38"
+            },
+            {
+              "url": "Example text 39",
+              "name": "Example text 40"
+            },
+            {
+              "url": "Example text 41",
+              "name": "Example text 42"
+            },
+            {
+              "url": "Example text 43",
+              "name": "Example text 44"
+            },
+            {
+              "url": "Example text 45",
+              "name": "Example text 46"
+            },
+            {
+              "url": "Example text 47",
+              "name": "Example text 48"
+            },
+            {
+              "url": "Example text 49",
+              "name": "Example text 50"
+            },
+            {
+              "url": "Example text 51",
+              "name": "Example text 52"
+            },
+            {
+              "url": "Example text 53",
+              "name": "Example text 54"
+            },
+            {
+              "url": "Example text 55",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 56",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 59",
+              "name": "Example text 11"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-3",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": ["Example Genre 1", "Example Genre 2", "Example Genre 3"],
+          "cleanName": "exampletitle1",
+          "sortName": "example title 1",
+          "tags": [],
+          "added": "2249-09-13T01:52:22Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 12
+        },
+        "id": 84
+      },
+      {
+        "artistId": 12,
+        "albumIds": [46],
+        "sourceTitle": "Example Title 4",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:50:13Z",
+        "protocol": "UsenetDownloadProtocol",
+        "indexer": "Example Service 2",
+        "message": "Example message 2",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 2",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000001",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 3",
+          "links": [
+            {
+              "url": "Example text 4",
+              "name": "Example text 5"
+            },
+            {
+              "url": "Example text 6",
+              "name": "Example text 7"
+            },
+            {
+              "url": "Example text 8",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 10",
+              "name": "Example text 11"
+            },
+            {
+              "url": "Example text 12",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 14",
+              "name": "Example text 15"
+            },
+            {
+              "url": "Example text 16",
+              "name": "Example text 17"
+            },
+            {
+              "url": "Example text 18",
+              "name": "Example text 19"
+            },
+            {
+              "url": "Example text 20",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 22",
+              "name": "Example text 23"
+            },
+            {
+              "url": "Example text 24",
+              "name": "Example text 25"
+            },
+            {
+              "url": "Example text 26",
+              "name": "Example text 27"
+            },
+            {
+              "url": "Example text 28",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 30",
+              "name": "Example text 31"
+            },
+            {
+              "url": "Example text 32",
+              "name": "Example text 33"
+            },
+            {
+              "url": "Example text 34",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 36",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 37",
+              "name": "Example text 38"
+            },
+            {
+              "url": "Example text 39",
+              "name": "Example text 40"
+            },
+            {
+              "url": "Example text 41",
+              "name": "Example text 42"
+            },
+            {
+              "url": "Example text 43",
+              "name": "Example text 44"
+            },
+            {
+              "url": "Example text 45",
+              "name": "Example text 46"
+            },
+            {
+              "url": "Example text 47",
+              "name": "Example text 48"
+            },
+            {
+              "url": "Example text 49",
+              "name": "Example text 50"
+            },
+            {
+              "url": "Example text 51",
+              "name": "Example text 52"
+            },
+            {
+              "url": "Example text 53",
+              "name": "Example text 54"
+            },
+            {
+              "url": "Example text 55",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 56",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 59",
+              "name": "Example text 11"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-3",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": ["Example Genre 1", "Example Genre 2", "Example Genre 3"],
+          "cleanName": "exampletitle1",
+          "sortName": "example title 1",
+          "tags": [],
+          "added": "2249-09-13T01:52:22Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 12
+        },
+        "id": 83
+      },
+      {
+        "artistId": 12,
+        "albumIds": [46],
+        "sourceTitle": "Example Title 5",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:49:33Z",
+        "protocol": "UsenetDownloadProtocol",
+        "indexer": "Example Service 2",
+        "message": "Example message 2",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 2",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000001",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 3",
+          "links": [
+            {
+              "url": "Example text 4",
+              "name": "Example text 5"
+            },
+            {
+              "url": "Example text 6",
+              "name": "Example text 7"
+            },
+            {
+              "url": "Example text 8",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 10",
+              "name": "Example text 11"
+            },
+            {
+              "url": "Example text 12",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 14",
+              "name": "Example text 15"
+            },
+            {
+              "url": "Example text 16",
+              "name": "Example text 17"
+            },
+            {
+              "url": "Example text 18",
+              "name": "Example text 19"
+            },
+            {
+              "url": "Example text 20",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 22",
+              "name": "Example text 23"
+            },
+            {
+              "url": "Example text 24",
+              "name": "Example text 25"
+            },
+            {
+              "url": "Example text 26",
+              "name": "Example text 27"
+            },
+            {
+              "url": "Example text 28",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 30",
+              "name": "Example text 31"
+            },
+            {
+              "url": "Example text 32",
+              "name": "Example text 33"
+            },
+            {
+              "url": "Example text 34",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 36",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 37",
+              "name": "Example text 38"
+            },
+            {
+              "url": "Example text 39",
+              "name": "Example text 40"
+            },
+            {
+              "url": "Example text 41",
+              "name": "Example text 42"
+            },
+            {
+              "url": "Example text 43",
+              "name": "Example text 44"
+            },
+            {
+              "url": "Example text 45",
+              "name": "Example text 46"
+            },
+            {
+              "url": "Example text 47",
+              "name": "Example text 48"
+            },
+            {
+              "url": "Example text 49",
+              "name": "Example text 50"
+            },
+            {
+              "url": "Example text 51",
+              "name": "Example text 52"
+            },
+            {
+              "url": "Example text 53",
+              "name": "Example text 54"
+            },
+            {
+              "url": "Example text 55",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 56",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 59",
+              "name": "Example text 11"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-3",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": ["Example Genre 1", "Example Genre 2", "Example Genre 3"],
+          "cleanName": "exampletitle1",
+          "sortName": "example title 1",
+          "tags": [],
+          "added": "2249-09-13T01:52:22Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 12
+        },
+        "id": 82
+      },
+      {
+        "artistId": 12,
+        "albumIds": [46],
+        "sourceTitle": "Example Title 6",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:48:18Z",
+        "protocol": "UsenetDownloadProtocol",
+        "indexer": "Example Service 2",
+        "message": "Example message 2",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 2",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000001",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 3",
+          "links": [
+            {
+              "url": "Example text 4",
+              "name": "Example text 5"
+            },
+            {
+              "url": "Example text 6",
+              "name": "Example text 7"
+            },
+            {
+              "url": "Example text 8",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 10",
+              "name": "Example text 11"
+            },
+            {
+              "url": "Example text 12",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 14",
+              "name": "Example text 15"
+            },
+            {
+              "url": "Example text 16",
+              "name": "Example text 17"
+            },
+            {
+              "url": "Example text 18",
+              "name": "Example text 19"
+            },
+            {
+              "url": "Example text 20",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 22",
+              "name": "Example text 23"
+            },
+            {
+              "url": "Example text 24",
+              "name": "Example text 25"
+            },
+            {
+              "url": "Example text 26",
+              "name": "Example text 27"
+            },
+            {
+              "url": "Example text 28",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 30",
+              "name": "Example text 31"
+            },
+            {
+              "url": "Example text 32",
+              "name": "Example text 33"
+            },
+            {
+              "url": "Example text 34",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 36",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 37",
+              "name": "Example text 38"
+            },
+            {
+              "url": "Example text 39",
+              "name": "Example text 40"
+            },
+            {
+              "url": "Example text 41",
+              "name": "Example text 42"
+            },
+            {
+              "url": "Example text 43",
+              "name": "Example text 44"
+            },
+            {
+              "url": "Example text 45",
+              "name": "Example text 46"
+            },
+            {
+              "url": "Example text 47",
+              "name": "Example text 48"
+            },
+            {
+              "url": "Example text 49",
+              "name": "Example text 50"
+            },
+            {
+              "url": "Example text 51",
+              "name": "Example text 52"
+            },
+            {
+              "url": "Example text 53",
+              "name": "Example text 54"
+            },
+            {
+              "url": "Example text 55",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 56",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 59",
+              "name": "Example text 11"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-3",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": ["Example Genre 1", "Example Genre 2", "Example Genre 3"],
+          "cleanName": "exampletitle1",
+          "sortName": "example title 1",
+          "tags": [],
+          "added": "2249-09-13T01:52:22Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 12
+        },
+        "id": 81
+      },
+      {
+        "artistId": 16,
+        "albumIds": [61],
+        "sourceTitle": "Example Title 7",
+        "quality": {
+          "quality": {
+            "id": 0,
+            "name": "Unknown"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:48:18Z",
+        "protocol": "UsenetDownloadProtocol",
+        "indexer": "Example Service 3",
+        "message": "Example message 2",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 8",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000002",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 60",
+          "links": [
+            {
+              "url": "Example text 61",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 62",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 63",
+              "name": "Example text 17"
+            },
+            {
+              "url": "Example text 64",
+              "name": "Example text 65"
+            },
+            {
+              "url": "Example text 66",
+              "name": "Example text 31"
+            },
+            {
+              "url": "Example text 67",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 68",
+              "name": "Example text 5"
+            },
+            {
+              "url": "Example text 69",
+              "name": "Example text 11"
+            },
+            {
+              "url": "Example text 70",
+              "name": "Example text 19"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-4",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": ["Example Genre 3", "Example Genre 4"],
+          "cleanName": "exampletitle2",
+          "sortName": "example title 2",
+          "tags": [],
+          "added": "2249-09-13T01:53:42Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 16
+        },
+        "id": 80
+      },
+      {
+        "artistId": 12,
+        "albumIds": [46],
+        "sourceTitle": "Example Title 9",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:46:05Z",
+        "protocol": "UsenetDownloadProtocol",
+        "indexer": "Example Service 2",
+        "message": "Example message 2",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 2",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000001",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 3",
+          "links": [
+            {
+              "url": "Example text 4",
+              "name": "Example text 5"
+            },
+            {
+              "url": "Example text 6",
+              "name": "Example text 7"
+            },
+            {
+              "url": "Example text 8",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 10",
+              "name": "Example text 11"
+            },
+            {
+              "url": "Example text 12",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 14",
+              "name": "Example text 15"
+            },
+            {
+              "url": "Example text 16",
+              "name": "Example text 17"
+            },
+            {
+              "url": "Example text 18",
+              "name": "Example text 19"
+            },
+            {
+              "url": "Example text 20",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 22",
+              "name": "Example text 23"
+            },
+            {
+              "url": "Example text 24",
+              "name": "Example text 25"
+            },
+            {
+              "url": "Example text 26",
+              "name": "Example text 27"
+            },
+            {
+              "url": "Example text 28",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 30",
+              "name": "Example text 31"
+            },
+            {
+              "url": "Example text 32",
+              "name": "Example text 33"
+            },
+            {
+              "url": "Example text 34",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 36",
+              "name": "Example text 21"
+            },
+            {
+              "url": "Example text 37",
+              "name": "Example text 38"
+            },
+            {
+              "url": "Example text 39",
+              "name": "Example text 40"
+            },
+            {
+              "url": "Example text 41",
+              "name": "Example text 42"
+            },
+            {
+              "url": "Example text 43",
+              "name": "Example text 44"
+            },
+            {
+              "url": "Example text 45",
+              "name": "Example text 46"
+            },
+            {
+              "url": "Example text 47",
+              "name": "Example text 48"
+            },
+            {
+              "url": "Example text 49",
+              "name": "Example text 50"
+            },
+            {
+              "url": "Example text 51",
+              "name": "Example text 52"
+            },
+            {
+              "url": "Example text 53",
+              "name": "Example text 54"
+            },
+            {
+              "url": "Example text 55",
+              "name": "Example text 35"
+            },
+            {
+              "url": "Example text 56",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 57",
+              "name": "Example text 58"
+            },
+            {
+              "url": "Example text 59",
+              "name": "Example text 11"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-3",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": ["Example Genre 1", "Example Genre 2", "Example Genre 3"],
+          "cleanName": "exampletitle1",
+          "sortName": "example title 1",
+          "tags": [],
+          "added": "2249-09-13T01:52:22Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 12
+        },
+        "id": 79
+      },
+      {
+        "artistId": 16,
+        "albumIds": [61],
+        "sourceTitle": "Example Title 10",
+        "quality": {
+          "quality": {
+            "id": 4,
+            "name": "MP3-320"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:46:05Z",
+        "protocol": "UsenetDownloadProtocol",
+        "indexer": "Example Service 2",
+        "message": "Example message 2",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 8",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000002",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 60",
+          "links": [
+            {
+              "url": "Example text 61",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 62",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 63",
+              "name": "Example text 17"
+            },
+            {
+              "url": "Example text 64",
+              "name": "Example text 65"
+            },
+            {
+              "url": "Example text 66",
+              "name": "Example text 31"
+            },
+            {
+              "url": "Example text 67",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 68",
+              "name": "Example text 5"
+            },
+            {
+              "url": "Example text 69",
+              "name": "Example text 11"
+            },
+            {
+              "url": "Example text 70",
+              "name": "Example text 19"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-4",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": ["Example Genre 3", "Example Genre 4"],
+          "cleanName": "exampletitle2",
+          "sortName": "example title 2",
+          "tags": [],
+          "added": "2249-09-13T01:53:42Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 16
+        },
+        "id": 78
+      },
+      {
+        "artistId": 19,
+        "albumIds": [68],
+        "sourceTitle": "Example Title 11",
+        "quality": {
+          "quality": {
+            "id": 0,
+            "name": "Unknown"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:46:05Z",
+        "protocol": "UsenetDownloadProtocol",
+        "indexer": "Example Service 2",
+        "message": "Example message 3",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 12",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000003",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 71",
+          "links": [
+            {
+              "url": "Example text 72",
+              "name": "Example text 9"
+            },
+            {
+              "url": "Example text 73",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 74",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 75",
+              "name": "Example text 5"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-5",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": [],
+          "cleanName": "exampletitle3",
+          "sortName": "example title 3",
+          "tags": [],
+          "added": "2249-09-13T01:54:11Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 19
+        },
+        "id": 77
+      },
+      {
+        "artistId": 29,
+        "albumIds": [115],
+        "sourceTitle": "Example Title 13",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "date": "2249-09-13T02:45:56Z",
+        "protocol": "UsenetDownloadProtocol",
+        "indexer": "Example Service 2",
+        "message": "Example message 2",
+        "artist": {
+          "status": "continuing",
+          "ended": false,
+          "artistName": "Example Title 14",
+          "foreignArtistId": "00000000-0000-4000-8000-000000000004",
+          "tadbId": 0,
+          "discogsId": 0,
+          "artistType": "Example text 2",
+          "disambiguation": "Example text 76",
+          "links": [
+            {
+              "url": "Example text 77",
+              "name": "Example text 5"
+            },
+            {
+              "url": "Example text 78",
+              "name": "Example text 79"
+            },
+            {
+              "url": "Example text 80",
+              "name": "Example text 81"
+            },
+            {
+              "url": "Example text 82",
+              "name": "Example text 83"
+            },
+            {
+              "url": "Example text 84",
+              "name": "Example text 29"
+            },
+            {
+              "url": "Example text 85",
+              "name": "Example text 31"
+            },
+            {
+              "url": "Example text 86",
+              "name": "Example text 23"
+            },
+            {
+              "url": "Example text 87",
+              "name": "Example text 13"
+            },
+            {
+              "url": "Example text 88",
+              "name": "Example text 89"
+            },
+            {
+              "url": "Example text 90",
+              "name": "Example text 91"
+            },
+            {
+              "url": "Example text 92",
+              "name": "Example text 40"
+            },
+            {
+              "url": "Example text 93",
+              "name": "Example text 9"
+            }
+          ],
+          "nextAlbum": null,
+          "lastAlbum": null,
+          "images": [],
+          "path": "/media/example/example-1/example-2/example-6",
+          "qualityProfileId": 1,
+          "metadataProfileId": 1,
+          "monitored": true,
+          "monitorNewItems": "all",
+          "genres": ["Example Genre 5", "Example Genre 6"],
+          "cleanName": "exampletitle4",
+          "sortName": "example title 4",
+          "tags": [],
+          "added": "2249-09-13T01:56:48Z",
+          "ratings": {
+            "votes": 0,
+            "value": 0
+          },
+          "id": 29
+        },
+        "id": 76
+      }
+    ]
+  }
+}

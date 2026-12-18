@@ -8,7 +8,11 @@ import {
   readQueueForMedia,
   sonarrProfile,
 } from "../src/adapters/activity/media.js";
-import { createRecord, lookupApplications } from "../src/adapters/library/changes.js";
+import {
+  createRecord,
+  lookupApplications,
+  lookupProfiles,
+} from "../src/adapters/library/changes.js";
 import type { CalendarEvent, LookupResult } from "../src/adapters/library/model.js";
 import { mediaLookupKinds } from "../src/adapters/library/model.js";
 import { runLibraryQuery, runLookupQuery } from "../src/adapters/library/service.js";
@@ -24,7 +28,7 @@ import {
   type TitleRecordKind,
   titleRecordKinds,
 } from "../src/adapters/media-application.js";
-import { mediaApplicationIds } from "../src/applications.js";
+import { describeApplication, mediaApplicationIds } from "../src/applications.js";
 import { kindSettings } from "../src/config/media-kinds.js";
 import type { UpstreamClient } from "../src/http/client.js";
 import { chooseDefaults, type SettingChoosers } from "../src/tools/media/add.js";
@@ -464,11 +468,11 @@ describe("kind profiles", () => {
   });
 
   it("report each application's downloads as a kind that application serves", () => {
-    expect(downloadKindFor).toEqual({ sonarr: "series", radarr: "movie" });
+    expect(downloadKindFor).toEqual({ sonarr: "series", radarr: "movie", lidarr: null });
     expect(Object.keys(downloadKindFor).sort()).toEqual([...mediaApplicationIds].sort());
     expect(misplacedDownloadKinds()).toEqual([]);
     // The check the module loads under is not vacuous: swapped, both are misplaced.
-    expect(misplacedDownloadKinds({ sonarr: "movie", radarr: "series" })).toEqual([
+    expect(misplacedDownloadKinds({ sonarr: "movie", radarr: "series", lidarr: null })).toEqual([
       "sonarr",
       "radarr",
     ]);
@@ -641,7 +645,7 @@ describe("several kinds on one application", () => {
     extra: { application: "radarr" },
     series: { application: "sonarr" },
   } as const;
-  const syntheticDownloads = { radarr: "movie", sonarr: "series" } as const;
+  const syntheticDownloads = { radarr: "movie", sonarr: "series", lidarr: null } as const;
 
   it("read each application's queue once, as the one kind its downloads are reported as", () => {
     expect(
@@ -667,7 +671,7 @@ describe("several kinds on one application", () => {
     expect(titleRecordKinds).toEqual(
       mediaApplicationIds.map((application) => mediaApplicationProfiles[application].record.kind),
     );
-    expect(titleRecordKinds).toEqual(["series", "movie"]);
+    expect(titleRecordKinds).toEqual(["series", "movie", "artist"]);
     for (const kind of ["season", "episode", "collection"] as const) {
       expect(isTitleRecordKind(kind), kind).toBe(false);
     }
@@ -707,7 +711,7 @@ describe("several kinds on one application", () => {
       expect(
         calls.map((call) => call.url.pathname),
         kind,
-      ).toEqual([`/api/v3/${mediaApplicationProfiles[application].lookup.route}`]);
+      ).toEqual([`${describeApplication(application).apiBasePath}/${lookupProfiles[kind].route}`]);
     }
     for (const kind of titleKinds) {
       expect(lookupApplications[kindProfiles[kind].lookup], kind).toBe(
@@ -720,10 +724,12 @@ describe("several kinds on one application", () => {
     expect(titleKinds.map((kind) => ownsDownloads(kind))).toEqual([true, true]);
     // Sonarr's downloads reported as movies: the series kind owns none of them,
     // and the movie kind owns only radarr's, since its own application is radarr.
-    const elsewhere = { sonarr: "movie", radarr: "movie" } as const;
+    const elsewhere = { sonarr: "movie", radarr: "movie", lidarr: null } as const;
     expect(ownsDownloads("series", elsewhere)).toBe(false);
     expect(ownsDownloads("movie", elsewhere)).toBe(true);
-    expect(ownsDownloads("movie", { sonarr: "series", radarr: "series" })).toBe(false);
+    expect(ownsDownloads("movie", { sonarr: "series", radarr: "series", lidarr: null })).toBe(
+      false,
+    );
   });
 
   it("refuse a kind whose record or lookup another application owns", () => {

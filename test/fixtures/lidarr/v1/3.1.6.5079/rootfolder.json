@@ -1,0 +1,24 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/rootfolder",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": [
+    {
+      "name": "Example text 1",
+      "path": "/media/example/example-1/example-2",
+      "defaultMetadataProfileId": 1,
+      "defaultQualityProfileId": 1,
+      "defaultMonitorOption": "all",
+      "defaultNewItemMonitorOption": "all",
+      "defaultTags": [],
+      "accessible": true,
+      "freeSpace": 11062585050792,
+      "totalSpace": 82019864188813,
+      "id": 1
+    }
+  ]
+}

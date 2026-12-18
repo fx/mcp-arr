@@ -1,0 +1,144 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/track",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": [
+    {
+      "artistId": 17,
+      "foreignTrackId": "00000000-0000-4000-8000-000000000001",
+      "foreignRecordingId": "00000000-0000-4000-8000-000000000002",
+      "trackFileId": 404,
+      "albumId": 64,
+      "explicit": false,
+      "absoluteTrackNumber": 1,
+      "trackNumber": "0",
+      "title": "Example Title 1",
+      "duration": 0,
+      "mediumNumber": 1,
+      "hasFile": true,
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "id": 1782
+    },
+    {
+      "artistId": 17,
+      "foreignTrackId": "00000000-0000-4000-8000-000000000003",
+      "foreignRecordingId": "00000000-0000-4000-8000-000000000004",
+      "trackFileId": 405,
+      "albumId": 64,
+      "explicit": false,
+      "absoluteTrackNumber": 2,
+      "trackNumber": "0",
+      "title": "Example Title 2",
+      "duration": 0,
+      "mediumNumber": 1,
+      "hasFile": true,
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "id": 1783
+    },
+    {
+      "artistId": 17,
+      "foreignTrackId": "00000000-0000-4000-8000-000000000005",
+      "foreignRecordingId": "00000000-0000-4000-8000-000000000006",
+      "trackFileId": 406,
+      "albumId": 64,
+      "explicit": false,
+      "absoluteTrackNumber": 3,
+      "trackNumber": "0",
+      "title": "Example Title 3",
+      "duration": 0,
+      "mediumNumber": 1,
+      "hasFile": true,
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "id": 1784
+    },
+    {
+      "artistId": 17,
+      "foreignTrackId": "00000000-0000-4000-8000-000000000007",
+      "foreignRecordingId": "00000000-0000-4000-8000-000000000008",
+      "trackFileId": 407,
+      "albumId": 64,
+      "explicit": false,
+      "absoluteTrackNumber": 4,
+      "trackNumber": "0",
+      "title": "Example Title 4",
+      "duration": 0,
+      "mediumNumber": 1,
+      "hasFile": true,
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "id": 1785
+    },
+    {
+      "artistId": 17,
+      "foreignTrackId": "00000000-0000-4000-8000-000000000009",
+      "foreignRecordingId": "00000000-0000-4000-8000-000000000010",
+      "trackFileId": 408,
+      "albumId": 64,
+      "explicit": false,
+      "absoluteTrackNumber": 5,
+      "trackNumber": "0",
+      "title": "Example Title 5",
+      "duration": 0,
+      "mediumNumber": 1,
+      "hasFile": true,
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "id": 1786
+    },
+    {
+      "artistId": 17,
+      "foreignTrackId": "00000000-0000-4000-8000-000000000011",
+      "foreignRecordingId": "00000000-0000-4000-8000-000000000012",
+      "trackFileId": 409,
+      "albumId": 64,
+      "explicit": false,
+      "absoluteTrackNumber": 6,
+      "trackNumber": "0",
+      "title": "Example Title 6",
+      "duration": 0,
+      "mediumNumber": 1,
+      "hasFile": true,
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "id": 1787
+    },
+    {
+      "artistId": 17,
+      "foreignTrackId": "00000000-0000-4000-8000-000000000013",
+      "foreignRecordingId": "00000000-0000-4000-8000-000000000014",
+      "trackFileId": 410,
+      "albumId": 64,
+      "explicit": false,
+      "absoluteTrackNumber": 7,
+      "trackNumber": "0",
+      "title": "Example Title 7",
+      "duration": 0,
+      "mediumNumber": 1,
+      "hasFile": true,
+      "ratings": {
+        "votes": 0,
+        "value": 0
+      },
+      "id": 1788
+    }
+  ]
+}

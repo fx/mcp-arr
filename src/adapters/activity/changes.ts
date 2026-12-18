@@ -4,6 +4,7 @@ import type { Effect } from "../../tools/results.js";
 import { maxPageSize } from "../../tools/schemas/common.js";
 import type { MediaApplication } from "../library/model.js";
 import { count, flag, pagedEnvelope, upstreamFlag } from "../library/parse.js";
+import { recordHistoryRoute } from "../media-application.js";
 import {
   type BlocklistUpstream,
   blocklistRecordSchema,
@@ -197,8 +198,8 @@ export async function readHistoryRecord(
       : { status: found.status };
   }
 
-  const route = profile.history.route;
-  const body = await client.get(route, { [profile.history.parameter]: request.mediaId });
+  const { route, parameter } = recordHistoryRoute(profile);
+  const body = await client.get(route, { [parameter]: request.mediaId });
   const records = parseActivity(z.array(historyRecordSchema), body, application, route);
   const match = records.find((record) => record.id === request.historyRecordId);
   return match === undefined ? { status: "absent" } : foundHistory(profile, match, records);
@@ -298,26 +299,26 @@ export async function reconcileHistoryFailure(
     return { status: "unconfirmed" };
   }
 
-  const route = profile.history.route;
   const mediaId = record.context.mediaId;
+  const scoped = mediaId === undefined ? undefined : recordHistoryRoute(profile);
   const body =
-    mediaId === undefined
+    scoped === undefined
       ? await client.get(sharedRoutes.history, {
           page: 1,
           pageSize: maxPageSize,
           sortKey: "date",
           sortDirection: "descending",
         })
-      : await client.get(route, { [profile.history.parameter]: mediaId });
+      : await client.get(scoped.route, { [scoped.parameter]: mediaId });
   const records =
-    mediaId === undefined
+    scoped === undefined
       ? parseActivity(
           pagedEnvelope(historyRecordSchema),
           body,
           profile.application,
           sharedRoutes.history,
         ).records
-      : parseActivity(z.array(historyRecordSchema), body, profile.application, route);
+      : parseActivity(z.array(historyRecordSchema), body, profile.application, scoped.route);
 
   // Only an event that was not there when this mutation was validated. An
   // instance that had already recorded a failure for this download — or another

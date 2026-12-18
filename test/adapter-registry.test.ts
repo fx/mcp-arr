@@ -22,6 +22,7 @@ const fixtureRoot = fileURLToPath(new URL("./fixtures", import.meta.url));
 const apiKeys: Readonly<Record<ApplicationId, string>> = {
   sonarr: "sonarr-secret-key",
   radarr: "radarr-secret-key",
+  lidarr: "lidarr-secret-key",
   prowlarr: "prowlarr-secret-key",
 };
 const allApplicationsEnvironment = {
@@ -129,6 +130,7 @@ describe("createAdapterRegistry", () => {
         minimumVersion: "6.3.0.10514",
         version: "6.3.0.10514",
       },
+      { application: "lidarr", status: "unconfigured" },
       {
         application: "prowlarr",
         status: "available",
@@ -164,6 +166,7 @@ describe("createAdapterRegistry", () => {
       "unconfigured",
       "available",
       "unconfigured",
+      "unconfigured",
     ]);
     expect(byApplication(capabilities, "sonarr")).toEqual({
       application: "sonarr",
@@ -176,6 +179,7 @@ describe("createAdapterRegistry", () => {
     const versions: Readonly<Record<ApplicationId, string>> = {
       sonarr: "4.0.20.3000",
       radarr: "6.3.0.10514",
+      lidarr: "3.1.6.5079",
       prowlarr: "2.5.1.5000",
     };
     const registry = createAdapterRegistry(parseEnvironment(allApplicationsEnvironment), {
@@ -189,6 +193,7 @@ describe("createAdapterRegistry", () => {
     expect(capabilities.map((capability) => [capability.application, capability.status])).toEqual([
       ["sonarr", "available"],
       ["radarr", "available"],
+      ["lidarr", "unconfigured"],
       ["prowlarr", "unsupported"],
     ]);
     expect(byApplication(capabilities, "prowlarr")).toMatchObject({
@@ -305,6 +310,7 @@ describe("createAdapterRegistry", () => {
     expect(capabilities.map((capability) => capability.status)).toEqual([
       "unavailable",
       "unavailable",
+      "unconfigured",
       "unavailable",
     ]);
 

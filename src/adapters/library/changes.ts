@@ -4,6 +4,7 @@ import {
   kindFacts,
   kindOwners,
   kindsOf,
+  type MediaLookupProfile,
   mediaApplicationProfiles,
   perMediaApplication,
   type TitleRecordKind,
@@ -42,6 +43,7 @@ const configurationRoutes: Readonly<Record<ConfigurationPointerKind, string>> = 
   quality_profile: "qualityprofile",
   root_folder: "rootfolder",
   tag: "tag",
+  metadata_profile: "metadataprofile",
 };
 
 /**
@@ -50,14 +52,20 @@ const configurationRoutes: Readonly<Record<ConfigurationPointerKind, string>> = 
  *
  * A candidate lookup is read through that application's profile, which names
  * the route, the field the metadata identifier is carried in, and the
- * metadata-identifier search term. Both applications accept a prefixed
+ * metadata-identifier search term. Every application accepts a prefixed
  * identifier in place of a title, which is what lets an add intent re-read
  * exactly the candidate its reference names rather than searching for the
  * title again and hoping for the same result.
  */
 export const lookupApplications: Readonly<Record<MediaLookupKind, MediaApplication>> = kindOwners(
   mediaLookupKinds,
-  (profile) => [profile.lookup.kind],
+  (profile) => profile.lookups.map((lookup) => lookup.kind),
+);
+
+/** Each lookup kind's own description, from the profile of the application that owns it. */
+export const lookupProfiles: Readonly<Record<MediaLookupKind, MediaLookupProfile>> = kindFacts(
+  lookupApplications,
+  (profile, kind) => profile.lookups.find((lookup) => lookup.kind === kind),
 );
 
 /**
@@ -77,6 +85,8 @@ const candidateSchema = z.looseObject({
   title: z.string(),
   tvdbId: optionalUpstreamId,
   tmdbId: optionalUpstreamId,
+  foreignArtistId: upstreamText,
+  foreignAlbumId: upstreamText,
 });
 
 const configurationSchema = z.looseObject({
@@ -364,11 +374,11 @@ export async function readLookupCandidate(
   kind: MediaLookupKind,
   metadataId: number,
 ): Promise<LookupCandidate | undefined> {
-  const lookup = mediaApplicationProfiles[lookupApplications[kind]].lookup;
+  const lookup = lookupProfiles[kind];
   const route = lookup.route;
   const body = await client.get(route, { term: lookup.term(metadataId) });
   const results = parseUpstream(z.array(candidateSchema), body, application, route);
-  const match = results.find((result) => count(result[lookup.metadataIdField]) === metadataId);
+  const match = results.find((result) => result[lookup.metadataIdField] === metadataId);
   if (match === undefined) {
     return undefined;
   }

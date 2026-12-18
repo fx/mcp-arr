@@ -10,6 +10,7 @@ import {
   applicationForUrl,
   createTestToolContext,
   jsonResponse,
+  lidarrEnvironment,
   loadStatusFixtures,
 } from "./support/tool-context.js";
 
@@ -214,7 +215,7 @@ describe("the withdrawn configuration write surface", () => {
 
   it("reports no configuration write operation for any application", async () => {
     const context = createTestToolContext({
-      environment: allApplicationsEnvironment,
+      environment: { ...allApplicationsEnvironment, ...lidarrEnvironment },
       fetch: async (url) => jsonResponse(fixtureBody(applicationForUrl(url))),
     });
 
@@ -226,6 +227,7 @@ describe("the withdrawn configuration write surface", () => {
     expect(result.applications.map((outcome) => outcome.application)).toEqual([
       "sonarr",
       "radarr",
+      "lidarr",
       "prowlarr",
     ]);
     for (const outcome of result.applications) {

@@ -97,6 +97,37 @@ export const qualityProfileSchema = z.object({
   formatItems: z.array(z.object({ name: upstreamText, score: upstreamNumber })).nullish(),
 });
 
+const allowedTypeSchema = z.object({ name: upstreamText });
+
+/**
+ * A Lidarr metadata profile: which primary and secondary album types and which
+ * release statuses an artist's library holds.
+ */
+export const metadataProfileSchema = z.object({
+  id: optionalUpstreamId,
+  name: upstreamText,
+  primaryAlbumTypes: z
+    .array(z.object({ albumType: allowedTypeSchema.nullish(), allowed: upstreamFlag }))
+    .nullish(),
+  secondaryAlbumTypes: z
+    .array(z.object({ albumType: allowedTypeSchema.nullish(), allowed: upstreamFlag }))
+    .nullish(),
+  releaseStatuses: z
+    .array(z.object({ releaseStatus: allowedTypeSchema.nullish(), allowed: upstreamFlag }))
+    .nullish(),
+});
+
+/**
+ * A delay profile that lists its policy per protocol, as Lidarr's does: each
+ * item a protocol, whether it is allowed, and its delay, in preference order.
+ * Sonarr's and Radarr's carry no items and keep the policy in flat fields.
+ */
+export const itemizedDelayProfileSchema = z.object({
+  items: z
+    .array(z.object({ protocol: upstreamText, allowed: upstreamFlag, delay: upstreamNumber }))
+    .nullish(),
+});
+
 export const customFormatSchema = z.object({
   id: optionalUpstreamId,
   name: upstreamText,

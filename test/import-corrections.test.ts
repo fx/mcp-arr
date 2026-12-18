@@ -44,7 +44,10 @@ interface Fixtures {
 
 let sonarr: Fixtures;
 /** The two applications' recorded scans and queues, for the request assertions. */
-let recorded: Record<MediaApplication, { candidates: Record<string, unknown>[]; queue: unknown[] }>;
+let recorded: Record<
+  "sonarr" | "radarr",
+  { candidates: Record<string, unknown>[]; queue: unknown[] }
+>;
 
 beforeAll(async () => {
   const [
@@ -522,7 +525,7 @@ describe("the body a reprocess sends", () => {
     readonly row: Record<string, unknown>;
   }
 
-  async function reprocessOn(application: MediaApplication): Promise<Reprocessing> {
+  async function reprocessOn(application: "sonarr" | "radarr"): Promise<Reprocessing> {
     const fixtures = recorded[application];
     const row = fixtures.candidates[0] as Record<string, unknown>;
     const queueRow = (fixtures.queue as Record<string, unknown>[]).find(

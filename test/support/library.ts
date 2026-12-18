@@ -5,8 +5,10 @@ import type {
   MediaItem,
   WantedItem,
 } from "../../src/adapters/library/model.js";
+import { isMediaApplication } from "../../src/adapters/library/model.js";
 import type { LibraryPaging } from "../../src/adapters/library/requests.js";
 import type { LibraryViewData } from "../../src/adapters/library/service.js";
+import { mediaApplicationProfiles } from "../../src/adapters/media-application.js";
 import { type ApplicationId, describeApplication } from "../../src/applications.js";
 import { createUpstreamClient, type UpstreamClient } from "../../src/http/client.js";
 import {
@@ -63,6 +65,10 @@ export function libraryHarness(
     apiBasePath: describeApplication(application).apiBasePath,
     apiKey: testApiKeys[application],
     timeoutMs: options.timeoutMs,
+    // The condition the registry gives the same application's client.
+    metadataFailure: isMediaApplication(application)
+      ? mediaApplicationProfiles[application].metadataFailure
+      : undefined,
     fetch: async (url, init) => {
       const call = { url: new URL(url), init };
       calls.push(call);
@@ -136,6 +142,9 @@ export function mediaItems(data: LibraryViewData): readonly MediaItem[] {
     case "episodes":
     case "movies":
     case "collections":
+    case "artists":
+    case "albums":
+    case "tracks":
       return data.items;
     default:
       throw new Error(`Expected a media view, got ${data.view}`);
@@ -146,6 +155,7 @@ export function mediaFiles(data: LibraryViewData): readonly MediaFile[] {
   switch (data.view) {
     case "episode_files":
     case "movie_files":
+    case "track_files":
       return data.items;
     default:
       throw new Error(`Expected a media-file view, got ${data.view}`);
@@ -158,6 +168,8 @@ export function wantedItems(data: LibraryViewData): readonly WantedItem[] {
     case "cutoff_unmet_episodes":
     case "missing_movies":
     case "cutoff_unmet_movies":
+    case "missing_albums":
+    case "cutoff_unmet_albums":
       return data.items;
     default:
       throw new Error(`Expected a wanted view, got ${data.view}`);

@@ -71,6 +71,7 @@ const messages: Readonly<Record<ToolErrorCode, (noun: string) => string>> = {
   not_found: () => "no title of that kind has that id",
   deployment_configuration: (noun) =>
     `this server's configuration does not decide how to add ${noun}`,
+  metadata_unavailable: (noun) => `the metadata source of ${noun} is failing`,
 };
 
 /**
@@ -107,6 +108,7 @@ const remediations: Readonly<Record<ToolErrorCode, (kind: TitleKind) => string>>
   not_found: () => "Search for the title again and use an id the search returned.",
   deployment_configuration: () =>
     "Ask this server's operator to correct its configuration before retrying.",
+  metadata_unavailable: () => "Retry later.",
 };
 
 /**

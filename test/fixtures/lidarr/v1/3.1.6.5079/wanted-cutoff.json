@@ -1,0 +1,17 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/wanted/cutoff",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": {
+    "page": 1,
+    "pageSize": 10,
+    "sortKey": "Example text 1",
+    "sortDirection": "descending",
+    "totalRecords": 0,
+    "records": []
+  }
+}
