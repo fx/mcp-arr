@@ -298,7 +298,7 @@ changes:
     path: changes/0037-media-toolset-kind-profiles.md
     description: Complete the per-kind declaration the media toolset decides from and make the application-to-kind table exhaustive, with the published media surface byte-identical
     spec: media-toolset
-    status: draft
+    status: complete
     depends_on: ["0036"]
   - id: "0038"
     name: music-fixture-vocabulary

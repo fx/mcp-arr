@@ -63,7 +63,7 @@ Changes 0036 and 0037 are a behavior-preserving refactor: no published byte, fix
 | 0034 | [Container Image](changes/0034-container-image.md) | [Architecture](specs/architecture/) | complete | 0030 |
 | 0035 | [Fixtures at Newer Versions](changes/0035-fixtures-at-newer-versions.md) | [Architecture](specs/architecture/) | complete | — |
 | 0036 | [Media Application Profiles](changes/0036-media-application-profiles.md) | [Architecture](specs/architecture/) | complete | — |
-| 0037 | [Media Toolset Kind Profiles](changes/0037-media-toolset-kind-profiles.md) | [Media Toolset](specs/media-toolset/) | draft | 0036 |
+| 0037 | [Media Toolset Kind Profiles](changes/0037-media-toolset-kind-profiles.md) | [Media Toolset](specs/media-toolset/) | complete | 0036 |
 | 0038 | [Music Fixture Vocabulary](changes/0038-music-fixture-vocabulary.md) | [Architecture](specs/architecture/) | draft | — |
 | 0039 | [Lidarr Library and Activity Reads](changes/0039-lidarr-library-and-activity-reads.md) | [Library Management](specs/library-management/) | draft | 0036, 0037, 0038 |
 | 0040 | [Lidarr Library Mutations](changes/0040-lidarr-library-mutations.md) | [Library Management](specs/library-management/) | draft | 0036, 0039 |

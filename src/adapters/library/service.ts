@@ -2,7 +2,8 @@ import type { ApplicationId } from "../../applications.js";
 import type { UpstreamClient } from "../../http/client.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { type Continuation, isCalendarWindow, maxPageSize } from "../../tools/schemas/common.js";
-import { mediaApplicationProfiles } from "../media-application.js";
+import { kindFacts, mediaApplicationProfiles } from "../media-application.js";
+import { lookupApplications } from "./changes.js";
 import {
   type CalendarEvent,
   isMediaApplication,
@@ -10,6 +11,7 @@ import {
   type MediaApplication,
   type MediaFile,
   type MediaItem,
+  type MediaLookupKind,
   type WantedItem,
 } from "./model.js";
 import {
@@ -23,6 +25,7 @@ import * as radarr from "./radarr.js";
 import {
   digestPartsFor,
   type LibraryQueryRequest,
+  type LibraryRequestFor,
   type LibraryView,
   libraryViewApplications,
 } from "./requests.js";
@@ -183,10 +186,45 @@ async function runView(
  * refused as an unsupported capability before a request is sent, rather than
  * being emulated or answered with an empty page.
  */
-export async function runLibraryQuery(
+export function runLibraryQuery(
   application: ApplicationId,
   client: UpstreamClient,
   request: LibraryQueryRequest,
+): Promise<LibraryQueryOutcome> {
+  return answerQuery(application, request, (media, window) =>
+    runView(media, client, window, request),
+  );
+}
+
+/** The reader each lookup kind is answered by, from the profile of the application that owns it. */
+const lookupReaders = kindFacts(lookupApplications, (profile, kind) =>
+  profile.lookup.kind === kind ? profile.library.lookup : undefined,
+);
+
+/**
+ * Answers one bounded lookup of one lookup kind, through that kind's own reader
+ * on the application that owns it, with the same checks, paging, and error
+ * normalization as {@link runLibraryQuery}.
+ */
+export function runLookupQuery(
+  kind: MediaLookupKind,
+  client: UpstreamClient,
+  request: LibraryRequestFor<"lookup">,
+): Promise<LibraryQueryOutcome> {
+  return answerQuery(lookupApplications[kind], request, async (_media, window) => {
+    const page = await lookupReaders[kind](client, window, request);
+    return viewResult({ view: request.view, items: page.items }, page);
+  });
+}
+
+/**
+ * The checks, paging, and error normalization every query shares, around the
+ * read that answers it once the application is known to own a library.
+ */
+async function answerQuery(
+  application: ApplicationId,
+  request: LibraryQueryRequest,
+  read: (application: MediaApplication, window: PageWindow) => Promise<ViewResult>,
 ): Promise<LibraryQueryOutcome> {
   if (!isMediaApplication(application)) {
     return { status: "error", error: unsupported(application, request.view) };
@@ -235,7 +273,7 @@ export async function runLibraryQuery(
   const window: PageWindow = { offset, pageSize };
   let result: ViewResult;
   try {
-    result = await runView(application, client, window, request);
+    result = await read(application, window);
   } catch (error) {
     return { status: "error", error: toolErrorForThrown(error, application) };
   }

@@ -183,13 +183,13 @@ export interface MediaApplicationProfile {
   readonly importRowRecord: (mediaId: number) => UpstreamBody;
 }
 
-const series: MediaRecordProfile = {
+const series = {
   kind: "series",
   route: sonarr.sonarrRoutes.series,
   field: "seriesId",
   resource: "series",
   fileCount: "episodeFileCount",
-};
+} as const satisfies MediaRecordProfile;
 
 const episode: MediaChildProfile = {
   kind: "episode",
@@ -197,13 +197,13 @@ const episode: MediaChildProfile = {
   field: "episodeId",
 };
 
-const movie: MediaRecordProfile = {
+const movie = {
   kind: "movie",
   route: radarr.radarrRoutes.movie,
   field: "movieId",
   resource: "movie",
   fileCount: "movieFileCount",
-};
+} as const satisfies MediaRecordProfile;
 
 const sonarrProfile = {
   application: "sonarr",
@@ -310,6 +310,29 @@ export const mediaApplicationProfiles: Readonly<Record<MediaApplication, MediaAp
 
 /** A profile as it is written, with the literal kinds it names. */
 type WrittenProfile = (typeof profiles)[MediaApplication];
+
+/**
+ * The record kinds a title is: each application's own top-level record, the
+ * one a title is added as, listed in its library, and removed as. A kind kept
+ * under or beside it — a season, an episode, a collection — is not one, so it
+ * cannot be read or created as a title.
+ */
+export type TitleRecordKind = WrittenProfile["record"]["kind"];
+
+/** Each application's title record kind, read from its profile. */
+export const titleRecordOf = Object.fromEntries(
+  mediaApplicationIds.map((application) => [application, profiles[application].record.kind]),
+) as Readonly<Record<MediaApplication, TitleRecordKind>>;
+
+/** The same, as a list, in declared application order. */
+export const titleRecordKinds: readonly TitleRecordKind[] = mediaApplicationIds.map(
+  (application) => titleRecordOf[application],
+);
+
+/** Whether a record kind is a title's, read from the list above. */
+export function isTitleRecordKind(kind: MediaRecordKind): kind is TitleRecordKind {
+  return titleRecordKinds.some((member) => member === kind);
+}
 
 /**
  * Which application owns each kind, derived from the kinds the profiles name.

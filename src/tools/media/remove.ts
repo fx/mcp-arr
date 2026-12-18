@@ -1,11 +1,11 @@
 import { recordResourcePath } from "../../adapters/library/changes.js";
 import { deleteRecordResource, recordDeletionQuery } from "../../adapters/library/files.js";
-import { readLibraryTitleByExternalId } from "../../adapters/library/titles.js";
+import { readRecordTitleByExternalId } from "../../adapters/library/titles.js";
 import { isUpstreamError } from "../../http/errors.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import { mediaErrorFor } from "./errors.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 import type { RemoveOutcome, RemoveResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
 
@@ -41,7 +41,7 @@ async function removeTitleOnce(
   request: RemoveRequest,
 ): Promise<RemoveResult> {
   const { kind, id, deleteFiles } = request;
-  const route = kindRoutes[kind];
+  const route = kindProfiles[kind];
   const resolved = await resolveTitle(context, kind, id);
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
@@ -76,7 +76,7 @@ async function removeTitleOnce(
       return { ...named, warnings: [], errors: [failure] };
     }
     try {
-      const after = await readLibraryTitleByExternalId(client, route.application, id);
+      const after = await readRecordTitleByExternalId(client, route.record, id);
       return after === undefined ? done("removed") : { ...named, warnings: [], errors: [failure] };
     } catch {
       return { ...named, warnings: [], errors: [failure] };
