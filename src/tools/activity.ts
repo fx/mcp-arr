@@ -12,6 +12,7 @@ import { type ActivityViewData, runActivityQuery } from "../adapters/activity/se
 import type { MediaKind, MediaRecordKind, MediaRef } from "../adapters/library/model.js";
 import { isMediaApplication, mediaRefKey } from "../adapters/library/model.js";
 import { queryDigest } from "../adapters/library/paging.js";
+import { mediaApplicationProfiles } from "../adapters/media-application.js";
 import type { ReferenceStore } from "../state/references.js";
 import {
   mintBlocklistReference,
@@ -328,11 +329,11 @@ function publishViewData(
  * a Sonarr series or a Radarr movie — so an episode reference supplied as a
  * media filter is refused rather than sent as a series identifier.
  */
-function mediaFilterKind(invocation: OperationInvocation): "series" | "movie" | undefined {
-  if (invocation.application === "sonarr") {
-    return "series";
-  }
-  return invocation.application === "radarr" ? "movie" : undefined;
+function mediaFilterKind(invocation: OperationInvocation): MediaRecordKind | undefined {
+  const application = invocation.application;
+  return isMediaApplication(application)
+    ? mediaApplicationProfiles[application].record.kind
+    : undefined;
 }
 
 /**

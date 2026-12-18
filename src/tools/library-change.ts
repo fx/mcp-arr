@@ -56,6 +56,7 @@ import type {
   MediaRecordKind,
 } from "../adapters/library/model.js";
 import { isMediaApplication, mediaRecordKinds } from "../adapters/library/model.js";
+import { mediaApplicationProfiles } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import {
@@ -1597,7 +1598,8 @@ async function readRenamePreconditions(
       invalid(
         invocation,
         `this instance proposes ${proposals.length} renames for that selection and one call may disclose at most ${maxRenameProposals}${
-          application === "sonarr" && identity.value.seasonNumber === undefined
+          mediaApplicationProfiles[application].child !== undefined &&
+          identity.value.seasonNumber === undefined
             ? "; select a single season instead"
             : ""
         }`,

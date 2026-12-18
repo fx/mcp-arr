@@ -9,7 +9,9 @@ import {
   isSeasonNumber,
 } from "../adapters/import/model.js";
 import type { MediaApplication, MediaRef } from "../adapters/library/model.js";
+import { isMediaApplication } from "../adapters/library/model.js";
 import { queryDigest } from "../adapters/library/paging.js";
+import { mediaApplicationProfiles } from "../adapters/media-application.js";
 import type { ReferenceStore } from "../state/references.js";
 import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
 
@@ -338,7 +340,7 @@ export function isNameableCandidate(candidate: ImportCandidate): boolean {
  * two computations are two things that can drift.
  */
 function storableDetail(candidate: ImportCandidate): CandidateDetail | undefined {
-  if (candidate.application !== "sonarr" && candidate.application !== "radarr") {
+  if (!isMediaApplication(candidate.application)) {
     return undefined;
   }
   // The kind is recorded twice on a candidate and stored once, so the two have
@@ -372,7 +374,7 @@ function presentSelection(candidate: ImportCandidate): Record<string, unknown> |
 }
 
 function mediaKindFor(candidate: ImportCandidate): string {
-  return candidate.application === "sonarr" ? "series" : "movie";
+  return mediaApplicationProfiles[candidate.application].record.kind;
 }
 
 /**

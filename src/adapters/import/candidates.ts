@@ -20,6 +20,7 @@ import {
   upstreamId,
   upstreamText,
 } from "../library/parse.js";
+import { mediaApplicationProfiles } from "../media-application.js";
 import {
   type ImportCandidate,
   type ImportQuality,
@@ -48,8 +49,6 @@ import {
  */
 
 const manualImportRoute = "manualimport";
-const seriesRoute = "series";
-const movieRoute = "movie";
 const queueDetailsRoute = "queue/details";
 
 /**
@@ -265,7 +264,7 @@ async function readTrackedScanContext(
     return { ok: false, reason: "absent" };
   }
 
-  const parameter = application === "sonarr" ? "seriesId" : "movieId";
+  const parameter = mediaApplicationProfiles[application].record.field;
   const query: UpstreamQuery =
     request.mediaId === undefined ? {} : { [parameter]: request.mediaId };
   const rows = parseUpstream(
@@ -293,7 +292,7 @@ async function readTrackedScanContext(
       sourceKind: "tracked_download",
       folder,
       downloadId,
-      mediaId: count(application === "sonarr" ? row.seriesId : row.movieId) ?? request.mediaId,
+      mediaId: count(row[parameter]) ?? request.mediaId,
       queueItemId: request.queueItemId,
     },
   };
@@ -313,7 +312,7 @@ async function readLibraryScanContext(
   application: MediaApplication,
   request: { readonly mediaId: number; readonly seasonNumber?: number | undefined },
 ): Promise<ScanResolution> {
-  const route = `${application === "sonarr" ? seriesRoute : movieRoute}/${String(request.mediaId)}`;
+  const route = `${mediaApplicationProfiles[application].record.route}/${String(request.mediaId)}`;
   const read = await readRecord(async () =>
     parseUpstream(libraryRecordSchema, await client.get(route), application, route),
   );
@@ -358,7 +357,7 @@ function scanQuery(context: ImportScanContext): UpstreamQuery {
     ...(context.folder === undefined ? {} : { folder: context.folder }),
     ...(context.downloadId === undefined ? {} : { downloadId: context.downloadId }),
     ...(context.sourceKind === "library_context" && context.mediaId !== undefined
-      ? { [context.application === "sonarr" ? "seriesId" : "movieId"]: context.mediaId }
+      ? { [mediaApplicationProfiles[context.application].record.field]: context.mediaId }
       : {}),
     ...(context.seasonNumber === undefined ? {} : { seasonNumber: context.seasonNumber }),
     filterExistingFiles: false,
@@ -512,17 +511,17 @@ export function mapCandidate(
   //
   // Zero is how both applications report "no record", so it becomes absence
   // rather than travelling as an identifier that names nothing.
+  const profile = mediaApplicationProfiles[application];
   const identity = fileIdentity(path);
-  const mediaId = recordId(count(application === "sonarr" ? record.series?.id : record.movie?.id));
+  const mediaId = recordId(count(record[profile.record.resource]?.id));
+  const child = profile.child;
   const episodeIds =
-    application === "sonarr"
-      ? (record.episodes ?? [])
+    child === undefined
+      ? []
+      : (record.episodes ?? [])
           .map((episode) => recordId(count(episode.id)))
-          .filter((id): id is number => id !== undefined)
-      : [];
-  const existingFileId = recordId(
-    count(application === "sonarr" ? record.episodeFileId : record.movieFileId),
-  );
+          .filter((id): id is number => id !== undefined);
+  const existingFileId = recordId(count(record[profile.file.field]));
   const candidateId = recordId(count(record.id));
   const sizeBytes = retained(count(record.size), isFileSize);
   const seasonNumber =
@@ -551,15 +550,12 @@ export function mapCandidate(
       scrubLabel(record.name, known),
     fileIdentity: identity,
     sizeBytes,
-    media:
-      mediaId === undefined
-        ? undefined
-        : mediaRef(application, application === "sonarr" ? "series" : "movie", mediaId),
+    media: mediaId === undefined ? undefined : mediaRef(application, profile.record.kind, mediaId),
     seasonNumber,
     episodes:
-      episodeIds.length === 0
+      child === undefined || episodeIds.length === 0
         ? undefined
-        : episodeIds.map((id) => mediaRef("sonarr", "episode", id)),
+        : episodeIds.map((id) => mediaRef(application, child.kind, id)),
     quality,
     languages,
     releaseGroup,
@@ -814,7 +810,7 @@ export async function readMediaFolder(
   application: MediaApplication,
   mediaId: number,
 ): Promise<string | undefined> {
-  const route = `${application === "sonarr" ? seriesRoute : movieRoute}/${String(mediaId)}`;
+  const route = `${mediaApplicationProfiles[application].record.route}/${String(mediaId)}`;
   const record = parseUpstream(libraryRecordSchema, await client.get(route), application, route);
   return text(record.path);
 }
@@ -1079,9 +1075,7 @@ export function importFileFields(
     path,
     ...(mediaId === undefined
       ? {}
-      : context.application === "sonarr"
-        ? { seriesId: mediaId }
-        : { movieId: mediaId }),
+      : mediaApplicationProfiles[context.application].importRowRecord(mediaId)),
     ...(episodeIds.length === 0 ? {} : { episodeIds: [...episodeIds] }),
     ...(quality === undefined || quality === null ? {} : { quality }),
     ...(languages === undefined || languages === null ? {} : { languages: [...languages] }),
