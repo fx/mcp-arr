@@ -990,6 +990,24 @@ describe("arr_library_change set_monitoring", () => {
     expect(writes("sonarr")).toEqual([]);
   });
 
+  it("does not stale a plan over a series' new-item monitoring, which no change here sets", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
+    const planned = await change({
+      intent: "set_monitoring",
+      mode: "plan",
+      items: [series.reference],
+      monitored: true,
+    });
+
+    // Changed behind the caller's back, on a field Sonarr series carry and
+    // this tool neither models nor discloses for them.
+    instances.patch("sonarr", "series", 14, { monitorNewItems: "all" });
+    const applied = await change({ mode: "apply", plan: planReference(planned) });
+
+    expect(applied.status).toBe("ok");
+    expect(writes("sonarr")).toHaveLength(1);
+  });
+
   it("repeats a partial bulk apply as the partial result it was", async () => {
     const records = await seriesRecords();
     const applied = seriesByTitle(records, "Example Series");

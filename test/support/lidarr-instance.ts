@@ -83,6 +83,12 @@ export interface LidarrInstance {
    * `undefined`.
    */
   monitorOnly(ids: readonly number[] | undefined): void;
+  /**
+   * Makes the lookups find a held artist only by the exact spelling it is
+   * stored under, as an instance comparing ids exactly would, rather than by
+   * any spelling of its id.
+   */
+  matchLookupsExactly(exact: boolean): void;
   fail(failure: LidarrFailure): void;
   /** Delays every write by this long before it is applied, so overlapping calls interleave. */
   delayWrites(ms: number): void;
@@ -153,6 +159,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   const failures: { failure: LidarrFailure; remaining: number }[] = [];
   let writeDelay = 0;
   let monitoredOnly: readonly number[] | undefined;
+  let exactLookups = false;
   let loseAnswers = false;
   // Well clear of every identifier the recorded fixtures use, so a created
   // record is always distinguishable from one that was already there.
@@ -160,8 +167,21 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let nextCommandId = 95_001;
 
   const artistById = (id: number) => artists.find((artist) => artist.id === id);
+  /** Two spellings of one MusicBrainz id: the same id whatever its case or padding. */
+  const sameId = (left: unknown, right: unknown) =>
+    typeof left === "string" &&
+    typeof right === "string" &&
+    left.trim().toLowerCase() === right.trim().toLowerCase();
   const artistByMusicBrainzId = (id: string) =>
-    artists.find((artist) => artist.foreignArtistId === id);
+    artists.find((artist) => sameId(artist.foreignArtistId, id));
+  /**
+   * The held artist a lookup finds: by any spelling of its id, or — for an
+   * instance whose lookups match exactly — only by the one it is stored under.
+   */
+  const lookupHeldArtist = (id: string) =>
+    exactLookups
+      ? artists.find((artist) => artist.foreignArtistId === id)
+      : artistByMusicBrainzId(id);
   const albumById = (id: number) => albums.find((album) => album.id === id);
 
   /** An album as Lidarr answers it: with its artist nested. */
@@ -180,11 +200,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     const id = lookupId(term);
     if (id === undefined) {
       return artistCandidates.map((candidate) => {
-        const held = artistByMusicBrainzId(String(candidate.foreignArtistId));
+        const held = lookupHeldArtist(String(candidate.foreignArtistId));
         return held ?? candidate;
       });
     }
-    const held = artistByMusicBrainzId(id);
+    const held = lookupHeldArtist(id);
     if (held !== undefined) {
       return [held];
     }
@@ -192,8 +212,8 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       albumCandidates
         .map((album) => album.artist)
         .filter(isRecord)
-        .find((artist) => artist.foreignArtistId === id) ??
-      artistCandidates.find((record) => record.foreignArtistId === id);
+        .find((artist) => sameId(artist.foreignArtistId, id)) ??
+      artistCandidates.find((record) => sameId(record.foreignArtistId, id));
     if (candidate === undefined) {
       return [];
     }
@@ -218,7 +238,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         return albumResource(held);
       }
       const nested = isRecord(candidate.artist) ? candidate.artist : {};
-      const heldArtist = artistByMusicBrainzId(String(nested.foreignArtistId));
+      const heldArtist = lookupHeldArtist(String(nested.foreignArtistId));
       const { id: _id, ...unheld } = candidate;
       const { id: _artistId, ...unheldArtist } = nested;
       return heldArtist === undefined
@@ -594,6 +614,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     replaceConfiguration(route, body) {
       configuration.set(route, structuredClone(body));
+    },
+    matchLookupsExactly(exact) {
+      exactLookups = exact;
     },
     monitorOnly(ids) {
       monitoredOnly = ids === undefined ? undefined : [...ids];

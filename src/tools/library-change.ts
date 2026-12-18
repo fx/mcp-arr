@@ -6,6 +6,7 @@ import {
   createChildRecord,
   createMedia,
   currentTagIds,
+  findTitleByMetadataId,
   type LookupCandidate,
   lookupApplications,
   lookupProfiles,
@@ -556,6 +557,22 @@ async function readDependencies(
         }),
       };
     }
+    // A root folder named by its path that reports none has nothing that
+    // could be sent as a destination on disk.
+    if (
+      request.kind === "root_folder" &&
+      mediaApplicationProfiles[application].rootFoldersByPath &&
+      record.name === undefined
+    ) {
+      return {
+        ok: false,
+        error: createToolError({
+          code: "unexpected_response",
+          message: `${application}: the ${request.property} this call names reports no path on this instance`,
+          application,
+        }),
+      };
+    }
     results.push({ request, record });
   }
 
@@ -894,11 +911,19 @@ async function readChildParent(
     };
   }
 
+  // The lookup marks a title the library holds only for the spelling it
+  // matched, so one it calls new is looked for in the library too: a held
+  // artist is never sent as new, which would bypass the guard below.
+  const existingId =
+    parentCandidate.existingId ??
+    (profile.pendingAddOptions
+      ? (await findTitleByMetadataId(invocation.adapter.client, application, parentId))?.id
+      : undefined);
   let parent: ChildAddParent;
-  if (parentCandidate.existingId === undefined) {
+  if (existingId === undefined) {
     parent = { status: "new", resource: nested };
   } else {
-    const settled = await readSettledTitle(invocation, application, parentCandidate.existingId);
+    const settled = await readSettledTitle(invocation, application, existingId);
     if (!settled.ok) {
       return settled;
     }
@@ -937,7 +962,7 @@ async function readChildParent(
       key: `${profile.record.kind}:${parentId}`,
       value: {
         title: parentCandidate.title,
-        existing: parentCandidate.existingId ?? null,
+        existing: existingId ?? null,
         // Only a settled title gets this far, and a plan made against one is
         // what a title whose add is pending again must invalidate.
         pendingAdd: false,
@@ -1002,22 +1027,37 @@ async function readAddPreconditions(
     return blocked(unsupported(invocation, "that lookup result belongs to another application"));
   }
 
-  const dependencies = await readDependencies(invocation, application, [
-    { token: intent.rootFolder, kind: "root_folder", property: "rootFolder" },
-    { token: intent.qualityProfile, kind: "quality_profile", property: "qualityProfile" },
-    ...(intent.metadataProfile === undefined
-      ? []
-      : [
-          {
-            token: intent.metadataProfile,
-            kind: "metadata_profile" as const,
-            property: "metadataProfile",
-          },
-        ]),
-    ...(intent.tags ?? []).map((token) => ({ token, kind: "tag" as const, property: "tags" })),
-  ]);
-  if (!dependencies.ok) {
-    return blocked(dependencies.error);
+  const childProfile =
+    profile.childAdd !== undefined && profile.childAdd.kind === lookupProfiles[kind].record
+      ? profile.childAdd
+      : undefined;
+  const readAddDependencies = () =>
+    readDependencies(invocation, application, [
+      { token: intent.rootFolder, kind: "root_folder", property: "rootFolder" },
+      { token: intent.qualityProfile, kind: "quality_profile", property: "qualityProfile" },
+      ...(intent.metadataProfile === undefined
+        ? []
+        : [
+            {
+              token: intent.metadataProfile,
+              kind: "metadata_profile" as const,
+              property: "metadataProfile",
+            },
+          ]),
+      ...(intent.tags ?? []).map((token) => ({ token, kind: "tag" as const, property: "tags" })),
+    ]);
+
+  // A title add reads its configuration first, as it always has. A record
+  // added under a title reads the candidate and its title first, because only
+  // a new title takes the add's root folder, profiles, and tags: under one
+  // already in the library they are not applied, so they are neither read
+  // nor depended on, and one deleted since cannot fail the add.
+  let dependencies: Resolved<readonly DependencyResult[]> | undefined;
+  if (childProfile === undefined) {
+    dependencies = await readAddDependencies();
+    if (!dependencies.ok) {
+      return blocked(dependencies.error);
+    }
   }
 
   const candidate = await readLookupCandidate(
@@ -1036,11 +1076,13 @@ async function readAddPreconditions(
     );
   }
 
-  const childProfile =
-    profile.childAdd !== undefined && profile.childAdd.kind === lookupProfiles[kind].record
-      ? profile.childAdd
+  // A title the lookup calls new may still be held under another spelling of
+  // its id, and adding it would create a second one.
+  const heldTitle =
+    childProfile === undefined && candidate.existingId === undefined && profile.pendingAddOptions
+      ? await findTitleByMetadataId(invocation.adapter.client, application, candidate.metadataId)
       : undefined;
-  if (candidate.existingId !== undefined) {
+  if (candidate.existingId !== undefined || heldTitle !== undefined) {
     return blocked(
       childProfile === undefined
         ? conflict(
@@ -1054,20 +1096,6 @@ async function readAddPreconditions(
             remediation:
               "Read the record from arr_library_query and call arr_library_change with intent set_monitoring on its reference.",
           }),
-    );
-  }
-
-  const rootFolder = dependencies.value.find((entry) => entry.request.kind === "root_folder");
-  const qualityProfile = dependencies.value.find(
-    (entry) => entry.request.kind === "quality_profile",
-  );
-  const metadataProfile = dependencies.value.find(
-    (entry) => entry.request.kind === "metadata_profile",
-  );
-  const rootFolderPath = rootFolder?.record.name;
-  if (rootFolderPath === undefined || qualityProfile === undefined) {
-    return blocked(
-      conflict(invocation, "this instance reported no usable root folder or quality profile"),
     );
   }
 
@@ -1086,6 +1114,26 @@ async function readAddPreconditions(
     child = parent.child;
     childObservations.push(parent.observation);
     claims = [parent.claim];
+    if (child.parent.status === "new") {
+      dependencies = await readAddDependencies();
+      if (!dependencies.ok) {
+        return blocked(dependencies.error);
+      }
+    }
+  }
+
+  const resolved = dependencies?.ok === true ? dependencies.value : [];
+  const rootFolder = resolved.find((entry) => entry.request.kind === "root_folder");
+  const qualityProfile = resolved.find((entry) => entry.request.kind === "quality_profile");
+  const metadataProfile = resolved.find((entry) => entry.request.kind === "metadata_profile");
+  const rootFolderPath = rootFolder?.record.name;
+  if (
+    dependencies !== undefined &&
+    (rootFolderPath === undefined || qualityProfile === undefined)
+  ) {
+    return blocked(
+      conflict(invocation, "this instance reported no usable root folder or quality profile"),
+    );
   }
 
   const context: AddContext = {
@@ -1095,9 +1143,9 @@ async function readAddPreconditions(
     candidate,
     request: {
       rootFolderPath,
-      qualityProfileId: qualityProfile.record.id,
+      qualityProfileId: qualityProfile?.record.id,
       metadataProfileId: metadataProfile?.record.id,
-      tagIds: dependencies.value
+      tagIds: resolved
         .filter((entry) => entry.request.kind === "tag")
         .map((entry) => entry.record.id),
       monitor: intent.monitor,
@@ -1133,7 +1181,7 @@ async function readAddPreconditions(
       // An album filed under an artist already in the library takes none of
       // the add's root folder, profiles, or tags — the plan says so — so none
       // of them is something applying it depends on.
-      ...(child?.parent.status === "existing" ? [] : dependencyObservations(dependencies.value)),
+      ...dependencyObservations(resolved),
     ],
     claims,
   };
@@ -1167,7 +1215,7 @@ function addEffects(
         application,
         newItems === undefined || level === undefined
           ? `add “${title}” to the library`
-          : `add “${title}” to the library, with new-${level} monitoring ${newItems}`,
+          : `add “${title}” to the library, with ${level} monitoring ${context.request.monitor} and new-${level} monitoring ${newItems}`,
       ),
     );
     if (profile.noneMonitorsNothing && context.request.monitor === "none") {
@@ -1479,12 +1527,15 @@ async function readItems(
  * and different is exactly what makes that stale; a key that is simply absent
  * is not, because a plan makes no claim about what it never observed.
  */
-function itemObservations(items: readonly ItemValidation[]): readonly ReadSetObservation[] {
+function itemObservations(
+  application: MediaApplication,
+  items: readonly ItemValidation[],
+): readonly ReadSetObservation[] {
   return items.map((item) => ({
     key: `media:${item.reference}`,
     value:
       item.status === "ok"
-        ? recordState(item.resource, item.seasonNumber)
+        ? recordState(application, item.resource, item.seasonNumber)
         : { unreadable: item.error.code },
   }));
 }
@@ -1636,7 +1687,7 @@ async function readItemPreconditions(
     validated: context,
     observations: [
       ...dependencyObservations(dependencies.value),
-      ...itemObservations(read.items),
+      ...itemObservations(application, read.items),
       ...read.guard.observations(),
     ],
     claims: read.guard.claims(),

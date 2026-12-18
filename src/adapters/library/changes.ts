@@ -256,11 +256,14 @@ export async function readConfigurationRecords(
     application,
     route,
   );
+  // A root folder named by its path has no other name: one reporting no
+  // path is reported with none, and nothing will send its display name as a
+  // destination on disk.
   const byPath = kind === "root_folder" && mediaApplicationProfiles[application].rootFoldersByPath;
   return records.map((record) => ({
     id: record.id,
     name: byPath
-      ? (text(record.path) ?? text(record.name))
+      ? text(record.path)
       : (text(record.name) ?? text(record.label) ?? text(record.path)),
   }));
 }
@@ -698,9 +701,11 @@ export function rewriteResource(
  * resource did. The parts are named in a fixed order authored here.
  */
 export function recordState(
+  application: MediaApplication,
   resource: UpstreamResource,
   seasonNumber?: number,
 ): Readonly<Record<string, unknown>> {
+  const profile = mediaApplicationProfiles[application];
   if (seasonNumber !== undefined) {
     const member = seasonMembers(resource)
       .map((season) => seasonMemberSchema.safeParse(season))
@@ -717,8 +722,11 @@ export function recordState(
     id: resource.id,
     monitored: resource.monitored,
     qualityProfileId: resource.qualityProfileId,
-    metadataProfileId: resource.metadataProfileId,
-    monitorNewItems: resource.monitorNewItems,
+    // Only where this tool models them: a Sonarr series carries new-item
+    // monitoring too, which no change here can set or disclose.
+    metadataProfileId: profile.metadataProfiles ? resource.metadataProfileId : undefined,
+    monitorNewItems:
+      profile.newItemMonitorSelections.length > 0 ? resource.monitorNewItems : undefined,
     path: resource.path,
     rootFolderPath: resource.rootFolderPath,
     seriesType: resource.seriesType,
@@ -731,4 +739,42 @@ export function recordState(
 export function currentTagIds(resource: UpstreamResource): readonly number[] {
   const tags = resource.tags;
   return Array.isArray(tags) ? tags.filter((tag): tag is number => typeof tag === "number") : [];
+}
+
+/**
+ * The library's own record of a title, found by its metadata identifier in
+ * canonical form, or `undefined` when the library holds none.
+ *
+ * A lookup marks a candidate the library already holds, but only for the
+ * spelling it matched: an instance holding an artist whose MusicBrainz id is
+ * written in another case, or padded, can answer a lookup for that artist as
+ * a new one. So where a write decides whether a title exists, the library's
+ * own collection is asked as well, and a title it holds is never treated as
+ * new.
+ */
+export async function findTitleByMetadataId(
+  client: UpstreamClient,
+  application: MediaApplication,
+  metadataId: MetadataId,
+): Promise<UpstreamResource | undefined> {
+  const profile = mediaApplicationProfiles[application];
+  const lookup = profile.lookups.find((candidate) => candidate.record === profile.record.kind);
+  if (lookup === undefined) {
+    return undefined;
+  }
+  const route = profile.record.route;
+  const titles = parseUpstream(
+    z.array(resourceSchema),
+    await client.get(route),
+    application,
+    route,
+  );
+  const wanted = canonicalMetadataId(metadataId);
+  return titles.find((title) => {
+    const found = title[lookup.metadataIdField];
+    return (
+      (typeof found === "string" || typeof found === "number") &&
+      canonicalMetadataId(found) === wanted
+    );
+  });
 }

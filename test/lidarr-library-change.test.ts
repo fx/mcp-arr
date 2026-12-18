@@ -27,6 +27,7 @@ import { createTestToolContext, fixtureRoot } from "./support/tool-context.js";
  */
 
 const changeTool = findToolDefinition("arr_library_change") as ToolDefinition;
+const observeTool = findToolDefinition("arr_config_observe") as ToolDefinition;
 const queryTool = findToolDefinition("arr_library_query") as ToolDefinition;
 
 /** The recorded artist whose files span two albums, and those albums. */
@@ -244,7 +245,9 @@ describe("adding a Lidarr artist", () => {
     const args = await addArgs(newArtist, "artist", { mode: "plan" });
     const planned = await change(args);
     expect(summaries(planned)).toEqual(
-      expect.arrayContaining([expect.stringContaining("with new-album monitoring none")]),
+      expect.arrayContaining([
+        expect.stringMatching(/with album monitoring all and new-album monitoring none$/u),
+      ]),
     );
 
     const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
@@ -273,7 +276,28 @@ describe("adding a Lidarr artist", () => {
     for (const monitor of ["latest", "first"]) {
       const planned = await change(await addArgs(newArtist, "artist", { monitor, mode: "plan" }));
       expect(planned.status, monitor).toBe("ok");
+      // Each selection reads differently in the plan.
+      expect(summaries(planned).join("\n"), monitor).toContain(`with album monitoring ${monitor}`);
     }
+  });
+
+  it("refuses a root folder that reports no path rather than sending its display name", async () => {
+    // A root folder reference minted by configuration observation names it by
+    // its id, so it still resolves once the folder stops reporting a path.
+    const observed = await call(observeTool, { domain: "root_folders", applications: ["lidarr"] });
+    const rootFolder = /cfg_[A-Za-z0-9_-]{8,64}/u.exec(JSON.stringify(observed.applications))?.[0];
+    const folders = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "rootfolder")))
+      .body as Record<string, unknown>[];
+    // An unobserved state: the recorded root folder with its path taken off.
+    lidarr.replaceConfiguration(
+      "rootfolder",
+      folders.map(({ path: _path, ...rest }) => rest),
+    );
+
+    const result = await change(await addArgs(newArtist, "artist", { rootFolder }));
+
+    expect(errorCode(result)).toBe("unexpected_response");
+    expect(sent("POST", "artist")).toEqual([]);
   });
 
   it("requires a metadata profile and sends nothing without one", async () => {
@@ -471,6 +495,24 @@ describe("adding an album under an artist the library holds", () => {
 
     expect(result.status).toBe("ok");
     expect(bodyOf(sent("POST", "album")[0]).artist).toEqual(heldArtist(heldArtistId));
+  });
+
+  it("neither reads nor needs a configuration it does not use", async () => {
+    const before = lidarr.requests.length;
+    const planned = await change(await addArgs(heldArtistAlbum, "album", { mode: "plan" }));
+    expect(planned.status).toBe("ok");
+    expect(
+      lidarr.requests
+        .slice(before)
+        .filter((request) =>
+          ["rootfolder", "qualityprofile", "metadataprofile", "tag"].includes(request.route),
+        ),
+    ).toEqual([]);
+
+    // Every quality profile deleted since: the add never used one.
+    lidarr.replaceConfiguration("qualityprofile", []);
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(applied.status).toBe("ok");
   });
 
   it("applies the plan after a configuration it does not use is renamed", async () => {
@@ -703,6 +745,66 @@ describe("one writer per artist", () => {
     const [first, second] = [...recording.holds].sort((a, b) => a.started - b.started);
     expect(first?.ended).toBeDefined();
     expect(second?.started).toBeGreaterThan(first?.ended ?? Number.POSITIVE_INFINITY);
+    // The add found the held artist under its other spelling and filed the
+    // album under it, so the library still holds one artist by that id.
+    expect(
+      lidarr
+        .artists()
+        .filter((record) => String(record.foreignArtistId).trim().toLowerCase() === id),
+    ).toHaveLength(1);
+    expect(bodyOf(sent("POST", "album")[0]).artist).toMatchObject({
+      id: Number(recordedArtist),
+    });
+  });
+
+  it("finds a held artist the lookup calls new under another spelling of its id", async () => {
+    // An instance whose lookups match ids exactly, holding the artist under
+    // an upper-cased, padded id that an album candidate spells in lower case:
+    // an unobserved state.
+    lidarr.matchLookupsExactly(true);
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    const id = String(held?.foreignArtistId);
+    if (held !== undefined) {
+      held.foreignArtistId = `  ${id.toUpperCase()} `;
+    }
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Record<string, unknown>[];
+    lidarr.replaceAlbumCandidates(
+      recorded.map((record) =>
+        record.foreignAlbumId === newAlbum
+          ? { ...record, artist: { ...(record.artist as object), foreignArtistId: id } }
+          : record,
+      ),
+    );
+    const addition = await addArgs(newAlbum, "album");
+
+    // Still being added, the held artist refuses the add: it was not sent as new.
+    lidarr.rearm(Number(recordedArtist));
+    const refused = await change(addition);
+    expect(errorCode(refused)).toBe("conflict");
+    expect(sent("POST", "album")).toEqual([]);
+
+    lidarr.settle(Number(recordedArtist));
+    const added = await change(addition);
+    expect(added.status).toBe("ok");
+    expect(bodyOf(sent("POST", "album")[0]).artist).toMatchObject({ id: Number(recordedArtist) });
+    expect(
+      lidarr
+        .artists()
+        .filter((record) => String(record.foreignArtistId).trim().toLowerCase() === id),
+    ).toHaveLength(1);
+  });
+
+  it("refuses an artist add of an artist held under another spelling of its id", async () => {
+    lidarr.matchLookupsExactly(true);
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    if (held !== undefined) {
+      held.foreignArtistId = ` ${newArtist.toUpperCase()}`;
+    }
+    const result = await change(await addArgs(newArtist, "artist"));
+
+    expect(errorCode(result)).toBe("conflict");
+    expect(sent("POST", "artist")).toEqual([]);
   });
 
   it("runs an artist deletion and an album add of that artist one after the other", async () => {
@@ -1076,6 +1178,49 @@ describe("Lidarr monitoring", () => {
     // One album did change, so the receipt is not one a repeat may re-send.
     expect(applied.mutation?.receipt?.state).toBe("succeeded");
     expect(lidarr.albums().find((album) => album.id === albumTwo)?.monitored).toBe(true);
+  });
+
+  it("leaves the outcome unknown when the re-read does not account for every album", async () => {
+    // Unobserved states: a re-read answering with nothing, one leaving an
+    // album out, and one that does not say whether an album is monitored.
+    const rereads: ((albums: readonly Record<string, unknown>[]) => unknown)[] = [
+      () => [],
+      (albums) => albums.filter((album) => album.id === albumOne),
+      (albums) => albums.map(({ monitored: _monitored, ...rest }) => rest),
+    ];
+    for (const [index, reread] of rereads.entries()) {
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
+      const artist = await artistRecord();
+      const one = await albumRecord(albumOne, artist.reference);
+      const two = await albumRecord(albumTwo, artist.reference);
+      lidarr.monitorOnly([]);
+      lidarr.fail({
+        method: "GET",
+        route: "album",
+        status: 200,
+        body: reread(
+          lidarr.albums().filter((album) => album.id === albumOne || album.id === albumTwo),
+        ),
+        times: 1,
+      });
+
+      const result = await change({
+        intent: "set_monitoring",
+        mode: "apply",
+        items: [one.reference, two.reference],
+        monitored: false,
+      });
+
+      // Nothing established what the acknowledged request did, so the receipt
+      // stays open rather than licensing a resend.
+      expect(result.mutation?.receipt?.state, String(index)).toBe("outcome_unknown");
+      expect(
+        result.applications[0]?.items?.map((item) => item.error?.code),
+        String(index),
+      ).toEqual(["unexpected_response", "unexpected_response"]);
+    }
   });
 
   it("records a request a re-read shows changed nothing as retryable, and a repeat sends it again", async () => {

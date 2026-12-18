@@ -82,11 +82,16 @@ export function albumAddPayload(
   };
 }
 
-const albumRecordSchema = z.looseObject({ id: upstreamId });
+const albumRecordSchema = z.looseObject({ id: upstreamId, monitored: z.boolean() });
 
 /**
  * Re-reads the named albums in one request, bounded by naming them, so a
  * monitoring change that names several reports each one's own outcome.
+ *
+ * The answer has to account for every album named, each with its monitored
+ * flag: one that leaves an album out, or does not say whether it is
+ * monitored, establishes nothing about it, and is refused as an answer this
+ * server cannot read rather than taken as the album being unchanged.
  */
 export async function readAlbums(
   client: UpstreamClient,
@@ -98,5 +103,8 @@ export async function readAlbums(
   }
   const route = lidarrRoutes.album;
   const body = await client.get(route, { albumIds: [...ids] });
-  return parseUpstream(z.array(albumRecordSchema), body, application, route);
+  const complete = z
+    .array(albumRecordSchema)
+    .refine((records) => ids.every((id) => records.some((record) => record.id === id)));
+  return parseUpstream(complete, body, application, route);
 }
