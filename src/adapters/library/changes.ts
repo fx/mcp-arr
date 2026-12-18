@@ -6,6 +6,8 @@ import {
   kindsOf,
   mediaApplicationProfiles,
   perMediaApplication,
+  type TitleRecordKind,
+  titleRecordOf,
 } from "../media-application.js";
 import {
   type ConfigurationPointerKind,
@@ -421,17 +423,18 @@ export function createMedia(
   application: MediaApplication,
   payload: UpstreamBody,
 ): Promise<UpstreamResource | undefined> {
-  return createRecord(client, mediaApplicationProfiles[application].record.kind, payload);
+  return createRecord(client, titleRecordOf[application], payload);
 }
 
 /**
- * Creates one library record of a kind, on that kind's own route through the
+ * Creates one title of a record kind, on that kind's own route through the
  * application that owns it, and confirms what came back as {@link createMedia}
- * does.
+ * does. Only a title's own record kind is accepted: a season is created with
+ * its series, never on its own.
  */
 export async function createRecord(
   client: UpstreamClient,
-  kind: MediaRecordKind,
+  kind: TitleRecordKind,
   payload: UpstreamBody,
 ): Promise<UpstreamResource | undefined> {
   const application = recordApplications[kind];

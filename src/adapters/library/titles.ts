@@ -6,9 +6,11 @@ import {
   episodesOf,
   type MediaApplicationProfile,
   mediaApplicationProfiles,
+  type TitleRecordKind,
+  titleRecordOf,
 } from "../media-application.js";
 import { recordApplications, recordRoutes } from "./changes.js";
-import type { MediaApplication, MediaRecordKind } from "./model.js";
+import type { MediaApplication } from "./model.js";
 import {
   count,
   flag,
@@ -124,12 +126,14 @@ function mapTitle(application: MediaApplication, record: TitleUpstream): Library
 }
 
 /**
- * Every library record of one kind, in the order the instance listed them,
- * read from that kind's own route through the application that owns it.
+ * Every title of one record kind, in the order the instance listed them, read
+ * from that kind's own route through the application that owns it. Only a
+ * title's own record kind is accepted: a season shares its series' route and
+ * would be answered with series.
  */
 export async function readRecordTitles(
   client: UpstreamClient,
-  kind: MediaRecordKind,
+  kind: TitleRecordKind,
 ): Promise<readonly LibraryTitle[]> {
   const application = recordApplications[kind];
   const route = recordRoutes[kind];
@@ -147,7 +151,7 @@ export function readLibraryTitles(
   client: UpstreamClient,
   application: MediaApplication,
 ): Promise<readonly LibraryTitle[]> {
-  return readRecordTitles(client, mediaApplicationProfiles[application].record.kind);
+  return readRecordTitles(client, titleRecordOf[application]);
 }
 
 /**
@@ -162,7 +166,7 @@ export function readLibraryTitles(
  */
 export async function readRecordTitleByExternalId(
   client: UpstreamClient,
-  kind: MediaRecordKind,
+  kind: TitleRecordKind,
   externalId: number,
 ): Promise<LibraryTitle | undefined> {
   return (await readRecordTitles(client, kind)).find((title) => title.externalId === externalId);
@@ -174,17 +178,13 @@ export function readLibraryTitleByExternalId(
   application: MediaApplication,
   externalId: number,
 ): Promise<LibraryTitle | undefined> {
-  return readRecordTitleByExternalId(
-    client,
-    mediaApplicationProfiles[application].record.kind,
-    externalId,
-  );
+  return readRecordTitleByExternalId(client, titleRecordOf[application], externalId);
 }
 
 /** The library record of one kind with one library identifier, read the same way. */
 export async function readRecordTitleById(
   client: UpstreamClient,
-  kind: MediaRecordKind,
+  kind: TitleRecordKind,
   id: number,
 ): Promise<LibraryTitle | undefined> {
   return (await readRecordTitles(client, kind)).find((title) => title.id === id);
@@ -196,7 +196,7 @@ export function readLibraryTitleById(
   application: MediaApplication,
   id: number,
 ): Promise<LibraryTitle | undefined> {
-  return readRecordTitleById(client, mediaApplicationProfiles[application].record.kind, id);
+  return readRecordTitleById(client, titleRecordOf[application], id);
 }
 
 const episodeStateSchema = z.object({

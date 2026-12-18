@@ -24,7 +24,7 @@ import {
   mediaErrorForCode,
   notInLibraryError,
 } from "./errors.js";
-import { kindProfiles, type TitleKind } from "./kinds.js";
+import { kindProfiles, ownsDownloads, type TitleKind } from "./kinds.js";
 import { type FixedDownload, type FixResult, maxListedEntries } from "./schemas.js";
 import { resolveTitle } from "./titles.js";
 import { partsOf, type UnitParts } from "./units.js";
@@ -296,19 +296,23 @@ export async function fixTitle(context: MediaContext, request: FixRequest): Prom
   const { application, label, units } = kindProfiles[kind];
   await refreshPending(context, adapter);
 
-  let downloads: Download[];
+  // Only a title of the kind the queue files its rows under has rows there;
+  // any other kind's identifier would name some other title's download.
+  let downloads: Download[] = [];
   let truncated = false;
-  try {
-    const rows = await readQueueForMedia(
-      adapter.client,
-      record.id,
-      profileFor(application),
-      "summary",
-    );
-    downloads = groupDownloads(rows.items);
-    truncated = rows.truncated;
-  } catch (error) {
-    return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
+  if (ownsDownloads(kind)) {
+    try {
+      const rows = await readQueueForMedia(
+        adapter.client,
+        record.id,
+        profileFor(application),
+        "summary",
+      );
+      downloads = groupDownloads(rows.items);
+      truncated = rows.truncated;
+    } catch (error) {
+      return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
+    }
   }
   const stuck = downloads.filter(
     (download) => classifyDownload(download, undefined).state === "stuck",

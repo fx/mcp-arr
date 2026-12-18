@@ -18,14 +18,21 @@ import {
   readRecordTitleByExternalId,
   readRecordTitles,
 } from "../src/adapters/library/titles.js";
-import { mediaApplicationProfiles } from "../src/adapters/media-application.js";
+import {
+  isTitleRecordKind,
+  mediaApplicationProfiles,
+  type TitleRecordKind,
+  titleRecordKinds,
+} from "../src/adapters/media-application.js";
 import { mediaApplicationIds } from "../src/applications.js";
 import { kindSettings } from "../src/config/media-kinds.js";
+import type { UpstreamClient } from "../src/http/client.js";
 import { chooseDefaults, type SettingChoosers } from "../src/tools/media/add.js";
 import { mediaToolDefinitions } from "../src/tools/media/definitions.js";
 import { targetKey } from "../src/tools/media/downloads.js";
 import {
   downloadKindFor,
+  type KindProfile,
   kindProfiles,
   kindsServedElsewhere,
   misplacedDownloadKinds,
@@ -603,6 +610,14 @@ function incompleteTables(): unknown[] {
     { movie: kindProfiles.movie } satisfies typeof kindProfiles,
     // @ts-expect-error -- an add does not choose the quality profile, so the setting is ignored.
     { rootFolder: () => undefined } satisfies SettingChoosers,
+    // @ts-expect-error -- a season is no title record: its route answers with series.
+    (client: UpstreamClient) => readRecordTitles(client, "season"),
+    // @ts-expect-error -- a season is created with its series, never on its own.
+    (client: UpstreamClient) => createRecord(client, "season", {}),
+    // @ts-expect-error -- a collection is no title record either.
+    (client: UpstreamClient) => readRecordTitleByExternalId(client, "collection", 1),
+    // @ts-expect-error -- a kind cannot be declared over a nested record.
+    { ...kindProfiles.series, record: "season" } satisfies KindProfile,
   ];
 }
 
@@ -610,33 +625,33 @@ describe("tables keyed by a declared set", () => {
   it("are the tables the type check refuses with a member missing", () => {
     // Evaluated as well as type-checked, so none of them is dead code the
     // checker could stop reading.
-    expect(incompleteTables()).toHaveLength(5);
+    expect(incompleteTables()).toHaveLength(9);
   });
 });
 
 describe("several kinds on one application", () => {
   /**
    * A test-only kind table in which radarr serves a second kind beside movies,
-   * filed as its collections, so each grouping and check below has to tell
-   * two kinds of one application apart by their own declarations.
+   * so each grouping below has to tell two kinds of one application apart by
+   * their own declarations.
    */
   const syntheticProfiles = {
     movie: { application: "radarr" },
-    collection: { application: "radarr" },
+    extra: { application: "radarr" },
     series: { application: "sonarr" },
   } as const;
   const syntheticDownloads = { radarr: "movie", sonarr: "series" } as const;
 
   it("read each application's queue once, as the one kind its downloads are reported as", () => {
     expect(
-      overviewGroups(["movie", "collection", "series"], syntheticProfiles, syntheticDownloads),
+      overviewGroups(["movie", "extra", "series"], syntheticProfiles, syntheticDownloads),
     ).toEqual([
-      { application: "radarr", kinds: ["movie", "collection"], downloads: "movie" },
+      { application: "radarr", kinds: ["movie", "extra"], downloads: "movie" },
       { application: "sonarr", kinds: ["series"], downloads: "series" },
     ]);
     // A kind whose application's downloads are another kind's reads no queue.
-    expect(overviewGroups(["collection"], syntheticProfiles, syntheticDownloads)).toEqual([
-      { application: "radarr", kinds: ["collection"] },
+    expect(overviewGroups(["extra"], syntheticProfiles, syntheticDownloads)).toEqual([
+      { application: "radarr", kinds: ["extra"] },
     ]);
     // Today: one kind per application, each reporting its own downloads.
     expect(overviewGroups(titleKinds, kindProfiles, downloadKindFor)).toEqual([
@@ -645,23 +660,36 @@ describe("several kinds on one application", () => {
     ]);
   });
 
-  it("read and create a kind's titles on its own record's route, not its application's", async () => {
-    const collections = await fixtureBody<UpstreamRecord[]>("radarr", "collection");
-    const { client, calls } = libraryHarness("radarr", () => jsonResponse(collections));
-    const titles = await readRecordTitles(client, "collection");
-    expect(titles.map((title) => title.id)).toEqual(collections.map((record) => record.id));
-    await readRecordTitleByExternalId(client, "collection", 1);
-    expect(calls.map((call) => call.url.pathname)).toEqual([
-      "/api/v3/collection",
-      "/api/v3/collection",
-    ]);
-    expect(mediaApplicationProfiles.radarr.record.route).not.toBe("collection");
+  it("read and create a title only as a title record, on that record's own route", async () => {
+    // The title records are each application's own top-level record, read from
+    // the profiles; a season, an episode, or a collection is none.
+    expect(titleRecordKinds).toEqual(
+      mediaApplicationIds.map((application) => mediaApplicationProfiles[application].record.kind),
+    );
+    expect(titleRecordKinds).toEqual(["series", "movie"]);
+    for (const kind of ["season", "episode", "collection"] as const) {
+      expect(isTitleRecordKind(kind), kind).toBe(false);
+    }
 
-    const created = libraryHarness("radarr", () => jsonResponse({ id: 5 }));
-    await createRecord(created.client, "collection", { title: "Example" });
-    expect(created.calls.map((call) => `${call.init.method} ${call.url.pathname}`)).toEqual([
-      "POST /api/v3/collection",
-    ]);
+    for (const [application, record] of [
+      ["sonarr", "series"],
+      ["radarr", "movie"],
+    ] as const) {
+      const body = await fixtureBody<UpstreamRecord[]>(application, record);
+      const { client, calls } = libraryHarness(application, () => jsonResponse(body));
+      const titles = await readRecordTitles(client, record);
+      expect(titles.map((title) => title.id)).toEqual(body.map((entry) => entry.id));
+      await readRecordTitleByExternalId(client, record, 1);
+      expect(calls.map((call) => call.url.pathname)).toEqual([
+        `/api/v3/${record}`,
+        `/api/v3/${record}`,
+      ]);
+      const created = libraryHarness(application, () => jsonResponse({ id: 5 }));
+      await createRecord(created.client, record, { title: "Example" });
+      expect(created.calls.map((call) => `${call.init.method} ${call.url.pathname}`)).toEqual([
+        `POST /api/v3/${record}`,
+      ]);
+    }
   });
 
   it("look a kind up through its own lookup's reader", async () => {
@@ -695,6 +723,14 @@ describe("several kinds on one application", () => {
         series: { ...kindProfiles.series, lookup: "movie_lookup" },
       }),
     ).toEqual(["movie", "series"]);
+    // A record nested in a title shares its route and is refused as one,
+    // even when its own application owns it.
+    expect(
+      kindsServedElsewhere({
+        movie: kindProfiles.movie,
+        series: { ...kindProfiles.series, record: "season" as TitleRecordKind },
+      }),
+    ).toEqual(["series"]);
   });
 });
 

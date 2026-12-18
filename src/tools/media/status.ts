@@ -1,3 +1,4 @@
+import type { MediaQueueRows } from "../../adapters/activity/media.js";
 import {
   type MediaProfile,
   profileFor,
@@ -37,7 +38,13 @@ import {
   mediaErrorFor,
   mediaErrorForCode,
 } from "./errors.js";
-import { downloadKindFor, kindProfiles, type TitleKind, titleKinds } from "./kinds.js";
+import {
+  downloadKindFor,
+  kindProfiles,
+  ownsDownloads,
+  type TitleKind,
+  titleKinds,
+} from "./kinds.js";
 import { applicationAdapter, configuredKinds } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import { type Resolution, resolutionOf, resolutions } from "./resolution.js";
@@ -313,6 +320,15 @@ const noQueue: { readonly items: readonly QueueItem[]; readonly complete: boolea
   complete: true,
 };
 
+/** No history, for a kind whose application files its imports under another kind. */
+const noHistory: { readonly records: readonly HistoryRecord[]; readonly complete: boolean } = {
+  records: [],
+  complete: true,
+};
+
+/** No queue rows, for a title of a kind whose application files its rows under another kind. */
+const noRows: MediaQueueRows = { items: [], truncated: false };
+
 /** The configured kinds one application serves, and the one its downloads are reported as. */
 export interface OverviewGroup<TKind extends string> {
   readonly application: MediaApplication;
@@ -411,7 +427,11 @@ async function overviewOfKind(
     const [queue, titles, history, calendar] = await Promise.all([
       queueRead ?? noQueue,
       readRecordTitles(adapter.client, declared.record),
-      readRecentHistory(adapter.client, profile, now - importedWindowDays * day),
+      // History rows are filed under the same records as the queue's, so
+      // only the kind that owns them reads them.
+      queueRead === undefined
+        ? noHistory
+        : readRecentHistory(adapter.client, profile, now - importedWindowDays * day),
       runLibraryQuery(application, adapter.client, {
         view: "calendar",
         detail: "summary",
@@ -721,7 +741,10 @@ async function titleStatus(
   let units: readonly TitleUnit[];
   try {
     [rows, units] = await Promise.all([
-      readQueueForMedia(adapter.client, record.id, profileFor(application), "summary"),
+      // Only a title of the kind the queue files its rows under has rows there.
+      ownsDownloads(kind)
+        ? readQueueForMedia(adapter.client, record.id, profileFor(application), "summary")
+        : noRows,
       declared.units.read(adapter.client, record),
     ]);
   } catch (error) {

@@ -18,8 +18,10 @@ import {
 } from "../../adapters/library/titles.js";
 import {
   episodesOf,
+  isTitleRecordKind,
   type MediaApplicationProfile,
   mediaApplicationProfiles,
+  type TitleRecordKind,
 } from "../../adapters/media-application.js";
 import { mediaApplicationIds } from "../../applications.js";
 import {
@@ -127,8 +129,8 @@ export interface KindProfile {
   readonly application: MediaApplication;
   /** The lookup that answers for this kind's metadata identifier. */
   readonly lookup: MediaLookupKind;
-  /** The library record a title of this kind becomes. */
-  readonly record: MediaRecordKind;
+  /** The library record a title of this kind becomes: a title record, never one nested in it. */
+  readonly record: TitleRecordKind;
   readonly identity: KindIdentity;
   readonly units: KindUnits;
   /** Absent for a kind whose downloads and calendar entries carry no label. */
@@ -268,7 +270,10 @@ const movie = declareKind("movie", "radarr", ({ served }) => ({
   addOptions: () => ({ monitor: "all" }),
   qualityAxis: profileResolution,
   settings: kindSettings.movie,
-  recordOf: (media) => (served(media) ? Number(media.ref.id) : undefined),
+  // An entry is filed under a movie only when it names one; any other record
+  // of the same application numbers something else.
+  recordOf: (media) =>
+    served(media) && media.ref.kind === movieRecord ? Number(media.ref.id) : undefined,
   // Radarr returns a movie when any of its release dates falls on the days it
   // was asked for, and anchors the entry to the earliest of those. The
   // overview's window starts now rather than at midnight, so an anchor earlier
@@ -387,6 +392,16 @@ export const downloadKindFor: Readonly<Record<MediaApplication, TitleKind>> = {
 };
 
 /**
+ * Whether a title of this kind is the one its application's queue and history
+ * rows are filed under. Only such a title is matched to those rows by its
+ * library identifier: another kind's identifiers number a different record,
+ * and the same number would name someone else's download or import.
+ */
+export function ownsDownloads(kind: TitleKind): boolean {
+  return downloadKindFor[kindProfiles[kind].application] === kind;
+}
+
+/**
  * The applications whose downloads are reported as a kind that application
  * does not serve, which would read one application's rows through another's
  * units. Empty unless the two tables above disagree; the module refuses to
@@ -408,22 +423,27 @@ if (misplaced.length > 0) {
 }
 
 /**
- * The kinds whose record or lookup another application owns, which would
- * read or create one application's records through another's routes. Empty
- * unless a declaration is wrong; the module refuses to load when it is not.
+ * The kinds whose record is not a title record, or whose record or lookup
+ * another application owns, which would read or create the wrong records or
+ * read one application's records through another's routes. Empty unless a
+ * declaration is wrong; the module refuses to load when it is not.
  */
 export function kindsServedElsewhere(
   profiles: Readonly<Record<TitleKind, KindProfile>> = kindProfiles,
 ): readonly TitleKind[] {
   return titleKinds.filter((kind) => {
     const { application, record, lookup } = profiles[kind];
-    return recordApplications[record] !== application || lookupApplications[lookup] !== application;
+    return (
+      !isTitleRecordKind(record) ||
+      recordApplications[record] !== application ||
+      lookupApplications[lookup] !== application
+    );
   });
 }
 
 const elsewhere = kindsServedElsewhere();
 if (elsewhere.length > 0) {
   throw new Error(
-    `${elsewhere.join(", ")} name a record or lookup their own application does not own`,
+    `${elsewhere.join(", ")} name a record that is no title's, or a record or lookup their own application does not own`,
   );
 }
