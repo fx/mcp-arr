@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { assertNever } from "../src/adapters/media-application.js";
-import type { MediaApplication } from "../src/applications.js";
+import { type MediaApplication, mediaApplicationIds } from "../src/applications.js";
 
 /**
  * Holds the arr layer to deciding per-application behavior in one place.
@@ -39,8 +39,12 @@ const excludedDirectories = ["src/tools/media"] as const;
  */
 const allowedFiles = ["src/adapters/media-application.ts"] as const;
 
-/** The names a comparison must not test an application against. */
-const applicationNames: ReadonlySet<string> = new Set(["sonarr", "radarr"]);
+/**
+ * The names a comparison must not test an application against: every declared
+ * media application, read from the one declaration, so an application declared
+ * later is guarded from the moment it is declared.
+ */
+const applicationNames: ReadonlySet<string> = new Set(mediaApplicationIds);
 
 /** Strict and loose equality and inequality alike. */
 const equalityOperators: ReadonlySet<ts.SyntaxKind> = new Set([
@@ -66,11 +70,11 @@ function unwrapped(node: ts.Expression): ts.Expression {
 }
 
 /** Whether an operand is one of the names, in any quoting. */
-function namesAnApplication(node: ts.Expression): boolean {
+function namesAnApplication(node: ts.Expression, names: ReadonlySet<string>): boolean {
   const inner = unwrapped(node);
   return (
     (ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner)) &&
-    applicationNames.has(inner.text)
+    names.has(inner.text)
   );
 }
 
@@ -83,14 +87,17 @@ function namesAnApplication(node: ts.Expression): boolean {
  * between its tokens and whichever side the name is on, and text that only
  * looks like one — inside a string or a comment — is not one.
  */
-function comparisonsIn(source: string): readonly { line: number; text: string }[] {
+function comparisonsIn(
+  source: string,
+  names: ReadonlySet<string> = applicationNames,
+): readonly { line: number; text: string }[] {
   const file = ts.createSourceFile("scanned.ts", source, ts.ScriptTarget.Latest, true);
   const found: { line: number; text: string }[] = [];
   const visit = (node: ts.Node): void => {
     if (
       ts.isBinaryExpression(node) &&
       equalityOperators.has(node.operatorToken.kind) &&
-      (namesAnApplication(node.left) || namesAnApplication(node.right))
+      (namesAnApplication(node.left, names) || namesAnApplication(node.right, names))
     ) {
       found.push({
         line: file.getLineAndCharacterOfPosition(node.operatorToken.getStart(file)).line + 1,
@@ -129,6 +136,21 @@ async function scannedFiles(): Promise<readonly string[]> {
 }
 
 describe("media application generality", () => {
+  it("guards exactly the declared media applications, including one declared later", () => {
+    expect([...applicationNames]).toEqual([...mediaApplicationIds]);
+    for (const application of mediaApplicationIds) {
+      expect(comparisonsIn(`application === "${application}"`), application).toHaveLength(1);
+    }
+    // A name nobody declared is not an application, until it is declared: the
+    // same comparison is caught as soon as the set it is read from names it.
+    const later = "example_media_app";
+    const comparison = `application !== /* x */ "${later}"`;
+    expect(comparisonsIn(comparison)).toEqual([]);
+    expect(comparisonsIn(comparison, new Set([...mediaApplicationIds, later]))).toEqual([
+      { line: 1, text: `application !== "${later}"` },
+    ]);
+  });
+
   it("recognizes a comparison however it is written", () => {
     // The matcher is checked on its own first: one that matched nothing would
     // make the scan below pass over exactly the conditions it exists to find.
