@@ -394,10 +394,19 @@ describe("lidarr lookup", () => {
     expect(album?.application === "lidarr" ? album.lidarr : undefined).toMatchObject({
       kind: "album",
       musicBrainzId: "00000000-0000-4000-8000-000000000001",
-      albumType: "Single",
+      albumType: "Album",
     });
-    // None of the recorded candidates is in the library.
-    expect(results.every((result) => result.existing === undefined)).toBe(true);
+    // The recorded term matched one artist and one album the library holds,
+    // each linked to its library record by library id while the candidate is
+    // still named by its MusicBrainz id; every other candidate is new.
+    expect(
+      results.flatMap((result) =>
+        result.existing === undefined ? [] : [[result.ref?.kind, result.existing]],
+      ),
+    ).toEqual([
+      ["artist_lookup", { application: "lidarr", kind: "artist", id: "5" }],
+      ["album_lookup", { application: "lidarr", kind: "album", id: "19" }],
+    ]);
   });
 
   it("asks both lookups for one MusicBrainz id by its lidarr: term", async () => {
@@ -414,28 +423,6 @@ describe("lidarr lookup", () => {
       ["/api/v1/artist/lookup", [`term=${term}`]],
     ]);
     expect(expectOk(outcome).status).toBe("ok");
-  });
-
-  it("links a candidate the library holds to its library record by library id", async () => {
-    const [artist] = body<UpstreamRecord[]>("artist/lookup");
-    const [album] = body<UpstreamRecord[]>("album/lookup");
-    const { outcome } = await run(
-      { view: "lookup", detail: "summary", term: "example", paging: paging() },
-      (call) =>
-        jsonResponse(
-          call.url.pathname.endsWith("/artist/lookup")
-            ? [{ ...artist, id: 17 }]
-            : [{ ...album, id: 64, artistId: 17 }],
-        ),
-    );
-
-    const results = lookupResults(expectOk(outcome).data);
-    expect(results.map((result) => result.existing)).toEqual([
-      { application: "lidarr", kind: "artist", id: "17" },
-      { application: "lidarr", kind: "album", id: "64" },
-    ]);
-    // The candidate itself is still named by its MusicBrainz id.
-    expect(results.map((result) => result.ref?.kind)).toEqual(["artist_lookup", "album_lookup"]);
   });
 });
 
