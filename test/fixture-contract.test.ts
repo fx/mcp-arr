@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { createSanitizer } from "../scripts/capture-sanitizer.mjs";
 import { legacyStandIns } from "../scripts/legacy-stand-ins.mjs";
 import {
   approvedFixtureInventory,
@@ -13,11 +14,14 @@ import {
   createFixtureInventory,
   type FixtureTuple,
   type FixtureVersion,
+  fixtureApplications,
   fixturePathFor,
+  listedVocabularies,
   loadFixture,
   minimumFixtureTuples,
   type RecordedApplication,
   shippedLanguages,
+  structuralApplicationsOf,
   validateFixture,
   validateSanitizedValue,
 } from "./support/fixtures.js";
@@ -901,5 +905,165 @@ describe("fixtures recorded at more than one version", () => {
     expect(() => validate(validFixture(), "sonarr/v3/4.0.20.3014/system-status.json")).toThrow(
       "Fixture version label does not match metadata",
     );
+  });
+});
+
+/** Every string a body holds, with the key, object, and container it sits in, as the screen reads it. */
+function* stringsOf(
+  value: unknown,
+  at: {
+    key?: string | undefined;
+    parent?: Record<string, unknown>;
+    container?: string | undefined;
+  } = {},
+): Generator<{
+  key: string;
+  parent: Record<string, unknown>;
+  container: string | undefined;
+  value: string;
+}> {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      yield* stringsOf(item, at);
+    }
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    for (const [key, child] of Object.entries(record)) {
+      yield* stringsOf(child, { key, parent: record, container: at.key });
+    }
+    return;
+  }
+  if (typeof value === "string" && at.key !== undefined) {
+    yield { key: at.key, parent: at.parent ?? {}, container: at.container, value };
+  }
+}
+
+function sanitizeAs(application: string, body: unknown): unknown {
+  return createSanitizer(
+    validateSanitizedValue,
+    (message) => {
+      throw new Error(message);
+    },
+    application,
+  ).sanitize(body);
+}
+
+describe("words keyed by the applications that ship them", () => {
+  it("holds every listed word a recorded fixture carries to its own application's list", async () => {
+    // The fixtures are evidence about what each application sends, never the
+    // source of a membership: this catches a narrowing a real body contradicts.
+    let listed = 0;
+    for (const fixture of approvedFixtures) {
+      const { body } = await loadFixture(fixtureRoot, fixture.relativePath);
+      for (const { key, parent, container, value } of stringsOf(body)) {
+        const applications = structuralApplicationsOf(key, parent, container, value);
+        if (applications.length > 0) {
+          listed += 1;
+          expect(applications, `${fixture.relativePath}: ${key} = ${value}`).toContain(
+            fixture.application,
+          );
+        }
+      }
+    }
+    expect(listed).toBeGreaterThan(500);
+  });
+
+  it("lists no word twice for one application in one list", () => {
+    for (const [list, groups] of Object.entries(listedVocabularies)) {
+      for (const application of fixtureApplications) {
+        const words = groups
+          .filter(([applications]) => applications.includes(application))
+          .flatMap(([, listedWords]) => listedWords);
+        const repeated = words.filter((word, index) => words.indexOf(word) !== index);
+        expect(repeated, `${list} for ${application}`).toEqual([]);
+      }
+    }
+    expect(Object.keys(listedVocabularies).length).toBeGreaterThan(30);
+  });
+
+  // A word only Lidarr ships, in each field it is listed for, and words every
+  // application ships.
+  const lidarrOnly: ReadonlyArray<Record<string, unknown>> = [
+    { trackedDownloadState: "importFailed" },
+    { eventType: "trackFileImported" },
+    { protocol: "TorrentDownloadProtocol" },
+    { status: "Pseudo-Release" },
+    { monitorNewItems: "new" },
+    { coverType: "disc" },
+    { albumType: "EP" },
+    { secondaryTypes: ["Audio drama"] },
+    { source: "FpcalcCheck" },
+    { appName: "Lidarr" },
+    { name: "RefreshArtist", commandName: "Refresh Artist" },
+    { quality: { id: 6, name: "FLAC" } },
+    { mediaInfo: { audioCodec: "OPUS" } },
+    { implementation: "Subsonic" },
+    { albumType: { id: 1, name: "EP" } },
+    { releaseStatus: { id: 3, name: "Pseudo-Release" } },
+    { id: 1, name: "Freeleech", nameLower: "freeleech" },
+  ];
+  const everyApplication: ReadonlyArray<Record<string, unknown>> = [
+    { trigger: "manual" },
+    { sortDirection: "descending" },
+    { status: "completed" },
+    { name: "CheckHealth", commandName: "Check Health" },
+  ];
+  const otherApplications = fixtureApplications.filter((application) => application !== "lidarr");
+
+  it("admits a word only Lidarr ships in a body labelled Lidarr alone", () => {
+    expect(otherApplications).toEqual(["sonarr", "radarr", "prowlarr"]);
+    for (const record of lidarrOnly) {
+      const body = [record];
+      const label = JSON.stringify(record);
+      expect(
+        () => validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
+        label,
+      ).not.toThrow();
+      expect(sanitizeAs("lidarr", body), label).toEqual(body);
+      for (const application of otherApplications) {
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          `${application} ${label}`,
+        ).toThrow(/Identifying text is not neutralized/u);
+        const written = sanitizeAs(application, body);
+        expect(JSON.stringify(written), `${application} ${label}`).toMatch(/Example text \d+/u);
+        expect(() =>
+          validateSanitizedValue(written, "body", undefined, { application }),
+        ).not.toThrow();
+      }
+    }
+    // And through a whole fixture, labelled with an application that does not ship it.
+    const sonarr = validFixture();
+    (sonarr.body as Record<string, unknown>).nested = [{ trackedDownloadState: "importFailed" }];
+    expect(() => validate(sonarr)).toThrow("Identifying text is not neutralized");
+  });
+
+  it("admits a word every application ships in a body labelled with any of them", () => {
+    for (const record of everyApplication) {
+      for (const application of fixtureApplications) {
+        const body = [record];
+        expect(
+          () => validateSanitizedValue(body, "body", undefined, { application }),
+          `${application} ${JSON.stringify(record)}`,
+        ).not.toThrow();
+        expect(sanitizeAs(application, body)).toEqual(body);
+      }
+    }
+  });
+
+  it("admits no listed word in a body no application is named for", () => {
+    expect(() => validateSanitizedValue([{ trigger: "manual" }], "body")).toThrow(
+      "Identifying text is not neutralized",
+    );
+  });
+
+  it("accepts Lidarr as the application a body is labelled with", () => {
+    const metadata = { metadata: { application: "lidarr", apiVersion: "v1", capturedBy } };
+    expect(() =>
+      validateSanitizedValue(metadata, "fixture", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+    expect(fixtureApplications).toContain("lidarr");
   });
 });

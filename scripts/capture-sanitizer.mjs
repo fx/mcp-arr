@@ -26,13 +26,17 @@ import {
  * which fields those are. Every date the body holds is moved by the one
  * offset that capture chose, whatever field it is in.
  *
+ * Which words a closed list admits depends on the application the body is
+ * recorded from, `application`, so a word another application ships is
+ * replaced as text rather than kept.
+ *
  * It is a module of its own so the contract test can run the capture's own
  * replacement over every rule and field the contract defines, without an
  * instance; `fail` is how the caller stops on a body it cannot write.
  */
-export function createSanitizer(screen, fail) {
+export function createSanitizer(screen, fail, application) {
   const replacements = new Map();
-  const identifying = createIdentifyingNeutralizer();
+  const identifying = createIdentifyingNeutralizer({ application });
 
   /** `keep`, `drop` — the name itself is the disclosure — or `rename`. */
   const keyDisposition = (key) => {
@@ -196,7 +200,13 @@ export function createSanitizer(screen, fail) {
     if (typeof value === "string" && context.classified !== true) {
       // Every string is identifying unless a rule recognizes it as
       // structure, wherever it sits; a named field's was replaced with it.
-      const field = classifyValue(context.key, context.parent ?? {}, context.container, value);
+      const field = classifyValue(
+        context.key,
+        context.parent ?? {},
+        context.container,
+        value,
+        application,
+      );
       if (field !== undefined) {
         return identifying.neutralize(field, value);
       }

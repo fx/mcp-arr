@@ -166,8 +166,34 @@ export declare const contextualFieldProbes: readonly (ProbePlacement & {
   readonly key: string;
 })[];
 
+/** Where each fact named by its context sits. */
+export declare const contextualFactProbes: readonly (ProbePlacement & {
+  readonly field: string;
+  readonly key: string;
+})[];
+
 /** The languages the applications ship, held to their recorded language routes. */
 export declare const shippedLanguages: readonly string[];
+
+/**
+ * The applications a recorded body may be labelled with, which every closed
+ * list is keyed by. Wider than {@link FixtureApplication}: an application can
+ * be screened for before any of its fixtures is recorded.
+ */
+export declare const fixtureApplications: readonly string[];
+
+/** Every closed list a structural rule consults, as groups of words and the applications each is listed for. */
+export declare const listedVocabularies: Readonly<
+  Record<string, readonly (readonly [readonly string[], readonly string[]])[]>
+>;
+
+/** Every application a structural rule recognizes one string for, where it sits. */
+export declare function structuralApplicationsOf(
+  key: string,
+  parent: Readonly<Record<string, unknown>>,
+  container: string | undefined,
+  value: unknown,
+): string[];
 
 export declare function validateSanitizedValue(
   value: unknown,
@@ -178,6 +204,8 @@ export declare function validateSanitizedValue(
     readonly parent?: Readonly<Record<string, unknown>>;
     readonly container?: string;
     readonly classified?: boolean;
+    /** The application the body is recorded from; with none, no listed word is admitted. */
+    readonly application?: string;
   },
 ): void;
 

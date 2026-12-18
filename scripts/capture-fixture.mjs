@@ -285,7 +285,11 @@ async function main() {
     fail(`${approved.route} answered with a ${typeof body} rather than an object or array`);
   }
 
-  const { sanitize, replacements } = createSanitizer(validateSanitizedValue, fail);
+  const { sanitize, replacements } = createSanitizer(
+    validateSanitizedValue,
+    fail,
+    approved.application,
+  );
   const fixture = {
     metadata: {
       application: approved.application,

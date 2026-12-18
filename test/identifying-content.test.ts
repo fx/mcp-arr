@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import { createSanitizer } from "../scripts/capture-sanitizer.mjs";
 import {
   capturedBy,
+  contextualFactProbes,
   contextualFieldProbes,
   factFieldKeys,
+  fixtureApplications,
   fixturePathFor,
   identifyingFieldKeys,
   structuralRules,
@@ -23,7 +25,8 @@ import {
  * capitalized word, anything ending in `Settings` or `Check` — admits one of
  * these probes, and this test fails for it. Each probe must be refused by the
  * screen with no legacy values allowed, and replaced by the capture with a
- * stand-in the screen then accepts.
+ * stand-in the screen then accepts, in a body recorded from every application
+ * a fixture may be labelled with, since each rule's words are keyed by them.
  */
 
 const textProbes = [
@@ -77,10 +80,14 @@ function bodyFor(placement: Placement, value: unknown): unknown {
   return placement.container === undefined ? [record] : [{ [placement.container]: [record] }];
 }
 
-function capture(body: unknown): unknown {
-  const { sanitize } = createSanitizer(validateSanitizedValue, (message) => {
-    throw new Error(message);
-  });
+function capture(body: unknown, application: string): unknown {
+  const { sanitize } = createSanitizer(
+    validateSanitizedValue,
+    (message) => {
+      throw new Error(message);
+    },
+    application,
+  );
   return sanitize(body);
 }
 
@@ -94,27 +101,32 @@ describe("every structural rule and identifying field", () => {
     expect(identifyingFieldKeys.length).toBeGreaterThan(0);
   });
 
-  for (const value of probes) {
-    const name = JSON.stringify(value);
+  for (const application of fixtureApplications) {
+    for (const value of probes) {
+      const name = JSON.stringify(value);
 
-    it(`refuses ${name} in every one, with no legacy value allowed`, () => {
-      for (const placement of placementsFor(value)) {
-        const body = bodyFor(placement, value);
-        expect(
-          () => validateSanitizedValue(body, "body"),
-          `${placement.label}: ${JSON.stringify(body)}`,
-        ).toThrow(/is not neutralized|is not allowed/u);
-      }
-    });
+      it(`refuses ${name} in every one, with no legacy value allowed, from ${application}`, () => {
+        for (const placement of placementsFor(value)) {
+          const body = bodyFor(placement, value);
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            `${placement.label}: ${JSON.stringify(body)}`,
+          ).toThrow(/is not neutralized|is not allowed/u);
+        }
+      });
 
-    it(`captures ${name} in every one as a stand-in the screen accepts`, () => {
-      for (const placement of placementsFor(value)) {
-        const written = capture(bodyFor(placement, value));
-        const label = `${placement.label}: ${JSON.stringify(written)}`;
-        expect(JSON.stringify(written), label).not.toMatch(leaked);
-        expect(() => validateSanitizedValue(written, "body"), label).not.toThrow();
-      }
-    });
+      it(`captures ${name} in every one as a stand-in the screen accepts, from ${application}`, () => {
+        for (const placement of placementsFor(value)) {
+          const written = capture(bodyFor(placement, value), application);
+          const label = `${placement.label}: ${JSON.stringify(written)}`;
+          expect(JSON.stringify(written), label).not.toMatch(leaked);
+          expect(
+            () => validateSanitizedValue(written, "body", undefined, { application }),
+            label,
+          ).not.toThrow();
+        }
+      });
+    }
   }
 });
 
@@ -199,15 +211,38 @@ describe("every fact a newer fixture holds", () => {
         "popularity",
         "ratings",
         "runtime",
+        "trackNumber",
         "year",
       ]),
     );
+    expect(contextualFactProbes.map(({ field }) => field)).toContain("duration");
   });
 
-  for (const { key, field, verified } of factFieldKeys) {
-    it(`refuses ${key} (${field}) in every representation, and captures each neutrally`, () => {
+  // A fact named by its context is placed in that context, and verified by value.
+  const factPlacements = [
+    ...factFieldKeys.map(({ key, field, verified }) => ({
+      label: key,
+      key,
+      field,
+      verified,
+      parent: {},
+      container: undefined as string | undefined,
+    })),
+    ...contextualFactProbes.map(({ key, field, parent, container }) => ({
+      label: `${key} in ${container ?? JSON.stringify(parent)}`,
+      key,
+      field,
+      verified: "value" as const,
+      parent,
+      container,
+    })),
+  ];
+
+  for (const { label: name, key, field, verified, parent, container } of factPlacements) {
+    it(`refuses ${name} (${field}) in every representation, and captures each neutrally`, () => {
       for (const probe of factProbes) {
-        const body = [{ [key]: probe }];
+        const record = { ...parent, [key]: probe };
+        const body = container === undefined ? [record] : [{ [container]: record }];
         const label = `${key}: ${JSON.stringify(probe)}`;
         // A probe whose every leaf is a number, as a number or as text.
         const numeric = leavesOf(probe).every(
@@ -220,7 +255,7 @@ describe("every fact a newer fixture holds", () => {
           expect(() => validateNewer(body), label).toThrow(/is not neutralized|is not shifted/u);
         }
 
-        const written = capture(body);
+        const written = capture(body, "sonarr");
         expect(JSON.stringify(written), label).not.toContain("English");
         expect(JSON.stringify(written), label).not.toMatch(
           /"(?:7|123|1984|8123|8\.9)"|:(?:7|123|1984|8123|8\.9)\b/u,

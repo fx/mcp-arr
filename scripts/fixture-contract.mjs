@@ -16,16 +16,20 @@ import {
 export {
   capturedBy,
   classifyValue,
+  contextualFactProbes,
   contextualFieldProbes,
   coversValue,
   createIdentifyingNeutralizer,
   factFieldKeys,
   factOf,
+  fixtureApplications,
   identifyingFieldKeys,
   identifyingFieldOf,
   isNeutralIdentifyingValue,
+  listedVocabularies,
   shippedLanguages,
   structuralAllowlistSize,
+  structuralApplicationsOf,
   structuralRules,
 } from "./identifying-content.mjs";
 
@@ -552,9 +556,12 @@ function validateApprovedRoute(relativePath, endpoint) {
  *
  * Exported so the capture procedure can run the same screens over a captured
  * value and replace what they refuse, rather than carrying its own copy of the
- * rules.
+ * rules. `context.application` is the application the body is recorded from,
+ * which decides every word a closed list admits; with none, no word is
+ * admitted and every string must be a stand-in.
  */
 export function validateSanitizedValue(value, location, legacy = undefined, context = {}) {
+  const { application } = context;
   if (Array.isArray(value)) {
     // A list's items sit where the list does, however deeply lists nest;
     // only its direct items are covered by the field that named the list.
@@ -596,8 +603,9 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
         container: context.key,
         classified: covered,
         fact,
+        application,
       });
-      if (covered && !isNeutralIdentifyingValue(field, child, legacy)) {
+      if (covered && !isNeutralIdentifyingValue(field, child, legacy, application)) {
         throw new Error(`Identifying ${field} is not neutralized at ${at}`);
       }
     }
@@ -616,7 +624,7 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
   if (typeof value === "number" && context.classified !== true) {
     // A number is structural unless a named field holds it, however deeply.
     const field = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
-    if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy)) {
+    if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy, application)) {
       throw new Error(`Identifying ${field} is not neutralized at ${location}`);
     }
     return;
@@ -631,8 +639,14 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
   // it is judged after the screens above, so a credential or a host is
   // refused as what it is. A string a named field holds was judged with it.
   if (context.classified !== true) {
-    const field = classifyValue(context.key, context.parent ?? {}, context.container, value);
-    if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy)) {
+    const field = classifyValue(
+      context.key,
+      context.parent ?? {},
+      context.container,
+      value,
+      application,
+    );
+    if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy, application)) {
       throw new Error(`Identifying ${field} is not neutralized at ${location}`);
     }
   }
@@ -709,7 +723,9 @@ export function validateFixture(value, options) {
   // at any version, and every capture, which validates with the list off — is
   // held to the strict screen and must carry the capture's provenance.
   const legacy = options.legacy === false ? undefined : legacyStandInsFor(relativePath);
-  validateSanitizedValue({ metadata: sanitizedMetadata, body }, "fixture", legacy);
+  validateSanitizedValue({ metadata: sanitizedMetadata, body }, "fixture", legacy, {
+    application: metadata.application,
+  });
   if (legacy === undefined) {
     // A fixture a capture wrote says so; see `capturedBy`.
     if (metadataRecord.capturedBy !== capturedBy) {
