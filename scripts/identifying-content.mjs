@@ -382,8 +382,14 @@ const profileGroupVocabulary = vocabulary(
   ],
 );
 
-/** The extensions a stand-in path keeps on its last segment, so a file still reads as one. */
-const keptExtensions = /\.(?:mkv|mp4|m4v|avi|ts|wmv|iso|srt|ass|sub|idx|nfo)$/iu;
+/**
+ * The extensions a stand-in path keeps on its last segment, so a file still
+ * reads as one: the video and subtitle files a series or a movie is, and the
+ * audio files Lidarr 3.1.6.5079 imports, by its `MediaFileExtensions`. An
+ * extension says what kind of file it is, never whose.
+ */
+const keptExtensions =
+  /\.(?:mkv|mp4|m4v|avi|ts|wmv|iso|srt|ass|sub|idx|nfo|mp2|mp3|m4a|m4b|m4p|ogg|oga|opus|wma|wav|wv|flac|ape|aif|aiff|aifc)$/iu;
 
 const overviewStandIn = "A sanitized overview recorded only to fix the payload shape";
 

@@ -1191,4 +1191,29 @@ describe("capture of a music library", () => {
       validateSanitizedValue(written, "body", undefined, { application: "lidarr" }),
     ).not.toThrow();
   });
+
+  it("keeps a track file's audio extension on its stand-in path", () => {
+    for (const extension of ["flac", "mp3", "m4a", "opus", "aiff", "wv"]) {
+      const body = [
+        {
+          id: 4,
+          path: `/music/Another Band/An Album/01 - A Song.${extension}`,
+          audioTags: { title: "A Song" },
+        },
+      ];
+      const written = sanitizeLidarr(body) as Array<{ path: string }>;
+      expect(written[0]?.path, extension).toBe(
+        `/media/example/example-1/example-2/example-3/example-4.${extension}`,
+      );
+      expect(JSON.stringify(written), extension).not.toMatch(/Another|Album|Song/u);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application: "lidarr" }),
+      ).not.toThrow();
+    }
+    // Only the extension is set aside: a hostname wearing one is still refused.
+    const disguised = ["fixture", "example", "invalid"].join(".").concat(".flac");
+    expect(() =>
+      validateSanitizedValue([disguised], "body", undefined, { application: "lidarr" }),
+    ).toThrow("Sensitive hostname is not allowed");
+  });
 });

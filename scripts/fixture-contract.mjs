@@ -403,7 +403,32 @@ const sensitiveValuePatterns = [
  * known media extension is removed before the hostname patterns run — and only
  * the extension is, so `evil.example.mkv` still trips the hostname check.
  */
-const mediaFileExtensions = ["mkv", "mp4", "m4v", "avi", "srt", "ass", "nfo"];
+const mediaFileExtensions = [
+  "mkv",
+  "mp4",
+  "m4v",
+  "avi",
+  "srt",
+  "ass",
+  "nfo",
+  // The audio files Lidarr 3.1.6.5079 imports, by its `MediaFileExtensions`.
+  "mp2",
+  "mp3",
+  "m4a",
+  "m4b",
+  "m4p",
+  "ogg",
+  "oga",
+  "opus",
+  "wma",
+  "wav",
+  "wv",
+  "flac",
+  "ape",
+  "aif",
+  "aiff",
+  "aifc",
+];
 
 const mediaFileExtensionPattern = new RegExp(
   `\\.(?:${mediaFileExtensions.join("|")})(?![a-z0-9-])`,
