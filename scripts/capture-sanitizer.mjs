@@ -5,6 +5,8 @@ import {
   factOf,
   identifyingFieldOf,
   insideTagBlock,
+  isKeyValuePair,
+  isProviderField,
   tagBlockFieldOf,
 } from "./fixture-contract.mjs";
 
@@ -127,10 +129,10 @@ export function createSanitizer(screen, fail, application) {
    * the screens decide — the one way this capture writes an object's keys,
    * whichever walk reached it.
    */
-  const objectOf = (value, sanitizeChild) => {
+  const objectOf = (value, sanitizeChild, keyOf = keyDisposition) => {
     const entries = [];
     for (const [key, child] of Object.entries(value)) {
-      const disposition = keyDisposition(key);
+      const disposition = keyOf(key);
       if (disposition === "drop") {
         continue;
       }
@@ -162,36 +164,20 @@ export function createSanitizer(screen, fail, application) {
       return value.map(redact);
     }
     if (typeof value === "object" && value !== null) {
-      return objectOf(value, (_key, child) => redact(child));
+      // Every key a provider field's value holds is the operator's, however
+      // it is spelled, and is renamed; a key-value entry keeps its own two.
+      const pair = isKeyValuePair(value);
+      return objectOf(
+        value,
+        (_key, child) => redact(child),
+        () => (pair ? "keep" : "rename"),
+      );
     }
     if (typeof value !== "string" || statesRatherThanCarries(value)) {
       return value;
     }
     return replace(value);
   };
-
-  /**
-   * Whether this object is a dynamically described provider field.
-   *
-   * These applications describe a provider's settings as a list of
-   * `{ name, value }` pairs, so a credential arrives under the property name
-   * `value` with its real name as a sibling. Screening the property name alone
-   * sees `value`, finds nothing to object to, and writes the credential — the
-   * one shape where what a field holds is stated beside it rather than by the
-   * key it is under.
-   *
-   * Every such value is replaced, not only those whose sibling name the secret
-   * list happens to spell. That list cannot be the test here: a private tracker
-   * calls its credential `passkey`, `authkey`, `rssKey` or `torrent_pass`, a
-   * Cardigann definition may call it anything at all, and adding `key` or
-   * `pass` to the list instead would refuse `sortKey` in every paged fixture.
-   * A provider field's value is instance configuration that no fixture's shape
-   * depends on — the shape is the field's presence, its name and its type, and
-   * all three survive — so the safe rule is the one that does not need to
-   * recognize the credential to protect it.
-   */
-  const isProviderField = (value) =>
-    typeof value.name === "string" && Object.hasOwn(value, "value");
 
   /**
    * `context` is where a value sits: the key it is under, the object that key
@@ -206,7 +192,25 @@ export function createSanitizer(screen, fail, application) {
       );
     }
     if (typeof value === "object" && value !== null) {
-      const redactSiblingValue = isProviderField(value);
+      // These applications describe a provider's settings as a list of
+      // `{ name, value }` pairs, so a credential arrives under the property
+      // name `value` with its real name as a sibling. Screening the property
+      // name alone sees `value`, finds nothing to object to, and writes the
+      // credential — the one shape where what a field holds is stated beside
+      // it rather than by the key it is under.
+      //
+      // Every such value is replaced, not only those whose sibling name the
+      // secret list happens to spell. That list cannot be the test here: a
+      // private tracker calls its credential `passkey`, `authkey`, `rssKey`
+      // or `torrent_pass`, a Cardigann definition may call it anything at
+      // all, and adding `key` or `pass` to the list instead would refuse
+      // `sortKey` in every paged fixture. A provider field's value is instance
+      // configuration that no fixture's shape depends on — the shape is the
+      // field's presence, its name and its type, and all three survive — so
+      // the safe rule is the one that does not need to recognize the
+      // credential to protect it. A tag shaped like one is the file's, and is
+      // judged as its tags are.
+      const redactSiblingValue = context.tags === undefined && isProviderField(value);
       return objectOf(value, (key, child, disposition) => {
         const field =
           disposition === "keep" && context.fact === undefined

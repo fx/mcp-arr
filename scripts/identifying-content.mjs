@@ -198,6 +198,34 @@ export function locationOf(location, key) {
 }
 
 /**
+ * Whether an object is a dynamically described provider field: a `{ name,
+ * value }` pair whose value is whatever the operator configured. Outside a
+ * file's tags only; a tag shaped like one is the file's.
+ */
+export function isProviderField(value) {
+  return typeof value.name === "string" && Object.hasOwn(value, "value");
+}
+
+/**
+ * Whether an object is one entry of a key-value list setting, as the
+ * applications serialize a `KeyValuePair`: its two keys are the schema's,
+ * and only what they hold is the operator's.
+ */
+export function isKeyValuePair(value) {
+  const keys = Object.keys(value);
+  return keys.length === 2 && keys.includes("key") && keys.includes("value");
+}
+
+/**
+ * The one form a key takes inside a provider field's value, whose keys the
+ * operator chose rather than the application's schema: the capture's own
+ * stand-in, whatever the key spelled.
+ */
+export function isKeyStandIn(key) {
+  return /^exampleKey\d+$/u.test(key);
+}
+
+/**
  * A file's own tag block — the title, names, ids, label, comment, lyrics,
  * and whatever else its tags hold, as Lidarr's `ParsedTrackInfo` carries
  * them under `audioTags`. Its content is the file's, never the

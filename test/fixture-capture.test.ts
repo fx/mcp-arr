@@ -990,7 +990,41 @@ describe("fixture capture procedure", () => {
     expect(
       (JSON.parse(written) as { body: Array<{ fields: Array<{ value: unknown }> }> }).body[0]
         ?.fields[0]?.value,
-    ).toEqual({ exampleKey1: expect.any(String), nested: { exampleKey2: [1] } });
+    ).toEqual({ exampleKey1: expect.any(String), exampleKey2: { exampleKey3: [1] } });
+  });
+
+  it("completes a capture whose tags hold an object shaped like a provider field", async () => {
+    // Lidarr cannot be stubbed until its fixtures are recorded, so a body
+    // labelled Sonarr carries the tag block; its rules are every application's.
+    const fixtureRoot = await temporaryFixtureRoot();
+    const url = await startStub({
+      "/api/v3/system/status": sonarrStatus,
+      "/api/v3/episodefile": {
+        body: JSON.stringify([
+          {
+            id: 1,
+            audioTags: { title: "A Song", extra: [{ name: "Comment", value: 123_456_789 }] },
+          },
+        ]),
+      },
+    });
+
+    const { code, stderr } = await runCapture(url, [
+      "--application",
+      "sonarr",
+      "--route",
+      "episodefile",
+      "--fixture-root",
+      fixtureRoot,
+    ]);
+
+    expect(code, stderr).toBe(0);
+    const written = await readFile(
+      path.join(fixtureRoot, fixturePathFor("sonarr", "episodefile")),
+      "utf8",
+    );
+    expect(written).not.toContain("123456789");
+    expect(written).not.toContain("Comment");
   });
 
   it("writes nothing when the sanitized body still fails a fixture screen", async () => {

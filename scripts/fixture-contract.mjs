@@ -9,10 +9,13 @@ import {
   identifyingFieldOf,
   insideTagBlock,
   isFieldName,
+  isKeyStandIn,
+  isKeyValuePair,
   isListedWord,
   isNeutralFactLeaf,
   isNeutralIdentifyingValue,
   isPathStandIn,
+  isProviderField,
   keptFileExtensions,
   legacyStandInsFor,
   locationOf,
@@ -33,7 +36,9 @@ export {
   identifyingFieldKeys,
   identifyingFieldOf,
   insideTagBlock,
+  isKeyValuePair,
   isNeutralIdentifyingValue,
+  isProviderField,
   keptFileExtensions,
   listedVocabularies,
   shippedLanguages,
@@ -604,10 +609,16 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     return;
   }
   if (isRecord(value)) {
+    // Inside a provider field's value every key is the operator's, so each
+    // must be the capture's stand-in, save a key-value entry's own two keys.
+    const dictionaryKeys = context.dictionary === true && !isKeyValuePair(value);
     for (const [key, child] of Object.entries(value)) {
-      // Where the key sits, naming it only if it is a field's name: a message
-      // never repeats text an instance chose.
-      const at = locationOf(location, key);
+      // Where the key sits, naming it only if it is a field's name and not
+      // an operator's: a message never repeats text an instance chose.
+      const at = dictionaryKeys ? `${location}.<key>` : locationOf(location, key);
+      if (dictionaryKeys && !isKeyStandIn(key)) {
+        throw new Error(`Key that is not a stand-in is not allowed at ${at}`);
+      }
       const normalizedKey = key.toLowerCase().replaceAll(/[^a-z0-9]/gu, "");
       if (secretKeyParts.some((part) => normalizedKey.includes(part))) {
         throw new Error(`Secret-bearing key is not allowed at ${at}`);
@@ -642,6 +653,10 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
         fact,
         // A file's own tags pass their context to every descendant.
         tags: insideTagBlock(context.tags, key),
+        // So does a provider field's value, whose keys the operator chose.
+        dictionary:
+          context.dictionary === true ||
+          (key === "value" && context.tags === undefined && isProviderField(value)),
         application,
       });
       if (covered && !isNeutralIdentifyingValue(field, child, legacy, application)) {

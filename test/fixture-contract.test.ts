@@ -1516,7 +1516,11 @@ describe("a key that is not a field's name, wherever a capture meets it", () => 
       const written = sanitizeAs(application, providerBody());
       expect(JSON.stringify(written), application).not.toMatch(/private/iu);
       expect(written, application).toMatchObject([
-        { fields: [{ value: { exampleKey1: expect.any(String), nested: { exampleKey2: [1] } } }] },
+        {
+          fields: [
+            { value: { exampleKey1: expect.any(String), exampleKey2: { exampleKey3: [1] } } },
+          ],
+        },
       ]);
       expect(() =>
         validateSanitizedValue(written, "body", undefined, { application }),
@@ -1772,5 +1776,89 @@ describe("a file's own tag block", () => {
       validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
     ).not.toThrow();
     expect(sanitizeAs("lidarr", body)).toEqual(body);
+  });
+});
+
+describe("keys an operator or a file chose, inside an object shaped by the application", () => {
+  const withValue = (value: unknown) => [
+    {
+      id: 3,
+      name: "Example Service 1",
+      implementation: "Newznab",
+      fields: [{ order: 0, name: "additionalParameters", value }],
+    },
+  ];
+
+  it("renames every key a provider field's value holds, however it is spelled", () => {
+    for (const application of fixtureApplications) {
+      const body = withValue({ PrivateTrack: "PrivateValue", nested: { privateKey2: 5 } });
+      expect(
+        () => validateSanitizedValue(body, "body", undefined, { application }),
+        application,
+      ).toThrow("Key that is not a stand-in is not allowed");
+      const written = sanitizeAs(application, body);
+      expect(JSON.stringify(written), application).not.toMatch(/private/iu);
+      expect(written, application).toMatchObject([
+        {
+          fields: [
+            {
+              name: "additionalParameters",
+              value: {
+                exampleKey1: expect.stringMatching(/^example-value-\d+$/u),
+                exampleKey2: { exampleKey3: 5 },
+              },
+            },
+          ],
+        },
+      ]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+    }
+  });
+
+  it("keeps a key-value entry's own two keys, and replaces what they hold", () => {
+    for (const application of fixtureApplications) {
+      const body = withValue([{ key: "X-Private-Header", value: "PrivateValue" }]);
+      const written = sanitizeAs(application, body);
+      expect(JSON.stringify(written), application).not.toMatch(/private/iu);
+      expect(written, application).toMatchObject([
+        {
+          fields: [
+            {
+              value: [
+                {
+                  key: expect.stringMatching(/^example-value-\d+$/u),
+                  value: expect.stringMatching(/^example-value-\d+$/u),
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+    }
+  });
+
+  it("judges a tag shaped like a provider field as a file's tag", () => {
+    for (const application of fixtureApplications) {
+      const body = [
+        { audioTags: { extra: [{ name: "Comment", value: 123_456_789 }] } },
+        { trackFile: { audioTags: { name: "Comment", value: 123_456_789 } } },
+      ];
+      expect(
+        () => validateSanitizedValue(body, "body", undefined, { application }),
+        application,
+      ).toThrow("Identifying text is not neutralized");
+      const written = sanitizeAs(application, body);
+      const text = JSON.stringify(written);
+      expect(text, application).not.toContain("123456789");
+      expect(text, application).not.toContain("Comment");
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+    }
   });
 });
