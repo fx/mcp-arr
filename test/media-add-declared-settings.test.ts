@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AddResult } from "../src/tools/media/schemas.js";
+import { fixtureBody } from "./support/library.js";
 import {
   callMediaTool,
   createMediaContext,
@@ -41,6 +42,19 @@ function add() {
 
 describe("an add of a kind that does not choose a quality profile", () => {
   it("proceeds without a resolution when the quality profiles cannot be read", async () => {
+    // The candidate proposes a profile of its own, one the instance does not
+    // list, so a profile this server chose could not pass for it.
+    const proposed = 7;
+    const candidate = instances.catalog("radarr").find((entry) => entry.tmdbId === 200_004);
+    if (candidate === undefined) {
+      throw new Error("No recorded candidate 200004");
+    }
+    candidate.qualityProfileId = proposed;
+    const instanceProfiles = (
+      await fixtureBody<readonly { readonly id: number }[]>("radarr", "qualityprofile")
+    ).map((profile) => profile.id);
+    expect(instanceProfiles).not.toContain(proposed);
+
     instances.failRoute("radarr", "qualityprofile", 500);
     const { content } = await add();
     expect(content.errors).toEqual([]);
@@ -51,10 +65,10 @@ describe("an add of a kind that does not choose a quality profile", () => {
     ]);
     const [create, ...others] = instances.writes();
     expect(others).toEqual([]);
+    expect(create?.method).toBe("POST");
     expect(create?.body?.rootFolderPath).toBe("/media/example/movies");
-    // Nothing chose a profile, so none is sent over the candidate's own.
-    const candidate = instances.catalog("radarr").find((entry) => entry.tmdbId === 200_004);
-    expect(create?.body?.qualityProfileId).toBe(candidate?.qualityProfileId);
+    // Nothing chose a profile, so the candidate's own is sent unchanged.
+    expect(create?.body?.qualityProfileId).toBe(proposed);
   });
 
   it("is never refused over a quality profile it does not choose", async () => {
