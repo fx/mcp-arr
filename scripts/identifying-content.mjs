@@ -1548,7 +1548,9 @@ export const structuralRules = [
     // What a fixture says about itself.
     keys: ["application"],
     when: (_parent, container) => container === "metadata",
-    accept: (value) => fixtureApplications.includes(value),
+    // Only the application the body is labelled with.
+    accept: (value, _parent, _key, application) =>
+      fixtureApplications.includes(value) && value === application,
     probe: () => ({ parent: {}, container: "metadata" }),
   },
   {
@@ -1562,7 +1564,7 @@ export const structuralRules = [
     why: "product",
     keys: ["apiVersion"],
     when: (_parent, container) => container === "metadata",
-    accept: (value) => ["v1", "v3"].includes(value),
+    accept: (value, _parent, _key, application) => apiVersions.has(value, application),
     probe: () => ({ parent: {}, container: "metadata" }),
   },
   {
@@ -1675,6 +1677,16 @@ export const structuralRules = [
   },
 ];
 
+/**
+ * The text a fact allows among its descendants, by key and keyed by the
+ * applications that write it: a rating's kind. A Lidarr rating is only a
+ * vote count and a value (`Ratings`), so it allows no text.
+ */
+const factTextAllowed = { ratings: { type: vocabulary([earlier, ["user", "critic"]]) } };
+
+/** The API version each application is read through, as the Architecture spec records it. */
+const apiVersions = vocabulary([["sonarr", "radarr"], ["v3"]], [["prowlarr", "lidarr"], ["v1"]]);
+
 /** The shipped language list, for the test that holds it to the recorded routes. */
 export const shippedLanguages = languageVocabulary.groups.flatMap(([, words]) => words);
 
@@ -1703,6 +1715,8 @@ export const listedVocabularies = {
   albumTypeName: albumTypeNames.groups,
   releaseStatusName: releaseStatusNames.groups,
   delayProtocolName: delayProtocolNames.groups,
+  apiVersion: apiVersions.groups,
+  "fact ratings type": factTextAllowed.ratings.type.groups,
   implementation: providerVocabularies.map(({ applications, implementations }) => [
     applications,
     Object.keys(implementations),
@@ -2148,7 +2162,7 @@ export function createIdentifyingNeutralizer(options = {}) {
     if (Object.hasOwn(factTextStandIns, fact)) {
       return factTextStandIns[fact];
     }
-    return factTextAllowed[fact]?.[key]?.includes(leaf) === true ? leaf : "";
+    return factTextAllowed[fact]?.[key]?.has(leaf, application) === true ? leaf : "";
   };
 
   return {
@@ -2182,11 +2196,18 @@ export function validateShiftedFacts(value, location, context = {}) {
   if (isRecord(value)) {
     for (const [key, child] of Object.entries(value)) {
       const field = context.fact ?? factOf(identifyingFieldOf(key, value, context.key));
-      validateShiftedFacts(child, `${location}.${key}`, { key, fact: field });
+      validateShiftedFacts(child, `${location}.${key}`, {
+        key,
+        fact: field,
+        application: context.application,
+      });
     }
     return;
   }
-  if (context.fact !== undefined && !isNeutralFactLeaf(context.fact, context.key, value, true)) {
+  if (
+    context.fact !== undefined &&
+    !isNeutralFactLeaf(context.fact, context.key, value, true, undefined, context.application)
+  ) {
     throw new Error(`Identifying ${context.fact} is not neutralized at ${location}`);
   }
   const match = typeof value === "string" ? datePrefixPattern.exec(value) : null;
@@ -2199,9 +2220,6 @@ export function validateShiftedFacts(value, location, context = {}) {
 export function factOf(field) {
   return field !== undefined && factFields.has(field) ? field : undefined;
 }
-
-/** The text a fact allows among its descendants, by key: a rating's kind. */
-const factTextAllowed = { ratings: { type: ["user", "critic"] } };
 
 /**
  * The one text a fact written as text other than a number takes: a tagged
@@ -2224,7 +2242,14 @@ const isLanguageFact = (fact) => fact === "language" || fact === "languages";
  * number, and text must still be a number, an empty string, an example
  * language, an air time, a value the fact allows, or a listed legacy value.
  */
-export function isNeutralFactLeaf(fact, key, leaf, strict, legacy = undefined) {
+export function isNeutralFactLeaf(
+  fact,
+  key,
+  leaf,
+  strict,
+  legacy = undefined,
+  application = undefined,
+) {
   if (leaf === null || leaf === undefined || typeof leaf === "boolean" || leaf === "") {
     return true;
   }
@@ -2262,7 +2287,7 @@ export function isNeutralFactLeaf(fact, key, leaf, strict, legacy = undefined) {
   if (Object.hasOwn(factTextStandIns, fact)) {
     return leaf === factTextStandIns[fact];
   }
-  if (factTextAllowed[fact]?.[key]?.includes(leaf) === true) {
+  if (factTextAllowed[fact]?.[key]?.has(leaf, application) === true) {
     return true;
   }
   return !strict && legacy?.text?.includes(leaf) === true;

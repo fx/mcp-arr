@@ -640,7 +640,16 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
       screenText(value, location, { isFileText: isKnownFileText(value, legacy) });
     }
     // Only a fixture with its own legacy entry is held to the lenient form.
-    if (!isNeutralFactLeaf(context.fact, context.key, value, legacy === undefined, legacy)) {
+    if (
+      !isNeutralFactLeaf(
+        context.fact,
+        context.key,
+        value,
+        legacy === undefined,
+        legacy,
+        application,
+      )
+    ) {
       throw new Error(`Identifying ${context.fact} is not neutralized at ${location}`);
     }
     return;
@@ -784,7 +793,7 @@ export function validateFixture(value, options) {
         `Fixture recorded at ${version} carries no capture provenance; recapture it rather than copying a body`,
       );
     }
-    validateShiftedFacts(body, "fixture.body");
+    validateShiftedFacts(body, "fixture.body", { application: metadata.application });
   }
 
   return { metadata, body };

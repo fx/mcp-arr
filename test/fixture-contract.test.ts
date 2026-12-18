@@ -943,7 +943,7 @@ function* stringsOf(
   }
 }
 
-function sanitizeAs(application: string, body: unknown): unknown {
+function sanitizeAs(application: string | undefined, body: unknown): unknown {
   return createSanitizer(
     validateSanitizedValue,
     (message) => {
@@ -1247,4 +1247,93 @@ describe("a listed word that reads as a host", () => {
       }
     });
   }
+});
+
+describe("text a fact keeps, and a fixture's own labels, keyed by application", () => {
+  // A rating's kind, at the depths the applications write a rating at.
+  const ratings: ReadonlyArray<Record<string, unknown>> = [
+    { ratings: { votes: 0, value: 0, type: "critic" } },
+    { movie: { ratings: { imdb: { votes: 0, value: 0, type: "user" } } } },
+    { records: [{ ratings: [{ tmdb: { type: "critic" } }] }] },
+  ];
+
+  it("keeps a rating's kind only for an application that writes one", () => {
+    for (const application of [...fixtureApplications, undefined]) {
+      const writesKind = application !== undefined && application !== "lidarr";
+      for (const record of ratings) {
+        const body = [record];
+        const label = `${application ?? "no application"} ${JSON.stringify(record)}`;
+        const screen = () =>
+          validateSanitizedValue(
+            body,
+            "body",
+            undefined,
+            application === undefined ? {} : { application },
+          );
+        const written = sanitizeAs(application, body);
+        if (writesKind) {
+          expect(screen, label).not.toThrow();
+          expect(written, label).toEqual(body);
+        } else {
+          expect(screen, label).toThrow("Identifying ratings is not neutralized");
+          expect(JSON.stringify(written), label).not.toMatch(/critic|user/u);
+          expect(() =>
+            validateSanitizedValue(
+              written,
+              "body",
+              undefined,
+              application === undefined ? {} : { application },
+            ),
+          ).not.toThrow();
+        }
+      }
+    }
+  });
+
+  it("holds a newer fixture's facts to its own application's kinds", () => {
+    const fixture = {
+      metadata: {
+        application: "sonarr",
+        apiVersion: "v3",
+        version: "4.0.20.3014",
+        endpoint: "/api/v3/qualityprofile",
+        capturedBy,
+      },
+      body: [{ ratings: { votes: 0, value: 0, type: "critic" } }],
+    };
+    expect(() =>
+      validate(fixture, fixturePathFor("sonarr", "qualityprofile", { version: "4.0.20.3014" })),
+    ).not.toThrow();
+  });
+
+  it("accepts in a fixture's metadata only its own application and API version", () => {
+    const metadataOf = (application: string, apiVersion: string) => ({
+      metadata: { application, apiVersion },
+    });
+    for (const [application, apiVersion] of [
+      ["sonarr", "v3"],
+      ["radarr", "v3"],
+      ["prowlarr", "v1"],
+      ["lidarr", "v1"],
+    ] as const) {
+      expect(() =>
+        validateSanitizedValue(metadataOf(application, apiVersion), "fixture", undefined, {
+          application,
+        }),
+      ).not.toThrow();
+      for (const other of fixtureApplications.filter((name) => name !== application)) {
+        expect(() =>
+          validateSanitizedValue(metadataOf(other, apiVersion), "fixture", undefined, {
+            application,
+          }),
+        ).toThrow("Identifying text is not neutralized");
+      }
+      const otherVersion = apiVersion === "v3" ? "v1" : "v3";
+      expect(() =>
+        validateSanitizedValue(metadataOf(application, otherVersion), "fixture", undefined, {
+          application,
+        }),
+      ).toThrow("Identifying text is not neutralized");
+    }
+  });
 });
