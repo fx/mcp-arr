@@ -8,16 +8,26 @@ import {
   readQueueForMedia,
   sonarrProfile,
 } from "../src/adapters/activity/media.js";
+import { createRecord, lookupApplications } from "../src/adapters/library/changes.js";
 import type { CalendarEvent, LookupResult } from "../src/adapters/library/model.js";
-import { runLibraryQuery } from "../src/adapters/library/service.js";
-import { type LibraryTitle, readLibraryTitles } from "../src/adapters/library/titles.js";
+import { mediaLookupKinds } from "../src/adapters/library/model.js";
+import { runLibraryQuery, runLookupQuery } from "../src/adapters/library/service.js";
+import {
+  type LibraryTitle,
+  readLibraryTitles,
+  readRecordTitleByExternalId,
+  readRecordTitles,
+} from "../src/adapters/library/titles.js";
+import { mediaApplicationProfiles } from "../src/adapters/media-application.js";
 import { mediaApplicationIds } from "../src/applications.js";
 import { kindSettings } from "../src/config/media-kinds.js";
+import type { SettingChoosers } from "../src/tools/media/add.js";
 import { mediaToolDefinitions } from "../src/tools/media/definitions.js";
 import { targetKey } from "../src/tools/media/downloads.js";
 import {
   downloadKindFor,
   kindProfiles,
+  kindsServedElsewhere,
   misplacedDownloadKinds,
   type TitleKind,
   titleKinds,
@@ -34,6 +44,7 @@ import {
   statusVariants,
   variantsOf,
 } from "../src/tools/media/schemas.js";
+import { overviewGroups } from "../src/tools/media/status.js";
 import { partsOf, type TitleUnit } from "../src/tools/media/units.js";
 import type { MediaToolName } from "../src/tools/names.js";
 import { activityFixture } from "./support/activity.js";
@@ -590,6 +601,8 @@ function incompleteTables(): unknown[] {
     variantsOf({ series: searchAgainVariants.series }),
     // @ts-expect-error -- the series kind is not described.
     { movie: kindProfiles.movie } satisfies typeof kindProfiles,
+    // @ts-expect-error -- an add does not choose the quality profile, so the setting is ignored.
+    { rootFolder: () => undefined } satisfies SettingChoosers,
   ];
 }
 
@@ -597,6 +610,90 @@ describe("tables keyed by a declared set", () => {
   it("are the tables the type check refuses with a member missing", () => {
     // Evaluated as well as type-checked, so none of them is dead code the
     // checker could stop reading.
-    expect(incompleteTables()).toHaveLength(4);
+    expect(incompleteTables()).toHaveLength(5);
+  });
+});
+
+describe("several kinds on one application", () => {
+  /**
+   * A test-only kind table in which radarr serves a second kind beside movies,
+   * filed as its collections, so each grouping and check below has to tell
+   * two kinds of one application apart by their own declarations.
+   */
+  const syntheticProfiles = {
+    movie: { application: "radarr" },
+    collection: { application: "radarr" },
+    series: { application: "sonarr" },
+  } as const;
+  const syntheticDownloads = { radarr: "movie", sonarr: "series" } as const;
+
+  it("read each application's queue once, as the one kind its downloads are reported as", () => {
+    expect(
+      overviewGroups(["movie", "collection", "series"], syntheticProfiles, syntheticDownloads),
+    ).toEqual([
+      { application: "radarr", kinds: ["movie", "collection"], downloads: "movie" },
+      { application: "sonarr", kinds: ["series"], downloads: "series" },
+    ]);
+    // A kind whose application's downloads are another kind's reads no queue.
+    expect(overviewGroups(["collection"], syntheticProfiles, syntheticDownloads)).toEqual([
+      { application: "radarr", kinds: ["collection"] },
+    ]);
+    // Today: one kind per application, each reporting its own downloads.
+    expect(overviewGroups(titleKinds, kindProfiles, downloadKindFor)).toEqual([
+      { application: "radarr", kinds: ["movie"], downloads: "movie" },
+      { application: "sonarr", kinds: ["series"], downloads: "series" },
+    ]);
+  });
+
+  it("read and create a kind's titles on its own record's route, not its application's", async () => {
+    const collections = await fixtureBody<UpstreamRecord[]>("radarr", "collection");
+    const { client, calls } = libraryHarness("radarr", () => jsonResponse(collections));
+    const titles = await readRecordTitles(client, "collection");
+    expect(titles.map((title) => title.id)).toEqual(collections.map((record) => record.id));
+    await readRecordTitleByExternalId(client, "collection", 1);
+    expect(calls.map((call) => call.url.pathname)).toEqual([
+      "/api/v3/collection",
+      "/api/v3/collection",
+    ]);
+    expect(mediaApplicationProfiles.radarr.record.route).not.toBe("collection");
+
+    const created = libraryHarness("radarr", () => jsonResponse({ id: 5 }));
+    await createRecord(created.client, "collection", { title: "Example" });
+    expect(created.calls.map((call) => `${call.init.method} ${call.url.pathname}`)).toEqual([
+      "POST /api/v3/collection",
+    ]);
+  });
+
+  it("look a kind up through its own lookup's reader", async () => {
+    for (const kind of mediaLookupKinds) {
+      const application = lookupApplications[kind];
+      const { client, calls } = libraryHarness(application, () => jsonResponse([]));
+      const outcome = await runLookupQuery(kind, client, {
+        view: "lookup",
+        term: "example",
+        detail: "summary",
+        paging: paging(),
+      });
+      expect(outcome.status, kind).toBe("ok");
+      expect(
+        calls.map((call) => call.url.pathname),
+        kind,
+      ).toEqual([`/api/v3/${mediaApplicationProfiles[application].lookup.route}`]);
+    }
+    for (const kind of titleKinds) {
+      expect(lookupApplications[kindProfiles[kind].lookup], kind).toBe(
+        kindProfiles[kind].application,
+      );
+    }
+  });
+
+  it("refuse a kind whose record or lookup another application owns", () => {
+    expect(kindsServedElsewhere()).toEqual([]);
+    expect(
+      kindsServedElsewhere({
+        movie: { ...kindProfiles.movie, record: "series" },
+        series: { ...kindProfiles.series, lookup: "movie_lookup" },
+      }),
+    ).toEqual(["movie", "series"]);
   });
 });

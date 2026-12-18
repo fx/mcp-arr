@@ -1,7 +1,7 @@
 import {
   addMediaPayload,
   type ConfigurationRecord,
-  createMedia,
+  createRecord,
   type LookupCandidate,
   type QualityProfileRecord,
   readConfigurationRecords,
@@ -10,6 +10,7 @@ import {
   readRecordResource,
 } from "../../adapters/library/changes.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
+import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -124,18 +125,111 @@ async function existingResolution(
   }
 }
 
-interface ChosenDefaults {
-  readonly rootFolderPath: string;
-  readonly profile: RatedProfile;
+/** What each deployment setting is chosen as for a new title. */
+interface SettingValues {
+  readonly rootFolder: string;
+  readonly qualityProfile: RatedProfile;
+}
+
+/** What one setting is chosen from, and where its problems are collected. */
+interface SettingInput {
+  /** The value the operator configured for this kind and setting, if any. */
+  readonly configured: string | undefined;
+  readonly request: AddRequest;
+  readonly folders: readonly ConfigurationRecord[];
+  /** The kind's quality profiles, rated on its own axis. */
+  readonly profiles: readonly RatedProfile[];
+  readonly problems: DeploymentProblem[];
 }
 
 /**
- * Picks the root folder and quality profile a new title is added with.
+ * How an add chooses each setting a kind may declare.
  *
- * Names and paths are matched exactly as the operator wrote them; a default
- * that names nothing on the instance is reported rather than replaced, whether
- * or not the call asked for a resolution, so a stale setting is never silently
- * bypassed. Every problem is collected, so one call tells the operator
+ * Keyed by every setting, as {@link SettingValues} and {@link ChosenDefaults}
+ * are, so a setting declared later fails to compile here until an add chooses
+ * it, rather than being read from the environment and ignored.
+ */
+export type SettingChoosers = {
+  readonly [TSetting in MediaDefaultSetting]: (
+    input: SettingInput,
+  ) => SettingValues[TSetting] | undefined;
+};
+
+/** Every setting a new title is added with, as chosen. */
+type ChosenDefaults = { readonly [TSetting in MediaDefaultSetting]: SettingValues[TSetting] };
+
+/**
+ * The configured root folder, else the instance's only one. A configured path
+ * that names nothing is reported rather than replaced.
+ */
+function chooseRootFolder({ configured, folders, problems }: SettingInput): string | undefined {
+  if (configured !== undefined) {
+    const path = folders.find((folder) => folder.name === configured)?.name;
+    if (path === undefined) {
+      problems.push({ setting: "rootFolder", reason: "unknown" });
+    }
+    return path;
+  }
+  if (folders.length === 1) {
+    const path = folders[0]?.name;
+    if (path === undefined) {
+      problems.push({ setting: "rootFolder", reason: "none" });
+    }
+    return path;
+  }
+  problems.push({ setting: "rootFolder", reason: folders.length === 0 ? "none" : "ambiguous" });
+  return undefined;
+}
+
+/**
+ * The profile a requested resolution chooses, else the configured one, else
+ * the instance's only one. A configured name that names nothing is reported
+ * whether or not the call asked for a resolution, so a stale setting is never
+ * silently bypassed.
+ */
+function chooseQualityProfile({
+  configured,
+  request,
+  profiles,
+  problems,
+}: SettingInput): RatedProfile | undefined {
+  const named =
+    configured === undefined
+      ? undefined
+      : profiles.find((profile) => profile.profile.name === configured);
+  if (configured !== undefined && named === undefined) {
+    problems.push({ setting: "qualityProfile", reason: "unknown" });
+  }
+  if (request.resolution !== undefined) {
+    const chosen = chooseProfile(profiles, request.resolution, configured);
+    if (chosen === undefined) {
+      problems.push({ setting: "resolution" });
+    }
+    return chosen;
+  }
+  if (configured !== undefined) {
+    return named;
+  }
+  if (profiles.length === 1) {
+    return profiles[0];
+  }
+  problems.push({
+    setting: "qualityProfile",
+    reason: profiles.length === 0 ? "none" : "ambiguous",
+  });
+  return undefined;
+}
+
+const settingChoosers: SettingChoosers = {
+  rootFolder: chooseRootFolder,
+  qualityProfile: chooseQualityProfile,
+};
+
+/**
+ * Picks every setting a new title is added with.
+ *
+ * Names and paths are matched exactly as the operator wrote them. Every
+ * problem is collected, root folder first, so one call tells the operator
  * everything that has to change.
  */
 function chooseDefaults(
@@ -148,52 +242,20 @@ function chooseDefaults(
   | { readonly ok: false; readonly problems: readonly DeploymentProblem[] } {
   const defaults = context.defaults[request.kind];
   const problems: DeploymentProblem[] = [];
-
-  let rootFolderPath: string | undefined;
-  if (defaults.rootFolder !== undefined) {
-    rootFolderPath = folders.find((folder) => folder.name === defaults.rootFolder)?.name;
-    if (rootFolderPath === undefined) {
-      problems.push({ setting: "rootFolder", reason: "unknown" });
-    }
-  } else if (folders.length === 1) {
-    rootFolderPath = folders[0]?.name;
-    if (rootFolderPath === undefined) {
-      problems.push({ setting: "rootFolder", reason: "none" });
-    }
-  } else {
-    problems.push({ setting: "rootFolder", reason: folders.length === 0 ? "none" : "ambiguous" });
-  }
-
   const rated = profiles.map(ratedOn(kindProfiles[request.kind].qualityAxis));
-  const configured =
-    defaults.qualityProfile === undefined
-      ? undefined
-      : rated.find((profile) => profile.profile.name === defaults.qualityProfile);
-  if (defaults.qualityProfile !== undefined && configured === undefined) {
-    problems.push({ setting: "qualityProfile", reason: "unknown" });
-  }
-
-  let profile: RatedProfile | undefined;
-  if (request.resolution !== undefined) {
-    profile = chooseProfile(rated, request.resolution, defaults.qualityProfile);
-    if (profile === undefined) {
-      problems.push({ setting: "resolution" });
-    }
-  } else if (defaults.qualityProfile !== undefined) {
-    profile = configured;
-  } else if (rated.length === 1) {
-    profile = rated[0];
-  } else {
-    problems.push({
-      setting: "qualityProfile",
-      reason: rated.length === 0 ? "none" : "ambiguous",
-    });
-  }
-
-  if (problems.length > 0 || rootFolderPath === undefined || profile === undefined) {
+  const input = (setting: MediaDefaultSetting): SettingInput => ({
+    configured: defaults[setting],
+    request,
+    folders,
+    profiles: rated,
+    problems,
+  });
+  const rootFolder = settingChoosers.rootFolder(input("rootFolder"));
+  const qualityProfile = settingChoosers.qualityProfile(input("qualityProfile"));
+  if (problems.length > 0 || rootFolder === undefined || qualityProfile === undefined) {
     return { ok: false, problems };
   }
-  return { ok: true, value: { rootFolderPath, profile } };
+  return { ok: true, value: { rootFolder, qualityProfile } };
 }
 
 /**
@@ -294,16 +356,16 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
   }
 
   const payload = addMediaPayload(route.application, candidate, {
-    rootFolderPath: chosen.value.rootFolderPath,
-    qualityProfileId: chosen.value.profile.profile.id,
+    rootFolderPath: chosen.value.rootFolder,
+    qualityProfileId: chosen.value.qualityProfile.profile.id,
     // No tags: the ones the lookup proposed are kept, like every other
     // setting this toolset does not choose.
     ...route.addOptions(request),
     searchOnAdd: true,
   });
-  let created: Awaited<ReturnType<typeof createMedia>>;
+  let created: Awaited<ReturnType<typeof createRecord>>;
   try {
-    created = await createMedia(adapter.client, route.application, payload);
+    created = await createRecord(adapter.client, route.record, payload);
   } catch (error) {
     const failure = mediaErrorFor(kind, error);
     return settleUnconfirmed(adapter, request, profiles.value, failure);
@@ -316,8 +378,8 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
   // sent unless the instance says otherwise.
   const createdProfileId = profileIdOf(created.qualityProfileId);
   const createdProfile =
-    createdProfileId === undefined || createdProfileId === chosen.value.profile.profile.id
-      ? chosen.value.profile.profile
+    createdProfileId === undefined || createdProfileId === chosen.value.qualityProfile.profile.id
+      ? chosen.value.qualityProfile.profile
       : profiles.value.find((profile) => profile.id === createdProfileId);
   return createdProfile === undefined
     ? succeeded(request, candidate, "added", undefined, [unreadResolutionWarning])

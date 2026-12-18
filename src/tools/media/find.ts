@@ -1,5 +1,5 @@
 import type { LookupResult } from "../../adapters/library/model.js";
-import { runLibraryQuery } from "../../adapters/library/service.js";
+import { runLookupQuery } from "../../adapters/library/service.js";
 import { maxPageSize } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError, mediaErrorForCode } from "./errors.js";
@@ -74,7 +74,7 @@ async function searchKind(
   if (!served.ok) {
     return served;
   }
-  const outcome = await runLibraryQuery(kindProfiles[kind].application, served.adapter.client, {
+  const outcome = await runLookupQuery(kindProfiles[kind].lookup, served.adapter.client, {
     view: "lookup",
     term: text,
     detail: "summary",

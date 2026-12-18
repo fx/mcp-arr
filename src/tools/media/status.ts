@@ -7,9 +7,10 @@ import {
 } from "../../adapters/activity/media.js";
 import type { HistoryEventType, HistoryRecord, QueueItem } from "../../adapters/activity/model.js";
 import { readQualityProfiles } from "../../adapters/library/changes.js";
+import type { MediaApplication } from "../../adapters/library/model.js";
 import { defaultScanLimit } from "../../adapters/library/paging.js";
 import { runLibraryQuery } from "../../adapters/library/service.js";
-import { type LibraryTitle, readLibraryTitles } from "../../adapters/library/titles.js";
+import { type LibraryTitle, readRecordTitles } from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamClient } from "../../http/client.js";
 import type { PendingAction } from "../../state/download-claims.js";
@@ -36,8 +37,8 @@ import {
   mediaErrorFor,
   mediaErrorForCode,
 } from "./errors.js";
-import { kindProfiles, type TitleKind, titleKinds } from "./kinds.js";
-import { configuredKinds, kindAdapter } from "./probe.js";
+import { downloadKindFor, kindProfiles, type TitleKind, titleKinds } from "./kinds.js";
+import { applicationAdapter, configuredKinds } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import { type Resolution, resolutionOf, resolutions } from "./resolution.js";
 import {
@@ -302,8 +303,91 @@ interface KindOverview {
   readonly warnings: readonly string[];
 }
 
+type KindOutcome =
+  | { readonly ok: true; readonly value: KindOverview }
+  | { readonly ok: false; readonly error: MediaError };
+
+/** A queue read that reached its end and held nothing, for a kind no download is reported as. */
+const noQueue: { readonly items: readonly QueueItem[]; readonly complete: boolean } = {
+  items: [],
+  complete: true,
+};
+
+/** The configured kinds one application serves, and the one its downloads are reported as. */
+export interface OverviewGroup<TKind extends string> {
+  readonly application: MediaApplication;
+  /** Never empty, in the order the kinds were given. */
+  readonly kinds: readonly TKind[];
+  /** Absent where the kind the application's downloads are reported as is not among them. */
+  readonly downloads?: TKind | undefined;
+}
+
 /**
- * Everything the overview reports about one kind.
+ * The kinds grouped by the application that serves them, in the order the
+ * applications are first met, so each application's queue is read once and
+ * its downloads are reported as exactly one kind — the one the application's
+ * downloads are declared as — however many kinds it serves.
+ */
+export function overviewGroups<TKind extends string>(
+  kinds: readonly TKind[],
+  profiles: Readonly<Record<TKind, { readonly application: MediaApplication }>>,
+  downloadKinds: Readonly<Record<MediaApplication, TKind>>,
+): readonly OverviewGroup<TKind>[] {
+  const groups = new Map<MediaApplication, TKind[]>();
+  for (const kind of kinds) {
+    const application = profiles[kind].application;
+    groups.set(application, [...(groups.get(application) ?? []), kind]);
+  }
+  return [...groups].map(([application, served]) => {
+    const downloads = downloadKinds[application];
+    return {
+      application,
+      kinds: served,
+      ...(served.includes(downloads) ? { downloads } : {}),
+    };
+  });
+}
+
+/**
+ * Everything the overview reports about the kinds of one application, in the
+ * group's order: its instance is probed, and what this process waits on there
+ * refreshed, once; its queue is read once, for the kind its downloads are
+ * reported as; and every other read is the kind's own.
+ */
+async function overviewOfApplication(
+  context: MediaContext,
+  group: OverviewGroup<TitleKind>,
+): Promise<readonly (readonly [TitleKind, KindOutcome])[]> {
+  const served = await applicationAdapter(context, group.application);
+  if (!served.ok) {
+    return group.kinds.map((kind) => [kind, { ok: false, error: served.error(kind) }] as const);
+  }
+  const adapter = served.adapter;
+  await refreshPending(context, adapter);
+  const queue =
+    group.downloads === undefined
+      ? undefined
+      : readWholeQueue(adapter.client, profileFor(group.application));
+  return Promise.all(
+    group.kinds.map(
+      async (kind) =>
+        [
+          kind,
+          await overviewOfKind(
+            context,
+            kind,
+            adapter,
+            kind === group.downloads ? queue : undefined,
+          ),
+        ] as const,
+    ),
+  );
+}
+
+/**
+ * Everything the overview reports about one kind: the downloads in its
+ * application's queue, where its downloads are the ones that queue reports,
+ * and its own imports and what is due.
  *
  * Every read here is a GET. A download's remedy is decided without the
  * import confirmation, which runs only for the downloads the overview
@@ -312,16 +396,11 @@ interface KindOverview {
 async function overviewOfKind(
   context: MediaContext,
   kind: TitleKind,
-): Promise<
-  | { readonly ok: true; readonly value: KindOverview }
-  | { readonly ok: false; readonly error: MediaError }
-> {
-  const served = await kindAdapter(context, kind);
-  if (!served.ok) {
-    return served;
-  }
-  const adapter = served.adapter;
-  await refreshPending(context, adapter);
+  adapter: ApplicationAdapter,
+  queueRead:
+    | Promise<{ readonly items: readonly QueueItem[]; readonly complete: boolean }>
+    | undefined,
+): Promise<KindOutcome> {
   const declared = kindProfiles[kind];
   const application = declared.application;
   const profile = profileFor(application);
@@ -330,8 +409,8 @@ async function overviewOfKind(
 
   try {
     const [queue, titles, history, calendar] = await Promise.all([
-      readWholeQueue(adapter.client, profile),
-      readLibraryTitles(adapter.client, application),
+      queueRead ?? noQueue,
+      readRecordTitles(adapter.client, declared.record),
       readRecentHistory(adapter.client, profile, now - importedWindowDays * day),
       runLibraryQuery(application, adapter.client, {
         view: "calendar",
@@ -514,7 +593,20 @@ async function overview(context: MediaContext): Promise<StatusResult> {
     };
   }
 
-  const overviews = await Promise.all(kinds.map((kind) => overviewOfKind(context, kind)));
+  // Each application read once, and each kind's outcome put back in kind order.
+  const outcomes = new Map(
+    (
+      await Promise.all(
+        overviewGroups(kinds, kindProfiles, downloadKindFor).map((group) =>
+          overviewOfApplication(context, group),
+        ),
+      )
+    ).flat(),
+  );
+  const overviews = kinds.flatMap((kind) => {
+    const outcome = outcomes.get(kind);
+    return outcome === undefined ? [] : [outcome];
+  });
   const warnings: string[] = [];
   const errors: MediaError[] = [];
   const candidates: Candidate[] = [];

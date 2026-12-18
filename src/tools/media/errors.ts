@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { mediaDefaultVariables } from "../../config/environment.js";
+import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import {
   type ToolErrorCode,
   toolErrorCodes,
@@ -47,7 +48,7 @@ export const mediaErrorSchema = mediaErrorShape(z.enum(toolErrorCodes));
  */
 export type DeploymentProblem =
   | {
-      readonly setting: "qualityProfile" | "rootFolder";
+      readonly setting: MediaDefaultSetting;
       readonly reason: "unknown" | "none" | "ambiguous";
     }
   | { readonly setting: "resolution" };
@@ -160,6 +161,15 @@ export function mediaErrorFor(kind: TitleKind, thrown: unknown): MediaError {
   );
 }
 
+/**
+ * How a message names the thing each setting chooses, keyed by every setting
+ * so one declared later fails to compile here until it is named.
+ */
+const settingNouns: Readonly<Record<MediaDefaultSetting, string>> = {
+  qualityProfile: "quality profile",
+  rootFolder: "root folder",
+};
+
 function describeDeploymentProblem(
   kind: TitleKind,
   problem: DeploymentProblem,
@@ -175,7 +185,7 @@ function describeDeploymentProblem(
   }
 
   const variable = mediaDefaultVariables[kind][problem.setting];
-  const thing = problem.setting === "qualityProfile" ? "quality profile" : "root folder";
+  const thing = settingNouns[problem.setting];
   switch (problem.reason) {
     case "unknown":
       return {

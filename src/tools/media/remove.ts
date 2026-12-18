@@ -1,6 +1,6 @@
 import { recordResourcePath } from "../../adapters/library/changes.js";
 import { deleteRecordResource, recordDeletionQuery } from "../../adapters/library/files.js";
-import { readLibraryTitleByExternalId } from "../../adapters/library/titles.js";
+import { readRecordTitleByExternalId } from "../../adapters/library/titles.js";
 import { isUpstreamError } from "../../http/errors.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
@@ -76,7 +76,7 @@ async function removeTitleOnce(
       return { ...named, warnings: [], errors: [failure] };
     }
     try {
-      const after = await readLibraryTitleByExternalId(client, route.application, id);
+      const after = await readRecordTitleByExternalId(client, route.record, id);
       return after === undefined ? done("removed") : { ...named, warnings: [], errors: [failure] };
     } catch {
       return { ...named, warnings: [], errors: [failure] };

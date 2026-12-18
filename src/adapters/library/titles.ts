@@ -7,7 +7,8 @@ import {
   type MediaApplicationProfile,
   mediaApplicationProfiles,
 } from "../media-application.js";
-import type { MediaApplication } from "./model.js";
+import { recordApplications, recordRoutes } from "./changes.js";
+import type { MediaApplication, MediaRecordKind } from "./model.js";
 import {
   count,
   flag,
@@ -122,12 +123,16 @@ function mapTitle(application: MediaApplication, record: TitleUpstream): Library
   };
 }
 
-/** Every series or movie in the library, in the order the instance listed them. */
-export async function readLibraryTitles(
+/**
+ * Every library record of one kind, in the order the instance listed them,
+ * read from that kind's own route through the application that owns it.
+ */
+export async function readRecordTitles(
   client: UpstreamClient,
-  application: MediaApplication,
+  kind: MediaRecordKind,
 ): Promise<readonly LibraryTitle[]> {
-  const { route } = mediaApplicationProfiles[application].record;
+  const application = recordApplications[kind];
+  const route = recordRoutes[kind];
   const records = parseUpstream(
     z.array(titleRecordSchema),
     await client.get(route),
@@ -135,6 +140,14 @@ export async function readLibraryTitles(
     route,
   );
   return records.map((record) => mapTitle(application, record));
+}
+
+/** Every series or movie in the library: the application's own top-level records. */
+export function readLibraryTitles(
+  client: UpstreamClient,
+  application: MediaApplication,
+): Promise<readonly LibraryTitle[]> {
+  return readRecordTitles(client, mediaApplicationProfiles[application].record.kind);
 }
 
 /**
@@ -147,23 +160,43 @@ export async function readLibraryTitles(
  * and the unfiltered list is the answer a recorded fixture covers; whether the
  * filtered route is ever adopted waits on that capture.
  */
-export async function readLibraryTitleByExternalId(
+export async function readRecordTitleByExternalId(
+  client: UpstreamClient,
+  kind: MediaRecordKind,
+  externalId: number,
+): Promise<LibraryTitle | undefined> {
+  return (await readRecordTitles(client, kind)).find((title) => title.externalId === externalId);
+}
+
+/** The same, among the application's own top-level records. */
+export function readLibraryTitleByExternalId(
   client: UpstreamClient,
   application: MediaApplication,
   externalId: number,
 ): Promise<LibraryTitle | undefined> {
-  return (await readLibraryTitles(client, application)).find(
-    (title) => title.externalId === externalId,
+  return readRecordTitleByExternalId(
+    client,
+    mediaApplicationProfiles[application].record.kind,
+    externalId,
   );
 }
 
-/** The library record with one library identifier, read the same way. */
-export async function readLibraryTitleById(
+/** The library record of one kind with one library identifier, read the same way. */
+export async function readRecordTitleById(
+  client: UpstreamClient,
+  kind: MediaRecordKind,
+  id: number,
+): Promise<LibraryTitle | undefined> {
+  return (await readRecordTitles(client, kind)).find((title) => title.id === id);
+}
+
+/** The same, among the application's own top-level records. */
+export function readLibraryTitleById(
   client: UpstreamClient,
   application: MediaApplication,
   id: number,
 ): Promise<LibraryTitle | undefined> {
-  return (await readLibraryTitles(client, application)).find((title) => title.id === id);
+  return readRecordTitleById(client, mediaApplicationProfiles[application].record.kind, id);
 }
 
 const episodeStateSchema = z.object({

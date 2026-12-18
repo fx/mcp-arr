@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { SearchStartRequest } from "../../adapters/acquisition/requests.js";
 import type { QueueItem } from "../../adapters/activity/model.js";
+import { lookupApplications, recordApplications } from "../../adapters/library/changes.js";
 import type {
   CalendarEvent,
   LookupResult,
@@ -13,7 +14,7 @@ import {
   type LibraryTitle,
   readEpisodeFileResolutions,
   readEpisodeStates,
-  readLibraryTitleById,
+  readRecordTitleById,
 } from "../../adapters/library/titles.js";
 import {
   episodesOf,
@@ -25,6 +26,7 @@ import {
   kindSettings,
   type MediaDefaultSetting,
   type TitleKind,
+  titleKinds,
 } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
 import type { MonitorSelection } from "../schemas/library.js";
@@ -238,18 +240,21 @@ function movieUnit(title: LibraryTitle): TitleUnit {
   };
 }
 
-const movie = declareKind("movie", "radarr", ({ served, profile }) => ({
+/** A movie is a library record of its own, and is its own one unit. */
+const movieRecord = "movie";
+
+const movie = declareKind("movie", "radarr", ({ served }) => ({
   lookup: "movie_lookup",
-  record: "movie",
+  record: movieRecord,
   identity: {
     schema: titleIdSchema,
     of: (result) => (served(result) ? result.radarr.tmdbId : undefined),
   },
   units: {
-    kind: profile.record.kind,
+    kind: movieRecord,
     read: async (_client, title) => [movieUnit(title)],
     fileStates: async (client, mediaId) => {
-      const record = await readLibraryTitleById(client, profile.application, mediaId);
+      const record = await readRecordTitleById(client, movieRecord, mediaId);
       return new Map(record === undefined ? [] : [[record.id, record.hasFile]]);
     },
     fileResolutions: async (_client, title) =>
@@ -399,5 +404,26 @@ const misplaced = misplacedDownloadKinds();
 if (misplaced.length > 0) {
   throw new Error(
     `downloads of ${misplaced.join(", ")} are reported as a kind another application serves`,
+  );
+}
+
+/**
+ * The kinds whose record or lookup another application owns, which would
+ * read or create one application's records through another's routes. Empty
+ * unless a declaration is wrong; the module refuses to load when it is not.
+ */
+export function kindsServedElsewhere(
+  profiles: Readonly<Record<TitleKind, KindProfile>> = kindProfiles,
+): readonly TitleKind[] {
+  return titleKinds.filter((kind) => {
+    const { application, record, lookup } = profiles[kind];
+    return recordApplications[record] !== application || lookupApplications[lookup] !== application;
+  });
+}
+
+const elsewhere = kindsServedElsewhere();
+if (elsewhere.length > 0) {
+  throw new Error(
+    `${elsewhere.join(", ")} name a record or lookup their own application does not own`,
   );
 }

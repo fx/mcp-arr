@@ -1,4 +1,4 @@
-import { type LibraryTitle, readLibraryTitleByExternalId } from "../../adapters/library/titles.js";
+import { type LibraryTitle, readRecordTitleByExternalId } from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaErrorFor } from "./errors.js";
@@ -38,9 +38,9 @@ export async function resolveTitle(
     return served;
   }
   try {
-    const record = await readLibraryTitleByExternalId(
+    const record = await readRecordTitleByExternalId(
       served.adapter.client,
-      kindProfiles[kind].application,
+      kindProfiles[kind].record,
       id,
     );
     const title = record?.title === undefined ? undefined : publishedText(context, record.title);
