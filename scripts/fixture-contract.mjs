@@ -658,7 +658,10 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
         dictionary:
           context.dictionary !== undefined
             ? "object"
-            : key === "value" && context.tags === undefined && isProviderField(value)
+            : key === "value" &&
+                context.tags === undefined &&
+                context.fact === undefined &&
+                isProviderField(value)
               ? "value"
               : undefined,
         application,

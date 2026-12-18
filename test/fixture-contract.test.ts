@@ -1894,3 +1894,106 @@ describe("keys an operator or a file chose, inside an object shaped by the appli
     }
   });
 });
+
+describe("free text holds only the forms a capture writes for text", () => {
+  // One stand-in of every other family, and whether it is a shape that is
+  // structural wherever no field or tag names it.
+  const otherForms: ReadonlyArray<readonly [string, boolean]> = [
+    ["tt0001234", false],
+    ["00000000-0000-4000-8000-000000000001", false],
+    ["example-catalog-1", false],
+    ["Example Title 1", false],
+    ["example title 1", false],
+    ["exampletitle1", false],
+    ["example-title-1", false],
+    ["Example Network 1", false],
+    ["Example Studio 1", false],
+    ["Example Certification 1", false],
+    ["Example Service 1", false],
+    ["example-download-1", false],
+    ["example-trailer-1", false],
+    ["/media/example/artwork-1", false],
+    ["example query 1", false],
+    ["example-guid-1", false],
+    ["example-definition-1", false],
+    ["example-indexer-url-1", false],
+    ["EXAMPLEGRP1", false],
+    ["Example message 1", false],
+    ["Example Format 1", false],
+    ["Example Profile 1", false],
+    ["example-tag-1", false],
+    ["Example Disk 1", false],
+    ["Example Genre 1", false],
+    ["Example Group 1", false],
+    ["Example Language 1", false],
+    ["und", false],
+    ["A sanitized overview recorded only to fix the payload shape", false],
+    ["30:00", true],
+    ["100001", true],
+    ["200001", true],
+    ["700001", true],
+    ["800001", true],
+  ];
+
+  for (const [form, shape] of otherForms) {
+    it(`refuses and replaces ${JSON.stringify(form)} as free text and as a file's tag`, () => {
+      const placements: Record<string, unknown>[] = [
+        { foreignReleaseId: "", disambiguation: form },
+        { audioTags: { comment: form } },
+        { trackFile: { audioTags: { extra: { note: form } } } },
+        ...(shape ? [] : [{ note: form }]),
+      ];
+      for (const record of placements) {
+        for (const application of fixtureApplications) {
+          const body = [record];
+          const label = `${application} ${JSON.stringify(record)}`;
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            label,
+          ).toThrow("Identifying text is not neutralized");
+          const written = sanitizeAs(application, body);
+          expect(JSON.stringify(written), label).not.toContain(JSON.stringify(form));
+          // Text's own stand-in, or a path's where the text read as a path.
+          expect(JSON.stringify(written), label).toMatch(
+            /Example text \d+|\/media\/example\/example-\d+/u,
+          );
+          expect(() =>
+            validateSanitizedValue(written, "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    });
+  }
+
+  it("still accepts the forms a capture writes for text", () => {
+    for (const form of ["Example text 1", "example-value-2", "/media/example/example-3"]) {
+      for (const application of fixtureApplications) {
+        for (const record of [
+          { foreignReleaseId: "", disambiguation: form },
+          { audioTags: { comment: form } },
+          { note: form },
+        ]) {
+          expect(() =>
+            validateSanitizedValue([record], "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    }
+  });
+});
+
+describe("an object a fact holds", () => {
+  it("is the fact's, never a provider field's value", () => {
+    for (const application of fixtureApplications) {
+      const body = [{ ratings: { name: "Private rating", value: { votes: 123 } } }];
+      const written = sanitizeAs(application, body);
+      expect(written, application).toEqual([{ ratings: { name: "", value: { votes: 0 } } }]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+      expect(() => validateSanitizedValue(body, "body", undefined, { application })).toThrow(
+        "Identifying ratings is not neutralized",
+      );
+    }
+  });
+});

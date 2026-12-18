@@ -218,8 +218,9 @@ export function createSanitizer(screen, fail, application) {
       // field's presence, its name and its type, and all three survive — so
       // the safe rule is the one that does not need to recognize the
       // credential to protect it. A tag shaped like one is the file's, and is
-      // judged as its tags are.
-      const redactSiblingValue = context.tags === undefined && isProviderField(value);
+      // judged as its tags are; an object a fact holds is the fact's.
+      const redactSiblingValue =
+        context.tags === undefined && context.fact === undefined && isProviderField(value);
       return objectOf(value, (key, child, disposition) => {
         const field =
           disposition === "keep" && context.fact === undefined

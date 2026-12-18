@@ -681,13 +681,15 @@ export function isNeutralIdentifyingValue(
         ? standInForms.catalogIdNumber.test(text)
         : standInForms.catalogId.test(text);
     case "text":
-      // Text no field names can only have been written by a capture, which
-      // writes text, never a number, and never digits alone: a numeric
-      // stand-in's form belongs to a numeric field.
+      // Text no field names is held to the forms a capture writes for text
+      // and for nothing else: its own stand-in, the one it writes for text a
+      // screen refused, or a path where the text was one. Another family's
+      // form — an IMDb id's, a MusicBrainz id's, a catalog id's, a numeric
+      // id's range — would let that family's real value pass as text.
       return (
         typeof value === "string" &&
         !isNumericText(text) &&
-        (text === overviewStandIn || Object.values(standInForms).some((form) => form.test(text)))
+        (standInForms.text.test(text) || standInForms.path.test(text))
       );
     default:
       return standInForms[field]?.test(text) === true;
@@ -2228,7 +2230,7 @@ export function createIdentifyingNeutralizer(options = {}) {
           ? value
           : text(field, value);
       case "text":
-        // A stand-in this capture already wrote, such as a language's name, stays.
+        // A text stand-in this capture already wrote stays.
         if (isNeutralIdentifyingValue("text", value)) {
           return value;
         }
