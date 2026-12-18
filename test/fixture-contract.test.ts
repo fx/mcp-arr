@@ -1494,3 +1494,76 @@ describe("every word only Lidarr ships, where it sits", () => {
     });
   }
 });
+
+describe("a key that is not a field's name, wherever a capture meets it", () => {
+  const providerBody = () => [
+    {
+      id: 3,
+      name: "Example Service 1",
+      implementation: "Newznab",
+      fields: [
+        {
+          order: 0,
+          name: "additionalParameters",
+          value: { "Private Track.mp3": "PrivateSecret", nested: { "Private/Path": [1] } },
+        },
+      ],
+    },
+  ];
+
+  it("renames such a key inside a provider field's value, as everywhere else", () => {
+    for (const application of fixtureApplications) {
+      const written = sanitizeAs(application, providerBody());
+      expect(JSON.stringify(written), application).not.toMatch(/private/iu);
+      expect(written, application).toMatchObject([
+        { fields: [{ value: { exampleKey1: expect.any(String), nested: { exampleKey2: [1] } } }] },
+      ]);
+      expect(() =>
+        validateSanitizedValue(written, "body", undefined, { application }),
+      ).not.toThrow();
+    }
+  });
+
+  it("never repeats such a key, or a refused value, in a message", () => {
+    const messageOf = (run: () => unknown): string => {
+      try {
+        run();
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+      throw new Error("expected a refusal");
+    };
+    const refusals = [
+      () => validateSanitizedValue(providerBody(), "body", undefined, { application: "sonarr" }),
+      () =>
+        validateSanitizedValue([{ "Private Track.mp3": 1 }], "body", undefined, {
+          application: "lidarr",
+        }),
+      () =>
+        validateSanitizedValue(
+          [{ outer: { "Private Movie": { apiKey: "x" } } }],
+          "body",
+          undefined,
+          { application: "radarr" },
+        ),
+      () =>
+        validateSanitizedValue(
+          [{ "Private Movie": { inner: "https://private.invalid/x" } }],
+          "body",
+          undefined,
+          { application: "prowlarr" },
+        ),
+    ];
+    for (const refusal of refusals) {
+      const message = messageOf(refusal);
+      expect(message).toMatch(/is not allowed|is not neutralized/u);
+      expect(message).not.toMatch(/private/iu);
+    }
+    // A fixture's own checks name a body's version or application by place alone.
+    const fixture = validFixture();
+    (fixture.body as Record<string, unknown>).appName = "Private Server";
+    const message = messageOf(() => validate(fixture));
+    expect(message).toContain("Fixture body appName does not match metadata");
+    expect(message).not.toContain("Private");
+  });
+});

@@ -173,6 +173,19 @@ const fieldsByKey = {
   trackNumber: "trackNumber",
 };
 
+/** Whether a key is a field's name, as the applications' resources name theirs: an identifier. */
+export function isFieldName(key) {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/u.test(key);
+}
+
+/**
+ * Where a key's value sits, for a message: a key that is not a field's name
+ * is the instance's own text, and a message never repeats it.
+ */
+export function locationOf(location, key) {
+  return isFieldName(key) ? `${location}.${key}` : `${location}.<key>`;
+}
+
 /** The keys that make an object a track, an album, or a release, whose `duration` places it. */
 const durationParents = [
   "foreignTrackId",
@@ -2196,7 +2209,7 @@ export function validateShiftedFacts(value, location, context = {}) {
   if (isRecord(value)) {
     for (const [key, child] of Object.entries(value)) {
       const field = context.fact ?? factOf(identifyingFieldOf(key, value, context.key));
-      validateShiftedFacts(child, `${location}.${key}`, {
+      validateShiftedFacts(child, locationOf(location, key), {
         key,
         fact: field,
         application: context.application,

@@ -7,12 +7,14 @@ import {
   coversValue,
   factOf,
   identifyingFieldOf,
+  isFieldName,
   isListedWord,
   isNeutralFactLeaf,
   isNeutralIdentifyingValue,
   isPathStandIn,
   keptFileExtensions,
   legacyStandInsFor,
+  locationOf,
   validateShiftedFacts,
 } from "./identifying-content.mjs";
 
@@ -364,9 +366,6 @@ const identifyingKeyParts = ["host", "instance", "ipaddress", "localaddress", "u
 
 const identifyingKeys = new Set(["ip"]);
 
-/** What every key a recorded body may hold looks like: a field's name, as the applications' resources name theirs. */
-const fieldNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-
 /**
  * What may precede an absolute path for it to read as one.
  *
@@ -494,7 +493,7 @@ function rejectDuplicateObjectKeys(source, relativePath) {
     }
     if (keys.has(key)) {
       throw new Error(
-        `Fixture contains duplicate JSON object key ${JSON.stringify(key)}: ${relativePath}`,
+        `Fixture contains duplicate JSON object key ${isFieldName(key) ? JSON.stringify(key) : "that is not a field name"}: ${relativePath}`,
       );
     }
     keys.add(key);
@@ -533,7 +532,7 @@ function validateEndpoint(endpoint, apiVersion) {
   }
   const route = endpoint.slice(expectedPrefix.length);
   if (!/^[a-z0-9]+(?:[/-][a-z0-9]+)*$/u.test(route)) {
-    throw new Error(`Fixture endpoint must contain a normalized relative route: ${endpoint}`);
+    throw new Error("Fixture endpoint must contain a normalized relative route");
   }
 }
 
@@ -602,31 +601,33 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
   }
   if (isRecord(value)) {
     for (const [key, child] of Object.entries(value)) {
+      // Where the key sits, naming it only if it is a field's name: a message
+      // never repeats text an instance chose.
+      const at = locationOf(location, key);
       const normalizedKey = key.toLowerCase().replaceAll(/[^a-z0-9]/gu, "");
       if (secretKeyParts.some((part) => normalizedKey.includes(part))) {
-        throw new Error(`Secret-bearing key is not allowed at ${location}.${key}`);
+        throw new Error(`Secret-bearing key is not allowed at ${at}`);
       }
       if (
         identifyingKeys.has(normalizedKey) ||
         identifyingKeyParts.some((part) => normalizedKey.includes(part))
       ) {
-        throw new Error(`Identifying key is not allowed at ${location}.${key}`);
+        throw new Error(`Identifying key is not allowed at ${at}`);
       }
       // A key is text an instance chose as readily as a value is. Upstream
       // keys a path or a URL where a payload is a dictionary of them, and a key
       // held only to the name lists above would carry one through untouched.
-      screenText(key, `${location}.${key}`);
+      screenText(key, at);
       // And a key is a field's name, never text: one that is not an
       // identifier — a file's name, a title, an address — is the instance's.
-      if (!fieldNamePattern.test(key)) {
-        throw new Error(`Key that is not a field name is not allowed at ${location}.${key}`);
+      if (!isFieldName(key)) {
+        throw new Error(`Key that is not a field name is not allowed at ${at}`);
       }
       // A fact's context passes to every descendant, whatever its key.
       const field =
         context.fact === undefined ? identifyingFieldOf(key, value, context.key) : undefined;
       const fact = context.fact ?? factOf(field);
       const covered = fact === undefined && coversValue(field, child);
-      const at = `${location}.${key}`;
       validateSanitizedValue(child, at, legacy, {
         key,
         parent: value,
@@ -766,14 +767,14 @@ export function validateFixture(value, options) {
   if (isRecord(body) && (isSystemStatus || "version" in body)) {
     const bodyVersion = requireString(body, "version", "body");
     if (bodyVersion !== metadata.version) {
-      throw new Error(`Fixture body version does not match metadata: ${bodyVersion}`);
+      throw new Error("Fixture body version does not match metadata");
     }
   }
 
   if (isSystemStatus && isRecord(body)) {
     const expectedAppName = `${metadata.application[0]?.toUpperCase()}${metadata.application.slice(1)}`;
     if (body.appName !== expectedAppName) {
-      throw new Error(`Fixture body appName does not match metadata: ${String(body.appName)}`);
+      throw new Error("Fixture body appName does not match metadata");
     }
   }
 

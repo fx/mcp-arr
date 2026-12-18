@@ -947,6 +947,52 @@ describe("fixture capture procedure", () => {
     expect(fields?.[9]?.value).toBe("********");
   });
 
+  it("renames a key that is not a field's name inside a provider field's value", async () => {
+    // A provider field's value is redacted rather than judged field by field,
+    // and the keys of an object it holds are text the instance chose too.
+    const fixtureRoot = await temporaryFixtureRoot();
+    const url = await startStub({
+      "/api/v3/system/status": sonarrStatus,
+      "/api/v3/indexer": {
+        body: JSON.stringify([
+          {
+            id: 3,
+            name: "Example Indexer",
+            implementation: "Newznab",
+            fields: [
+              {
+                order: 0,
+                name: "additionalParameters",
+                value: { "Private Track.mp3": "PrivateValue", nested: { "Private/Path": [1] } },
+              },
+            ],
+          },
+        ]),
+      },
+    });
+
+    const { code, stderr } = await runCapture(url, [
+      "--application",
+      "sonarr",
+      "--route",
+      "indexer",
+      "--fixture-root",
+      fixtureRoot,
+    ]);
+
+    expect(code, stderr).toBe(0);
+    expect(stderr).not.toMatch(/private/iu);
+    const written = await readFile(
+      path.join(fixtureRoot, "sonarr/v3/4.0.19.2979/indexer.json"),
+      "utf8",
+    );
+    expect(written).not.toMatch(/private/iu);
+    expect(
+      (JSON.parse(written) as { body: Array<{ fields: Array<{ value: unknown }> }> }).body[0]
+        ?.fields[0]?.value,
+    ).toEqual({ exampleKey1: expect.any(String), nested: { exampleKey2: [1] } });
+  });
+
   it("writes nothing when the sanitized body still fails a fixture screen", async () => {
     const fixtureRoot = await temporaryFixtureRoot();
     const url = await startStub({
