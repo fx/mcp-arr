@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
 import { UpstreamError } from "../../http/errors.js";
 import { qualityResolution, qualitySchema } from "../activity/parse.js";
-import { mediaApplicationProfiles } from "../media-application.js";
+import { type MediaApplicationProfile, mediaApplicationProfiles } from "../media-application.js";
 import type { MediaApplication } from "./model.js";
 import {
   count,
@@ -35,13 +35,24 @@ import {
  */
 
 /**
- * The routes of a series' children. The library list itself is read on the
- * record route the application's profile names.
+ * The profile of the application the episode readers below serve: the one
+ * whose records are series with episodes under them. Every route they read is
+ * the one this profile names, as the library list's is the one each
+ * application's own profile names.
  */
-export const libraryTitleRoutes = {
-  episode: "episode",
-  episodeFile: "episodefile",
-} as const;
+const seriesProfile = mediaApplicationProfiles.sonarr;
+
+const episodeRoute = childRoute(seriesProfile);
+
+const episodeFileRoute = seriesProfile.file.route;
+
+/** The route a record's children are read on; a profile without them has none. */
+function childRoute(profile: MediaApplicationProfile): string {
+  if (profile.child === undefined) {
+    throw new Error(`${profile.application} describes no children to read`);
+  }
+  return profile.child.route;
+}
 
 const titleRecordSchema = z.object({
   id: upstreamId,
@@ -189,7 +200,7 @@ export async function readEpisodeStates(
   seriesId: number,
   seasonNumber?: number | undefined,
 ): Promise<readonly EpisodeState[]> {
-  const route = libraryTitleRoutes.episode;
+  const route = episodeRoute;
   const records = parseUpstream(
     z.array(episodeStateSchema),
     await client.get(route, { seriesId }),
@@ -243,7 +254,7 @@ export async function readEpisodeFileResolutions(
   client: UpstreamClient,
   seriesId: number,
 ): Promise<readonly number[]> {
-  const route = libraryTitleRoutes.episodeFile;
+  const route = episodeFileRoute;
   const records = parseUpstream(
     z.array(fileQualitySchema),
     await client.get(route, { seriesId }),

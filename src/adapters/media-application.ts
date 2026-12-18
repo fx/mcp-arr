@@ -56,6 +56,8 @@ export interface MediaRecordProfile {
 /** The record under the top-level one that a row may also name: a Sonarr episode. */
 export interface MediaChildProfile {
   readonly kind: MediaRecordKind;
+  /** The route the children are read on. */
+  readonly route: string;
   /** The field that files a row under one child. */
   readonly field: "episodeId";
 }
@@ -63,6 +65,8 @@ export interface MediaChildProfile {
 /** The file a record holds: a Sonarr episode file or a Radarr movie file. */
 export interface MediaFileProfile {
   readonly kind: MediaFileKind;
+  /** The route the files are read, edited, and deleted on. */
+  readonly route: string;
   /** The field that names the file in a rename proposal or an import row. */
   readonly field: "episodeFileId" | "movieFileId";
 }
@@ -122,10 +126,12 @@ export interface MediaApplicationProfile {
   readonly application: MediaApplication;
   /**
    * Every library record kind the application models — its top-level record,
-   * and whatever it keeps under or beside it. Each kind belongs to exactly one
-   * application, and the kind-to-application tables are derived from this.
+   * and whatever it keeps under or beside it — with the route of the resource
+   * one record of that kind lives in. A season lives in its series. Each kind
+   * belongs to exactly one application, and the kind-to-application and
+   * kind-to-route tables are derived from this.
    */
-  readonly recordKinds: readonly MediaRecordKind[];
+  readonly recordRoutes: Readonly<Partial<Record<MediaRecordKind, string>>>;
   readonly record: MediaRecordProfile;
   /** Absent for an application whose records have no children. */
   readonly child?: MediaChildProfile | undefined;
@@ -178,7 +184,7 @@ const series: MediaRecordProfile = {
   fileCount: "episodeFileCount",
 };
 
-const episode: MediaChildProfile = { kind: "episode", field: "episodeId" };
+const episode: MediaChildProfile = { kind: "episode", route: "episode", field: "episodeId" };
 
 const movie: MediaRecordProfile = {
   kind: "movie",
@@ -190,10 +196,10 @@ const movie: MediaRecordProfile = {
 
 const sonarrProfile = {
   application: "sonarr",
-  recordKinds: ["series", "season", "episode"],
+  recordRoutes: { series: series.route, season: series.route, episode: episode.route },
   record: series,
   child: episode,
-  file: { kind: "episode_file", field: "episodeFileId" },
+  file: { kind: "episode_file", route: "episodefile", field: "episodeFileId" },
   lookup: {
     kind: "series_lookup",
     route: "series/lookup",
@@ -236,9 +242,9 @@ const sonarrProfile = {
 
 const radarrProfile = {
   application: "radarr",
-  recordKinds: ["movie", "collection"],
+  recordRoutes: { movie: movie.route, collection: "collection" },
   record: movie,
-  file: { kind: "movie_file", field: "movieFileId" },
+  file: { kind: "movie_file", route: "moviefile", field: "movieFileId" },
   lookup: {
     kind: "movie_lookup",
     route: "movie/lookup",
@@ -321,6 +327,36 @@ export function kindOwners<TKind extends string, TOwned extends TKind>(
       return [kind, owner];
     }),
   ) as Record<TKind, MediaApplication>;
+}
+
+/** The kinds one profile table names, with each profile's literal keys kept. */
+type KindsOf<TTable> = TTable extends unknown ? keyof TTable & string : never;
+
+/** The kinds a profile describes in a table keyed by kind, for {@link kindOwners}. */
+export function kindsOf<TTable extends object>(table: TTable): readonly KindsOf<TTable>[] {
+  return Object.keys(table) as KindsOf<TTable>[];
+}
+
+/**
+ * One fact per kind, read from the profile of the application that owns it.
+ *
+ * The owners are what {@link kindOwners} derived from the same profiles, so a
+ * fact missing for an owned kind is a profile that names a kind without
+ * describing it, and fails when the module loads.
+ */
+export function kindFacts<TKind extends string, TFact>(
+  owners: Readonly<Record<TKind, MediaApplication>>,
+  read: (profile: MediaApplicationProfile, kind: TKind) => TFact | undefined,
+): Readonly<Record<TKind, TFact>> {
+  return Object.fromEntries(
+    (Object.keys(owners) as TKind[]).map((kind) => {
+      const fact = read(mediaApplicationProfiles[owners[kind]], kind);
+      if (fact === undefined) {
+        throw new Error(`media kind ${kind} is owned by a profile that does not describe it`);
+      }
+      return [kind, fact];
+    }),
+  ) as Record<TKind, TFact>;
 }
 
 /** One fact read from every profile, as a table over the declared set. */

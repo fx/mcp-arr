@@ -1,6 +1,12 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
-import { kindOwners, mediaApplicationProfiles, perMediaApplication } from "../media-application.js";
+import {
+  kindFacts,
+  kindOwners,
+  kindsOf,
+  mediaApplicationProfiles,
+  perMediaApplication,
+} from "../media-application.js";
 import {
   type ConfigurationPointerKind,
   type MediaApplication,
@@ -29,15 +35,6 @@ import {
  * back untouched, because these APIs replace a whole resource and a
  * hand-assembled payload would erase whatever this project does not model.
  */
-
-const recordRoutes: Readonly<Record<MediaRecordKind, string>> = {
-  series: "series",
-  // A season is not its own upstream resource; it is a member of its series.
-  season: "series",
-  episode: "episode",
-  movie: "movie",
-  collection: "collection",
-};
 
 const configurationRoutes: Readonly<Record<ConfigurationPointerKind, string>> = {
   quality_profile: "qualityprofile",
@@ -150,7 +147,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export const recordApplications: Readonly<Record<MediaRecordKind, MediaApplication>> = kindOwners(
   mediaRecordKinds,
-  (profile) => profile.recordKinds,
+  (profile) => kindsOf(profile.recordRoutes),
+);
+
+/**
+ * The route of the resource each record kind lives in, as the application that
+ * owns the kind names it. A season is not its own upstream resource; it is a
+ * member of its series, so it shares its series' route.
+ */
+export const recordRoutes: Readonly<Record<MediaRecordKind, string>> = kindFacts(
+  recordApplications,
+  (profile, kind) => profile.recordRoutes[kind],
 );
 
 /**

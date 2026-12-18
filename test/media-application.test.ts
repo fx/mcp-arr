@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { profileFor } from "../src/adapters/activity/media.js";
-import { recordApplications } from "../src/adapters/library/changes.js";
-import { fileApplications } from "../src/adapters/library/files.js";
+import { recordApplications, recordRoutes } from "../src/adapters/library/changes.js";
+import {
+  fileApplications,
+  fileParentKinds,
+  fileResourcePath,
+} from "../src/adapters/library/files.js";
 import { mediaLookupKinds, mediaRecordKinds } from "../src/adapters/library/model.js";
 import {
+  kindFacts,
   kindOwners,
+  kindsOf,
   mediaApplicationProfiles,
   perMediaApplication,
 } from "../src/adapters/media-application.js";
@@ -78,7 +84,7 @@ describe("perMediaApplication", () => {
 
 describe("kindOwners", () => {
   it("inverts the kinds the profiles name, in the order the kinds are declared", () => {
-    const owners = kindOwners(mediaRecordKinds, (profile) => profile.recordKinds);
+    const owners = kindOwners(mediaRecordKinds, (profile) => kindsOf(profile.recordRoutes));
     expect(Object.keys(owners)).toEqual([...mediaRecordKinds]);
     expect(owners).toEqual({
       series: "sonarr",
@@ -102,5 +108,32 @@ describe("kindOwners", () => {
         profile.application === "radarr" ? ["movie"] : [],
       ),
     ).toThrow("media kind collection must belong to exactly one application");
+  });
+});
+
+describe("kindFacts", () => {
+  it("reads every kind's route and parent from the profile that owns the kind", () => {
+    expect(recordRoutes).toEqual({
+      series: "series",
+      season: "series",
+      episode: "episode",
+      movie: "movie",
+      collection: "collection",
+    });
+    for (const application of mediaApplicationIds) {
+      const profile = mediaApplicationProfiles[application];
+      expect(recordRoutes[profile.record.kind]).toBe(profile.record.route);
+      if (profile.child !== undefined) {
+        expect(recordRoutes[profile.child.kind]).toBe(profile.child.route);
+      }
+      expect(fileResourcePath(profile.file.kind, 7)).toBe(`${profile.file.route}/7`);
+      expect(fileParentKinds[profile.file.kind]).toBe(profile.record.kind);
+    }
+  });
+
+  it("refuses a kind its owner's profile does not describe", () => {
+    expect(() => kindFacts(recordApplications, () => undefined)).toThrow(
+      "media kind series is owned by a profile that does not describe it",
+    );
   });
 });

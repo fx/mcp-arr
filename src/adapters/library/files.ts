@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
-import { kindOwners, mediaApplicationProfiles } from "../media-application.js";
+import { kindFacts, kindOwners, mediaApplicationProfiles } from "../media-application.js";
 import type { ResourceRewrite, UpstreamResource } from "./changes.js";
 import {
   type MediaApplication,
@@ -38,11 +38,6 @@ import {
  * reachable for exactly two workflows and nothing else.
  */
 
-const fileRoutes: Readonly<Record<MediaFileKind, string>> = {
-  episode_file: "episodefile",
-  movie_file: "moviefile",
-};
-
 /**
  * Which application models which file kind, derived from the file kind each
  * application's profile names rather than probed.
@@ -50,6 +45,12 @@ const fileRoutes: Readonly<Record<MediaFileKind, string>> = {
 export const fileApplications: Readonly<Record<MediaFileKind, MediaApplication>> = kindOwners(
   mediaFileKinds,
   (profile) => [profile.file.kind],
+);
+
+/** The route each file kind is read, edited, and deleted on, as its owner names it. */
+const fileRoutes: Readonly<Record<MediaFileKind, string>> = kindFacts(
+  fileApplications,
+  (profile) => profile.file.route,
 );
 
 /**
@@ -60,10 +61,10 @@ export const fileApplications: Readonly<Record<MediaFileKind, MediaApplication>>
  * one movie, and a request that spanned two of them would ask a handler for
  * something it has no single answer to.
  */
-export const fileParentKinds: Readonly<Record<MediaFileKind, MediaRecordKind>> = {
-  episode_file: "series",
-  movie_file: "movie",
-};
+export const fileParentKinds: Readonly<Record<MediaFileKind, MediaRecordKind>> = kindFacts(
+  fileApplications,
+  (profile) => profile.record.kind,
+);
 
 const qualityWrapperSchema = z.looseObject({
   quality: z.looseObject({ id: optionalUpstreamId, name: upstreamText }).nullish(),
