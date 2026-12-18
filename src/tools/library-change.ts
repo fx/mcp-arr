@@ -78,6 +78,7 @@ import {
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError } from "../http/errors.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
+import { canonicalTitleId, titleLockKey } from "../state/title-locks.js";
 import {
   createToolError,
   type ToolError,
@@ -916,7 +917,7 @@ async function readChildParent(
         }),
       };
     }
-    if (stored.trim().toLowerCase() !== parentId.trim().toLowerCase()) {
+    if (canonicalTitleId(stored) !== canonicalTitleId(parentId)) {
       return {
         ok: false,
         error: conflict(
@@ -2585,11 +2586,12 @@ async function titleClaimOf(
 
 /**
  * The one claim key per title, shared with the `media` toolset's removal: the
- * title's record kind and its metadata identifier, so `artist:<MusicBrainz id>`
- * whichever toolset and whichever client takes it.
+ * title's record kind and its metadata identifier in its canonical form, so
+ * `artist:<MusicBrainz id>` whichever toolset, client, or spelling of the id
+ * takes it.
  */
 function titleClaim(profile: MediaApplicationProfile, metadataId: MetadataId): string {
-  return `${profile.record.kind}:${metadataId}`;
+  return titleLockKey(profile.record.kind, metadataId);
 }
 
 /**

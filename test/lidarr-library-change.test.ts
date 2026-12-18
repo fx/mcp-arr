@@ -401,6 +401,54 @@ describe("adding a Lidarr album of a new artist", () => {
   });
 });
 
+/** One apply's hold on its claims: what it held, and when. */
+interface Hold {
+  readonly keys: readonly string[];
+  readonly started: number;
+  ended?: number;
+}
+
+/**
+ * A context on the test's own state — the one its references were minted
+ * into — whose title locks record every set of claims an apply takes, and
+ * when it held them.
+ */
+function recordingContext(): { context: ToolContext; held: string[][]; holds: Hold[] } {
+  const state = context.state;
+  const held: string[][] = [];
+  const holds: Hold[] = [];
+  let tick = 0;
+  const titleLocks = {
+    ...state.titleLocks,
+    run: state.titleLocks.run,
+    runAll<TResult>(keys: readonly string[], action: () => Promise<TResult>) {
+      held.push([...keys].sort());
+      return state.titleLocks.runAll(keys, async () => {
+        tick += 1;
+        const hold: Hold = { keys: [...keys].sort(), started: tick };
+        holds.push(hold);
+        try {
+          return await action();
+        } finally {
+          tick += 1;
+          hold.ended = tick;
+        }
+      });
+    },
+    get size() {
+      return state.titleLocks.size;
+    },
+  };
+  return {
+    context: createTestToolContext({
+      environment: lidarrInstanceEnvironment(lidarr),
+      state: { ...state, titleLocks },
+    }),
+    held,
+    holds,
+  };
+}
+
 describe("adding an album under an artist the library holds", () => {
   /** A recorded album candidate whose recorded artist the recorded library holds. */
   const heldArtistAlbum = "00000000-0000-4000-8000-000000000014";
@@ -573,6 +621,46 @@ describe("one writer per artist", () => {
     ).toHaveLength(1);
   });
 
+  it("takes one claim for an artist whose id two writes spell in different case and spacing", async () => {
+    // The recorded artist stored with its id upper-cased and padded, and an
+    // album candidate naming the same artist in lower case: an unobserved
+    // state, two spellings of one MusicBrainz id.
+    const artist = await artistRecord();
+    const held = lidarr.artists().find((record) => String(record.id) === recordedArtist);
+    const id = String(held?.foreignArtistId);
+    if (held !== undefined) {
+      held.foreignArtistId = `  ${id.toUpperCase()} `;
+    }
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Record<string, unknown>[];
+    lidarr.replaceAlbumCandidates(
+      recorded.map((record) =>
+        record.foreignAlbumId === newAlbum
+          ? { ...record, artist: { ...(record.artist as object), foreignArtistId: id } }
+          : record,
+      ),
+    );
+    const addition = await addArgs(newAlbum, "album");
+    const recording = recordingContext();
+    lidarr.delayWrites(40);
+
+    const [monitored, added] = await Promise.all([
+      change(
+        { intent: "set_monitoring", mode: "apply", items: [artist.reference], monitored: false },
+        recording.context,
+      ),
+      change(addition, recording.context),
+    ]);
+
+    expect(monitored.status).toBe("ok");
+    expect(added.status).toBe("ok");
+    expect(recording.held).toEqual([[`artist:${id}`], [`artist:${id}`]]);
+    // One claim: the second hold began only once the first had ended.
+    const [first, second] = [...recording.holds].sort((a, b) => a.started - b.started);
+    expect(first?.ended).toBeDefined();
+    expect(second?.started).toBeGreaterThan(first?.ended ?? Number.POSITIVE_INFINITY);
+  });
+
   it("runs an artist deletion and an album add of that artist one after the other", async () => {
     // A held artist that an album candidate names: an unobserved state built
     // from recorded records.
@@ -631,31 +719,6 @@ describe("an album add whose artist changes between the claim and the read", () 
             : record,
         ),
     );
-  }
-
-  /** A context whose title locks record every set of claims an apply takes. */
-  function recordingContext(): { context: ToolContext; held: string[][] } {
-    // The same state the references were minted into, with its locks watched.
-    const state = context.state;
-    const held: string[][] = [];
-    const titleLocks = {
-      ...state.titleLocks,
-      run: state.titleLocks.run,
-      runAll<TResult>(keys: readonly string[], action: () => Promise<TResult>) {
-        held.push([...keys].sort());
-        return state.titleLocks.runAll(keys, action);
-      },
-      get size() {
-        return state.titleLocks.size;
-      },
-    };
-    return {
-      context: createTestToolContext({
-        environment: lidarrInstanceEnvironment(lidarr),
-        state: { ...state, titleLocks },
-      }),
-      held,
-    };
   }
 
   it("takes the claim of the artist the read found, and adds under that one", async () => {

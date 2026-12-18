@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createTitleLocks } from "../src/state/title-locks.js";
+import { createTitleLocks, titleLockKey } from "../src/state/title-locks.js";
 
 describe("title locks", () => {
   it("runs one title's actions in order, each after the last has settled", async () => {
@@ -82,5 +82,16 @@ describe("title locks", () => {
     await expect(locks.runAll(["artist:a", "artist:a"], async () => "once")).resolves.toBe("once");
     await Promise.resolve();
     expect(locks.size).toBe(0);
+  });
+
+  it("keys a title by one spelling of its id, and leaves an integer id as it is", () => {
+    expect(titleLockKey("artist", " 00000000-0000-4000-8000-00000000000A ")).toBe(
+      titleLockKey("artist", "00000000-0000-4000-8000-00000000000a"),
+    );
+    expect(titleLockKey("artist", "00000000-0000-4000-8000-00000000000A")).toBe(
+      "artist:00000000-0000-4000-8000-00000000000a",
+    );
+    // The key the `media` toolset's removal of a movie or series has always taken.
+    expect(titleLockKey("movie", 603)).toBe("movie:603");
   });
 });
