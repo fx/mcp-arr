@@ -1634,3 +1634,72 @@ describe("a catalog id written as digits", () => {
     }
   });
 });
+
+describe("a file's own tag block", () => {
+  // What a file's tags may hold that no family names, in every shape: text,
+  // digits as text, a date as text, a number, and the same one level down.
+  const unnamed: ReadonlyArray<readonly [string, unknown]> = [
+    ["comment", "A comment the file carries"],
+    ["lyrics", "The words of the song"],
+    ["someTagNoOneHasSeen", "Private Text"],
+    ["comment", "123456789"],
+    ["encoded", "2019-03-01"],
+    ["playCount", 42],
+    ["extra", { note: "123456", rating: 7 }],
+  ];
+  const tagged = (key: string, value: unknown) => [
+    { audioTags: { [key]: value } },
+    { trackFile: { audioTags: { title: "Example Title 1", [key]: value } } },
+  ];
+  const leavesOf = (value: unknown): unknown[] =>
+    Array.isArray(value)
+      ? value.flatMap(leavesOf)
+      : typeof value === "object" && value !== null
+        ? Object.values(value).flatMap(leavesOf)
+        : [value];
+
+  for (const [key, value] of unnamed) {
+    it(`refuses and replaces ${key} ${JSON.stringify(value)} in a file's tags`, () => {
+      for (const body of tagged(key, value)) {
+        for (const application of fixtureApplications) {
+          const label = `${application} ${JSON.stringify(body)}`;
+          expect(
+            () => validateSanitizedValue([body], "body", undefined, { application }),
+            label,
+          ).toThrow("Identifying text is not neutralized");
+          const written = sanitizeAs(application, [body]);
+          const text = JSON.stringify(written);
+          for (const leaf of leavesOf(value)) {
+            expect(text, label).not.toContain(JSON.stringify(leaf));
+          }
+          expect(() =>
+            validateSanitizedValue(written, "body", undefined, { application }),
+          ).not.toThrow();
+        }
+      }
+    });
+  }
+
+  it("keeps what a tag block counts or measures, and its quality, as structure", () => {
+    const body = [
+      {
+        audioTags: {
+          discNumber: 1,
+          discCount: 2,
+          trackNumbers: [3, 4],
+          quality: { quality: { id: 6, name: "FLAC" }, revision: { version: 1, real: 0 } },
+          mediaInfo: {
+            audioBitrate: 900,
+            audioChannels: 2,
+            audioBits: 16,
+            audioSampleRate: 44_100,
+          },
+        },
+      },
+    ];
+    expect(() =>
+      validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+    expect(sanitizeAs("lidarr", body)).toEqual(body);
+  });
+});

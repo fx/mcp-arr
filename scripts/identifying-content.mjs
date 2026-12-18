@@ -197,6 +197,54 @@ export function locationOf(location, key) {
   return isFieldName(key) ? `${location}.${key}` : `${location}.<key>`;
 }
 
+/**
+ * A file's own tag block — the title, names, ids, label, comment, lyrics,
+ * and whatever else its tags hold, as Lidarr's `ParsedTrackInfo` carries
+ * them under `audioTags`. Its content is the file's, never the
+ * application's, so inside it every value fails closed: a field a family
+ * names keeps that family (a title, a MusicBrainz id, a catalog id, a fact),
+ * a few keys are structural by what they count or measure, and every other
+ * string or number — digits, a date, or any other shape included — is
+ * identifying text. A quality inside it is the application's reading of the
+ * file and is judged as anywhere else.
+ */
+const tagBlockKey = "audioTags";
+
+const tagBlockExits = new Set(["quality"]);
+
+/**
+ * The keys a tag block holds that count or measure rather than describe: a
+ * disc's place and the track numbers on it, as a release's own counts are,
+ * and the bit rate, channels, bit depth, and sample rate of the file's
+ * `MediaInfoModel`, as every media file's are.
+ */
+const tagBlockStructuralKeys = new Set([
+  "discNumber",
+  "discCount",
+  "trackNumbers",
+  "audioBitrate",
+  "audioChannels",
+  "audioBits",
+  "audioSampleRate",
+]);
+
+/** Whether a key's value sits inside a tag block, given whether its object does. */
+export function insideTagBlock(withinTags, key) {
+  return (withinTags === true || key === tagBlockKey) && !tagBlockExits.has(key);
+}
+
+/**
+ * How a leaf a tag block holds is treated, given how it would be treated
+ * anywhere else: as that field where one names it, structural where its key
+ * counts or measures, and otherwise as identifying text, whatever its shape.
+ */
+export function tagBlockFieldOf(field, key, value) {
+  if (field !== undefined || tagBlockStructuralKeys.has(key)) {
+    return field;
+  }
+  return typeof value === "string" || typeof value === "number" ? "text" : undefined;
+}
+
 /** The keys that make an object a track, an album, or a release, whose `duration` places it. */
 const durationParents = [
   "foreignTrackId",

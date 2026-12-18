@@ -4,6 +4,8 @@ import {
   createIdentifyingNeutralizer,
   factOf,
   identifyingFieldOf,
+  insideTagBlock,
+  tagBlockFieldOf,
 } from "./fixture-contract.mjs";
 
 /**
@@ -212,7 +214,13 @@ export function createSanitizer(screen, fail, application) {
             : undefined;
         // A fact's context passes to every descendant, whatever its key.
         const fact = context.fact ?? factOf(field);
-        const at = { key, parent: value, container: context.key };
+        const at = {
+          key,
+          parent: value,
+          container: context.key,
+          // A file's own tags pass their context to every descendant.
+          tags: insideTagBlock(context.tags, key),
+        };
         return fact !== undefined
           ? sanitize(child, { ...at, fact })
           : field !== undefined
@@ -232,20 +240,24 @@ export function createSanitizer(screen, fail, application) {
       return identifying.neutralizeFactLeaf(context.fact, context.key, value);
     }
     if (typeof value === "number" && context.classified !== true) {
-      // A number is structural unless a named field holds it, however deeply.
-      const field = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
+      // A number is structural unless a named field holds it, however deeply,
+      // or a file's own tags hold it.
+      const named = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
+      const field = context.tags ? tagBlockFieldOf(named, context.key, value) : named;
       return field === undefined ? value : identifying.neutralize(field, value);
     }
     if (typeof value === "string" && context.classified !== true) {
       // Every string is identifying unless a rule recognizes it as
       // structure, wherever it sits; a named field's was replaced with it.
-      const field = classifyValue(
+      const classified = classifyValue(
         context.key,
         context.parent ?? {},
         context.container,
         value,
         application,
       );
+      // Inside a file's own tags, no shape and no listed word is structure.
+      const field = context.tags ? tagBlockFieldOf(classified, context.key, value) : classified;
       if (field !== undefined) {
         return identifying.neutralize(field, value);
       }

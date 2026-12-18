@@ -7,6 +7,7 @@ import {
   coversValue,
   factOf,
   identifyingFieldOf,
+  insideTagBlock,
   isFieldName,
   isListedWord,
   isNeutralFactLeaf,
@@ -15,6 +16,7 @@ import {
   keptFileExtensions,
   legacyStandInsFor,
   locationOf,
+  tagBlockFieldOf,
   validateShiftedFacts,
 } from "./identifying-content.mjs";
 
@@ -30,6 +32,7 @@ export {
   fixtureApplications,
   identifyingFieldKeys,
   identifyingFieldOf,
+  insideTagBlock,
   isNeutralIdentifyingValue,
   keptFileExtensions,
   listedVocabularies,
@@ -37,6 +40,7 @@ export {
   structuralAllowlistSize,
   structuralApplicationsOf,
   structuralRules,
+  tagBlockFieldOf,
 } from "./identifying-content.mjs";
 export { providerVocabularies } from "./structural-vocabulary.mjs";
 
@@ -636,6 +640,8 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
         // The field that covers the value, whose own check judges it whole.
         coveredBy: covered ? field : undefined,
         fact,
+        // A file's own tags pass their context to every descendant.
+        tags: insideTagBlock(context.tags, key),
         application,
       });
       if (covered && !isNeutralIdentifyingValue(field, child, legacy, application)) {
@@ -664,8 +670,10 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     return;
   }
   if (typeof value === "number" && context.classified !== true) {
-    // A number is structural unless a named field holds it, however deeply.
-    const field = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
+    // A number is structural unless a named field holds it, however deeply,
+    // or a file's own tags hold it.
+    const named = identifyingFieldOf(context.key, context.parent ?? {}, context.container);
+    const field = context.tags ? tagBlockFieldOf(named, context.key, value) : named;
     if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy, application)) {
       throw new Error(`Identifying ${field} is not neutralized at ${location}`);
     }
@@ -680,6 +688,7 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     // Only a word judged where it sits, for the body's application, is listed.
     isListedWord:
       context.classified !== true &&
+      context.tags !== true &&
       isListedWord(context.key, context.parent ?? {}, context.container, value, application),
   });
   // Every string is identifying unless a rule recognizes it as structure,
@@ -687,13 +696,15 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
   // it is judged after the screens above, so a credential or a host is
   // refused as what it is. A string a named field holds was judged with it.
   if (context.classified !== true) {
-    const field = classifyValue(
+    const classified = classifyValue(
       context.key,
       context.parent ?? {},
       context.container,
       value,
       application,
     );
+    // Inside a file's own tags, no shape and no listed word is structure.
+    const field = context.tags ? tagBlockFieldOf(classified, context.key, value) : classified;
     if (field !== undefined && !isNeutralIdentifyingValue(field, value, legacy, application)) {
       throw new Error(`Identifying ${field} is not neutralized at ${location}`);
     }
