@@ -1,4 +1,8 @@
-import type { ApplicationId } from "../../applications.js";
+import {
+  type ApplicationId,
+  type MediaApplication,
+  mediaApplicationIds,
+} from "../../applications.js";
 
 /**
  * The normalized library model.
@@ -16,13 +20,16 @@ import type { ApplicationId } from "../../applications.js";
  * absent value disappears when the envelope is serialized.
  */
 
-/** The two applications that own a media library. Prowlarr has none. */
-export type MediaApplication = "sonarr" | "radarr";
+/**
+ * The applications that own a media library, derived from the one declaration
+ * in `src/applications.ts`. Prowlarr has none.
+ */
+export type { MediaApplication };
 
-export const mediaApplications: readonly MediaApplication[] = ["sonarr", "radarr"];
+export const mediaApplications: readonly MediaApplication[] = mediaApplicationIds;
 
 export function isMediaApplication(application: ApplicationId): application is MediaApplication {
-  return application === "sonarr" || application === "radarr";
+  return mediaApplications.some((member) => member === application);
 }
 
 /**
@@ -58,6 +65,16 @@ export type MediaFileKind = (typeof mediaFileKinds)[number];
 export type MediaLookupKind = (typeof mediaLookupKinds)[number];
 
 export type MediaKind = (typeof mediaKinds)[number];
+
+/** Whether a kind is one of the file kinds, read from their one declaration. */
+export function isMediaFileKind(kind: unknown): kind is MediaFileKind {
+  return mediaFileKinds.some((member) => member === kind);
+}
+
+/** Whether a kind is one of the lookup kinds, read from their one declaration. */
+export function isMediaLookupKind(kind: unknown): kind is MediaLookupKind {
+  return mediaLookupKinds.some((member) => member === kind);
+}
 
 /**
  * An application-qualified upstream identity.

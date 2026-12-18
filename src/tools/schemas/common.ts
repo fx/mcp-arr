@@ -1,16 +1,16 @@
 import { z } from "zod";
-import { applicationIds } from "../../applications.js";
+import { applicationIds, mediaApplicationIds } from "../../applications.js";
 import { projectionSchema } from "./projection.js";
 
 export const applicationIdSchema = z.enum(applicationIds);
 
 /**
- * The two applications that own a media library. Prowlarr has no library,
- * activity queue, or media-file contract, so variants that only make sense for
- * a library instance narrow to this pair instead of relying on a runtime
- * unsupported-capability error.
+ * The applications that own a media library, derived from their one
+ * declaration. Prowlarr has no library, activity queue, or media-file
+ * contract, so variants that only make sense for a library instance narrow to
+ * this set instead of relying on a runtime unsupported-capability error.
  */
-export const mediaApplicationSchema = z.enum(["sonarr", "radarr"]);
+export const mediaApplicationSchema = z.enum(mediaApplicationIds);
 
 /**
  * Optional caller-supplied application filter. Omitting it targets every

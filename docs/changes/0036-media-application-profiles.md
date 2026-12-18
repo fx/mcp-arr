@@ -5,7 +5,7 @@
 Replace every place the adapters and the `arr` tool handlers choose between Sonarr and Radarr with one declaration of the media application set and one exhaustive profile per member. Nothing a caller can observe changes: every published tool is byte-identical, every fixture stays where it is, and every existing test passes unchanged. What changes is that a third media application cannot be routed down another's path. Today about forty-five two-way conditions — `application === "sonarr" ? seriesThing : movieThing` — would hand a third application Radarr's routes and field names and still compile. After this change, adding a member to the set fails the build at every table that has not described it. [Architecture — Media Application Generality](../specs/architecture/#media-application-generality) owns the contract.
 
 **Spec:** [Architecture](../specs/architecture/)
-**Status:** draft
+**Status:** complete
 **Depends On:** —
 
 ## Motivation
@@ -73,7 +73,7 @@ Additionally, because this change claims to preserve behavior:
 - **Adapters.** `service.ts`'s `calendar` and `lookup` cases dispatch through the profile's reader functions. `titles.ts` reads the external-id field and the per-record flags from the profile. `files.ts` and `changes.ts` call the builders. `candidates.ts` reads the record and file fields and the record route from the profile in all ten places, `corrections.ts` admits an episode correction only where the profile says the record has children, with the same refusal it gives today, and `execute.ts` reads the record field rather than coalescing two.
 - **Tool handlers.** `tools/activity.ts`'s `mediaFilterKind` and `tools/import-references.ts`'s `mediaKindFor` return the profile's record kind. `tools/library-change.ts`'s season hint asks the profile whether the record has children. `tools/library.ts`'s three publishers switch over the discriminant with an exhaustive default.
 - **Helper.** Add `assertNever(value: never): never` in `src/adapters/exhaustive.ts` (or beside an existing shared helper if one fits) and use it in every `switch` over the application discriminant.
-- **Guard.** Add `test/application-generality.test.ts`: it reads every `.ts` file under `src/adapters/` and `src/tools/` except `src/tools/media/`, finds `=== "sonarr"`, `!== "sonarr"`, `=== "radarr"`, and `!== "radarr"`, and fails naming each hit outside the allow-list `src/applications.ts`, `src/adapters/media-application.ts`, and `src/adapters/library/model.ts`. It also contains a type-level assertion that a `switch` omitting a member does not satisfy `assertNever`.
+- **Guard.** Add `test/application-generality.test.ts`: it reads every `.ts` file under `src/adapters/` and `src/tools/` except `src/tools/media/`, finds `=== "sonarr"`, `!== "sonarr"`, `=== "radarr"`, and `!== "radarr"`, and fails naming each hit outside the allow-list, which is `src/adapters/media-application.ts` alone: the declaration in `src/applications.ts` lies outside the scanned directories, and the library model derives its list and guard without naming a member. It also contains a type-level assertion that a `switch` omitting a member does not satisfy `assertNever`.
 
 ### Decisions
 
@@ -110,19 +110,19 @@ The changes this one exists to make reviewable, in the order they can land. None
 
 ## Tasks
 
-- [ ] Declare the media application set once
-  - [ ] Add `mediaApplicationIds` to `src/applications.ts` and derive `MediaApplication`, `mediaApplications`, and `isMediaApplication` in `src/adapters/library/model.ts` from it
-  - [ ] Derive `mediaApplicationSchema` in `src/tools/schemas/common.ts` from the declaration, and type the written-out `media` support lists in `src/adapters/activity/requests.ts` and `src/tools/operations.ts` as lists of `MediaApplication`
-  - [ ] Hold each derived enumeration equal to the declaration, each support list to members of it, and the declaration to a subset of `applicationIds`, in `test/applications.test.ts`
-- [ ] Describe each application once and move the library adapters onto it
-  - [ ] Add `src/adapters/media-application.ts` with `MediaApplicationProfile`, `mediaApplicationProfiles`, and `assertNever`, folding in `titleRoutes`, `allowedCommands`, `monitorSelections`, and the activity `MediaProfile` as a view
-  - [ ] Replace the conditions in `src/adapters/library/service.ts`, `titles.ts`, `files.ts`, and `changes.ts` with profile reads and builders
-  - [ ] Run the full suite unchanged and record the unchanged `arr` and `media` listing measurements
-- [ ] Move the activity and import adapters and the `arr` tool handlers onto it, and guard the result
-  - [ ] Replace the conditions in `src/adapters/activity/media.ts`, `src/adapters/import/candidates.ts`, `src/adapters/import/corrections.ts`, and `src/adapters/import/execute.ts` with profile reads
-  - [ ] Replace the conditions in `src/tools/activity.ts`, `src/tools/import-references.ts`, and `src/tools/library-change.ts` with profile reads, and the publishers in `src/tools/library.ts` with exhaustive switches
-  - [ ] Add `test/application-generality.test.ts` with the source scan over `src/adapters/` and `src/tools/` excluding `src/tools/media/`, the written-out allow-list, and the type-level exhaustiveness assertion
-  - [ ] Diff both toolsets' complete `tools/list` responses against the previous commit and record in the PR that they are byte-identical
+- [x] Declare the media application set once
+  - [x] Add `mediaApplicationIds` to `src/applications.ts` and derive `MediaApplication`, `mediaApplications`, and `isMediaApplication` in `src/adapters/library/model.ts` from it
+  - [x] Derive `mediaApplicationSchema` in `src/tools/schemas/common.ts` from the declaration, and type the written-out `media` support lists in `src/adapters/activity/requests.ts` and `src/tools/operations.ts` as lists of `MediaApplication`
+  - [x] Hold each derived enumeration equal to the declaration, each support list to members of it, and the declaration to a subset of `applicationIds`, in `test/applications.test.ts`
+- [x] Describe each application once and move the library adapters onto it
+  - [x] Add `src/adapters/media-application.ts` with `MediaApplicationProfile`, `mediaApplicationProfiles`, and `assertNever`, folding in `titleRoutes`, `allowedCommands`, `monitorSelections`, and the activity `MediaProfile` as a view
+  - [x] Replace the conditions in `src/adapters/library/service.ts`, `titles.ts`, `files.ts`, and `changes.ts` with profile reads and builders
+  - [x] Run the full suite unchanged and record the unchanged `arr` and `media` listing measurements
+- [x] Move the activity and import adapters and the `arr` tool handlers onto it, and guard the result
+  - [x] Replace the conditions in `src/adapters/activity/media.ts`, `src/adapters/import/candidates.ts`, `src/adapters/import/corrections.ts`, and `src/adapters/import/execute.ts` with profile reads
+  - [x] Replace the conditions in `src/tools/activity.ts`, `src/tools/import-references.ts`, and `src/tools/library-change.ts` with profile reads, and the publishers in `src/tools/library.ts` with exhaustive switches
+  - [x] Add `test/application-generality.test.ts` with the source scan over `src/adapters/` and `src/tools/` excluding `src/tools/media/`, the written-out allow-list, and the type-level exhaustiveness assertion
+  - [x] Diff both toolsets' complete `tools/list` responses against the previous commit and record in the PR that they are byte-identical
 
 ## Open Questions
 

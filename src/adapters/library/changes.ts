@@ -1,10 +1,19 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
-import type {
-  ConfigurationPointerKind,
-  MediaApplication,
-  MediaLookupKind,
-  MediaRecordKind,
+import {
+  kindFacts,
+  kindOwners,
+  kindsOf,
+  mediaApplicationProfiles,
+  perMediaApplication,
+} from "../media-application.js";
+import {
+  type ConfigurationPointerKind,
+  type MediaApplication,
+  type MediaLookupKind,
+  type MediaRecordKind,
+  mediaLookupKinds,
+  mediaRecordKinds,
 } from "./model.js";
 import {
   count,
@@ -27,20 +36,6 @@ import {
  * hand-assembled payload would erase whatever this project does not model.
  */
 
-const recordRoutes: Readonly<Record<MediaRecordKind, string>> = {
-  series: "series",
-  // A season is not its own upstream resource; it is a member of its series.
-  season: "series",
-  episode: "episode",
-  movie: "movie",
-  collection: "collection",
-};
-
-const lookupRoutes: Readonly<Record<MediaLookupKind, string>> = {
-  series_lookup: "series/lookup",
-  movie_lookup: "movie/lookup",
-};
-
 const configurationRoutes: Readonly<Record<ConfigurationPointerKind, string>> = {
   quality_profile: "qualityprofile",
   root_folder: "rootfolder",
@@ -48,15 +43,20 @@ const configurationRoutes: Readonly<Record<ConfigurationPointerKind, string>> = 
 };
 
 /**
- * The metadata-identifier search term each application answers a candidate
- * lookup for. Both accept a prefixed identifier in place of a title, which is
- * what lets an add intent re-read exactly the candidate its reference names
- * rather than searching for the title again and hoping for the same result.
+ * Which application answers each lookup kind, derived from the lookup kind
+ * each application's profile names.
+ *
+ * A candidate lookup is read through that application's profile, which names
+ * the route, the field the metadata identifier is carried in, and the
+ * metadata-identifier search term. Both applications accept a prefixed
+ * identifier in place of a title, which is what lets an add intent re-read
+ * exactly the candidate its reference names rather than searching for the
+ * title again and hoping for the same result.
  */
-const lookupTerms: Readonly<Record<MediaLookupKind, (metadataId: number) => string>> = {
-  series_lookup: (metadataId) => `tvdb:${metadataId}`,
-  movie_lookup: (metadataId) => `tmdb:${metadataId}`,
-};
+export const lookupApplications: Readonly<Record<MediaLookupKind, MediaApplication>> = kindOwners(
+  mediaLookupKinds,
+  (profile) => [profile.lookup.kind],
+);
 
 /**
  * One upstream resource, kept whole.
@@ -142,30 +142,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * Which applications model which record kind.
  *
  * A season and an episode belong to Sonarr and a collection to Radarr, so the
- * pairing is stated once here rather than being rediscovered by whichever
- * upstream route happened to answer with a 404.
+ * pairing is stated once, in each application's profile, rather than being
+ * rediscovered by whichever upstream route happened to answer with a 404.
  */
-export const recordApplications: Readonly<Record<MediaRecordKind, MediaApplication>> = {
-  series: "sonarr",
-  season: "sonarr",
-  episode: "sonarr",
-  movie: "radarr",
-  collection: "radarr",
-};
+export const recordApplications: Readonly<Record<MediaRecordKind, MediaApplication>> = kindOwners(
+  mediaRecordKinds,
+  (profile) => kindsOf(profile.recordRoutes),
+);
 
 /**
- * The monitor selections each application actually models.
- *
- * Sonarr monitors a series at season granularity and names each of these
- * selections itself. Radarr has no equivalent: a movie is monitored or it is
- * not, so the selections that describe part of a series are refused rather than
- * quietly collapsed into "monitored", which would add a record under a rule the
- * caller did not ask for.
+ * The route of the resource each record kind lives in, as the application that
+ * owns the kind names it. A season is not its own upstream resource; it is a
+ * member of its series, so it shares its series' route.
  */
-export const monitorSelections: Readonly<Record<MediaApplication, readonly string[]>> = {
-  sonarr: ["none", "all", "future", "missing", "existing"],
-  radarr: ["none", "all"],
-};
+export const recordRoutes: Readonly<Record<MediaRecordKind, string>> = kindFacts(
+  recordApplications,
+  (profile, kind) => profile.recordRoutes[kind],
+);
+
+/**
+ * The monitor selections each application actually models, as each
+ * application's profile states them.
+ */
+export const monitorSelections: Readonly<Record<MediaApplication, readonly string[]>> =
+  perMediaApplication((profile) => profile.monitorSelections);
 
 export function supportsMonitorSelection(application: MediaApplication, monitor: string): boolean {
   return monitorSelections[application].includes(monitor);
@@ -360,12 +360,11 @@ export async function readLookupCandidate(
   kind: MediaLookupKind,
   metadataId: number,
 ): Promise<LookupCandidate | undefined> {
-  const route = lookupRoutes[kind];
-  const body = await client.get(route, { term: lookupTerms[kind](metadataId) });
+  const lookup = mediaApplicationProfiles[lookupApplications[kind]].lookup;
+  const route = lookup.route;
+  const body = await client.get(route, { term: lookup.term(metadataId) });
   const results = parseUpstream(z.array(candidateSchema), body, application, route);
-  const match = results.find(
-    (result) => count(kind === "series_lookup" ? result.tvdbId : result.tmdbId) === metadataId,
-  );
+  const match = results.find((result) => count(result[lookup.metadataIdField]) === metadataId);
   if (match === undefined) {
     return undefined;
   }
@@ -392,32 +391,15 @@ export function addMediaPayload(
   candidate: LookupCandidate,
   request: AddMediaRequest,
 ): UpstreamBody {
-  const monitored = request.monitor !== "none";
-  const shared = {
+  return {
     ...candidate.resource,
     id: 0,
     rootFolderPath: request.rootFolderPath,
     qualityProfileId: request.qualityProfileId,
-    monitored,
+    monitored: request.monitor !== "none",
     ...(request.tagIds === undefined ? {} : { tags: [...request.tagIds] }),
+    addOptions: mediaApplicationProfiles[application].addOptions(request),
   };
-
-  return application === "sonarr"
-    ? {
-        ...shared,
-        addOptions: {
-          monitor: request.monitor,
-          searchForMissingEpisodes: request.searchOnAdd,
-          searchForCutoffUnmetEpisodes: false,
-        },
-      }
-    : {
-        ...shared,
-        addOptions: {
-          monitor: monitored ? "movieOnly" : "none",
-          searchForMovie: request.searchOnAdd,
-        },
-      };
 }
 
 /**
@@ -434,7 +416,7 @@ export async function createMedia(
   application: MediaApplication,
   payload: UpstreamBody,
 ): Promise<UpstreamResource | undefined> {
-  const route = application === "sonarr" ? recordRoutes.series : recordRoutes.movie;
+  const route = mediaApplicationProfiles[application].record.route;
   const body = await client.post(route, payload);
   if (body === undefined) {
     return undefined;

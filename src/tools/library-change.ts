@@ -5,6 +5,7 @@ import {
   createMedia,
   currentTagIds,
   type LookupCandidate,
+  lookupApplications,
   monitorSelections,
   type RecordChanges,
   readConfigurationRecords,
@@ -55,7 +56,13 @@ import type {
   MediaLookupKind,
   MediaRecordKind,
 } from "../adapters/library/model.js";
-import { isMediaApplication, mediaRecordKinds } from "../adapters/library/model.js";
+import {
+  isMediaApplication,
+  isMediaFileKind,
+  isMediaLookupKind,
+  mediaRecordKinds,
+} from "../adapters/library/model.js";
+import { mediaApplicationProfiles, modelsSeasons } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import {
@@ -532,11 +539,6 @@ function effect(
 /* add_media                                                                   */
 /* -------------------------------------------------------------------------- */
 
-const lookupKindApplications: Readonly<Record<MediaLookupKind, MediaApplication>> = {
-  series_lookup: "sonarr",
-  movie_lookup: "radarr",
-};
-
 /**
  * Validates an add before anything is created.
  *
@@ -569,10 +571,10 @@ async function readAddPreconditions(
     return blocked(identity.error);
   }
   const kind = identity.value.kind;
-  if (kind !== "series_lookup" && kind !== "movie_lookup") {
+  if (!isMediaLookupKind(kind)) {
     return blocked(invalid(invocation, "lookup must name a metadata lookup result"));
   }
-  if (lookupKindApplications[kind] !== application) {
+  if (lookupApplications[kind] !== application) {
     return blocked(unsupported(invocation, "that lookup result belongs to another application"));
   }
 
@@ -1208,7 +1210,7 @@ function resolveFileIdentity(
   }
 
   const kind = entry.payload.snapshot.detail?.kind;
-  if (kind !== "episode_file" && kind !== "movie_file") {
+  if (!isMediaFileKind(kind)) {
     return { ok: false, error: invalid(invocation, "this file reference does not name a file") };
   }
   if (fileApplications[kind] !== application) {
@@ -1597,7 +1599,8 @@ async function readRenamePreconditions(
       invalid(
         invocation,
         `this instance proposes ${proposals.length} renames for that selection and one call may disclose at most ${maxRenameProposals}${
-          application === "sonarr" && identity.value.seasonNumber === undefined
+          modelsSeasons(mediaApplicationProfiles[application]) &&
+          identity.value.seasonNumber === undefined
             ? "; select a single season instead"
             : ""
         }`,

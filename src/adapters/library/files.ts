@@ -1,7 +1,14 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
+import { kindFacts, kindOwners, mediaApplicationProfiles } from "../media-application.js";
 import type { ResourceRewrite, UpstreamResource } from "./changes.js";
-import type { MediaApplication, MediaFileKind, MediaRecordKind } from "./model.js";
+import {
+  type MediaApplication,
+  type MediaFileKind,
+  type MediaRecordKind,
+  mediaApplications,
+  mediaFileKinds,
+} from "./model.js";
 import {
   count,
   optionalUpstreamId,
@@ -32,16 +39,20 @@ import {
  * reachable for exactly two workflows and nothing else.
  */
 
-const fileRoutes: Readonly<Record<MediaFileKind, string>> = {
-  episode_file: "episodefile",
-  movie_file: "moviefile",
-};
+/**
+ * Which application models which file kind, derived from the file kind each
+ * application's profile names rather than probed.
+ */
+export const fileApplications: Readonly<Record<MediaFileKind, MediaApplication>> = kindOwners(
+  mediaFileKinds,
+  (profile) => [profile.file.kind],
+);
 
-/** Which application models which file kind, stated once rather than probed. */
-export const fileApplications: Readonly<Record<MediaFileKind, MediaApplication>> = {
-  episode_file: "sonarr",
-  movie_file: "radarr",
-};
+/** The route each file kind is read, edited, and deleted on, as its owner names it. */
+const fileRoutes: Readonly<Record<MediaFileKind, string>> = kindFacts(
+  fileApplications,
+  (profile) => profile.file.route,
+);
 
 /**
  * The record a file hangs off.
@@ -51,10 +62,10 @@ export const fileApplications: Readonly<Record<MediaFileKind, MediaApplication>>
  * one movie, and a request that spanned two of them would ask a handler for
  * something it has no single answer to.
  */
-export const fileParentKinds: Readonly<Record<MediaFileKind, MediaRecordKind>> = {
-  episode_file: "series",
-  movie_file: "movie",
-};
+export const fileParentKinds: Readonly<Record<MediaFileKind, MediaRecordKind>> = kindFacts(
+  fileApplications,
+  (profile) => profile.record.kind,
+);
 
 const qualityWrapperSchema = z.looseObject({
   quality: z.looseObject({ id: optionalUpstreamId, name: upstreamText }).nullish(),
@@ -103,8 +114,8 @@ export async function readFileResource(
  * that names it groups under where it actually is now.
  */
 export function fileParentId(kind: MediaFileKind, resource: FileResource): number | undefined {
-  const parent = kind === "episode_file" ? resource.seriesId : resource.movieId;
-  const id = count(parent);
+  const parent = mediaApplicationProfiles[fileApplications[kind]].record.field;
+  const id = count(resource[parent]);
   return id === undefined || id <= 0 ? undefined : id;
 }
 
@@ -309,21 +320,16 @@ export interface DeletionChoices {
  * The query one record deletion is sent with.
  *
  * Both applications offer the same two choices under different names, so the
- * spelling is translated here rather than assumed to be shared. Both parameters
- * are always sent explicitly, including when they are false: leaving one out
- * would let an instance's own default decide something this server requires the
- * caller to have decided.
+ * spelling is translated by each application's profile rather than assumed to
+ * be shared. Both parameters are always sent explicitly, including when they
+ * are false: leaving one out would let an instance's own default decide
+ * something this server requires the caller to have decided.
  */
 export function recordDeletionQuery(
   application: MediaApplication,
   choices: DeletionChoices,
 ): UpstreamQuery {
-  return application === "sonarr"
-    ? {
-        deleteFiles: choices.deleteFiles,
-        addImportListExclusion: choices.addImportListExclusion,
-      }
-    : { deleteFiles: choices.deleteFiles, addImportExclusion: choices.addImportListExclusion };
+  return mediaApplicationProfiles[application].deletionQuery(choices);
 }
 
 /** Removes one library record, with whatever the query explicitly asked for. */
@@ -334,6 +340,19 @@ export function deleteRecordResource(
 ): Promise<unknown> {
   return client.delete(path, query);
 }
+
+/**
+ * Every media application's file-count field, in the order the set is declared.
+ *
+ * A deletion's read set is a fingerprint, not a choice of one application's
+ * field: it observes the first count a record reports under any of these names,
+ * which is application-independent and hashes exactly what it always has. A
+ * record that reports a count under another application's name is a record
+ * whose data changed, and a plan that disclosed destroying it must notice.
+ */
+const fileCountFields: readonly string[] = mediaApplications.map(
+  (application) => mediaApplicationProfiles[application].record.fileCount,
+);
 
 /**
  * The state a deletion's read set is built from.
@@ -365,7 +384,10 @@ export function recordDeletionState(
   return {
     id: resource.id,
     hasFile: resource.hasFile,
-    fileCount: statistics?.episodeFileCount ?? statistics?.movieFileCount,
+    fileCount: fileCountFields.reduce<unknown>(
+      (found, field) => found ?? statistics?.[field],
+      undefined,
+    ),
     sizeOnDisk: statistics?.sizeOnDisk,
   };
 }
@@ -441,10 +463,8 @@ export async function readRenameProposals(
   target: RenameTarget,
 ): Promise<readonly RenameProposal[]> {
   const route = "rename";
-  const query: UpstreamQuery =
-    application === "sonarr"
-      ? { seriesId: target.id, seasonNumber: target.seasonNumber }
-      : { movieId: target.id };
+  const profile = mediaApplicationProfiles[application];
+  const query = profile.renameQuery(target);
   const proposals = parseUpstream(
     z.array(renameProposalSchema),
     await client.get(route, query),
@@ -453,7 +473,7 @@ export async function readRenameProposals(
   );
 
   return proposals.flatMap((proposal) => {
-    const fileId = count(application === "sonarr" ? proposal.episodeFileId : proposal.movieFileId);
+    const fileId = count(proposal[profile.file.field]);
     return fileId === undefined || fileId <= 0
       ? []
       : [
@@ -472,31 +492,25 @@ export const commandWorkflows = ["rename_files", "move_record"] as const;
 export type CommandWorkflow = (typeof commandWorkflows)[number];
 
 /**
- * The upstream commands this server is allowed to start, by workflow.
+ * The upstream command this server is allowed to start for one workflow.
  *
  * The command endpoint accepts any command an instance knows, so nothing but
- * this table decides which ones are reachable. A workflow names a normalized
- * intent and the table names the one command it may become — there is no
- * passthrough, no caller-supplied name, and no default, so a command this
- * project has not deliberately allowed cannot be started through it.
+ * the allowlist in each application's profile decides which ones are
+ * reachable. A workflow names a normalized intent and the allowlist names the
+ * one command it may become — there is no passthrough, no caller-supplied name,
+ * and no default, so a command this project has not deliberately allowed
+ * cannot be started through it.
  */
-const allowedCommands: Readonly<
-  Record<MediaApplication, Readonly<Record<CommandWorkflow, string>>>
-> = {
-  sonarr: { rename_files: "RenameFiles", move_record: "MoveSeries" },
-  radarr: { rename_files: "RenameFiles", move_record: "MoveMovie" },
-};
-
 export function upstreamCommandName(
   application: MediaApplication,
   workflow: CommandWorkflow,
 ): string {
-  return allowedCommands[application][workflow];
+  return mediaApplicationProfiles[application].commands[workflow];
 }
 
 /** Names every command this server can start, so a test can hold it to the set. */
 export function allowedCommandNames(application: MediaApplication): readonly string[] {
-  return commandWorkflows.map((workflow) => allowedCommands[application][workflow]);
+  return commandWorkflows.map((workflow) => upstreamCommandName(application, workflow));
 }
 
 /** The rename command's payload: one parent record and the files to rename. */
@@ -505,9 +519,7 @@ export function renameCommandPayload(
   parentId: number,
   fileIds: readonly number[],
 ): UpstreamBody {
-  return application === "sonarr"
-    ? { seriesId: parentId, files: [...fileIds] }
-    : { movieId: parentId, files: [...fileIds] };
+  return mediaApplicationProfiles[application].bulkFileBody(parentId, fileIds);
 }
 
 export interface MoveRequest {
@@ -535,13 +547,7 @@ export function moveCommandPayload(
   application: MediaApplication,
   request: MoveRequest,
 ): UpstreamBody {
-  const shared = {
-    sourcePath: request.sourcePath,
-    destinationPath: request.destinationPath,
-  };
-  return application === "sonarr"
-    ? { ...shared, seriesId: request.recordId }
-    : { ...shared, movieId: request.recordId };
+  return mediaApplicationProfiles[application].moveBody(request);
 }
 
 /**

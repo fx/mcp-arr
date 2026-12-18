@@ -62,5 +62,5 @@ Changes 0036 and 0037 are a behavior-preserving refactor: no published byte, fix
 | 0033 | [Media as the Default Toolset](changes/0033-media-default-toolset.md) | [Tool Contracts](specs/tool-contracts/) | complete | 0031, 0032 |
 | 0034 | [Container Image](changes/0034-container-image.md) | [Architecture](specs/architecture/) | complete | 0030 |
 | 0035 | [Fixtures at Newer Versions](changes/0035-fixtures-at-newer-versions.md) | [Architecture](specs/architecture/) | complete | — |
-| 0036 | [Media Application Profiles](changes/0036-media-application-profiles.md) | [Architecture](specs/architecture/) | draft | — |
+| 0036 | [Media Application Profiles](changes/0036-media-application-profiles.md) | [Architecture](specs/architecture/) | complete | — |
 | 0037 | [Media Toolset Kind Profiles](changes/0037-media-toolset-kind-profiles.md) | [Media Toolset](specs/media-toolset/) | draft | 0036 |

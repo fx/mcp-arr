@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { mediaActivityApplications } from "../src/adapters/activity/requests.js";
+import { isMediaApplication, mediaApplications } from "../src/adapters/library/model.js";
 import {
   applicationDescriptors,
   applicationIds,
   describeApplication,
+  mediaApplicationIds,
 } from "../src/applications.js";
+import { mediaOperationApplications } from "../src/tools/operations.js";
+import { mediaApplicationSchema } from "../src/tools/schemas/common.js";
 import { minimumFixtureTuples } from "./support/fixtures.js";
 
 describe("applicationDescriptors", () => {
@@ -56,5 +61,31 @@ describe("describeApplication", () => {
     expect(() => describeApplication("lidarr" as (typeof applicationIds)[number])).toThrow(
       "Unknown application: lidarr",
     );
+  });
+});
+
+describe("mediaApplicationIds", () => {
+  it("declares a subset of the applications, each once", () => {
+    for (const application of mediaApplicationIds) {
+      expect(applicationIds).toContain(application);
+    }
+    expect(new Set(mediaApplicationIds).size).toBe(mediaApplicationIds.length);
+  });
+
+  it("is the one enumeration every other enumeration of the set is derived from", () => {
+    expect([...mediaApplications]).toEqual([...mediaApplicationIds]);
+    expect([...mediaApplicationSchema.options]).toEqual([...mediaApplicationIds]);
+    expect(applicationIds.filter((application) => isMediaApplication(application))).toEqual([
+      ...mediaApplicationIds,
+    ]);
+  });
+
+  it("is what every written-out media support list names members of", () => {
+    for (const supported of [mediaActivityApplications, mediaOperationApplications]) {
+      expect(supported.length).toBeGreaterThan(0);
+      for (const application of supported) {
+        expect(mediaApplicationIds).toContain(application);
+      }
+    }
   });
 });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
+import type { UpstreamClient } from "../../http/client.js";
 import type { MediaApplication, MediaRef } from "../library/model.js";
 import { mediaRef } from "../library/model.js";
 import {
@@ -22,6 +22,11 @@ import {
   upstreamText,
 } from "../library/parse.js";
 import type { DetailLevel } from "../library/requests.js";
+import {
+  episodesOf,
+  type MediaActivityProfile,
+  mediaApplicationProfiles,
+} from "../media-application.js";
 import type {
   BlocklistRecord,
   DiskCondition,
@@ -77,36 +82,23 @@ export const mediaRoutes = {
   queueDetails: "queue/details",
   blocklist: "blocklist",
   diskSpace: "diskspace",
-  historySeries: "history/series",
-  historyMovie: "history/movie",
 } as const;
 
-/** How one application names the things the shared payloads have in common. */
-export interface MediaProfile {
-  readonly application: MediaApplication;
-  /** Extra include flags the queue and queue-detail endpoints accept. */
-  readonly queueInclude: UpstreamQuery;
-  /** The route and parameter that answer one media record's history. */
-  readonly history: { readonly route: string; readonly parameter: string };
-  readonly detailParameter: string;
-}
+/**
+ * How one application names the things the shared payloads have in common.
+ *
+ * A view of that application's {@link mediaApplicationProfiles} entry rather
+ * than a second table: the field a row is filed under here is the same fact
+ * the import and library adapters read, so it is stated once.
+ */
+export type MediaProfile = MediaActivityProfile;
 
-export const sonarrProfile: MediaProfile = {
-  application: "sonarr",
-  queueInclude: { includeUnknownSeriesItems: true, includeSeries: true, includeEpisode: true },
-  history: { route: mediaRoutes.historySeries, parameter: "seriesId" },
-  detailParameter: "seriesId",
-};
+export const sonarrProfile: MediaProfile = mediaApplicationProfiles.sonarr.activity;
 
-export const radarrProfile: MediaProfile = {
-  application: "radarr",
-  queueInclude: { includeUnknownMovieItems: true, includeMovie: true },
-  history: { route: mediaRoutes.historyMovie, parameter: "movieId" },
-  detailParameter: "movieId",
-};
+export const radarrProfile: MediaProfile = mediaApplicationProfiles.radarr.activity;
 
 export function profileFor(application: MediaApplication): MediaProfile {
-  return application === "sonarr" ? sonarrProfile : radarrProfile;
+  return mediaApplicationProfiles[application].activity;
 }
 
 const statusMessageSchema = z.object({
@@ -183,8 +175,7 @@ function mediaIdOf(
     readonly movieId?: number | null | undefined;
   },
 ): number | undefined {
-  const value = profile.application === "sonarr" ? record.seriesId : record.movieId;
-  const id = count(value);
+  const id = count(record[profile.record.field]);
   // Upstream reports zero for a row it could not associate with anything — an
   // unknown download-client item — and zero is not an identifier.
   return id === undefined || id <= 0 ? undefined : id;
@@ -194,7 +185,7 @@ function mediaAssociation(profile: MediaProfile, id: number | undefined): MediaR
   if (id === undefined) {
     return undefined;
   }
-  return mediaRef(profile.application, profile.application === "sonarr" ? "series" : "movie", id);
+  return mediaRef(profile.application, profile.record.kind, id);
 }
 
 function episodeAssociation(
@@ -202,10 +193,11 @@ function episodeAssociation(
   value: number | null | undefined,
 ): MediaRef | undefined {
   const id = count(value);
-  if (profile.application !== "sonarr" || id === undefined || id <= 0) {
+  const episodes = episodesOf(profile);
+  if (episodes === undefined || id === undefined || id <= 0) {
     return undefined;
   }
-  return mediaRef("sonarr", "episode", id);
+  return mediaRef(profile.application, episodes.kind, id);
 }
 
 /**

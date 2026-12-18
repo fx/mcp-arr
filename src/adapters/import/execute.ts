@@ -2,6 +2,7 @@ import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import type { MediaApplication } from "../library/model.js";
+import { mediaApplicationProfiles } from "../media-application.js";
 import {
   type CandidateOrigin,
   type ImportScanContext,
@@ -167,7 +168,7 @@ export async function submitManualImport(
     }
     const { context, row, path } = found.recovered;
     const entry = prepareFile(context, row, path, file.patch, file.identity);
-    if (file.approved !== undefined && !targets(entry.entry, file.approved)) {
+    if (file.approved !== undefined && !targets(application, entry.entry, file.approved)) {
       return {
         status: "moved",
         identity: file.identity,
@@ -221,8 +222,12 @@ export async function submitManualImport(
  * movie and episodes. The entry is the very object the command will carry, so
  * what is compared is what is sent.
  */
-function targets(entry: UpstreamBody, approved: ImportTargets): boolean {
-  const mediaId = entry.seriesId ?? entry.movieId;
+function targets(
+  application: MediaApplication,
+  entry: UpstreamBody,
+  approved: ImportTargets,
+): boolean {
+  const mediaId = entry[mediaApplicationProfiles[application].record.field];
   const episodes = Array.isArray(entry.episodeIds) ? entry.episodeIds : [];
   const sorted = (values: readonly unknown[]) =>
     JSON.stringify([...values].sort((left, right) => Number(left) - Number(right)));

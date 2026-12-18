@@ -9,6 +9,7 @@ import {
 } from "../library/files.js";
 import type { MediaApplication } from "../library/model.js";
 import { count, parseUpstream, upstreamNumber, upstreamText } from "../library/parse.js";
+import { episodesOf, mediaApplicationProfiles } from "../media-application.js";
 import {
   type CandidateOrigin,
   reprocessCandidate,
@@ -113,7 +114,7 @@ export async function compileCorrections(
     if (!corrections.episodeIds.every(isRecordIdentifier)) {
       return { status: "invalid", reason: "that is not an episode this server can name" };
     }
-    if (application !== "sonarr") {
+    if (episodesOf(mediaApplicationProfiles[application]) === undefined) {
       return {
         status: "invalid",
         reason: "only a series application maps a file to episodes",

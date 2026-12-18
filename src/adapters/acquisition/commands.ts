@@ -7,6 +7,7 @@ import {
   type UpstreamCommandObservation,
 } from "../../state/jobs.js";
 import { safeText } from "../activity/parse.js";
+import { recordRoutes } from "../library/changes.js";
 import {
   flag,
   parseUpstream,
@@ -130,20 +131,6 @@ function commandMessage(value: string | null | undefined): string | undefined {
   return safeReason(safeText(value));
 }
 
-/**
- * The route each application answers one record of a searchable kind on.
- *
- * These are the reads the precondition check makes, and they exist for exactly
- * that: the command endpoint accepts a search for a record that no longer
- * exists without complaint, so the record itself has to be looked at before the
- * command is sent.
- */
-const recordRoutes: Readonly<Record<"series" | "episode" | "movie", string>> = {
-  series: "series",
-  episode: "episode",
-  movie: "movie",
-};
-
 /** The half of a searched record whose change or disappearance matters. */
 const searchedRecordSchema = z.object({
   id: upstreamId,
@@ -162,6 +149,15 @@ function recordState(kind: string, record: z.infer<typeof searchedRecordSchema>)
   return `${kind}:${record.id}:monitored=${String(flag(record.monitored) ?? "unknown")}`;
 }
 
+/**
+ * Reads one searched record on the route the application that owns its kind
+ * names for it.
+ *
+ * These are the reads the precondition check makes, and they exist for exactly
+ * that: the command endpoint accepts a search for a record that no longer
+ * exists without complaint, so the record itself has to be looked at before the
+ * command is sent.
+ */
 async function readRecord(
   client: UpstreamClient,
   application: ApplicationId,

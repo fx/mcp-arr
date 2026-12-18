@@ -2,6 +2,24 @@ export const applicationIds = ["sonarr", "radarr", "prowlarr"] as const;
 
 export type ApplicationId = (typeof applicationIds)[number];
 
+/**
+ * The applications that own a media library, declared once. Prowlarr has none.
+ *
+ * Every other enumeration of this set — the library model's list and guard,
+ * the published `application` enum of the media-only tool variants — is
+ * derived from this one, and every behavior that differs between its members
+ * is described per member in `src/adapters/media-application.ts`, in tables a
+ * member added here fails to compile until it is described in.
+ *
+ * A list of the applications one operation serves is not an enumeration of
+ * this set and is never derived from it: it is written out where the operation
+ * is declared, so a member added here is refused by every operation that has
+ * not deliberately been extended to serve it.
+ */
+export const mediaApplicationIds = ["sonarr", "radarr"] as const satisfies readonly ApplicationId[];
+
+export type MediaApplication = (typeof mediaApplicationIds)[number];
+
 export type ApplicationApiVersion = "v1" | "v3";
 
 export interface ApplicationDescriptor {

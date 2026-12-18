@@ -1,4 +1,4 @@
-import type { ApplicationId } from "../../applications.js";
+import type { ApplicationId, MediaApplication } from "../../applications.js";
 import type { DetailLevel } from "../library/requests.js";
 
 /**
@@ -26,7 +26,16 @@ export const activityViews = [
 
 export type ActivityView = (typeof activityViews)[number];
 
-const media = ["sonarr", "radarr"] as const;
+/**
+ * The media applications the queue, blocklist, and disk-space views serve.
+ *
+ * Written out rather than derived from the declared media application set: a
+ * member added to that set is refused by these views until they are extended
+ * to serve it, rather than served by them on another application's terms.
+ */
+export const mediaActivityApplications: readonly MediaApplication[] = ["sonarr", "radarr"];
+
+const media = mediaActivityApplications;
 const every = ["sonarr", "radarr", "prowlarr"] as const;
 const prowlarr = ["prowlarr"] as const;
 

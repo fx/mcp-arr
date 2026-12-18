@@ -12,10 +12,11 @@ import type {
   WantedItem,
   WantedReason,
 } from "../adapters/library/model.js";
-import { mediaRefKey } from "../adapters/library/model.js";
+import { isMediaFileKind, mediaRefKey } from "../adapters/library/model.js";
 import { queryDigest } from "../adapters/library/paging.js";
 import type { LibraryQueryRequest } from "../adapters/library/requests.js";
 import { type LibraryViewData, runLibraryQuery } from "../adapters/library/service.js";
+import { assertNever } from "../adapters/media-application.js";
 import type { ReferenceStore } from "../state/references.js";
 import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
@@ -68,7 +69,7 @@ function list<TValue>(values: readonly TValue[] | undefined): TValue[] | undefin
  * ever being handed out as something a media mutation would accept.
  */
 function referenceKindFor(kind: MediaKind): "media" | "media_file" {
-  return kind === "episode_file" || kind === "movie_file" ? "media_file" : "media";
+  return isMediaFileKind(kind) ? "media_file" : "media";
 }
 
 /**
@@ -262,81 +263,88 @@ function publishRecordBase(item: MediaItem, mint: ReferenceMinter) {
 function publishMediaRecord(item: MediaItem, mint: ReferenceMinter): LibraryMediaRecord {
   const base = publishRecordBase(item, mint);
 
-  if (item.application === "sonarr") {
-    const fields = item.sonarr;
-    switch (fields.kind) {
-      case "series":
-        return {
-          ...base,
-          kind: "series",
-          application: "sonarr",
-          sonarr: {
-            seriesType: fields.seriesType,
-            network: fields.network,
-            tvdbId: fields.tvdbId,
-            ended: fields.ended,
-            seasonCount: fields.seasonCount,
-          },
-        };
-      case "season":
-        return {
-          ...base,
-          kind: "season",
-          application: "sonarr",
-          sonarr: {
-            seriesId: fields.seriesId,
-            seasonNumber: fields.seasonNumber,
-            episodeCount: fields.episodeCount,
-            episodeFileCount: fields.episodeFileCount,
-          },
-        };
-      case "episode":
-        return {
-          ...base,
-          kind: "episode",
-          application: "sonarr",
-          sonarr: {
-            seriesId: fields.seriesId,
-            seriesTitle: fields.seriesTitle,
-            seasonNumber: fields.seasonNumber,
-            episodeNumber: fields.episodeNumber,
-            absoluteEpisodeNumber: fields.absoluteEpisodeNumber,
-            airDate: fields.airDate,
-            airDateUtc: fields.airDateUtc,
-            hasFile: fields.hasFile,
-            finaleType: fields.finaleType,
-          },
-        };
+  switch (item.application) {
+    case "sonarr": {
+      const fields = item.sonarr;
+      switch (fields.kind) {
+        case "series":
+          return {
+            ...base,
+            kind: "series",
+            application: "sonarr",
+            sonarr: {
+              seriesType: fields.seriesType,
+              network: fields.network,
+              tvdbId: fields.tvdbId,
+              ended: fields.ended,
+              seasonCount: fields.seasonCount,
+            },
+          };
+        case "season":
+          return {
+            ...base,
+            kind: "season",
+            application: "sonarr",
+            sonarr: {
+              seriesId: fields.seriesId,
+              seasonNumber: fields.seasonNumber,
+              episodeCount: fields.episodeCount,
+              episodeFileCount: fields.episodeFileCount,
+            },
+          };
+        case "episode":
+          return {
+            ...base,
+            kind: "episode",
+            application: "sonarr",
+            sonarr: {
+              seriesId: fields.seriesId,
+              seriesTitle: fields.seriesTitle,
+              seasonNumber: fields.seasonNumber,
+              episodeNumber: fields.episodeNumber,
+              absoluteEpisodeNumber: fields.absoluteEpisodeNumber,
+              airDate: fields.airDate,
+              airDateUtc: fields.airDateUtc,
+              hasFile: fields.hasFile,
+              finaleType: fields.finaleType,
+            },
+          };
+        default:
+          return assertNever(fields);
+      }
     }
+    case "radarr": {
+      const fields = item.radarr;
+      if (fields.kind === "movie") {
+        return {
+          ...base,
+          kind: "movie",
+          application: "radarr",
+          radarr: {
+            tmdbId: fields.tmdbId,
+            imdbId: fields.imdbId,
+            minimumAvailability: fields.minimumAvailability,
+            hasFile: fields.hasFile,
+            studio: fields.studio,
+            collection: fields.collection,
+            releaseDates: fields.releaseDates,
+          },
+        };
+      }
+      return {
+        ...base,
+        kind: "collection",
+        application: "radarr",
+        radarr: {
+          tmdbId: fields.tmdbId,
+          movieCount: fields.movieCount,
+          searchOnAdd: fields.searchOnAdd,
+        },
+      };
+    }
+    default:
+      return assertNever(item);
   }
-
-  const fields = item.radarr;
-  if (fields.kind === "movie") {
-    return {
-      ...base,
-      kind: "movie",
-      application: "radarr",
-      radarr: {
-        tmdbId: fields.tmdbId,
-        imdbId: fields.imdbId,
-        minimumAvailability: fields.minimumAvailability,
-        hasFile: fields.hasFile,
-        studio: fields.studio,
-        collection: fields.collection,
-        releaseDates: fields.releaseDates,
-      },
-    };
-  }
-  return {
-    ...base,
-    kind: "collection",
-    application: "radarr",
-    radarr: {
-      tmdbId: fields.tmdbId,
-      movieCount: fields.movieCount,
-      searchOnAdd: fields.searchOnAdd,
-    },
-  };
 }
 
 /**
@@ -396,8 +404,9 @@ function publishMediaFile(file: MediaFile, mint: ReferenceMinter): LibraryMediaF
           },
   };
 
-  return file.application === "sonarr"
-    ? {
+  switch (file.application) {
+    case "sonarr":
+      return {
         ...base,
         kind: "episode_file",
         application: "sonarr",
@@ -406,13 +415,17 @@ function publishMediaFile(file: MediaFile, mint: ReferenceMinter): LibraryMediaF
           seasonNumber: file.sonarr.seasonNumber,
           episodeIds: [...file.sonarr.episodeIds],
         },
-      }
-    : {
+      };
+    case "radarr":
+      return {
         ...base,
         kind: "movie_file",
         application: "radarr",
         radarr: { movieId: file.radarr.movieId, edition: file.radarr.edition },
       };
+    default:
+      return assertNever(file);
+  }
 }
 
 /**
@@ -466,8 +479,9 @@ function publishLookupResult(result: LookupResult, mint: ReferenceMinter): Libra
     detail: publishDetail(result.detail),
   };
 
-  return result.application === "sonarr"
-    ? {
+  switch (result.application) {
+    case "sonarr":
+      return {
         ...base,
         application: "sonarr",
         sonarr: {
@@ -475,8 +489,9 @@ function publishLookupResult(result: LookupResult, mint: ReferenceMinter): Libra
           seriesType: result.sonarr.seriesType,
           network: result.sonarr.network,
         },
-      }
-    : {
+      };
+    case "radarr":
+      return {
         ...base,
         application: "radarr",
         radarr: {
@@ -485,6 +500,9 @@ function publishLookupResult(result: LookupResult, mint: ReferenceMinter): Libra
           studio: result.radarr.studio,
         },
       };
+    default:
+      return assertNever(result);
+  }
 }
 
 /**
