@@ -1785,15 +1785,22 @@ export function classifyValue(key, parent, container, value, application = undef
  * sits; empty for a string no rule lists, a shape, or a named field's value.
  */
 export function structuralApplicationsOf(key, parent, container, value) {
-  if (
-    typeof value !== "string" ||
-    isStructuralShape(value) ||
-    identifyingFieldOf(key, parent, container) !== undefined
-  ) {
-    return [];
-  }
-  return fixtureApplications.filter(
-    (application) => classifyValue(key, parent, container, value, application) === undefined,
+  return fixtureApplications.filter((application) =>
+    isListedWord(key, parent, container, value, application),
+  );
+}
+
+/**
+ * Whether one string is a word a structural rule lists, for the application
+ * the body is recorded from, where it sits: an exact member of a closed set,
+ * not a shape and not a named field's value.
+ */
+export function isListedWord(key, parent, container, value, application) {
+  return (
+    typeof value === "string" &&
+    !isStructuralShape(value) &&
+    identifyingFieldOf(key, parent, container) === undefined &&
+    classifyValue(key, parent, container, value, application) === undefined
   );
 }
 

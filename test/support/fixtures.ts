@@ -42,6 +42,8 @@ export {
   listedVocabularies,
   loadFixture,
   minimumFixtureTuples,
+  providerVocabularies,
+  sensitiveScreensOf,
   shippedLanguages,
   structuralApplicationsOf,
   structuralRules,

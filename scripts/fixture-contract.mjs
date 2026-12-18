@@ -7,6 +7,7 @@ import {
   coversValue,
   factOf,
   identifyingFieldOf,
+  isListedWord,
   isNeutralFactLeaf,
   isNeutralIdentifyingValue,
   isPathStandIn,
@@ -35,6 +36,7 @@ export {
   structuralApplicationsOf,
   structuralRules,
 } from "./identifying-content.mjs";
+export { providerVocabularies } from "./structural-vocabulary.mjs";
 
 /**
  * The recorded fixture contract: which fixtures exist, what each one must
@@ -416,6 +418,14 @@ const mediaFileExtensionPattern = new RegExp(
   "giu",
 );
 
+/**
+ * The screens that read a dotted name as a host, which an exact member of a
+ * closed list is not held to: `tvshow.nfo with full series metadata` is a
+ * setting's help text the application publishes, and `ntfy.sh` a product's
+ * name, and neither names anyone's host. Every other screen still applies.
+ */
+const hostnameScreens = new Set(["hostname", "internal hostname"]);
+
 /** Whether a value is text known to be a file's, whose extension the hostname screen sets aside. */
 const isKnownFileText = (text, legacy, field) =>
   field === "path" ||
@@ -627,7 +637,7 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
   }
   if (context.fact !== undefined && typeof value !== "object") {
     if (typeof value === "string") {
-      screenText(value, location, isKnownFileText(value, legacy));
+      screenText(value, location, { isFileText: isKnownFileText(value, legacy) });
     }
     // Only a fixture with its own legacy entry is held to the lenient form.
     if (!isNeutralFactLeaf(context.fact, context.key, value, legacy === undefined, legacy)) {
@@ -647,7 +657,13 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
     return;
   }
 
-  screenText(value, location, isKnownFileText(value, legacy, context.coveredBy));
+  screenText(value, location, {
+    isFileText: isKnownFileText(value, legacy, context.coveredBy),
+    // Only a word judged where it sits, for the body's application, is listed.
+    isListedWord:
+      context.classified !== true &&
+      isListedWord(context.key, context.parent ?? {}, context.container, value, application),
+  });
   // Every string is identifying unless a rule recognizes it as structure,
   // wherever it sits — under a key, in a list of lists, or at the root — and
   // it is judged after the screens above, so a credential or a host is
@@ -667,15 +683,33 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
 }
 
 /**
- * Refuses one piece of text, whether it arrived as a value or as a key. A
- * media extension is set aside only from text `isFileText` says is a file's.
+ * Which of the sensitive-text screens one piece of text trips, read whole,
+ * for the test that sweeps the closed lists for words that read as a host.
  */
-function screenText(text, location, isFileText = false) {
+export function sensitiveScreensOf(text) {
+  return [
+    ...(containsIpAddress(text) ? ["IP address"] : []),
+    ...sensitiveValuePatterns
+      .filter(([, pattern]) => pattern.test(text))
+      .map(([description]) => description),
+  ];
+}
+
+/**
+ * Refuses one piece of text, whether it arrived as a value or as a key. A
+ * media extension is set aside only from text `isFileText` says is a file's,
+ * and the hostname screens are not applied to a word `isListedWord` says a
+ * closed list holds; a key is neither, and is screened whole.
+ */
+function screenText(text, location, { isFileText = false, isListedWord = false } = {}) {
   if (containsIpAddress(text)) {
     throw new Error(`Sensitive IP address is not allowed at ${location}`);
   }
   const scanned = isFileText ? text.replaceAll(mediaFileExtensionPattern, "") : text;
   for (const [description, pattern] of sensitiveValuePatterns) {
+    if (isListedWord && hostnameScreens.has(description)) {
+      continue;
+    }
     if (pattern.test(scanned)) {
       throw new Error(`Sensitive ${description} is not allowed at ${location}`);
     }

@@ -172,6 +172,18 @@ export declare const contextualFactProbes: readonly (ProbePlacement & {
   readonly key: string;
 })[];
 
+/** The provider vocabulary each group of applications ships. */
+export declare const providerVocabularies: readonly {
+  readonly applications: readonly string[];
+  readonly implementations: Readonly<
+    Record<string, { readonly names: readonly string[]; readonly contracts: readonly string[] }>
+  >;
+  readonly descriptorText: Readonly<Record<string, readonly string[]>>;
+}[];
+
+/** Which sensitive-text screens one piece of text trips, read whole. */
+export declare function sensitiveScreensOf(text: string): string[];
+
 /** The file extensions a stand-in path keeps, and the only ones the hostname screen sets aside. */
 export declare const keptFileExtensions: readonly string[];
 

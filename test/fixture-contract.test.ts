@@ -20,7 +20,9 @@ import {
   listedVocabularies,
   loadFixture,
   minimumFixtureTuples,
+  providerVocabularies,
   type RecordedApplication,
+  sensitiveScreensOf,
   shippedLanguages,
   structuralApplicationsOf,
   validateFixture,
@@ -1133,6 +1135,115 @@ describe("a file's extension and the hostname screen", () => {
         expect(() =>
           validateSanitizedValue(written, "body", undefined, { application }),
         ).not.toThrow();
+      }
+    });
+  }
+});
+
+describe("a listed word that reads as a host", () => {
+  const hostnameScreens = new Set(["hostname", "internal hostname"]);
+  // A word a hostname screen trips, and no other: every other screen still
+  // applies to a listed word, so a word another trips is refused wherever it is.
+  const readsAsHost = (word: string) => {
+    const screens = sensitiveScreensOf(word);
+    return screens.length > 0 && screens.every((screen) => hostnameScreens.has(screen));
+  };
+
+  /** Where a descriptor key's word sits in a provider's settings schema. */
+  const descriptorPlacement = (key: string, word: string): Record<string, unknown> => {
+    switch (key) {
+      case "optionName":
+        return { selectOptions: [{ value: 0, name: word }] };
+      case "optionHint":
+        return { selectOptions: [{ value: 0, name: "", hint: word }] };
+      case "name":
+        return { fields: [{ order: 0, name: word }] };
+      default:
+        return { fields: [{ order: 0, name: "", [key]: word }] };
+    }
+  };
+
+  // One case per word where it sits, listed for every application any group lists it for.
+  const cases = [
+    ...new Map(
+      providerVocabularies
+        .flatMap(({ implementations, descriptorText }) => [
+          ...Object.entries(descriptorText).flatMap(([key, words]) =>
+            words.filter(readsAsHost).map((word) => ({
+              list: `descriptor ${key}`,
+              word,
+              record: descriptorPlacement(key, word),
+            })),
+          ),
+          ...Object.entries(implementations).flatMap(([implementation, { names }]) =>
+            names.filter(readsAsHost).map((word) => ({
+              list: "implementationName",
+              word,
+              record: { implementation, implementationName: word },
+            })),
+          ),
+        ])
+        .map((entry) => [JSON.stringify(entry.record), entry]),
+    ).values(),
+  ].map((entry) => ({
+    ...entry,
+    applications: providerVocabularies
+      .filter(({ implementations, descriptorText }) =>
+        entry.list === "implementationName"
+          ? implementations[String(entry.record.implementation)]?.names.includes(entry.word) ===
+            true
+          : descriptorText[entry.list.slice("descriptor ".length)]?.includes(entry.word) === true,
+      )
+      .flatMap(({ applications }) => applications),
+  }));
+
+  it("finds the words that read as a host only in the settings schemas and provider names", () => {
+    // Every other closed list holds no such word, so the cases below are all of them.
+    const elsewhere = Object.entries(listedVocabularies)
+      .filter(([list]) => !list.startsWith("descriptor "))
+      .flatMap(([list, groups]) =>
+        groups.flatMap(([, words]) => words.filter(readsAsHost).map((word) => `${list}: ${word}`)),
+      );
+    expect(elsewhere).toEqual([]);
+    expect(cases.map(({ word }) => word)).toEqual(
+      expect.arrayContaining([
+        "tvshow.nfo with full series metadata",
+        "Use movie.nfo",
+        "album.nfo",
+        "artist.nfo",
+        "ntfy.sh",
+        "Last.fm Tag",
+        "seedCriteria.seedRatio",
+      ]),
+    );
+  });
+
+  for (const { list, applications, word, record } of cases) {
+    it(`keeps ${list} ${JSON.stringify(word)} in its schema context, and refuses it elsewhere`, () => {
+      for (const application of fixtureApplications) {
+        const body = [record];
+        const label = `${application} ${JSON.stringify(body)}`;
+        if (applications.includes(application)) {
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            label,
+          ).not.toThrow();
+          expect(sanitizeAs(application, body), label).toEqual(body);
+        } else {
+          expect(
+            () => validateSanitizedValue(body, "body", undefined, { application }),
+            label,
+          ).toThrow(/is not allowed|is not neutralized/u);
+          expect(JSON.stringify(sanitizeAs(application, body)), label).not.toContain(word);
+        }
+        // Outside its context, as free text or as a key, it is a host like any other.
+        for (const outside of [{ note: word }, { [word]: 1 }]) {
+          expect(
+            () => validateSanitizedValue([outside], "body", undefined, { application }),
+            `${application} ${JSON.stringify(outside)}`,
+          ).toThrow(/is not allowed/u);
+          expect(JSON.stringify(sanitizeAs(application, [outside]))).not.toContain(word);
+        }
       }
     });
   }

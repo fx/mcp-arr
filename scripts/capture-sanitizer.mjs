@@ -53,9 +53,23 @@ export function createSanitizer(screen, fail, application) {
 
   // Only the screens that refuse a credential, a host, a path, or an address
   // decide this; which text identifies a library is decided by its field.
-  const refusesValue = (value) => {
+  // Where the value sits is passed on, so a word a closed list holds there is
+  // judged as that word rather than as free text that looks like a host.
+  const refusesValue = (value, context) => {
     try {
-      screen(value, "value", undefined, { classified: true });
+      screen(
+        value,
+        "value",
+        undefined,
+        context.classified === true
+          ? { classified: true }
+          : {
+              key: context.key,
+              parent: context.parent,
+              container: context.container,
+              application,
+            },
+      );
       return false;
     } catch {
       return true;
@@ -215,7 +229,7 @@ export function createSanitizer(screen, fail, application) {
     if (shifted !== undefined) {
       return shifted;
     }
-    if (typeof value === "string" && refusesValue(value)) {
+    if (typeof value === "string" && refusesValue(value, context)) {
       return replace(value);
     }
     return value;
