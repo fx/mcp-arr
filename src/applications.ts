@@ -1,4 +1,4 @@
-export const applicationIds = ["sonarr", "radarr", "prowlarr"] as const;
+export const applicationIds = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
 
 export type ApplicationId = (typeof applicationIds)[number];
 
@@ -16,7 +16,11 @@ export type ApplicationId = (typeof applicationIds)[number];
  * is declared, so a member added here is refused by every operation that has
  * not deliberately been extended to serve it.
  */
-export const mediaApplicationIds = ["sonarr", "radarr"] as const satisfies readonly ApplicationId[];
+export const mediaApplicationIds = [
+  "sonarr",
+  "radarr",
+  "lidarr",
+] as const satisfies readonly ApplicationId[];
 
 export type MediaApplication = (typeof mediaApplicationIds)[number];
 
@@ -54,6 +58,7 @@ function describe(
 export const applicationDescriptors: readonly ApplicationDescriptor[] = [
   describe("sonarr", "v3", "4.0.19.2979"),
   describe("radarr", "v3", "6.3.0.10514"),
+  describe("lidarr", "v1", "3.1.6.5079"),
   describe("prowlarr", "v1", "2.5.2.5491"),
 ];
 

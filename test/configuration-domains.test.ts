@@ -96,8 +96,9 @@ describe("the configuration domain table", () => {
           expect(read).toBeUndefined();
           continue;
         }
+        // Lidarr serves no paged exclusion list, so its is windowed here.
         expect(read, `${domain} on ${application}`).toEqual(
-          domain === "import_list_exclusions"
+          domain === "import_list_exclusions" && application !== "lidarr"
             ? { route: `${route}/paged`, upstreamPaged: true }
             : { route, upstreamPaged: false },
         );
@@ -115,9 +116,11 @@ describe("the configuration domain table", () => {
     expect(routeFor("applications", "sonarr")).toBeUndefined();
     expect(routeFor("app_profiles", "radarr")).toBeUndefined();
     expect(routeFor("proxies", "sonarr")).toBeUndefined();
-    // Release profiles are Sonarr's alone; Radarr replaced them with formats.
+    // Release profiles are Sonarr's and Lidarr's; Radarr replaced them with formats.
     expect(routeFor("release_profiles", "radarr")).toBeUndefined();
-    expect(applicationsForDomain("release_profiles")).toEqual(["sonarr"]);
+    expect(applicationsForDomain("release_profiles")).toEqual(["sonarr", "lidarr"]);
+    // Metadata profiles are Lidarr's alone.
+    expect(applicationsForDomain("metadata_profiles")).toEqual(["lidarr"]);
   });
 
   it("writes every route as a relative path, never as a URL or an absolute one", () => {

@@ -21,7 +21,7 @@ import {
 const projectRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 /**
- * The configuration variables a spawned server must never inherit: the three
+ * The configuration variables a spawned server must never inherit: the four
  * instance pairs, the upstream timeout, the transport settings, the toolset
  * selection, and the `media` toolset's defaults and removal setting.
  *
@@ -33,6 +33,8 @@ export const configurationVariables: readonly string[] = [
   "SONARR_API_KEY",
   "RADARR_URL",
   "RADARR_API_KEY",
+  "LIDARR_URL",
+  "LIDARR_API_KEY",
   "PROWLARR_URL",
   "PROWLARR_API_KEY",
   upstreamTimeoutVariable,

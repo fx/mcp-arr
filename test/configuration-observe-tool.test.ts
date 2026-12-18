@@ -5,9 +5,11 @@ import { findToolDefinition, type ToolDefinition } from "../src/tools/definition
 import type { ToolResult } from "../src/tools/results.js";
 import type { VersionedFixture } from "./support/fixtures.js";
 import {
+  allApplicationsEnvironment,
   applicationForUrl,
   createTestToolContext,
   jsonResponse,
+  lidarrEnvironment,
   loadStatusFixtures,
 } from "./support/tool-context.js";
 
@@ -79,6 +81,7 @@ interface ObservationRun {
 const served: string[] = [];
 
 const context = createTestToolContext({
+  environment: { ...allApplicationsEnvironment, ...lidarrEnvironment },
   fetch: async (input) => {
     const { pathname } = new URL(input);
     if (pathname.endsWith("/system/status")) {

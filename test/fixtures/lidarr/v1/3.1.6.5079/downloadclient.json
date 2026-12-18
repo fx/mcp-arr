@@ -1,0 +1,302 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/downloadclient",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": [
+    {
+      "enable": true,
+      "protocol": "UsenetDownloadProtocol",
+      "priority": 1,
+      "removeCompletedDownloads": true,
+      "removeFailedDownloads": true,
+      "name": "Example Service 1",
+      "fields": [
+        {
+          "order": 0,
+          "name": "host",
+          "label": "Host",
+          "value": "example-value-1",
+          "type": "textbox",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "port",
+          "label": "Port",
+          "value": 8080,
+          "type": "textbox",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "useSsl",
+          "label": "Use SSL",
+          "helpText": "Use secure connection when connecting to Sabnzbd",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "urlBase",
+          "label": "Url Base",
+          "helpText": "Example text 1",
+          "value": "",
+          "type": "textbox",
+          "advanced": true,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "apiKey",
+          "label": "API Key",
+          "value": "********",
+          "type": "textbox",
+          "advanced": false,
+          "privacy": "apiKey",
+          "isFloat": false
+        },
+        {
+          "order": 5,
+          "name": "username",
+          "label": "Username",
+          "type": "textbox",
+          "advanced": false,
+          "privacy": "userName",
+          "isFloat": false
+        },
+        {
+          "order": 6,
+          "name": "password",
+          "label": "Password",
+          "type": "password",
+          "advanced": false,
+          "privacy": "password",
+          "isFloat": false
+        },
+        {
+          "order": 7,
+          "name": "musicCategory",
+          "label": "Category",
+          "helpText": "Adding a category specific to Lidarr avoids conflicts with unrelated downloads, but it's optional",
+          "value": "example-value-2",
+          "type": "textbox",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 8,
+          "name": "recentMusicPriority",
+          "label": "Recent Priority",
+          "helpText": "Priority to use when grabbing albums released within the last 14 days",
+          "value": -100,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": -100,
+              "name": "Default",
+              "order": -100
+            },
+            {
+              "value": -2,
+              "name": "Paused",
+              "order": -2
+            },
+            {
+              "value": -1,
+              "name": "Low",
+              "order": -1
+            },
+            {
+              "value": 0,
+              "name": "Normal",
+              "order": 0
+            },
+            {
+              "value": 1,
+              "name": "High",
+              "order": 1
+            },
+            {
+              "value": 2,
+              "name": "Force",
+              "order": 2
+            }
+          ],
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 9,
+          "name": "olderMusicPriority",
+          "label": "Older Priority",
+          "helpText": "Priority to use when grabbing albums released over 14 days ago",
+          "value": -100,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": -100,
+              "name": "Default",
+              "order": -100
+            },
+            {
+              "value": -2,
+              "name": "Paused",
+              "order": -2
+            },
+            {
+              "value": -1,
+              "name": "Low",
+              "order": -1
+            },
+            {
+              "value": 0,
+              "name": "Normal",
+              "order": 0
+            },
+            {
+              "value": 1,
+              "name": "High",
+              "order": 1
+            },
+            {
+              "value": 2,
+              "name": "Force",
+              "order": 2
+            }
+          ],
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "SABnzbd",
+      "implementation": "Sabnzbd",
+      "configContract": "SabnzbdSettings",
+      "infoLink": "Example text 2",
+      "tags": [],
+      "id": 1
+    },
+    {
+      "enable": true,
+      "protocol": "Example text 3",
+      "priority": 1,
+      "removeCompletedDownloads": true,
+      "removeFailedDownloads": true,
+      "name": "Example Service 2",
+      "fields": [
+        {
+          "order": 0,
+          "name": "baseUrl",
+          "label": "URL",
+          "helpText": "Example text 4",
+          "value": "example-value-3",
+          "type": "url",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "Example text 5",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "apiKey",
+          "label": "API Key",
+          "helpText": "Example text 6",
+          "value": "********",
+          "type": "textbox",
+          "advanced": false,
+          "privacy": "apiKey",
+          "placeholder": "Example text 7",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 8",
+          "label": "Example text 9",
+          "unit": "Example text 10",
+          "helpText": "Example text 11",
+          "type": "textbox",
+          "advanced": true,
+          "privacy": "normal",
+          "placeholder": "Example text 12",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 13",
+          "label": "Example text 14",
+          "helpText": "Example text 15",
+          "value": 1,
+          "type": "number",
+          "advanced": true,
+          "privacy": "normal",
+          "placeholder": "Example text 16",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 17",
+          "label": "Example text 18",
+          "helpText": "Example text 19",
+          "value": false,
+          "type": "checkbox",
+          "advanced": true,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 5,
+          "name": "Example text 20",
+          "label": "Example text 21",
+          "helpText": "Example text 22",
+          "value": false,
+          "type": "checkbox",
+          "advanced": true,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 6,
+          "name": "Example text 23",
+          "label": "Example text 24",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "hidden": "hidden",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 7,
+          "name": "host",
+          "label": "Host",
+          "value": "example-value-4",
+          "type": "textbox",
+          "advanced": false,
+          "hidden": "hidden",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 25",
+      "implementation": "Example text 26",
+      "configContract": "Example text 27",
+      "infoLink": "Example text 28",
+      "tags": [],
+      "id": 2
+    }
+  ]
+}

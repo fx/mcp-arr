@@ -1,5 +1,7 @@
 import type { ApplicationId } from "../../applications.js";
 import { UpstreamError } from "../../http/errors.js";
+import { isMediaApplication } from "../library/model.js";
+import { mediaApplicationProfiles, protocolOf } from "../media-application.js";
 import type { ConfigurationDomain } from "./domains.js";
 import {
   classifyProviderFields,
@@ -21,6 +23,7 @@ import {
   customFormatSchema,
   flatRecordSchema,
   isUpstreamId,
+  metadataProfileSchema,
   parseConfiguration,
   providerResourceSchema,
   qualityProfileSchema,
@@ -198,7 +201,13 @@ export function serializeProvider(
     name: text(resource.name),
     implementation: text(resource.implementation) ?? text(resource.implementationName),
     configContract: text(resource.configContract),
-    protocol: text(resource.protocol),
+    // A provider's protocol in the server's words, as an activity row's is.
+    protocol: protocolOf(
+      isMediaApplication(context.application)
+        ? mediaApplicationProfiles[context.application].activity.protocols
+        : undefined,
+      text(resource.protocol),
+    ),
     priority: number(resource.priority),
     enabled: providerEnabled(resource),
     syncLevel: text(resource.syncLevel),
@@ -236,6 +245,7 @@ const domainPropertyAllowlist: Readonly<Record<ConfigurationDomain, readonly str
     "cutoffFormatScore",
     "minUpgradeFormatScore",
   ],
+  metadata_profiles: [],
   custom_formats: ["includeCustomFormatWhenRenaming"],
   release_profiles: ["enabled", "indexerId", "required", "ignored"],
   delay_profiles: [
@@ -251,9 +261,29 @@ const domainPropertyAllowlist: Readonly<Record<ConfigurationDomain, readonly str
   ],
   app_profiles: ["enableRss", "enableAutomaticSearch", "enableInteractiveSearch", "minimumSeeders"],
   tags: [],
-  root_folders: ["path", "accessible", "freeSpace", "totalSpace"],
+  // The defaults Lidarr adds an artist under this folder with: pointers at its
+  // quality and metadata profiles, and the monitoring words it applies.
+  root_folders: [
+    "path",
+    "accessible",
+    "freeSpace",
+    "totalSpace",
+    "defaultQualityProfileId",
+    "defaultMetadataProfileId",
+    "defaultMonitorOption",
+    "defaultNewItemMonitorOption",
+  ],
   remote_path_mappings: ["remotePath", "localPath"],
-  import_list_exclusions: ["tvdbId", "tmdbId", "title", "movieTitle", "movieYear", "year"],
+  import_list_exclusions: [
+    "tvdbId",
+    "tmdbId",
+    "title",
+    "movieTitle",
+    "movieYear",
+    "year",
+    "foreignId",
+    "artistName",
+  ],
 };
 
 interface FlatMapping {
@@ -325,6 +355,25 @@ function profileEntries(
     });
     return [...qualities, ...formats];
   }
+  if (context.domain === "metadata_profiles") {
+    const profile = parseConfiguration(
+      metadataProfileSchema,
+      raw,
+      context.application,
+      context.route,
+    );
+    const listed = [
+      ...(profile.primaryAlbumTypes ?? []).map((item) => [item.albumType?.name, item.allowed]),
+      ...(profile.secondaryAlbumTypes ?? []).map((item) => [item.albumType?.name, item.allowed]),
+      ...(profile.releaseStatuses ?? []).map((item) => [item.releaseStatus?.name, item.allowed]),
+    ] as const;
+    return listed.flatMap(([value, allowed]): ProfileEntry[] => {
+      const name = typeof value === "string" ? text(value) : undefined;
+      return name === undefined
+        ? []
+        : [{ name, allowed: typeof allowed === "boolean" ? allowed : undefined }];
+    });
+  }
   if (context.domain === "custom_formats") {
     const format = parseConfiguration(customFormatSchema, raw, context.application, context.route);
     return (format.specifications ?? []).flatMap((specification): ProfileEntry[] => {
@@ -338,6 +387,9 @@ function profileEntries(
 function structuralKeysFor(domain: ConfigurationDomain): readonly string[] {
   if (domain === "quality_profiles") {
     return ["items", "formatItems"];
+  }
+  if (domain === "metadata_profiles") {
+    return ["primaryAlbumTypes", "secondaryAlbumTypes", "releaseStatuses"];
   }
   return domain === "custom_formats" ? ["specifications"] : [];
 }

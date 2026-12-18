@@ -4,6 +4,7 @@ import { UpstreamError } from "../../http/errors.js";
 import { qualityResolution, qualitySchema } from "../activity/parse.js";
 import {
   episodesOf,
+  lookupOf,
   type MediaApplicationProfile,
   mediaApplicationProfiles,
   type TitleRecordKind,
@@ -67,6 +68,8 @@ const titleRecordSchema = z.object({
   title: upstreamText,
   tvdbId: optionalUpstreamId,
   tmdbId: optionalUpstreamId,
+  foreignArtistId: upstreamText,
+  foreignAlbumId: upstreamText,
   monitored: upstreamFlag,
   qualityProfileId: optionalUpstreamId,
   hasFile: upstreamFlag,
@@ -105,13 +108,21 @@ function positiveId(value: number | null | undefined): number | undefined {
   return id !== undefined && Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
-function mapTitle(application: MediaApplication, record: TitleUpstream): LibraryTitle {
+function mapTitle(
+  application: MediaApplication,
+  kind: TitleRecordKind,
+  record: TitleUpstream,
+): LibraryTitle {
   const profile = mediaApplicationProfiles[application];
   const ownFile = profile.title.ownFile;
+  const lookup = lookupOf(profile, kind);
+  const metadataId = lookup === undefined ? undefined : record[lookup.metadataIdField];
   return {
     application,
     id: record.id,
-    externalId: positiveId(record[profile.lookup.metadataIdField]),
+    // Only an integer metadata identifier is read here; a text one is the
+    // `media` toolset's to read once a kind identified by one is served.
+    externalId: typeof metadataId === "number" ? positiveId(metadataId) : undefined,
     title: text(record.title),
     monitored: flag(record.monitored),
     qualityProfileId: positiveId(record.qualityProfileId),
@@ -143,7 +154,7 @@ export async function readRecordTitles(
     application,
     route,
   );
-  return records.map((record) => mapTitle(application, record));
+  return records.map((record) => mapTitle(application, kind, record));
 }
 
 /** Every series or movie in the library: the application's own top-level records. */

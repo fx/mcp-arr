@@ -1,6 +1,6 @@
 # mcp-arr
 
-An MCP server for Sonarr, Radarr, and Prowlarr, launched locally over stdio or run as a remote service over Streamable HTTP.
+An MCP server for Sonarr, Radarr, Lidarr, and Prowlarr, launched locally over stdio or run as a remote service over Streamable HTTP.
 
 By default it publishes the [media tools](#media-tools): a handful of tools that find, add, follow, and fix movies and TV series without the caller knowing which application does what. The fourteen [`arr` tools](#arr-tools), which expose the applications' own model, are the advanced option, selected with `ARR_MCP_TOOLSET=arr` (see [Choose a toolset](#choose-a-toolset)).
 
@@ -24,6 +24,8 @@ By default the server speaks MCP over stdio, launched by the host. Point the hos
     "SONARR_API_KEY": "replace-with-sonarr-api-key",
     "RADARR_URL": "https://radarr.example.invalid/radarr",
     "RADARR_API_KEY": "replace-with-radarr-api-key",
+    "LIDARR_URL": "https://lidarr.example.invalid/lidarr",
+    "LIDARR_API_KEY": "replace-with-lidarr-api-key",
     "PROWLARR_URL": "https://prowlarr.example.invalid/prowlarr",
     "PROWLARR_API_KEY": "replace-with-prowlarr-api-key"
   }
@@ -176,7 +178,7 @@ The report is bounded by default: what an instance can do is listed, and what it
 
 One unreachable instance never fails the whole report, and an unconfigured application is reported without needing placeholder credentials.
 
-Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3) and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted.
+Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads only; no tool yet writes to it.
 
 ## Media tools
 
@@ -241,7 +243,7 @@ All fourteen tools publish every argument they accept as a property of one objec
 Those same paths are what the five collection queries take as an optional `projection`. Name the fields you will actually read and the result carries only those — a page of twenty-five movies asked for a title, a year, and a reference is a fraction of the same page in full. An array contributes no path segment, so one path names that field on every record. The envelope, each application's own outcome, and the field that says which payload it is are always returned, the record counts still describe what the query matched rather than what the projection kept, and a path that matches nothing warns and names the paths that were available instead of failing the call.
 
 - `arr_capabilities` — reports the above.
-- `arr_library_query` — reads Sonarr series, seasons, episodes, episode files, missing and cutoff-unmet episodes; Radarr movies, collections, movie files, missing and cutoff-unmet movies; the calendar and metadata lookup for both. Results are bounded (default 25 records, maximum 100) and a lookup adds nothing.
+- `arr_library_query` — reads Sonarr series, seasons, episodes, episode files, missing and cutoff-unmet episodes; Radarr movies, collections, movie files, missing and cutoff-unmet movies; Lidarr artists, an artist's albums, an album's tracks, track files, missing and cutoff-unmet albums; the calendar and metadata lookup for all three. Results are bounded (default 25 records, maximum 100) and a lookup adds nothing.
 - `arr_activity_query` — reads queue status, queue records and details, history, blocklist, health, command activity, disk conditions, and Prowlarr indexer status or sanitized statistics.
 - `arr_release_search` — runs an interactive release search for a Sonarr episode or season, a Radarr movie, or across Prowlarr indexers, returning opaque release references instead of protected download URLs.
 - `arr_import_inspect` — discovers manual-import candidates from a tracked queue reference or a library context, and reprocesses one with explicit mapping corrections.
@@ -256,7 +258,7 @@ Those same paths are what the five collection queries take as an optional `proje
 
 Every mutation tool accepts `mode: "plan"` and `mode: "apply"`. Prowlarr has no media library, so no `arr_library_query` view is offered for it.
 
-Library records are returned with an opaque `reference`. That reference — not an upstream identifier — is what the views that take a parent (`seasons`, `episodes`, `episode_files`, `movie_files`) and the identifier filter (`media`) accept, so read the parent view first and pass the reference back. References are held in memory, expire after fifteen minutes, and do not survive a restart; a stale one is reported as `stale_reference` and is recovered by repeating the query that produced it.
+Library records are returned with an opaque `reference`. That reference — not an upstream identifier — is what the views that take a parent (`seasons`, `episodes`, `episode_files`, `movie_files`, `albums`, `tracks`, `track_files`) and the identifier filter (`media`) accept, so read the parent view first and pass the reference back. References are held in memory, expire after fifteen minutes, and do not survive a restart; a stale one is reported as `stale_reference` and is recovered by repeating the query that produced it.
 
 ## Development
 

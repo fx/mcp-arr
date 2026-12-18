@@ -268,7 +268,9 @@ export async function createActivityInstances(): Promise<ActivityInstances> {
     if (request.route === "system/status") {
       return jsonResponse(statuses.get(application)?.body);
     }
-    if (application === "prowlarr") {
+    // Neither has a title this toolset serves: Prowlarr has no library, and no
+    // kind serves Lidarr's yet.
+    if (application === "prowlarr" || application === "lidarr") {
       return jsonResponse({ message: "not found" }, 404);
     }
     return answer(application, request);

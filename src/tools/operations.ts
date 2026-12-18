@@ -378,9 +378,22 @@ const every = ["sonarr", "radarr", "prowlarr"] as const;
  */
 export const mediaOperationApplications: readonly MediaApplication[] = ["sonarr", "radarr"];
 
+/**
+ * The media applications the reads below that name `mediaReads` serve: the two
+ * above, and Lidarr, which is served for reads only. Written out for the same
+ * reason, so extending a read to an application never extends a write.
+ */
+export const mediaReadApplications: readonly MediaApplication[] = ["sonarr", "radarr", "lidarr"];
+
+/** Every application, for the reads every one of them answers. */
+const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
+
 const media = mediaOperationApplications;
+const mediaReads = mediaReadApplications;
 const sonarr = ["sonarr"] as const;
 const radarr = ["radarr"] as const;
+const lidarr = ["lidarr"] as const;
+const sonarrAndLidarr = ["sonarr", "lidarr"] as const;
 const prowlarr = ["prowlarr"] as const;
 
 /**
@@ -453,43 +466,91 @@ const definitions = [
     "read",
     libraryQuery,
   ),
-  define("library.query.calendar", "arr_library_query", "calendar", media, "read", libraryQuery),
-  define("library.query.lookup", "arr_library_query", "lookup", media, "read", libraryQuery),
+  define("library.query.artists", "arr_library_query", "artists", lidarr, "read", libraryQuery),
+  define("library.query.albums", "arr_library_query", "albums", lidarr, "read", libraryQuery),
+  define("library.query.tracks", "arr_library_query", "tracks", lidarr, "read", libraryQuery),
+  define(
+    "library.query.track_files",
+    "arr_library_query",
+    "track_files",
+    lidarr,
+    "read",
+    libraryQuery,
+  ),
+  define(
+    "library.query.missing_albums",
+    "arr_library_query",
+    "missing_albums",
+    lidarr,
+    "read",
+    libraryQuery,
+  ),
+  define(
+    "library.query.cutoff_unmet_albums",
+    "arr_library_query",
+    "cutoff_unmet_albums",
+    lidarr,
+    "read",
+    libraryQuery,
+  ),
+  define(
+    "library.query.calendar",
+    "arr_library_query",
+    "calendar",
+    mediaReads,
+    "read",
+    libraryQuery,
+  ),
+  define("library.query.lookup", "arr_library_query", "lookup", mediaReads, "read", libraryQuery),
 
   // arr_activity_query
   define(
     "activity.query.queue_status",
     "arr_activity_query",
     "queue_status",
-    media,
+    mediaReads,
     "read",
     activityQuery,
   ),
-  define("activity.query.queue", "arr_activity_query", "queue", media, "read", activityQuery),
+  define("activity.query.queue", "arr_activity_query", "queue", mediaReads, "read", activityQuery),
   define(
     "activity.query.queue_details",
     "arr_activity_query",
     "queue_details",
-    media,
+    mediaReads,
     "read",
     activityQuery,
   ),
-  define("activity.query.history", "arr_activity_query", "history", every, "read", activityQuery),
+  define(
+    "activity.query.history",
+    "arr_activity_query",
+    "history",
+    everyRead,
+    "read",
+    activityQuery,
+  ),
   define(
     "activity.query.blocklist",
     "arr_activity_query",
     "blocklist",
-    media,
+    mediaReads,
     "read",
     activityQuery,
   ),
-  define("activity.query.health", "arr_activity_query", "health", every, "read", activityQuery),
-  define("activity.query.commands", "arr_activity_query", "commands", every, "read", activityQuery),
+  define("activity.query.health", "arr_activity_query", "health", everyRead, "read", activityQuery),
+  define(
+    "activity.query.commands",
+    "arr_activity_query",
+    "commands",
+    everyRead,
+    "read",
+    activityQuery,
+  ),
   define(
     "activity.query.disk_space",
     "arr_activity_query",
     "disk_space",
-    media,
+    mediaReads,
     "read",
     activityQuery,
   ),
@@ -575,12 +636,19 @@ const definitions = [
   ),
 
   // arr_config_observe
-  define("config.observe.indexers", "arr_config_observe", "indexers", every, "read", configObserve),
+  define(
+    "config.observe.indexers",
+    "arr_config_observe",
+    "indexers",
+    everyRead,
+    "read",
+    configObserve,
+  ),
   define(
     "config.observe.download_clients",
     "arr_config_observe",
     "download_clients",
-    every,
+    everyRead,
     "read",
     configObserve,
   ),
@@ -596,7 +664,7 @@ const definitions = [
     "config.observe.notifications",
     "arr_config_observe",
     "notifications",
-    every,
+    everyRead,
     "read",
     configObserve,
   ),
@@ -604,11 +672,18 @@ const definitions = [
     "config.observe.import_lists",
     "arr_config_observe",
     "import_lists",
-    media,
+    mediaReads,
     "read",
     configObserve,
   ),
-  define("config.observe.metadata", "arr_config_observe", "metadata", media, "read", configObserve),
+  define(
+    "config.observe.metadata",
+    "arr_config_observe",
+    "metadata",
+    mediaReads,
+    "read",
+    configObserve,
+  ),
   // Prowlarr alone: an indexer proxy is a Prowlarr concept, and the route table
   // has no entry for the other two. Advertising it for them would tell a caller
   // a variant is available whose only possible answer is that it is not.
@@ -624,7 +699,7 @@ const definitions = [
     "config.observe.quality_profiles",
     "arr_config_observe",
     "quality_profiles",
-    media,
+    mediaReads,
     "read",
     configObserve,
   ),
@@ -632,7 +707,7 @@ const definitions = [
     "config.observe.custom_formats",
     "arr_config_observe",
     "custom_formats",
-    media,
+    mediaReads,
     "read",
     configObserve,
   ),
@@ -640,7 +715,7 @@ const definitions = [
     "config.observe.release_profiles",
     "arr_config_observe",
     "release_profiles",
-    sonarr,
+    sonarrAndLidarr,
     "read",
     configObserve,
   ),
@@ -648,7 +723,17 @@ const definitions = [
     "config.observe.delay_profiles",
     "arr_config_observe",
     "delay_profiles",
-    media,
+    mediaReads,
+    "read",
+    configObserve,
+  ),
+  // Lidarr alone: a metadata profile decides which album types and release
+  // statuses an artist's library holds, and neither other application has one.
+  define(
+    "config.observe.metadata_profiles",
+    "arr_config_observe",
+    "metadata_profiles",
+    lidarr,
     "read",
     configObserve,
   ),
@@ -660,12 +745,12 @@ const definitions = [
     "read",
     configObserve,
   ),
-  define("config.observe.tags", "arr_config_observe", "tags", every, "read", configObserve),
+  define("config.observe.tags", "arr_config_observe", "tags", everyRead, "read", configObserve),
   define(
     "config.observe.root_folders",
     "arr_config_observe",
     "root_folders",
-    media,
+    mediaReads,
     "read",
     configObserve,
   ),
@@ -673,7 +758,7 @@ const definitions = [
     "config.observe.remote_path_mappings",
     "arr_config_observe",
     "remote_path_mappings",
-    media,
+    mediaReads,
     "read",
     configObserve,
   ),
@@ -681,7 +766,7 @@ const definitions = [
     "config.observe.import_list_exclusions",
     "arr_config_observe",
     "import_list_exclusions",
-    media,
+    mediaReads,
     "read",
     configObserve,
   ),

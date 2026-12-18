@@ -86,6 +86,41 @@ const routes: Readonly<Record<ApplicationId, readonly string[]>> = {
     "release",
     "config/downloadclient",
   ],
+  // Lidarr is served for reads only, every one of them a recorded fixture.
+  lidarr: [
+    "system/status",
+    "artist",
+    "artist/lookup",
+    "album",
+    "album/lookup",
+    "track",
+    "trackfile",
+    "wanted/missing",
+    "wanted/cutoff",
+    "calendar",
+    "queue/status",
+    "queue",
+    "queue/details",
+    "history",
+    "blocklist",
+    "health",
+    "command",
+    "diskspace",
+    "indexer",
+    "downloadclient",
+    "notification",
+    "importlist",
+    "metadata",
+    "qualityprofile",
+    "metadataprofile",
+    "customformat",
+    "releaseprofile",
+    "delayprofile",
+    "tag",
+    "rootfolder",
+    "remotepathmapping",
+    "importlistexclusion",
+  ],
   // Prowlarr has no media library, no queue, no blocklist, and no disk view, so
   // it answers the capability probe, the activity reads it does model, and the
   // routes an aggregate search and a grab need.
@@ -121,6 +156,15 @@ const parentFilters: Readonly<
   search: [{ query: "indexerIds", field: "indexerId" }],
   "history/series": [{ query: "seriesId", field: "seriesId" }],
   "history/movie": [{ query: "movieId", field: "movieId" }],
+  album: [
+    { query: "artistId", field: "artistId" },
+    { query: "albumIds", field: "id" },
+  ],
+  track: [{ query: "albumId", field: "albumId" }],
+  trackfile: [
+    { query: "artistId", field: "artistId" },
+    { query: "albumId", field: "albumId" },
+  ],
   rename: [
     { query: "seriesId", field: "seriesId" },
     { query: "movieId", field: "movieId" },
@@ -146,6 +190,7 @@ const queueGrabRoute = /^queue\/grab\/(\d+)$/u;
 const recordRoutes: Readonly<Record<ApplicationId, readonly string[]>> = {
   sonarr: ["series", "episodefile"],
   radarr: ["movie", "moviefile", "collection"],
+  lidarr: [],
   prowlarr: [],
 };
 
@@ -155,6 +200,7 @@ const createRoutes: Readonly<
 > = {
   sonarr: { route: "series", metadataId: "tvdbId" },
   radarr: { route: "movie", metadataId: "tmdbId" },
+  lidarr: undefined,
   prowlarr: undefined,
 };
 
@@ -162,6 +208,7 @@ const createRoutes: Readonly<
 const grabRoutes: Readonly<Record<ApplicationId, string>> = {
   sonarr: "release",
   radarr: "release",
+  lidarr: "release",
   prowlarr: "search",
 };
 
@@ -288,10 +335,13 @@ function filtered(body: unknown, route: string, query: URLSearchParams): unknown
     return body;
   }
   return filters.reduce<unknown[]>((records, filter) => {
-    const wanted = query.get(filter.query);
-    return wanted === null
+    // A list parameter arrives repeated, and a record matching any member is kept.
+    const wanted = query.getAll(filter.query);
+    return wanted.length === 0
       ? records
-      : records.filter((record) => isRecord(record) && String(record[filter.field]) === wanted);
+      : records.filter(
+          (record) => isRecord(record) && wanted.includes(String(record[filter.field])),
+        );
   }, body);
 }
 

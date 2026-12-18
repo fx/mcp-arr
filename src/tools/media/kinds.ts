@@ -384,12 +384,27 @@ export const kindProfiles: Readonly<Record<TitleKind, KindProfile>> = { movie, s
  * application may serve several kinds, so which kind its downloads belong to is
  * the toolset's own decision, stated per application. Keyed by the declared
  * media application set, so an application added to that set fails to compile
- * here until it is placed.
+ * here until it is placed. `null` places an application no kind serves yet:
+ * none of its downloads is reported as any kind's.
  */
-export const downloadKindFor: Readonly<Record<MediaApplication, TitleKind>> = {
+export const downloadKindFor: Readonly<Record<MediaApplication, TitleKind | null>> = {
   sonarr: "series",
   radarr: "movie",
+  lidarr: null,
 };
+
+/**
+ * The kind an application's downloads are reported as, for a download that is
+ * one of a kind's. An application no kind serves has none, and no such
+ * download can reach here.
+ */
+export function downloadKindOf(application: MediaApplication): TitleKind {
+  const kind = downloadKindFor[application];
+  if (kind === null) {
+    throw new Error(`no kind serves the downloads of ${application}`);
+  }
+  return kind;
+}
 
 /**
  * Whether a title of this kind is the one its application's queue and history
@@ -399,7 +414,7 @@ export const downloadKindFor: Readonly<Record<MediaApplication, TitleKind>> = {
  */
 export function ownsDownloads(
   kind: TitleKind,
-  table: Readonly<Record<MediaApplication, TitleKind>> = downloadKindFor,
+  table: Readonly<Record<MediaApplication, TitleKind | null>> = downloadKindFor,
 ): boolean {
   return table[kindProfiles[kind].application] === kind;
 }
@@ -411,11 +426,12 @@ export function ownsDownloads(
  * load when it is not.
  */
 export function misplacedDownloadKinds(
-  table: Readonly<Record<MediaApplication, TitleKind>> = downloadKindFor,
+  table: Readonly<Record<MediaApplication, TitleKind | null>> = downloadKindFor,
 ): readonly MediaApplication[] {
-  return mediaApplicationIds.filter(
-    (application) => kindProfiles[table[application]].application !== application,
-  );
+  return mediaApplicationIds.filter((application) => {
+    const kind = table[application];
+    return kind !== null && kindProfiles[kind].application !== application;
+  });
 }
 
 const misplaced = misplacedDownloadKinds();

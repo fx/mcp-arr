@@ -277,6 +277,8 @@ function coversEveryMember(application: MediaApplication): string {
       return "series";
     case "radarr":
       return "movie";
+    case "lidarr":
+      return "artist";
     default:
       return assertNever(application);
   }

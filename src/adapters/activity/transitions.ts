@@ -233,9 +233,17 @@ interface FlagSupport {
 export const flagMinimumVersions: readonly FlagSupport[] = [
   // Both applications renamed the blocklist flag from its former spelling, and
   // an instance older than the rename would silently ignore the one sent here.
-  { flag: "blocklist", minimums: { sonarr: "4.0.0", radarr: "5.0.0" } },
-  { flag: "skipRedownload", minimums: { sonarr: "4.0.0", radarr: "5.0.0" } },
-  { flag: "changeCategory", minimums: { sonarr: "4.0.0", radarr: "5.0.0" } },
+  // Lidarr's recorded minimum is the only version it is checked against: its
+  // queue delete at 3.1.6.5079 takes all four flags under these names.
+  { flag: "blocklist", minimums: { sonarr: "4.0.0", radarr: "5.0.0", lidarr: "3.1.6.5079" } },
+  {
+    flag: "skipRedownload",
+    minimums: { sonarr: "4.0.0", radarr: "5.0.0", lidarr: "3.1.6.5079" },
+  },
+  {
+    flag: "changeCategory",
+    minimums: { sonarr: "4.0.0", radarr: "5.0.0", lidarr: "3.1.6.5079" },
+  },
 ];
 
 /**

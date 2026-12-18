@@ -100,7 +100,8 @@ describe("arr_library_query over stdio", () => {
   it("answers every view from a running instance and keeps stdout clean", async () => {
     const sonarr = await instance("sonarr");
     const radarr = await instance("radarr");
-    const child = spawnBuiltServer(instanceEnvironment([sonarr, radarr]), 10_000);
+    const lidarr = await instance("lidarr");
+    const child = spawnBuiltServer(instanceEnvironment([sonarr, radarr, lidarr]), 10_000);
 
     try {
       await child.initializeSession(1, LATEST_PROTOCOL_VERSION);
@@ -117,6 +118,25 @@ describe("arr_library_query over stdio", () => {
       if (seriesReference === undefined || movieReference === undefined) {
         throw new Error("Expected references for the recorded series and movie");
       }
+      const artists = only((await query(child, 4, { view: "artists" })).outcomes, "artists");
+      const artistReference =
+        artists.data?.view === "artists"
+          ? artists.data.items.find((item) => item.id === "17")?.reference
+          : undefined;
+      if (artistReference === undefined) {
+        throw new Error("Expected a reference for the recorded artist");
+      }
+      const albums = only(
+        (await query(child, 5, { view: "albums", artist: artistReference })).outcomes,
+        "albums",
+      );
+      const albumReference =
+        albums.data?.view === "albums"
+          ? albums.data.items.find((item) => item.id === "64")?.reference
+          : undefined;
+      if (albumReference === undefined) {
+        throw new Error("Expected a reference for the recorded album");
+      }
 
       /** One call per view, so every registered view is exercised end to end. */
       const calls: Readonly<Record<string, Record<string, unknown>>> = {
@@ -131,6 +151,12 @@ describe("arr_library_query over stdio", () => {
         movie_files: { view: "movie_files", movie: movieReference },
         missing_movies: { view: "missing_movies" },
         cutoff_unmet_movies: { view: "cutoff_unmet_movies" },
+        artists: { view: "artists" },
+        albums: { view: "albums", artist: artistReference },
+        tracks: { view: "tracks", album: albumReference },
+        track_files: { view: "track_files", artist: artistReference },
+        missing_albums: { view: "missing_albums" },
+        cutoff_unmet_albums: { view: "cutoff_unmet_albums" },
         calendar: { view: "calendar", start: "2026-01-01", end: "2026-03-01" },
         lookup: { view: "lookup", term: "example" },
       };
@@ -145,10 +171,13 @@ describe("arr_library_query over stdio", () => {
         expect(answer.status, view).toBe("ok");
         expect(answer.summary, view).toContain("arr_library_query");
         for (const outcome of answer.outcomes) {
-          expect(outcome.status, `${view}/${outcome.application}`).toBe("ok");
-          expect(outcome.data?.view, `${view}/${outcome.application}`).toBe(view);
-          expect(outcome.data?.items.length ?? 0, `${view}/${outcome.application}`).toBeGreaterThan(
-            0,
+          const label = `${view}/${outcome.application}`;
+          expect(outcome.status, label).toBe("ok");
+          expect(outcome.data?.view, label).toBe(view);
+          // The recorded Lidarr instance had no album below its cutoff, so its
+          // answer is the empty page the instance gave.
+          expect(outcome.data?.items.length ?? 0, label).toBeGreaterThanOrEqual(
+            label === "cutoff_unmet_albums/lidarr" ? 0 : 1,
           );
           expect(outcome.continuation?.returned, `${view}/${outcome.application}`).toBe(
             outcome.data?.items.length,
@@ -161,6 +190,7 @@ describe("arr_library_query over stdio", () => {
       expect(child.stderr).toBe("");
       expect(child.stdout).not.toContain(sonarr.apiKey);
       expect(child.stdout).not.toContain(radarr.apiKey);
+      expect(child.stdout).not.toContain(lidarr.apiKey);
       expect(child.stdout).not.toContain("127.0.0.1");
     } finally {
       await child.forceCleanup().catch(() => undefined);
@@ -185,6 +215,7 @@ describe("arr_library_query over stdio", () => {
       expect(answer.outcomes.map((outcome) => [outcome.application, outcome.status])).toEqual([
         ["sonarr", "ok"],
         ["radarr", "unconfigured"],
+        ["lidarr", "unconfigured"],
       ]);
       expect(answer.outcomes[1]?.error?.code).toBe("unconfigured_application");
       expect(answer.outcomes[1]?.error?.remediation).toBeTruthy();
@@ -220,6 +251,7 @@ describe("arr_library_query over stdio", () => {
       expect(answer.outcomes.map((outcome) => [outcome.application, outcome.status])).toEqual([
         ["sonarr", "ok"],
         ["radarr", "unavailable"],
+        ["lidarr", "unconfigured"],
       ]);
       expect(answer.outcomes[0]?.data?.view).toBe("lookup");
       expect(answer.outcomes[1]?.error?.code).toBe("unavailable_application");
@@ -424,13 +456,13 @@ describe("arr_capabilities over stdio", () => {
     // not say "ok" while nothing is reachable.
     const nothing = await capabilities([sonarr, radarr]);
     expect(nothing.summary).toBe(
-      "arr_capabilities: no application available; sonarr unavailable, radarr unavailable, prowlarr unconfigured",
+      "arr_capabilities: no application available; sonarr unavailable, radarr unavailable, lidarr unconfigured, prowlarr unconfigured",
     );
 
     const working = await instance("sonarr");
     const mixed = await capabilities([working, radarr]);
     expect(mixed.summary).toBe(
-      "arr_capabilities: 1 of 3 application(s) available; sonarr available 4.0.19.2979, radarr unavailable, prowlarr unconfigured",
+      "arr_capabilities: 1 of 4 application(s) available; sonarr available 4.0.19.2979, radarr unavailable, lidarr unconfigured, prowlarr unconfigured",
     );
   }, 60_000);
 });

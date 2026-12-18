@@ -84,6 +84,12 @@ describe("arr_library_query input schema", () => {
       movie_files: { view: "movie_files", movie: sampleReferences.media },
       missing_movies: { view: "missing_movies" },
       cutoff_unmet_movies: { view: "cutoff_unmet_movies" },
+      artists: { view: "artists" },
+      albums: { view: "albums", artist: sampleReferences.media },
+      tracks: { view: "tracks", album: sampleReferences.media },
+      track_files: { view: "track_files", artist: sampleReferences.media },
+      missing_albums: { view: "missing_albums" },
+      cutoff_unmet_albums: { view: "cutoff_unmet_albums" },
       calendar: { view: "calendar", start: "2026-01-01", end: "2026-01-31" },
       lookup: { view: "lookup", term: "example" },
     };
@@ -392,6 +398,7 @@ describe("arr_library_query results", () => {
     expect(result.applications.map((outcome) => [outcome.application, outcome.status])).toEqual([
       ["sonarr", "ok"],
       ["radarr", "unavailable"],
+      ["lidarr", "unconfigured"],
     ]);
 
     const sonarrCalendar = dataFor(result, "sonarr");
@@ -560,6 +567,32 @@ const records = {
     monitoring: { monitored: true },
     radarr: {},
   },
+  artist: {
+    kind: "artist",
+    application: "lidarr",
+    reference: "med_00000006",
+    id: "17",
+    title: "Example Artist",
+    monitoring: { monitored: true },
+    lidarr: {},
+  },
+  album: {
+    kind: "album",
+    application: "lidarr",
+    reference: "med_00000007",
+    id: "64",
+    title: "Example Album",
+    monitoring: { monitored: true },
+    lidarr: { artistId: 17 },
+  },
+  track: {
+    kind: "track",
+    application: "lidarr",
+    reference: "med_00000008",
+    id: "1782",
+    title: "Example Track",
+    lidarr: { artistId: 17, albumId: 64, hasFile: true },
+  },
 } as const;
 
 const seriesParent = {
@@ -585,6 +618,14 @@ const files = {
     id: "501",
     parent: { reference: "med_00000004", application: "radarr", kind: "movie", id: "8" },
     radarr: { movieId: 8 },
+  },
+  track_file: {
+    kind: "track_file",
+    application: "lidarr",
+    reference: "mfl_00000003",
+    id: "404",
+    parent: { reference: "med_00000006", application: "lidarr", kind: "artist", id: "17" },
+    lidarr: { artistId: 17, albumId: 64 },
   },
 } as const;
 
@@ -653,6 +694,20 @@ describe("arr_library_query output contract", () => {
       view: "calendar",
       valid: calendarEvent(records.episode),
       invalid: calendarEvent(records.series),
+    },
+    { view: "artists", valid: records.artist, invalid: records.album },
+    { view: "albums", valid: records.album, invalid: records.artist },
+    { view: "tracks", valid: records.track, invalid: records.album },
+    { view: "track_files", valid: files.track_file, invalid: files.episode_file },
+    {
+      view: "missing_albums",
+      valid: wanted(records.album, "missing"),
+      invalid: wanted(records.movie, "missing"),
+    },
+    {
+      view: "cutoff_unmet_albums",
+      valid: wanted(records.album, "cutoff_unmet"),
+      invalid: wanted(records.album, "missing"),
     },
     { view: "lookup", valid: lookupResult, invalid: records.series },
   ] as const;

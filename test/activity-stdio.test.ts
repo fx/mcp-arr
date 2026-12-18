@@ -90,8 +90,9 @@ describe("arr_activity_query over stdio", () => {
   it("answers every view from running instances and keeps stdout clean", async () => {
     const sonarr = await instance("sonarr");
     const radarr = await instance("radarr");
+    const lidarr = await instance("lidarr");
     const prowlarr = await instance("prowlarr");
-    const child = spawnBuiltServer(instanceEnvironment([sonarr, radarr, prowlarr]), 10_000);
+    const child = spawnBuiltServer(instanceEnvironment([sonarr, radarr, lidarr, prowlarr]), 10_000);
 
     try {
       await child.initializeSession(1, LATEST_PROTOCOL_VERSION);
@@ -135,7 +136,11 @@ describe("arr_activity_query over stdio", () => {
           const label = `${view}/${outcome.application}`;
           expect(outcome.status, label).toBe("ok");
           expect(outcome.data?.view, label).toBe(view);
-          expect(returned(outcome.data), label).toBeGreaterThan(0);
+          // The recorded Lidarr instance reported no failing health check, so
+          // its answer is the empty page the instance gave.
+          expect(returned(outcome.data), label).toBeGreaterThanOrEqual(
+            label === "health/lidarr" ? 0 : 1,
+          );
           expect(outcome.continuation?.returned, label).toBe(returned(outcome.data));
         }
         // A focused read is scoped by its reference; every other view fans out
@@ -154,6 +159,7 @@ describe("arr_activity_query over stdio", () => {
       // Nothing configured and nothing about the host reaches the transport.
       expect(child.stdout).not.toContain(sonarr.apiKey);
       expect(child.stdout).not.toContain(radarr.apiKey);
+      expect(child.stdout).not.toContain(lidarr.apiKey);
       expect(child.stdout).not.toContain(prowlarr.apiKey);
       expect(child.stdout).not.toContain("127.0.0.1");
     } finally {
@@ -162,11 +168,12 @@ describe("arr_activity_query over stdio", () => {
   }, 30_000);
 
   it("publishes no canonical path and no download identifier over the transport", async () => {
-    // Both media applications, so the queue view fans out to every instance
+    // Every media application, so the queue view fans out to every instance
     // that models it and every recorded queue crosses the boundary.
     const sonarr = await instance("sonarr");
     const radarr = await instance("radarr");
-    const child = spawnBuiltServer(instanceEnvironment([sonarr, radarr]), 10_000);
+    const lidarr = await instance("lidarr");
+    const child = spawnBuiltServer(instanceEnvironment([sonarr, radarr, lidarr]), 10_000);
 
     try {
       await child.initializeSession(1, LATEST_PROTOCOL_VERSION);

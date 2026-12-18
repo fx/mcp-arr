@@ -18,7 +18,7 @@ const definition = findToolDefinition("arr_activity_query") as ToolDefinition;
 const started: FixtureInstance[] = [];
 
 async function instance(
-  application: "sonarr" | "radarr" | "prowlarr",
+  application: "sonarr" | "radarr" | "lidarr" | "prowlarr",
   options: { unreachable?: boolean } = {},
 ): Promise<FixtureInstance> {
   const running = await startFixtureInstance(application, options);
@@ -184,9 +184,10 @@ describe("arr_activity_query answers every view", () => {
   it("answers every remaining view for the applications that model it", async () => {
     const sonarr = await instance("sonarr");
     const radarr = await instance("radarr");
+    const lidarr = await instance("lidarr");
     const prowlarr = await instance("prowlarr");
     const context = createTestToolContext({
-      environment: instanceEnvironment([sonarr, radarr, prowlarr]),
+      environment: instanceEnvironment([sonarr, radarr, lidarr, prowlarr]),
     });
 
     // Every view except the focused read, which needs a reference minted by

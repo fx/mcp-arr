@@ -12,7 +12,7 @@ import { type ActivityViewData, runActivityQuery } from "../adapters/activity/se
 import type { MediaKind, MediaRecordKind, MediaRef } from "../adapters/library/model.js";
 import { isMediaApplication, mediaRefKey } from "../adapters/library/model.js";
 import { queryDigest } from "../adapters/library/paging.js";
-import { mediaApplicationProfiles } from "../adapters/media-application.js";
+import { levelOf, mediaApplicationProfiles } from "../adapters/media-application.js";
 import type { ReferenceStore } from "../state/references.js";
 import {
   mintBlocklistReference,
@@ -83,14 +83,17 @@ function isAllowedKind<TKind extends MediaRecordKind>(
 /**
  * The kinds each association a row publishes may actually name.
  *
- * A row is associated with the top-level record — a Sonarr series or a Radarr
- * movie — and, on Sonarr, with the episode it is for. Nothing else: not a
- * season, not a collection, and never a file. The published schema declares the
+ * A row is associated with the top-level record — a Sonarr series, a Radarr
+ * movie, or a Lidarr artist — and with the episode, or the Lidarr album and
+ * track, it is for. Nothing else: not a season, not a collection, and never a
+ * file. The published schema declares the
  * same two sets, so what a minter accepts and what the contract admits are one
  * decision rather than two that can drift.
  */
-const associatedRecordKinds = ["series", "movie"] as const;
+const associatedRecordKinds = ["series", "movie", "artist"] as const;
 const associatedEpisodeKinds = ["episode"] as const;
+const associatedAlbumKinds = ["album"] as const;
+const associatedTrackKinds = ["track"] as const;
 
 /**
  * Mints the media references one query's results carry.
@@ -161,6 +164,7 @@ function publishQueueItem(
     title: item.title,
     media: item.media === undefined ? undefined : media(item.media, associatedRecordKinds),
     episode: item.episode === undefined ? undefined : media(item.episode, associatedEpisodeKinds),
+    album: item.album === undefined ? undefined : media(item.album, associatedAlbumKinds),
     quality: item.quality,
     evidence: {
       status: item.evidence.status,
@@ -193,6 +197,8 @@ function publishHistoryRecord(
     media: record.media === undefined ? undefined : media(record.media, associatedRecordKinds),
     episode:
       record.episode === undefined ? undefined : media(record.episode, associatedEpisodeKinds),
+    album: record.album === undefined ? undefined : media(record.album, associatedAlbumKinds),
+    track: record.track === undefined ? undefined : media(record.track, associatedTrackKinds),
     quality: record.quality,
     indexer: record.indexer === undefined ? undefined : publishIndexer(record.indexer),
     downloadIdentity: record.downloadIdentity,
@@ -214,6 +220,7 @@ function publishBlocklistRecord(
     date: record.date,
     media: record.media === undefined ? undefined : media(record.media, associatedRecordKinds),
     episodes: record.episodes?.map((ref) => media(ref, associatedEpisodeKinds)),
+    albums: record.albums?.map((ref) => media(ref, associatedAlbumKinds)),
     quality: record.quality,
     protocol: record.protocol,
     indexer: record.indexer,
@@ -344,8 +351,11 @@ function mediaFilterKind(invocation: OperationInvocation): MediaRecordKind | und
  * only this tool knows: that the reference names the kind of record this
  * application's activity rows are actually associated with.
  */
-function resolveMediaId(invocation: OperationInvocation, token: string): Resolved<number> {
-  const expected = mediaFilterKind(invocation);
+function resolveMediaId(
+  invocation: OperationInvocation,
+  token: string,
+  expected: MediaRecordKind | undefined = mediaFilterKind(invocation),
+): Resolved<number> {
   if (expected === undefined) {
     return {
       ok: false,
@@ -399,6 +409,40 @@ function resolveMediaIds(
 }
 
 /**
+ * The one album a history filter names, on an application whose history can
+ * be narrowed to one record of the level below its own.
+ *
+ * Lidarr's paged history takes one album as well as artists, so a filter of
+ * exactly one album reference is read as that album; anything else is read as
+ * the records the application's rows are filed under, as on every other
+ * application. `undefined` means the filter is not an album's.
+ */
+function resolveHistoryAlbum(
+  invocation: OperationInvocation,
+  tokens: readonly string[] | undefined,
+): Resolved<number> | undefined {
+  const application = invocation.application;
+  if (tokens?.length !== 1 || !isMediaApplication(application)) {
+    return undefined;
+  }
+  const history = mediaApplicationProfiles[application].activity.history;
+  const album = levelOf(mediaApplicationProfiles[application], "album");
+  const [token] = tokens;
+  if (!history.paged || album === undefined || token === undefined) {
+    return undefined;
+  }
+  const resolution = invocation.state.references.resolve(token, "media");
+  if (
+    !resolution.ok ||
+    resolution.entry.payload.kind !== "domain" ||
+    resolution.entry.payload.snapshot.detail?.kind !== album.kind
+  ) {
+    return undefined;
+  }
+  return resolveMediaId(invocation, token, album.kind);
+}
+
+/**
  * Builds the adapter-facing request from validated tool arguments.
  *
  * The published input and the adapter request are deliberately different
@@ -448,6 +492,21 @@ function buildRequest(
         : { ok: false, error: queue.error };
     }
     case "history": {
+      const album = resolveHistoryAlbum(invocation, input.media);
+      if (album !== undefined) {
+        return album.ok
+          ? {
+              ok: true,
+              value: {
+                ...base,
+                view: "history",
+                albumId: album.value,
+                since: input.since,
+                until: input.until,
+              },
+            }
+          : album;
+      }
       const ids = resolveMediaIds(invocation, input.media);
       return ids.ok
         ? {

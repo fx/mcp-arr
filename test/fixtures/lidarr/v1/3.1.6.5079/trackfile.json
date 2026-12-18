@@ -1,0 +1,427 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/trackfile",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": [
+    {
+      "artistId": 17,
+      "albumId": 64,
+      "path": "/media/example/example-1/example-2/example-3/example-4/example-5.flac",
+      "size": 69207475,
+      "dateAdded": "2246-09-26T02:04:35Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 1",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 404
+    },
+    {
+      "artistId": 17,
+      "albumId": 64,
+      "path": "/media/example/example-1/example-2/example-3/example-4/example-6.flac",
+      "size": 64845050,
+      "dateAdded": "2246-09-26T02:04:35Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 4",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 405
+    },
+    {
+      "artistId": 17,
+      "albumId": 64,
+      "path": "/media/example/example-1/example-2/example-3/example-4/example-7.flac",
+      "size": 108847680,
+      "dateAdded": "2246-09-26T02:04:35Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 5",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 406
+    },
+    {
+      "artistId": 17,
+      "albumId": 64,
+      "path": "/media/example/example-1/example-2/example-3/example-4/example-8.flac",
+      "size": 67270931,
+      "dateAdded": "2246-09-26T02:04:35Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 6",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 407
+    },
+    {
+      "artistId": 17,
+      "albumId": 64,
+      "path": "/media/example/example-1/example-2/example-3/example-4/example-9.flac",
+      "size": 52042627,
+      "dateAdded": "2246-09-26T02:04:35Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 7",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 408
+    },
+    {
+      "artistId": 17,
+      "albumId": 64,
+      "path": "/media/example/example-1/example-2/example-3/example-4/example-10.flac",
+      "size": 79541142,
+      "dateAdded": "2246-09-26T02:04:35Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 8",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 409
+    },
+    {
+      "artistId": 17,
+      "albumId": 64,
+      "path": "/media/example/example-1/example-2/example-3/example-4/example-11.flac",
+      "size": 78739554,
+      "dateAdded": "2246-09-26T02:04:35Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 9",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 410
+    },
+    {
+      "artistId": 17,
+      "albumId": 63,
+      "path": "/media/example/example-1/example-2/example-3/example-12/example-13.flac",
+      "size": 97814885,
+      "dateAdded": "2246-09-26T02:25:11Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 10",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 603
+    },
+    {
+      "artistId": 17,
+      "albumId": 63,
+      "path": "/media/example/example-1/example-2/example-3/example-12/example-14.flac",
+      "size": 90257352,
+      "dateAdded": "2246-09-26T02:25:11Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 11",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 604
+    },
+    {
+      "artistId": 17,
+      "albumId": 63,
+      "path": "/media/example/example-1/example-2/example-3/example-12/example-15.flac",
+      "size": 26483564,
+      "dateAdded": "2246-09-26T02:25:11Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 12",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 605
+    },
+    {
+      "artistId": 17,
+      "albumId": 63,
+      "path": "/media/example/example-1/example-2/example-3/example-12/example-16.flac",
+      "size": 69611728,
+      "dateAdded": "2246-09-26T02:25:11Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 13",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 606
+    },
+    {
+      "artistId": 17,
+      "albumId": 63,
+      "path": "/media/example/example-1/example-2/example-3/example-12/example-17.flac",
+      "size": 25192077,
+      "dateAdded": "2246-09-26T02:25:11Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 14",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 607
+    },
+    {
+      "artistId": 17,
+      "albumId": 63,
+      "path": "/media/example/example-1/example-2/example-3/example-12/example-18.flac",
+      "size": 160598137,
+      "dateAdded": "2246-09-26T02:25:11Z",
+      "releaseGroup": "EXAMPLEGRP1",
+      "quality": {
+        "quality": {
+          "id": 6,
+          "name": "FLAC"
+        },
+        "revision": {
+          "version": 1,
+          "real": 0,
+          "isRepack": false
+        }
+      },
+      "qualityWeight": 23,
+      "customFormats": [],
+      "customFormatScore": 0,
+      "indexerFlags": 0,
+      "mediaInfo": {
+        "audioChannels": 2,
+        "audioBitRate": "Example text 15",
+        "audioCodec": "FLAC",
+        "audioBits": "Example text 2",
+        "audioSampleRate": "Example text 3"
+      },
+      "qualityCutoffNotMet": false,
+      "id": 608
+    }
+  ]
+}

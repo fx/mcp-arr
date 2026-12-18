@@ -94,6 +94,42 @@ export const libraryQueryInputSchema = variantUnion(
       ...queryBaseShape,
       monitored: monitoredFilter,
     }),
+    z.strictObject({
+      view: z.literal("artists"),
+      ...queryBaseShape,
+      monitored: monitoredFilter,
+      media: mediaSelection.optional(),
+    }),
+    z.strictObject({
+      view: z.literal("albums"),
+      ...queryBaseShape,
+      artist: mediaReferenceSchema,
+      /** Albums of the artist to read, rather than all of them. */
+      media: mediaSelection.optional(),
+      monitored: monitoredFilter,
+    }),
+    z.strictObject({
+      /** The tracks of the album's selected release. */
+      view: z.literal("tracks"),
+      ...queryBaseShape,
+      album: mediaReferenceSchema,
+    }),
+    z.strictObject({
+      view: z.literal("track_files"),
+      ...queryBaseShape,
+      artist: mediaReferenceSchema,
+      album: mediaReferenceSchema.optional(),
+    }),
+    z.strictObject({
+      view: z.literal("missing_albums"),
+      ...queryBaseShape,
+      monitored: monitoredFilter,
+    }),
+    z.strictObject({
+      view: z.literal("cutoff_unmet_albums"),
+      ...queryBaseShape,
+      monitored: monitoredFilter,
+    }),
     z
       .strictObject({
         view: z.literal("calendar"),

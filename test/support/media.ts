@@ -195,7 +195,9 @@ export async function createMediaInstances(): Promise<MediaInstances> {
     if (route === "system/status") {
       return jsonResponse(routes.get(key(application, route)) ?? statuses.get(application)?.body);
     }
-    if (application === "prowlarr") {
+    // Neither has a title this toolset serves: Prowlarr has no library, and no
+    // kind serves Lidarr's yet.
+    if (application === "prowlarr" || application === "lidarr") {
       return jsonResponse({ message: "not found" }, 404);
     }
 

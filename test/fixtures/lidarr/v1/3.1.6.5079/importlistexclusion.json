@@ -1,0 +1,10 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/importlistexclusion",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": []
+}

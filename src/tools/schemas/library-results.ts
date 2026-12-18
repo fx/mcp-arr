@@ -171,6 +171,64 @@ const movieRecordSchema = z.strictObject({
   }),
 });
 
+const artistRecordSchema = z.strictObject({
+  kind: z.literal("artist"),
+  application: z.literal("lidarr"),
+  ...mediaRecordShape,
+  lidarr: z.strictObject({
+    /** The MusicBrainz artist id, as the metadata source writes it. */
+    musicBrainzId: z.string().optional(),
+    artistType: z.string().optional(),
+    disambiguation: z.string().optional(),
+    ended: z.boolean().optional(),
+    monitorNewItems: z.string().optional(),
+    metadataProfile: configurationPointerSchema.optional(),
+    albumCount: z.number().optional(),
+  }),
+});
+
+const albumRecordSchema = z.strictObject({
+  kind: z.literal("album"),
+  application: z.literal("lidarr"),
+  ...mediaRecordShape,
+  lidarr: z.strictObject({
+    artistId: z.number(),
+    /** The MusicBrainz release-group id, as the metadata source writes it. */
+    musicBrainzId: z.string().optional(),
+    albumType: z.string().optional(),
+    secondaryTypes: z.array(z.string()).optional(),
+    releaseDate: z.string().optional(),
+    /** The one release of the album its tracks and files are counted against. */
+    selectedRelease: z
+      .strictObject({
+        musicBrainzId: z.string().optional(),
+        trackCount: z.number().optional(),
+        mediumCount: z.number().optional(),
+      })
+      .optional(),
+    trackCount: z.number().optional(),
+  }),
+});
+
+const trackRecordSchema = z.strictObject({
+  kind: z.literal("track"),
+  application: z.literal("lidarr"),
+  ...mediaRecordShape,
+  /** A track is monitored through its album, so it reports no monitoring of its own. */
+  monitoring: monitoringSchema.optional(),
+  lidarr: z.strictObject({
+    artistId: z.number(),
+    albumId: z.number(),
+    mediumNumber: z.number().optional(),
+    /** Written as text, as Lidarr writes it: it may carry a side letter. */
+    trackNumber: z.string().optional(),
+    absoluteTrackNumber: z.number().optional(),
+    durationMs: z.number().optional(),
+    hasFile: z.boolean(),
+    trackFileId: z.number().optional(),
+  }),
+});
+
 const collectionRecordSchema = z.strictObject({
   kind: z.literal("collection"),
   application: z.literal("radarr"),
@@ -193,6 +251,9 @@ export const libraryMediaRecordSchema = z.discriminatedUnion("kind", [
   episodeRecordSchema,
   movieRecordSchema,
   collectionRecordSchema,
+  artistRecordSchema,
+  albumRecordSchema,
+  trackRecordSchema,
 ]);
 
 export type LibraryMediaRecord = z.infer<typeof libraryMediaRecordSchema>;
@@ -250,9 +311,21 @@ const movieFileSchema = z.strictObject({
   radarr: z.strictObject({ movieId: z.number(), edition: z.string().optional() }),
 });
 
+const trackFileSchema = z.strictObject({
+  kind: z.literal("track_file"),
+  application: z.literal("lidarr"),
+  ...mediaFileShape,
+  lidarr: z.strictObject({
+    artistId: z.number(),
+    albumId: z.number(),
+    qualityCutoffNotMet: z.boolean().optional(),
+  }),
+});
+
 export const libraryMediaFileSchema = z.discriminatedUnion("kind", [
   episodeFileSchema,
   movieFileSchema,
+  trackFileSchema,
 ]);
 
 export type LibraryMediaFile = z.infer<typeof libraryMediaFileSchema>;
@@ -293,8 +366,12 @@ export type LibraryWantedRecord<
   wanted: { reason: TReason; expectedAt?: string | undefined };
 };
 
-/** The calendar reports a dated Sonarr episode or a dated Radarr movie. */
-const calendarMediaSchema = z.discriminatedUnion("kind", [episodeRecordSchema, movieRecordSchema]);
+/** The calendar reports a dated Sonarr episode, Radarr movie, or Lidarr album. */
+const calendarMediaSchema = z.discriminatedUnion("kind", [
+  episodeRecordSchema,
+  movieRecordSchema,
+  albumRecordSchema,
+]);
 
 const calendarEventSchema = z.strictObject({
   media: calendarMediaSchema,
@@ -356,6 +433,26 @@ export const libraryLookupResultSchema = z.discriminatedUnion("application", [
       studio: z.string().optional(),
     }),
   }),
+  z.strictObject({
+    application: z.literal("lidarr"),
+    ...lookupResultShape,
+    /** Which record kind the candidate is, from the lookup that answered. */
+    lidarr: z.discriminatedUnion("kind", [
+      z.strictObject({
+        kind: z.literal("artist"),
+        musicBrainzId: z.string().optional(),
+        artistType: z.string().optional(),
+        disambiguation: z.string().optional(),
+      }),
+      z.strictObject({
+        kind: z.literal("album"),
+        musicBrainzId: z.string().optional(),
+        artistName: z.string().optional(),
+        albumType: z.string().optional(),
+        releaseDate: z.string().optional(),
+      }),
+    ]),
+  }),
 ]);
 
 export type LibraryLookupResult = z.infer<typeof libraryLookupResultSchema>;
@@ -394,6 +491,18 @@ export const libraryViewResultSchema = z.discriminatedUnion("view", [
   z.strictObject({
     view: z.literal("cutoff_unmet_movies"),
     items: z.array(wantedRecordSchema(movieRecordSchema, "cutoff_unmet")),
+  }),
+  z.strictObject({ view: z.literal("artists"), items: z.array(artistRecordSchema) }),
+  z.strictObject({ view: z.literal("albums"), items: z.array(albumRecordSchema) }),
+  z.strictObject({ view: z.literal("tracks"), items: z.array(trackRecordSchema) }),
+  z.strictObject({ view: z.literal("track_files"), items: z.array(trackFileSchema) }),
+  z.strictObject({
+    view: z.literal("missing_albums"),
+    items: z.array(wantedRecordSchema(albumRecordSchema, "missing")),
+  }),
+  z.strictObject({
+    view: z.literal("cutoff_unmet_albums"),
+    items: z.array(wantedRecordSchema(albumRecordSchema, "cutoff_unmet")),
   }),
   z.strictObject({ view: z.literal("calendar"), items: z.array(calendarEventSchema) }),
   z.strictObject({ view: z.literal("lookup"), items: z.array(libraryLookupResultSchema) }),

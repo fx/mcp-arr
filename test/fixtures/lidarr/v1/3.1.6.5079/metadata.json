@@ -1,0 +1,1543 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/metadata",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": [
+    {
+      "enable": false,
+      "name": "Example Service 1",
+      "fields": [
+        {
+          "order": 0,
+          "name": "Example text 1",
+          "label": "Example text 2",
+          "helpText": "Example text 3",
+          "value": "",
+          "type": "path",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 4",
+          "label": "Example text 5",
+          "helpText": "Example text 6",
+          "value": "",
+          "type": "filePath",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 7",
+          "label": "Example text 8",
+          "helpText": "Example text 9",
+          "value": "",
+          "type": "textbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 10",
+          "label": "Example text 11",
+          "helpText": "Example text 12",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 13",
+          "label": "Example text 14",
+          "unit": "Example text 15",
+          "helpText": "Example text 16",
+          "value": 0,
+          "type": "number",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 5,
+          "name": "Example text 17",
+          "label": "Example text 18",
+          "helpText": "Example text 19",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 6,
+          "name": "Example text 20",
+          "label": "Example text 21",
+          "helpText": "Example text 22",
+          "helpTextWarning": "Example text 23",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 7,
+          "name": "Example text 24",
+          "label": "Example text 25",
+          "helpText": "Example text 26",
+          "value": "",
+          "type": "path",
+          "advanced": true,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 27",
+      "implementation": "Example text 28",
+      "configContract": "Example text 29",
+      "infoLink": "Example text 30",
+      "tags": [],
+      "id": 15
+    },
+    {
+      "enable": false,
+      "name": "Example Service 2",
+      "fields": [
+        {
+          "order": 0,
+          "name": "Example text 31",
+          "label": "Example text 32",
+          "helpText": "Example text 33",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 34",
+          "label": "Example text 35",
+          "helpText": "Example text 36",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 37",
+          "label": "Example text 38",
+          "helpText": "Example text 39",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 40",
+          "label": "Example text 41",
+          "helpText": "Example text 42",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 43",
+          "label": "Example text 44",
+          "helpText": "Example text 45",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 5,
+          "name": "Example text 46",
+          "label": "Example text 47",
+          "helpText": "Example text 48",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 6,
+          "name": "Example text 49",
+          "label": "Example text 50",
+          "helpText": "Example text 51",
+          "value": 3,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 1,
+              "name": "Example text 52",
+              "order": 106,
+              "hint": "Example text 53"
+            },
+            {
+              "value": 2,
+              "name": "Example text 54",
+              "order": 109,
+              "hint": "Example text 55"
+            },
+            {
+              "value": 3,
+              "name": "Example text 56",
+              "order": 112,
+              "hint": "Example text 57"
+            },
+            {
+              "value": 5,
+              "name": "Example text 58",
+              "order": 115,
+              "hint": "Example text 59"
+            }
+          ],
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 7,
+          "name": "Example text 60",
+          "label": "Example text 61",
+          "helpText": "Example text 62",
+          "value": [],
+          "type": "keyValueList",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 63",
+      "implementation": "Example text 64",
+      "configContract": "Example text 65",
+      "infoLink": "Example text 66",
+      "tags": [],
+      "id": 14
+    },
+    {
+      "enable": false,
+      "name": "Example Service 3",
+      "fields": [
+        {
+          "order": 0,
+          "name": "Example text 67",
+          "label": "Example text 68",
+          "helpText": "Example text 69",
+          "value": "",
+          "type": "textbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "placeholder": "Example text 70",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 71",
+          "label": "Example text 72",
+          "helpText": "Example text 73",
+          "value": 1,
+          "type": "number",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "1",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 74",
+          "label": "Example text 75",
+          "helpText": "Example text 76",
+          "value": 10,
+          "type": "number",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "10",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 77",
+          "label": "Example text 78",
+          "helpText": "Example text 79",
+          "value": 1,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 80",
+              "order": 111,
+              "hint": "Example text 81"
+            },
+            {
+              "value": 1,
+              "name": "Example text 82",
+              "order": 117,
+              "hint": "Example text 83"
+            }
+          ],
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 84",
+          "label": "Example text 85",
+          "helpText": "Example text 86",
+          "value": "",
+          "type": "path",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 87",
+      "implementation": "Example text 88",
+      "configContract": "Example text 89",
+      "infoLink": "Example text 90",
+      "tags": [],
+      "id": 10
+    },
+    {
+      "enable": false,
+      "name": "Example Service 4",
+      "fields": [
+        {
+          "order": 0,
+          "name": "authToken",
+          "label": "Example text 91",
+          "helpText": "Example text 92",
+          "value": "",
+          "type": "textbox",
+          "advanced": false,
+          "privacy": "apiKey",
+          "placeholder": "Example text 93",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 67",
+          "label": "Example text 68",
+          "helpText": "Example text 69",
+          "value": "",
+          "type": "textbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "placeholder": "Example text 70",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 71",
+          "label": "Example text 72",
+          "helpText": "Example text 73",
+          "value": 1,
+          "type": "number",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "1",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 74",
+          "label": "Example text 75",
+          "helpText": "Example text 76",
+          "value": 5,
+          "type": "number",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "5",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 77",
+          "label": "Example text 78",
+          "helpText": "Example text 79",
+          "value": 1,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 80",
+              "order": 111,
+              "hint": "Example text 81"
+            },
+            {
+              "value": 1,
+              "name": "Example text 82",
+              "order": 117,
+              "hint": "Example text 83"
+            }
+          ],
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 5,
+          "name": "Example text 84",
+          "label": "Example text 85",
+          "helpText": "Example text 86",
+          "value": "",
+          "type": "path",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 94",
+      "implementation": "Example text 95",
+      "configContract": "Example text 96",
+      "infoLink": "Example text 97",
+      "tags": [],
+      "id": 9
+    },
+    {
+      "enable": false,
+      "name": "Example Service 5",
+      "fields": [
+        {
+          "order": 0,
+          "name": "Example text 24",
+          "label": "Example text 25",
+          "helpText": "Example text 98",
+          "value": "",
+          "type": "path",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "placeholder": "/media/example/example-1/example-2/example-3/example-4/example-5",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 99",
+          "label": "Example text 100",
+          "helpText": "Example text 101",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 102",
+      "implementation": "Example text 103",
+      "configContract": "Example text 104",
+      "infoLink": "Example text 105",
+      "tags": [],
+      "id": 13
+    },
+    {
+      "enable": false,
+      "name": "Example Service 6",
+      "fields": [
+        {
+          "order": 0,
+          "name": "artistMetadata",
+          "label": "Artist Metadata",
+          "helpText": "artist.nfo",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "albumMetadata",
+          "label": "Album Metadata",
+          "helpText": "album.nfo",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "artistImages",
+          "label": "Artist Images",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "image",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "albumImages",
+          "label": "Album Images",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "image",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Kodi (XBMC) / Emby",
+      "implementation": "XbmcMetadata",
+      "configContract": "XbmcMetadataSettings",
+      "infoLink": "Example text 106",
+      "tags": [],
+      "id": 1
+    },
+    {
+      "enable": false,
+      "name": "Example Service 7",
+      "fields": [
+        {
+          "order": 0,
+          "name": "apiKey",
+          "label": "API Key",
+          "helpText": "Example text 107",
+          "value": "",
+          "type": "textbox",
+          "advanced": false,
+          "hidden": "hidden",
+          "privacy": "apiKey",
+          "placeholder": "Example text 93",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 67",
+          "label": "Example text 68",
+          "helpText": "Example text 69",
+          "value": "",
+          "type": "textbox",
+          "advanced": false,
+          "section": "metadata",
+          "hidden": "hidden",
+          "privacy": "normal",
+          "placeholder": "Example text 70",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 71",
+          "label": "Example text 72",
+          "helpText": "Example text 73",
+          "value": 1,
+          "type": "number",
+          "advanced": false,
+          "hidden": "hidden",
+          "privacy": "normal",
+          "placeholder": "1",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 74",
+          "label": "Example text 75",
+          "helpText": "Example text 76",
+          "value": 3,
+          "type": "number",
+          "advanced": false,
+          "hidden": "hidden",
+          "privacy": "normal",
+          "placeholder": "30",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 77",
+          "label": "Example text 78",
+          "helpText": "Example text 79",
+          "value": 1,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 80",
+              "order": 111,
+              "hint": "Example text 81"
+            },
+            {
+              "value": 1,
+              "name": "Example text 82",
+              "order": 117,
+              "hint": "Example text 83"
+            }
+          ],
+          "hidden": "hidden",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 5,
+          "name": "Example text 84",
+          "label": "Example text 85",
+          "helpText": "Example text 86",
+          "value": "",
+          "type": "path",
+          "advanced": false,
+          "hidden": "hidden",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 6,
+          "name": "Example text 108",
+          "label": "Example text 109",
+          "helpText": "Example text 110",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "hidden": "hidden",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 111",
+      "implementation": "Example text 112",
+      "configContract": "Example text 113",
+      "infoLink": "Example text 114",
+      "tags": [],
+      "id": 8
+    },
+    {
+      "enable": false,
+      "name": "Example Service 8",
+      "fields": [
+        {
+          "order": 0,
+          "name": "Example text 115",
+          "label": "Example text 116",
+          "helpText": "Example text 117",
+          "value": "",
+          "type": "url",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "placeholder": "Example text 118",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 119",
+          "label": "Example text 120",
+          "helpText": "Example text 121",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 108",
+          "label": "Example text 109",
+          "helpText": "Example text 122",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 123",
+      "implementation": "Example text 124",
+      "configContract": "Example text 125",
+      "infoLink": "Example text 126",
+      "tags": [],
+      "id": 11
+    },
+    {
+      "enable": false,
+      "name": "Example Service 9",
+      "fields": [
+        {
+          "order": 0,
+          "name": "Example text 127",
+          "label": "Example text 128",
+          "value": "",
+          "type": "textbox",
+          "advanced": false,
+          "section": "metadata",
+          "hidden": "hidden",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 129",
+      "implementation": "Example text 130",
+      "configContract": "Example text 131",
+      "infoLink": "Example text 132",
+      "tags": [],
+      "id": 6
+    },
+    {
+      "enable": false,
+      "name": "Example Service 10",
+      "fields": [
+        {
+          "order": 0,
+          "name": "Example text 133",
+          "label": "Example text 134",
+          "helpText": "Example text 135",
+          "value": 2,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 136",
+              "order": 132,
+              "hint": "Example text 136"
+            },
+            {
+              "value": 1,
+              "name": "Example text 137",
+              "order": 135,
+              "hint": "Example text 138"
+            },
+            {
+              "value": 2,
+              "name": "Example text 139",
+              "order": 138,
+              "hint": "Example text 140"
+            },
+            {
+              "value": 3,
+              "name": "Example text 141",
+              "order": 141,
+              "hint": "Example text 142"
+            },
+            {
+              "value": 4,
+              "name": "Example text 143",
+              "order": 144,
+              "hint": "Example text 144"
+            },
+            {
+              "value": 5,
+              "name": "Example text 145",
+              "order": 147,
+              "hint": "Example text 146"
+            }
+          ],
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 147",
+          "label": "Example text 148",
+          "helpText": "Example text 149",
+          "value": 1,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 150",
+              "order": 174,
+              "hint": "Example text 151"
+            },
+            {
+              "value": 1,
+              "name": "Example text 152",
+              "order": 177,
+              "hint": "Example text 153"
+            }
+          ],
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 154",
+          "label": "Example text 155",
+          "helpText": "Example text 156",
+          "value": 0,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 157",
+              "order": 165,
+              "hint": "Example text 158"
+            },
+            {
+              "value": 1,
+              "name": "Example text 159",
+              "order": 168,
+              "hint": "Example text 160"
+            }
+          ],
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 161",
+          "label": "Example text 162",
+          "helpText": "Example text 163",
+          "value": 0,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 164",
+              "order": 153,
+              "hint": "Example text 165"
+            },
+            {
+              "value": 1,
+              "name": "Example text 166",
+              "order": 156,
+              "hint": "Example text 167"
+            },
+            {
+              "value": 2,
+              "name": "Example text 168",
+              "order": 159,
+              "hint": "Example text 169"
+            }
+          ],
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 170",
+          "label": "Example text 171",
+          "helpText": "Example text 172",
+          "value": 0,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 136",
+              "order": 132,
+              "hint": "Example text 136"
+            },
+            {
+              "value": 1,
+              "name": "Example text 137",
+              "order": 135,
+              "hint": "Example text 138"
+            },
+            {
+              "value": 2,
+              "name": "Example text 139",
+              "order": 138,
+              "hint": "Example text 140"
+            },
+            {
+              "value": 3,
+              "name": "Example text 141",
+              "order": 141,
+              "hint": "Example text 142"
+            },
+            {
+              "value": 4,
+              "name": "Example text 143",
+              "order": 144,
+              "hint": "Example text 144"
+            },
+            {
+              "value": 5,
+              "name": "Example text 145",
+              "order": 147,
+              "hint": "Example text 146"
+            }
+          ],
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 5,
+          "name": "Example text 173",
+          "label": "Example text 174",
+          "helpText": "Example text 175",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 6,
+          "name": "Example text 176",
+          "label": "Example text 177",
+          "helpText": "Example text 178",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 7,
+          "name": "Example text 179",
+          "label": "Example text 180",
+          "helpText": "Example text 181",
+          "value": "example-value-1",
+          "type": "url",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "placeholder": "Example text 182",
+          "isFloat": false
+        },
+        {
+          "order": 8,
+          "name": "Example text 183",
+          "label": "Example text 184",
+          "helpText": "Example text 185",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 9,
+          "name": "Example text 186",
+          "label": "Example text 187",
+          "helpText": "Example text 188",
+          "value": "",
+          "type": "textbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "apiKey",
+          "isFloat": false
+        },
+        {
+          "order": 10,
+          "name": "Example text 189",
+          "label": "Example text 190",
+          "helpText": "Example text 191",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 11,
+          "name": "Example text 192",
+          "label": "Example text 193",
+          "helpText": "Example text 194",
+          "value": "example-value-2",
+          "type": "url",
+          "advanced": false,
+          "section": "metadata",
+          "hidden": "hidden",
+          "privacy": "normal",
+          "placeholder": "Example text 195",
+          "isFloat": false
+        },
+        {
+          "order": 12,
+          "name": "Example text 196",
+          "label": "Example text 197",
+          "helpText": "Example text 198",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 13,
+          "name": "Example text 199",
+          "label": "Example text 200",
+          "helpText": "Example text 201",
+          "value": "example-value-3",
+          "type": "url",
+          "advanced": false,
+          "section": "metadata",
+          "hidden": "hidden",
+          "privacy": "normal",
+          "placeholder": "Example text 202",
+          "isFloat": false
+        },
+        {
+          "order": 14,
+          "name": "Example text 203",
+          "label": "Example text 204",
+          "helpText": "Example text 205",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 15,
+          "name": "Example text 206",
+          "label": "Example text 207",
+          "helpText": "Example text 208",
+          "value": "example-value-4",
+          "type": "url",
+          "advanced": false,
+          "section": "metadata",
+          "hidden": "hidden",
+          "privacy": "normal",
+          "placeholder": "Example text 209",
+          "isFloat": false
+        },
+        {
+          "order": 16,
+          "name": "Example text 210",
+          "label": "Example text 211",
+          "helpText": "Example text 212",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 17,
+          "name": "Example text 213",
+          "label": "Example text 214",
+          "helpText": "Example text 215",
+          "value": "example-value-5",
+          "type": "url",
+          "advanced": false,
+          "section": "metadata",
+          "hidden": "hidden",
+          "privacy": "normal",
+          "placeholder": "Example text 216",
+          "isFloat": false
+        },
+        {
+          "order": 18,
+          "name": "Example text 217",
+          "label": "Example text 218",
+          "helpText": "Example text 219",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 19,
+          "name": "Example text 220",
+          "label": "Example text 221",
+          "unit": "days",
+          "helpText": "Example text 222",
+          "value": 7,
+          "type": "number",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 223",
+      "implementation": "Example text 224",
+      "configContract": "Example text 225",
+      "infoLink": "Example text 226",
+      "tags": [],
+      "id": 12
+    },
+    {
+      "enable": false,
+      "name": "Example Service 11",
+      "fields": [
+        {
+          "order": 0,
+          "name": "Example text 227",
+          "label": "Example text 228",
+          "helpText": "Example text 229",
+          "value": [
+            {
+              "key": "example-value-6",
+              "value": "example-value-7"
+            }
+          ],
+          "type": "keyValueList",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 230",
+          "label": "Example text 231",
+          "helpText": "Example text 232",
+          "value": 15,
+          "type": "number",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "placeholder": "15",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 233",
+          "label": "Example text 234",
+          "helpText": "Example text 235",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 236",
+          "label": "Example text 237",
+          "helpText": "Example text 238",
+          "value": "",
+          "type": "path",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 239",
+          "label": "Example text 240",
+          "unit": "Example text 241",
+          "helpText": "Example text 242",
+          "value": 30,
+          "type": "number",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "placeholder": "30",
+          "isFloat": false
+        },
+        {
+          "order": 5,
+          "name": "Example text 243",
+          "label": "Example text 244",
+          "helpText": "Example text 245",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 246",
+      "implementation": "Example text 247",
+      "configContract": "Example text 248",
+      "infoLink": "Example text 249",
+      "tags": [],
+      "id": 7
+    },
+    {
+      "enable": false,
+      "name": "Example Service 12",
+      "fields": [
+        {
+          "order": 0,
+          "name": "trackMetadata",
+          "label": "Track Metadata",
+          "helpText": "Album\\filename.xml",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "artistImages",
+          "label": "Artist Images",
+          "helpText": "Artist Title.jpg",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "image",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "albumImages",
+          "label": "Album Images",
+          "helpText": "Album Title.jpg",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "image",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Roksbox",
+      "implementation": "RoksboxMetadata",
+      "configContract": "RoksboxMetadataSettings",
+      "infoLink": "Example text 250",
+      "tags": [],
+      "id": 3
+    },
+    {
+      "enable": false,
+      "name": "Example Service 13",
+      "fields": [
+        {
+          "order": 0,
+          "name": "Example text 251",
+          "label": "Example text 252",
+          "unit": "minutes",
+          "helpText": "Example text 253",
+          "value": 60,
+          "type": "textbox",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "60",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 84",
+          "label": "Example text 85",
+          "helpText": "Example text 254",
+          "value": "",
+          "type": "path",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "/media/example/example-1/example-6",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 255",
+          "label": "Example text 256",
+          "helpText": "Example text 257",
+          "value": 7,
+          "type": "number",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "7",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 258",
+          "label": "Example text 259",
+          "helpText": "Example text 260",
+          "value": 5,
+          "type": "number",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "5",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 261",
+          "label": "Example text 262",
+          "helpText": "Example text 263",
+          "value": 0,
+          "type": "number",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "0",
+          "isFloat": false
+        },
+        {
+          "order": 5,
+          "name": "Example text 264",
+          "label": "Example text 265",
+          "helpText": "Example text 266",
+          "value": 3,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 267",
+              "order": 95,
+              "hint": "Example text 268"
+            },
+            {
+              "value": 1,
+              "name": "Example text 269",
+              "order": 98,
+              "hint": "Example text 270"
+            },
+            {
+              "value": 2,
+              "name": "Example text 271",
+              "order": 101,
+              "hint": "Example text 272"
+            },
+            {
+              "value": 3,
+              "name": "Example text 273",
+              "order": 104,
+              "hint": "Example text 274"
+            },
+            {
+              "value": 4,
+              "name": "Example text 275",
+              "order": 107,
+              "hint": "Example text 276"
+            }
+          ],
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 6,
+          "name": "Example text 77",
+          "label": "Example text 78",
+          "helpText": "Example text 277",
+          "value": 0,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 80",
+              "order": 111,
+              "hint": "Example text 81"
+            },
+            {
+              "value": 1,
+              "name": "Example text 82",
+              "order": 117,
+              "hint": "Example text 83"
+            }
+          ],
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 7,
+          "name": "Example text 278",
+          "label": "Example text 279",
+          "helpText": "Example text 280",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 8,
+          "name": "Example text 281",
+          "label": "Example text 282",
+          "helpText": "Example text 283",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 9,
+          "name": "Example text 284",
+          "label": "Example text 285",
+          "helpText": "Example text 286",
+          "value": false,
+          "type": "checkbox",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 10,
+          "name": "Example text 287",
+          "label": "Example text 288",
+          "unit": "days",
+          "helpText": "Example text 289",
+          "value": 0,
+          "type": "number",
+          "advanced": false,
+          "privacy": "normal",
+          "placeholder": "0",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 290",
+      "implementation": "Example text 291",
+      "configContract": "Example text 292",
+      "infoLink": "Example text 293",
+      "message": {
+        "message": "Example message 1",
+        "type": "info"
+      },
+      "tags": [],
+      "id": 4
+    },
+    {
+      "enable": false,
+      "name": "Example Service 14",
+      "fields": [
+        {
+          "order": 0,
+          "name": "apiKey",
+          "label": "Example text 294",
+          "helpText": "Example text 295",
+          "value": "********",
+          "type": "textbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "apiKey",
+          "isFloat": false
+        },
+        {
+          "order": 1,
+          "name": "Example text 296",
+          "label": "Example text 297",
+          "helpText": "Example text 298",
+          "value": 10,
+          "type": "number",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "placeholder": "10",
+          "isFloat": false
+        },
+        {
+          "order": 2,
+          "name": "Example text 299",
+          "label": "Example text 300",
+          "helpText": "Example text 301",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 3,
+          "name": "Example text 77",
+          "label": "Example text 78",
+          "helpText": "Example text 79",
+          "value": 1,
+          "type": "select",
+          "advanced": false,
+          "selectOptions": [
+            {
+              "value": 0,
+              "name": "Example text 80",
+              "order": 111,
+              "hint": "Example text 81"
+            },
+            {
+              "value": 1,
+              "name": "Example text 82",
+              "order": 117,
+              "hint": "Example text 83"
+            }
+          ],
+          "privacy": "normal",
+          "isFloat": false
+        },
+        {
+          "order": 4,
+          "name": "Example text 84",
+          "label": "Example text 85",
+          "helpText": "Example text 86",
+          "value": "",
+          "type": "path",
+          "advanced": false,
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "Example text 302",
+      "implementation": "Example text 303",
+      "configContract": "Example text 304",
+      "infoLink": "Example text 305",
+      "tags": [],
+      "id": 5
+    },
+    {
+      "enable": false,
+      "name": "Example Service 15",
+      "fields": [
+        {
+          "order": 0,
+          "name": "trackMetadata",
+          "label": "Track Metadata",
+          "value": true,
+          "type": "checkbox",
+          "advanced": false,
+          "section": "metadata",
+          "privacy": "normal",
+          "isFloat": false
+        }
+      ],
+      "implementationName": "WDTV",
+      "implementation": "WdtvMetadata",
+      "configContract": "WdtvMetadataSettings",
+      "infoLink": "Example text 306",
+      "tags": [],
+      "id": 2
+    }
+  ]
+}

@@ -136,6 +136,9 @@ export function mediaItems(data: LibraryViewData): readonly MediaItem[] {
     case "episodes":
     case "movies":
     case "collections":
+    case "artists":
+    case "albums":
+    case "tracks":
       return data.items;
     default:
       throw new Error(`Expected a media view, got ${data.view}`);
@@ -146,6 +149,7 @@ export function mediaFiles(data: LibraryViewData): readonly MediaFile[] {
   switch (data.view) {
     case "episode_files":
     case "movie_files":
+    case "track_files":
       return data.items;
     default:
       throw new Error(`Expected a media-file view, got ${data.view}`);
@@ -158,6 +162,8 @@ export function wantedItems(data: LibraryViewData): readonly WantedItem[] {
     case "cutoff_unmet_episodes":
     case "missing_movies":
     case "cutoff_unmet_movies":
+    case "missing_albums":
+    case "cutoff_unmet_albums":
       return data.items;
     default:
       throw new Error(`Expected a wanted view, got ${data.view}`);

@@ -105,18 +105,27 @@ const queueOriginSchema = z.strictObject({
 /**
  * The library record an activity row is associated with.
  *
- * A row belongs to a top-level record — a Sonarr series or a Radarr movie —
- * rather than to any record the shared media identity can name, so the kind is
- * those two. A season or a collection here would describe an association no
- * reader produces, and the handler refuses to mint one.
+ * A row belongs to a top-level record — a Sonarr series, a Radarr movie, or a
+ * Lidarr artist — rather than to any record the shared media identity can
+ * name, so the kind is those three. A season or a collection here would
+ * describe an association no reader produces, and the handler refuses to mint
+ * one.
  */
-const associatedMediaSchema = mediaIdentitySchema.extend({ kind: z.enum(["series", "movie"]) });
+const associatedMediaSchema = mediaIdentitySchema.extend({
+  kind: z.enum(["series", "movie", "artist"]),
+});
 
 /**
  * The episode an activity row names. Only Sonarr associates one, and it is
  * always an episode, so the kind is the literal rather than the record union.
  */
 const associatedEpisodeSchema = mediaIdentitySchema.extend({ kind: z.literal("episode") });
+
+/** The Lidarr album an activity row names, beside the artist. */
+const associatedAlbumSchema = mediaIdentitySchema.extend({ kind: z.literal("album") });
+
+/** The Lidarr track a history event names. */
+const associatedTrackSchema = mediaIdentitySchema.extend({ kind: z.literal("track") });
 
 export const activityQueueItemSchema = z.strictObject({
   /** The opaque reference `arr_queue_resolve` accepts for this row. */
@@ -132,6 +141,7 @@ export const activityQueueItemSchema = z.strictObject({
   title: z.string(),
   media: associatedMediaSchema.optional(),
   episode: associatedEpisodeSchema.optional(),
+  album: associatedAlbumSchema.optional(),
   quality: z.string().optional(),
   evidence: queueEvidenceSchema,
   progress: queueProgressSchema.optional(),
@@ -200,6 +210,8 @@ export const activityHistoryRecordSchema = z.strictObject({
   title: z.string().optional(),
   media: associatedMediaSchema.optional(),
   episode: associatedEpisodeSchema.optional(),
+  album: associatedAlbumSchema.optional(),
+  track: associatedTrackSchema.optional(),
   quality: z.string().optional(),
   indexer: indexerIdentitySchema.optional(),
   /** The same salted digest a queue row's origin carries, which is what
@@ -228,6 +240,8 @@ export const activityBlocklistRecordSchema = z.strictObject({
    * because a season pack is blocked as a single record covering all of them.
    */
   episodes: z.array(associatedEpisodeSchema).optional(),
+  /** Every album the record names, for the same reason. */
+  albums: z.array(associatedAlbumSchema).optional(),
   quality: z.string().optional(),
   protocol: z.string().optional(),
   indexer: z.string().optional(),

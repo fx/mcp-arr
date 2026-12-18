@@ -59,6 +59,9 @@ export const historyRecordSchema = z.object({
   seriesId: optionalUpstreamId,
   episodeId: optionalUpstreamId,
   movieId: optionalUpstreamId,
+  artistId: optionalUpstreamId,
+  albumId: optionalUpstreamId,
+  trackId: optionalUpstreamId,
   indexerId: optionalUpstreamId,
   data: z.record(z.string(), z.unknown()).nullish(),
 });
@@ -145,6 +148,18 @@ interface HistoryReadOptions {
    * without paging through everything that happened to every other record.
    */
   readonly scoped?: { readonly route: string; readonly query: UpstreamQuery } | undefined;
+  /**
+   * Parameters the paged `history` route filters by, for an application whose
+   * scoped reads go there rather than to a route of their own.
+   */
+  readonly filter?: UpstreamQuery | undefined;
+  /**
+   * Whether a lower date bound may be read from `history/since`. An
+   * application whose `history/since` answers unpaged everything since the
+   * bound is read on the paged route instead, and the window applied to the
+   * page.
+   */
+  readonly since?: boolean | undefined;
   readonly include?: ((record: HistoryUpstream) => boolean) | undefined;
   readonly map: (record: HistoryUpstream) => HistoryRecord;
 }
@@ -216,7 +231,7 @@ export async function readHistory(
     return projectPage({ source: records, window, include, map: options.map });
   }
 
-  if (request.since !== undefined) {
+  if (request.since !== undefined && options.since !== false) {
     const records = await readList(
       client,
       options.application,
@@ -228,6 +243,7 @@ export async function readHistory(
   }
 
   const body = await client.get(sharedRoutes.history, {
+    ...options.filter,
     page: pageNumberFor(window),
     pageSize: window.pageSize,
     sortKey: "date",

@@ -1,0 +1,346 @@
+{
+  "metadata": {
+    "application": "lidarr",
+    "apiVersion": "v1",
+    "version": "3.1.6.5079",
+    "endpoint": "/api/v1/history",
+    "capturedBy": "identifying-content-capture-1"
+  },
+  "body": {
+    "page": 1,
+    "pageSize": 10,
+    "sortKey": "date",
+    "sortDirection": "descending",
+    "totalRecords": 19,
+    "records": [
+      {
+        "albumId": 63,
+        "artistId": 17,
+        "trackId": 0,
+        "sourceTitle": "Example Title 1",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:25:12Z",
+        "downloadId": "example-download-1",
+        "eventType": "downloadImported",
+        "data": {
+          "releaseGroup": "EXAMPLEGRP1"
+        },
+        "id": 856
+      },
+      {
+        "albumId": 63,
+        "artistId": 17,
+        "trackId": 1775,
+        "sourceTitle": "Example Title 2",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:25:12Z",
+        "downloadId": "example-download-1",
+        "eventType": "trackFileImported",
+        "data": {
+          "fileId": "608",
+          "droppedPath": "/media/example/example-1/example-2/example-3/example-4/example-5/example-6.flac",
+          "importedPath": "/media/example/example-1/example-7/example-8/example-9/example-10.flac",
+          "downloadClient": "Example Service 1",
+          "releaseGroup": "EXAMPLEGRP1",
+          "size": "156494082",
+          "indexerFlags": "0"
+        },
+        "id": 855
+      },
+      {
+        "albumId": 63,
+        "artistId": 17,
+        "trackId": 1774,
+        "sourceTitle": "Example Title 3",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:25:12Z",
+        "downloadId": "example-download-1",
+        "eventType": "trackFileImported",
+        "data": {
+          "fileId": "607",
+          "droppedPath": "/media/example/example-1/example-2/example-3/example-4/example-5/example-11.flac",
+          "importedPath": "/media/example/example-1/example-7/example-8/example-9/example-12.flac",
+          "downloadClient": "Example Service 1",
+          "releaseGroup": "EXAMPLEGRP1",
+          "size": "24548299",
+          "indexerFlags": "0"
+        },
+        "id": 854
+      },
+      {
+        "albumId": 63,
+        "artistId": 17,
+        "trackId": 1773,
+        "sourceTitle": "Example Title 4",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:25:12Z",
+        "downloadId": "example-download-1",
+        "eventType": "trackFileImported",
+        "data": {
+          "fileId": "606",
+          "droppedPath": "/media/example/example-1/example-2/example-3/example-4/example-5/example-13.flac",
+          "importedPath": "/media/example/example-1/example-7/example-8/example-9/example-14.flac",
+          "downloadClient": "Example Service 1",
+          "releaseGroup": "EXAMPLEGRP1",
+          "size": "67832814",
+          "indexerFlags": "0"
+        },
+        "id": 853
+      },
+      {
+        "albumId": 63,
+        "artistId": 17,
+        "trackId": 1772,
+        "sourceTitle": "Example Title 5",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:25:12Z",
+        "downloadId": "example-download-1",
+        "eventType": "trackFileImported",
+        "data": {
+          "fileId": "605",
+          "droppedPath": "/media/example/example-1/example-2/example-3/example-4/example-5/example-15.flac",
+          "importedPath": "/media/example/example-1/example-7/example-8/example-9/example-16.flac",
+          "downloadClient": "Example Service 1",
+          "releaseGroup": "EXAMPLEGRP1",
+          "size": "25806781",
+          "indexerFlags": "0"
+        },
+        "id": 852
+      },
+      {
+        "albumId": 63,
+        "artistId": 17,
+        "trackId": 1771,
+        "sourceTitle": "Example Title 6",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:25:12Z",
+        "downloadId": "example-download-1",
+        "eventType": "trackFileImported",
+        "data": {
+          "fileId": "604",
+          "droppedPath": "/media/example/example-1/example-2/example-3/example-4/example-5/example-17.flac",
+          "importedPath": "/media/example/example-1/example-7/example-8/example-9/example-18.flac",
+          "downloadClient": "Example Service 1",
+          "releaseGroup": "EXAMPLEGRP1",
+          "size": "87950843",
+          "indexerFlags": "0"
+        },
+        "id": 851
+      },
+      {
+        "albumId": 63,
+        "artistId": 17,
+        "trackId": 1770,
+        "sourceTitle": "Example Title 7",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:25:12Z",
+        "downloadId": "example-download-1",
+        "eventType": "trackFileImported",
+        "data": {
+          "fileId": "603",
+          "droppedPath": "/media/example/example-1/example-2/example-3/example-4/example-5/example-19.flac",
+          "importedPath": "/media/example/example-1/example-7/example-8/example-9/example-20.flac",
+          "downloadClient": "Example Service 1",
+          "releaseGroup": "EXAMPLEGRP1",
+          "size": "95315245",
+          "indexerFlags": "0"
+        },
+        "id": 850
+      },
+      {
+        "albumId": 66,
+        "artistId": 17,
+        "trackId": 0,
+        "sourceTitle": "Example Title 8",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:04:47Z",
+        "downloadId": "example-download-2",
+        "eventType": "grabbed",
+        "data": {
+          "indexer": "Example Service 1",
+          "nzbInfoUrl": "Example text 1",
+          "releaseGroup": "EXAMPLEGRP1",
+          "age": "5465",
+          "ageHours": "131162.079804697",
+          "ageMinutes": "7869724.788282191",
+          "publishedDate": "2234-07-29T08:00:00Z",
+          "downloadClient": "Example Service 2",
+          "size": "499662042",
+          "downloadUrl": "/media/example/example-21/example-22/example-23/example-2/example-24",
+          "guid": "example-guid-1",
+          "protocol": "Example text 2",
+          "downloadForced": "False",
+          "customFormatScore": "0",
+          "releaseSource": "Example text 3",
+          "indexerFlags": "0",
+          "torrentInfoHash": null
+        },
+        "id": 569
+      },
+      {
+        "albumId": 64,
+        "artistId": 17,
+        "trackId": 0,
+        "sourceTitle": "Example Title 9",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:04:35Z",
+        "downloadId": "example-download-3",
+        "eventType": "downloadImported",
+        "data": {
+          "releaseGroup": "EXAMPLEGRP1"
+        },
+        "id": 568
+      },
+      {
+        "albumId": 64,
+        "artistId": 17,
+        "trackId": 1788,
+        "sourceTitle": "Example Title 10",
+        "quality": {
+          "quality": {
+            "id": 6,
+            "name": "FLAC"
+          },
+          "revision": {
+            "version": 1,
+            "real": 0,
+            "isRepack": false
+          }
+        },
+        "customFormats": [],
+        "customFormatScore": 0,
+        "qualityCutoffNotMet": false,
+        "date": "2249-07-15T02:04:35Z",
+        "downloadId": "example-download-3",
+        "eventType": "trackFileImported",
+        "data": {
+          "fileId": "410",
+          "droppedPath": "/media/example/example-1/example-2/example-3/example-4/example-25/example-26.flac",
+          "importedPath": "/media/example/example-1/example-7/example-8/example-27/example-28.flac",
+          "downloadClient": "Example Service 1",
+          "releaseGroup": "EXAMPLEGRP1",
+          "size": "76727380",
+          "indexerFlags": "0"
+        },
+        "id": 567
+      }
+    ]
+  }
+}

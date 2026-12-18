@@ -55,12 +55,17 @@ describe("media identities", () => {
       kind: "quality_profile",
       id: "2",
     });
-    expect(configurationPointerKinds).toEqual(["quality_profile", "root_folder", "tag"]);
+    expect(configurationPointerKinds).toEqual([
+      "quality_profile",
+      "root_folder",
+      "tag",
+      "metadata_profile",
+    ]);
   });
 
-  it("names only the two applications that own a library", () => {
-    expect(mediaApplications).toEqual(["sonarr", "radarr"]);
-    expect(applicationIds.filter(isMediaApplication)).toEqual(["sonarr", "radarr"]);
+  it("names only the three applications that own a library", () => {
+    expect(mediaApplications).toEqual(["sonarr", "radarr", "lidarr"]);
+    expect(applicationIds.filter(isMediaApplication)).toEqual(["sonarr", "radarr", "lidarr"]);
     expect(isMediaApplication("prowlarr")).toBe(false);
     expect(mediaKinds).toContain("episode_file");
     expect(wantedReasons).toEqual(["missing", "cutoff_unmet"]);

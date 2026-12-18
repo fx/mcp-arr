@@ -150,6 +150,38 @@ describe("versioned fixture contract", () => {
       "radarr/v3/6.4.4.10685/qualityprofile.json",
       "radarr/v3/6.4.4.10685/queue.json",
       "radarr/v3/6.4.4.10685/language.json",
+      "lidarr/v1/3.1.6.5079/system-status.json",
+      "lidarr/v1/3.1.6.5079/artist.json",
+      "lidarr/v1/3.1.6.5079/artist-lookup.json",
+      "lidarr/v1/3.1.6.5079/album.json",
+      "lidarr/v1/3.1.6.5079/album-lookup.json",
+      "lidarr/v1/3.1.6.5079/track.json",
+      "lidarr/v1/3.1.6.5079/trackfile.json",
+      "lidarr/v1/3.1.6.5079/wanted-missing.json",
+      "lidarr/v1/3.1.6.5079/wanted-cutoff.json",
+      "lidarr/v1/3.1.6.5079/calendar.json",
+      "lidarr/v1/3.1.6.5079/queue-status.json",
+      "lidarr/v1/3.1.6.5079/queue.json",
+      "lidarr/v1/3.1.6.5079/queue-details.json",
+      "lidarr/v1/3.1.6.5079/history.json",
+      "lidarr/v1/3.1.6.5079/blocklist.json",
+      "lidarr/v1/3.1.6.5079/health.json",
+      "lidarr/v1/3.1.6.5079/command.json",
+      "lidarr/v1/3.1.6.5079/diskspace.json",
+      "lidarr/v1/3.1.6.5079/indexer.json",
+      "lidarr/v1/3.1.6.5079/downloadclient.json",
+      "lidarr/v1/3.1.6.5079/notification.json",
+      "lidarr/v1/3.1.6.5079/importlist.json",
+      "lidarr/v1/3.1.6.5079/metadata.json",
+      "lidarr/v1/3.1.6.5079/qualityprofile.json",
+      "lidarr/v1/3.1.6.5079/metadataprofile.json",
+      "lidarr/v1/3.1.6.5079/customformat.json",
+      "lidarr/v1/3.1.6.5079/releaseprofile.json",
+      "lidarr/v1/3.1.6.5079/delayprofile.json",
+      "lidarr/v1/3.1.6.5079/tag.json",
+      "lidarr/v1/3.1.6.5079/rootfolder.json",
+      "lidarr/v1/3.1.6.5079/remotepathmapping.json",
+      "lidarr/v1/3.1.6.5079/importlistexclusion.json",
       "prowlarr/v1/2.5.2.5491/system-status.json",
       "prowlarr/v1/2.5.2.5491/indexer.json",
       "prowlarr/v1/2.5.2.5491/indexerstatus.json",
@@ -199,6 +231,7 @@ describe("versioned fixture contract", () => {
       "4.0.20.3014": { application: "sonarr", apiVersion: "v3", version: "4.0.20.3014" },
       "6.3.0.10514": { application: "radarr", apiVersion: "v3", version: "6.3.0.10514" },
       "6.4.4.10685": { application: "radarr", apiVersion: "v3", version: "6.4.4.10685" },
+      "3.1.6.5079": { application: "lidarr", apiVersion: "v1", version: "3.1.6.5079" },
       "2.5.2.5491": { application: "prowlarr", apiVersion: "v1", version: "2.5.2.5491" },
       "2.7.0.5723": { application: "prowlarr", apiVersion: "v1", version: "2.7.0.5723" },
     };
@@ -209,6 +242,7 @@ describe("versioned fixture contract", () => {
     expect(minimumFixtureTuples).toEqual([
       declared["4.0.19.2979"],
       declared["6.3.0.10514"],
+      declared["3.1.6.5079"],
       declared["2.5.2.5491"],
     ]);
   });
@@ -609,11 +643,17 @@ describe("versioned fixture contract", () => {
   it("lists exactly the minimum fixtures recorded before captures neutralized anything", () => {
     // A minimum fixture added later has no entry, and is held to the strict
     // screen with provenance like any capture; listing one is a decision.
+    // Lidarr's minimum was first recorded by the neutralizing capture, so none
+    // of its fixtures predates it.
+    const recordedBeforeCapture: readonly string[] = ["sonarr", "radarr", "prowlarr"];
     const minimum = approvedFixtures
-      .filter((fixture) =>
-        minimumFixtureTuples.some(
-          (tuple) => tuple.application === fixture.application && tuple.version === fixture.version,
-        ),
+      .filter(
+        (fixture) =>
+          recordedBeforeCapture.includes(fixture.application) &&
+          minimumFixtureTuples.some(
+            (tuple) =>
+              tuple.application === fixture.application && tuple.version === fixture.version,
+          ),
       )
       .map((fixture) => fixture.relativePath)
       .sort();

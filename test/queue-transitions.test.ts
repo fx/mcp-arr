@@ -44,6 +44,7 @@ import { jsonResponse, libraryHarness, type UpstreamCall } from "./support/libra
 const versions: Readonly<Record<MediaApplication, string>> = {
   sonarr: describeApplication("sonarr").minimumVersion,
   radarr: describeApplication("radarr").minimumVersion,
+  lidarr: describeApplication("lidarr").minimumVersion,
 };
 
 function tracked(
@@ -687,7 +688,7 @@ describe("impossible intent combinations", () => {
       for (const [application, minimum] of Object.entries(support.minimums)) {
         expect(parseVersionSegments(minimum)).toBeDefined();
         expect(compareToMinimumVersion(minimum, minimum)).toBe("meets");
-        expect(application).toMatch(/^(sonarr|radarr)$/u);
+        expect(application).toMatch(/^(sonarr|radarr|lidarr)$/u);
       }
     }
   });

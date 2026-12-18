@@ -9,6 +9,7 @@ import type {
   MediaRecordKind,
   MediaRecordRef,
   MediaRef,
+  MonitoringState,
   WantedItem,
   WantedReason,
 } from "../adapters/library/model.js";
@@ -84,9 +85,9 @@ function mediaFingerprint(item: MediaItem): string {
     mediaRefKey(item.ref),
     item.title,
     item.year,
-    item.monitoring.monitored,
-    item.monitoring.monitoredChildren,
-    item.monitoring.totalChildren,
+    item.monitoring?.monitored,
+    item.monitoring?.monitoredChildren,
+    item.monitoring?.totalChildren,
     item.status,
     item.statistics?.fileCount,
     item.statistics?.sizeOnDiskBytes,
@@ -234,6 +235,18 @@ function publishDetail(detail: MediaDetail | undefined) {
       };
 }
 
+/**
+ * A record's monitoring state, for a kind that always has one. Only a record
+ * the application monitors through another — a Lidarr track — may lack it, so
+ * a record of any other kind without one is a mismap and fails here.
+ */
+function monitoringOf(item: MediaItem): MonitoringState {
+  if (item.monitoring === undefined) {
+    throw new Error(`a library view produced a ${item.ref.kind} record with no monitoring state`);
+  }
+  return item.monitoring;
+}
+
 function publishRecordBase(item: MediaItem, mint: ReferenceMinter) {
   return {
     reference: mint.token(item.ref, mediaFingerprint(item)),
@@ -241,7 +254,6 @@ function publishRecordBase(item: MediaItem, mint: ReferenceMinter) {
     title: item.title,
     sortTitle: item.sortTitle,
     year: item.year,
-    monitoring: item.monitoring,
     status: item.status,
     added: item.added,
     statistics: item.statistics,
@@ -262,6 +274,7 @@ function publishRecordBase(item: MediaItem, mint: ReferenceMinter) {
  */
 function publishMediaRecord(item: MediaItem, mint: ReferenceMinter): LibraryMediaRecord {
   const base = publishRecordBase(item, mint);
+  const monitored = () => ({ ...base, monitoring: monitoringOf(item) });
 
   switch (item.application) {
     case "sonarr": {
@@ -269,7 +282,7 @@ function publishMediaRecord(item: MediaItem, mint: ReferenceMinter): LibraryMedi
       switch (fields.kind) {
         case "series":
           return {
-            ...base,
+            ...monitored(),
             kind: "series",
             application: "sonarr",
             sonarr: {
@@ -282,7 +295,7 @@ function publishMediaRecord(item: MediaItem, mint: ReferenceMinter): LibraryMedi
           };
         case "season":
           return {
-            ...base,
+            ...monitored(),
             kind: "season",
             application: "sonarr",
             sonarr: {
@@ -294,7 +307,7 @@ function publishMediaRecord(item: MediaItem, mint: ReferenceMinter): LibraryMedi
           };
         case "episode":
           return {
-            ...base,
+            ...monitored(),
             kind: "episode",
             application: "sonarr",
             sonarr: {
@@ -317,7 +330,7 @@ function publishMediaRecord(item: MediaItem, mint: ReferenceMinter): LibraryMedi
       const fields = item.radarr;
       if (fields.kind === "movie") {
         return {
-          ...base,
+          ...monitored(),
           kind: "movie",
           application: "radarr",
           radarr: {
@@ -332,7 +345,7 @@ function publishMediaRecord(item: MediaItem, mint: ReferenceMinter): LibraryMedi
         };
       }
       return {
-        ...base,
+        ...monitored(),
         kind: "collection",
         application: "radarr",
         radarr: {
@@ -341,6 +354,63 @@ function publishMediaRecord(item: MediaItem, mint: ReferenceMinter): LibraryMedi
           searchOnAdd: fields.searchOnAdd,
         },
       };
+    }
+    case "lidarr": {
+      const fields = item.lidarr;
+      switch (fields.kind) {
+        case "artist":
+          return {
+            ...monitored(),
+            kind: "artist",
+            application: "lidarr",
+            lidarr: {
+              musicBrainzId: fields.musicBrainzId,
+              artistType: fields.artistType,
+              disambiguation: fields.disambiguation,
+              ended: fields.ended,
+              monitorNewItems: fields.monitorNewItems,
+              metadataProfile:
+                fields.metadataProfile === undefined
+                  ? undefined
+                  : mint.pointer(fields.metadataProfile),
+              albumCount: fields.albumCount,
+            },
+          };
+        case "album":
+          return {
+            ...monitored(),
+            kind: "album",
+            application: "lidarr",
+            lidarr: {
+              artistId: fields.artistId,
+              musicBrainzId: fields.musicBrainzId,
+              albumType: fields.albumType,
+              secondaryTypes: list(fields.secondaryTypes),
+              releaseDate: fields.releaseDate,
+              selectedRelease: fields.selectedRelease,
+              trackCount: fields.trackCount,
+            },
+          };
+        case "track":
+          return {
+            ...base,
+            monitoring: item.monitoring,
+            kind: "track",
+            application: "lidarr",
+            lidarr: {
+              artistId: fields.artistId,
+              albumId: fields.albumId,
+              mediumNumber: fields.mediumNumber,
+              trackNumber: fields.trackNumber,
+              absoluteTrackNumber: fields.absoluteTrackNumber,
+              durationMs: fields.durationMs,
+              hasFile: fields.hasFile,
+              trackFileId: fields.trackFileId,
+            },
+          };
+        default:
+          return assertNever(fields);
+      }
     }
     default:
       return assertNever(item);
@@ -423,6 +493,17 @@ function publishMediaFile(file: MediaFile, mint: ReferenceMinter): LibraryMediaF
         application: "radarr",
         radarr: { movieId: file.radarr.movieId, edition: file.radarr.edition },
       };
+    case "lidarr":
+      return {
+        ...base,
+        kind: "track_file",
+        application: "lidarr",
+        lidarr: {
+          artistId: file.lidarr.artistId,
+          albumId: file.lidarr.albumId,
+          qualityCutoffNotMet: file.lidarr.qualityCutoffNotMet,
+        },
+      };
     default:
       return assertNever(file);
   }
@@ -453,8 +534,8 @@ function publishWanted<TKind extends LibraryMediaRecord["kind"], TReason extends
 
 function publishCalendarEvent(event: CalendarEvent, mint: ReferenceMinter): LibraryCalendarEvent {
   return {
-    // Sonarr dates episodes and Radarr dates movies; nothing else is dated.
-    media: recordOfKind(event.media, mint, ["episode", "movie"]),
+    // Sonarr dates episodes, Radarr movies, and Lidarr albums; nothing else is dated.
+    media: recordOfKind(event.media, mint, ["episode", "movie", "album"]),
     start: event.start,
     end: event.end,
     hasFile: event.hasFile,
@@ -500,6 +581,28 @@ function publishLookupResult(result: LookupResult, mint: ReferenceMinter): Libra
           studio: result.radarr.studio,
         },
       };
+    case "lidarr": {
+      const fields = result.lidarr;
+      return {
+        ...base,
+        application: "lidarr",
+        lidarr:
+          fields.kind === "artist"
+            ? {
+                kind: "artist",
+                musicBrainzId: fields.musicBrainzId,
+                artistType: fields.artistType,
+                disambiguation: fields.disambiguation,
+              }
+            : {
+                kind: "album",
+                musicBrainzId: fields.musicBrainzId,
+                artistName: fields.artistName,
+                albumType: fields.albumType,
+                releaseDate: fields.releaseDate,
+              },
+      };
+    }
     default:
       return assertNever(result);
   }
@@ -558,6 +661,21 @@ function publishViewData(data: LibraryViewData, mint: ReferenceMinter): LibraryV
       return {
         view: "cutoff_unmet_movies",
         items: wanted(data.items, "movie", "cutoff_unmet"),
+      };
+    case "artists":
+      return { view: "artists", items: media(data.items, "artist") };
+    case "albums":
+      return { view: "albums", items: media(data.items, "album") };
+    case "tracks":
+      return { view: "tracks", items: media(data.items, "track") };
+    case "track_files":
+      return { view: "track_files", items: files(data.items, "track_file") };
+    case "missing_albums":
+      return { view: "missing_albums", items: wanted(data.items, "album", "missing") };
+    case "cutoff_unmet_albums":
+      return {
+        view: "cutoff_unmet_albums",
+        items: wanted(data.items, "album", "cutoff_unmet"),
       };
     case "calendar":
       return {
@@ -756,6 +874,68 @@ function buildRequest(
       return {
         ok: true,
         value: { ...base, view: "cutoff_unmet_movies", monitored: input.monitored },
+      };
+    case "artists": {
+      const ids = resolveOptionalUpstreamIds(invocation, input.media, "artist", "media");
+      return ids.ok
+        ? {
+            ok: true,
+            value: { ...base, view: "artists", monitored: input.monitored, ids: ids.value },
+          }
+        : ids;
+    }
+    case "albums": {
+      const artistId = resolveUpstreamId(invocation, input.artist, "artist", "artist");
+      if (!artistId.ok) {
+        return artistId;
+      }
+      const albumIds = resolveOptionalUpstreamIds(invocation, input.media, "album", "media");
+      return albumIds.ok
+        ? {
+            ok: true,
+            value: {
+              ...base,
+              view: "albums",
+              artistId: artistId.value,
+              albumIds: albumIds.value,
+              monitored: input.monitored,
+            },
+          }
+        : albumIds;
+    }
+    case "tracks": {
+      const albumId = resolveUpstreamId(invocation, input.album, "album", "album");
+      return albumId.ok
+        ? { ok: true, value: { ...base, view: "tracks", albumId: albumId.value } }
+        : albumId;
+    }
+    case "track_files": {
+      const artistId = resolveUpstreamId(invocation, input.artist, "artist", "artist");
+      if (!artistId.ok) {
+        return artistId;
+      }
+      const albumId =
+        input.album === undefined
+          ? ({ ok: true, value: undefined } as const)
+          : resolveUpstreamId(invocation, input.album, "album", "album");
+      return albumId.ok
+        ? {
+            ok: true,
+            value: {
+              ...base,
+              view: "track_files",
+              artistId: artistId.value,
+              albumId: albumId.value,
+            },
+          }
+        : albumId;
+    }
+    case "missing_albums":
+      return { ok: true, value: { ...base, view: "missing_albums", monitored: input.monitored } };
+    case "cutoff_unmet_albums":
+      return {
+        ok: true,
+        value: { ...base, view: "cutoff_unmet_albums", monitored: input.monitored },
       };
     case "calendar":
       return {

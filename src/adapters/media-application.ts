@@ -1,5 +1,6 @@
 import { type MediaApplication, mediaApplicationIds } from "../applications.js";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../http/client.js";
+import type { MetadataFailure } from "../http/errors.js";
 import type { MonitorSelection } from "../tools/schemas/library.js";
 import type { AddMediaRequest } from "./library/changes.js";
 import type {
@@ -8,17 +9,20 @@ import type {
   MoveRequest,
   RenameTarget,
 } from "./library/files.js";
+import * as lidarr from "./library/lidarr.js";
 import type {
   CalendarEvent,
   LookupResult,
   MediaFileKind,
   MediaLookupKind,
   MediaRecordKind,
+  MetadataId,
 } from "./library/model.js";
 import type { AdapterPage, PageWindow } from "./library/paging.js";
 import * as radarr from "./library/radarr.js";
 import type { LibraryRequestFor } from "./library/requests.js";
 import * as sonarr from "./library/sonarr.js";
+import { UnservedOperationError } from "./unserved.js";
 
 /**
  * What each media application does differently, stated once per application.
@@ -47,61 +51,139 @@ import * as sonarr from "./library/sonarr.js";
  * back would be a cycle, and its route table would be read before it exists.
  */
 
-/** The library record a row is filed under: a Sonarr series or a Radarr movie. */
+/**
+ * The library record a row is filed under: a Sonarr series, a Radarr movie, or
+ * a Lidarr artist.
+ */
 export interface MediaRecordProfile {
   readonly kind: MediaRecordKind;
   /** The route the record lives on, and that a record is created on. */
   readonly route: string;
   /** The field that files a queue, history, blocklist, rename, or import row under it. */
-  readonly field: "seriesId" | "movieId";
+  readonly field: "seriesId" | "movieId" | "artistId";
   /** The property an upstream row nests the record's own resource under. */
-  readonly resource: "series" | "movie";
+  readonly resource: "series" | "movie" | "artist";
   /** The statistics field that counts the files the record holds. */
-  readonly fileCount: "episodeFileCount" | "movieFileCount";
+  readonly fileCount: "episodeFileCount" | "movieFileCount" | "trackFileCount";
 }
 
-/** The record under the top-level one that a row may also name: a Sonarr episode. */
+/**
+ * One level of record beneath the top-level one, which a row may also name: a
+ * Sonarr episode, or a Lidarr album and the tracks beneath it.
+ */
 export interface MediaChildProfile {
   readonly kind: MediaRecordKind;
-  /** The route the children are read on. */
+  /** The route the level's records are read on. */
   readonly route: string;
-  /** The field that files a row under one child. */
-  readonly field: "episodeId";
+  /** The field that files a row under one record of this level. */
+  readonly field: "episodeId" | "albumId" | "trackId";
 }
 
-/** The file a record holds: a Sonarr episode file or a Radarr movie file. */
+/** The file a record holds: a Sonarr episode file, a Radarr movie file, or a Lidarr track file. */
 export interface MediaFileProfile {
   readonly kind: MediaFileKind;
   /** The route the files are read, edited, and deleted on. */
   readonly route: string;
   /** The field that names the file in a rename proposal or an import row. */
-  readonly field: "episodeFileId" | "movieFileId";
+  readonly field: "episodeFileId" | "movieFileId" | "trackFileId";
 }
 
-/** How the application matches a title in its metadata source. */
+/** How the application matches a title of one record kind in its metadata source. */
 export interface MediaLookupProfile {
   readonly kind: MediaLookupKind;
+  /** The library record a candidate of this lookup is. */
+  readonly record: MediaRecordKind;
   readonly route: string;
   /** The search term that asks for exactly one metadata identifier. */
-  readonly term: (metadataId: number) => string;
-  /** The field a candidate or a library record carries that identifier in. */
-  readonly metadataIdField: "tvdbId" | "tmdbId";
+  readonly term: (metadataId: MetadataId) => string;
+  /**
+   * The field a candidate or a library record carries that identifier in: an
+   * integer TVDB or TMDB id, or a MusicBrainz id written as text.
+   */
+  readonly metadataIdField: "tvdbId" | "tmdbId" | "foreignArtistId" | "foreignAlbumId";
+  /** The reader that answers a term with this lookup's candidates alone. */
+  readonly read: MediaLibraryReaders["lookup"];
+}
+
+/**
+ * How a history read scoped to some of the application's records is sent.
+ *
+ * Sonarr and Radarr answer one record's history on a route of its own, and a
+ * lower date bound on `history/since`; both are unpaged and are projected into
+ * a page under the scan bound. Lidarr's equivalents are unpaged too, and its
+ * `history/artist` answers every per-track event an artist ever had — while
+ * its paged `history` route accepts the same filters. So a Lidarr read always
+ * goes to the paged route with the query's page bound, naming every artist in
+ * one request or one album, and a date window is applied to the page.
+ */
+export type MediaHistoryProfile =
+  | {
+      readonly paged: false;
+      /** The unpaged route that answers one record's history. */
+      readonly route: string;
+      readonly parameter: string;
+    }
+  | {
+      readonly paged: true;
+      /** The paged route's parameter that names every record a query names. */
+      readonly parameter: string;
+      /** The paged route's parameter that names one record of the level below. */
+      readonly childParameter: string;
+    };
+
+/**
+ * How the application names the download protocol of a queue, blocklist, or
+ * history row.
+ *
+ * Sonarr and Radarr write the normalized words themselves. Lidarr writes the
+ * class name of the protocol, and a plug-in adds protocols of its own under
+ * names no table can list, so its words are mapped and anything else is
+ * reported as `unknown` rather than refused, guessed, or echoed.
+ */
+export type MediaProtocolWords = Readonly<Record<string, "usenet" | "torrent">> | undefined;
+
+/**
+ * A protocol word in the server's words, from one already through a sanitizer:
+ * passed through where the application writes the normalized words itself,
+ * and otherwise mapped, with any word the profile does not list — a plug-in's
+ * protocol — reported as `unknown`, never refused, guessed at, or echoed.
+ */
+export function protocolOf(
+  words: MediaProtocolWords,
+  label: string | undefined,
+): string | undefined {
+  if (words === undefined || label === undefined) {
+    return label;
+  }
+  return Object.hasOwn(words, label) ? words[label] : "unknown";
 }
 
 /**
  * How one application names the things the shared activity payloads have in
  * common: which record a row is filed under, the include flags its queue
- * endpoint accepts, and the route that answers one record's history.
+ * endpoint accepts, and the routes that answer one record's history and one
+ * row's detail.
  */
 export interface MediaActivityProfile {
   readonly application: MediaApplication;
   readonly record: MediaRecordProfile;
-  readonly child?: MediaChildProfile | undefined;
+  /** The levels beneath the record, outermost first. */
+  readonly children: readonly MediaChildProfile[];
   /** Extra include flags the queue and queue-detail endpoints accept. */
   readonly queueInclude: UpstreamQuery;
-  /** The route and parameter that answer one media record's history. */
-  readonly history: { readonly route: string; readonly parameter: string };
+  readonly history: MediaHistoryProfile;
+  /** The `queue/details` parameter that scopes a focused read to one record. */
   readonly detailParameter: string;
+  /**
+   * Where a focused read finds a row that names no record. Sonarr and Radarr
+   * answer an unscoped `queue/details` with the queue, searched under the scan
+   * bound; Lidarr's unscoped `queue/details` is not read at all, and the row is
+   * found on the paged `queue`, which carries rows of unknown artists.
+   */
+  readonly unscopedDetail: "queue_details" | "paged_queue";
+  /** Whether a blocklist read may be filtered by media record; Lidarr's route offers none. */
+  readonly blocklistMediaFilter: boolean;
+  readonly protocols: MediaProtocolWords;
 }
 
 /** What a library title record itself reports, rather than its children. */
@@ -140,10 +222,11 @@ export interface MediaApplicationProfile {
    */
   readonly recordRoutes: Readonly<Partial<Record<MediaRecordKind, string>>>;
   readonly record: MediaRecordProfile;
-  /** Absent for an application whose records have no children. */
-  readonly child?: MediaChildProfile | undefined;
+  /** The levels beneath the record, outermost first; empty where it has none. */
+  readonly children: readonly MediaChildProfile[];
   readonly file: MediaFileProfile;
-  readonly lookup: MediaLookupProfile;
+  /** Every lookup the application answers, one per record kind a candidate can be. */
+  readonly lookups: readonly MediaLookupProfile[];
   readonly title: MediaTitleProfile;
   readonly activity: MediaActivityProfile;
   readonly library: MediaLibraryReaders;
@@ -153,9 +236,10 @@ export interface MediaApplicationProfile {
    * The command endpoint accepts any command an instance knows, so nothing but
    * this table decides which ones are reachable. A workflow names a normalized
    * intent and the table names the one command it may become — there is no
-   * passthrough, no caller-supplied name, and no default.
+   * passthrough, no caller-supplied name, and no default. `null` where the
+   * application is not yet served by any workflow that starts one.
    */
-  readonly commands: Readonly<Record<CommandWorkflow, string>>;
+  readonly commands: Readonly<Record<CommandWorkflow, string>> | null;
   /**
    * The monitor selections the application actually models.
    *
@@ -181,6 +265,17 @@ export interface MediaApplicationProfile {
   readonly moveBody: (request: MoveRequest) => UpstreamBody;
   /** The field a manual-import row names its record with. */
   readonly importRowRecord: (mediaId: number) => UpstreamBody;
+  /**
+   * The answer that means the application's metadata service failed, rather
+   * than the instance, the request, or something in front of it. Absent where
+   * no such answer has been observed, so every failure keeps the code the
+   * upstream boundary gives its status.
+   */
+  readonly metadataFailure: MetadataFailure | undefined;
+}
+
+function notServed(application: MediaApplication, operation: string): never {
+  throw new UnservedOperationError(application, operation);
 }
 
 const series = {
@@ -197,6 +292,15 @@ const episode: MediaChildProfile = {
   field: "episodeId",
 };
 
+const seriesLookup: MediaLookupProfile = {
+  kind: "series_lookup",
+  record: "series",
+  route: sonarr.sonarrRoutes.seriesLookup,
+  term: (metadataId) => `tvdb:${metadataId}`,
+  metadataIdField: "tvdbId",
+  read: (client, window, request) => sonarr.lookupSeries(client, window, request),
+};
+
 const movie = {
   kind: "movie",
   route: radarr.radarrRoutes.movie,
@@ -209,26 +313,24 @@ const sonarrProfile = {
   application: "sonarr",
   recordRoutes: { series: series.route, season: series.route, episode: episode.route },
   record: series,
-  child: episode,
+  children: [episode],
   file: { kind: "episode_file", route: sonarr.sonarrRoutes.episodeFile, field: "episodeFileId" },
-  lookup: {
-    kind: "series_lookup",
-    route: sonarr.sonarrRoutes.seriesLookup,
-    term: (metadataId) => `tvdb:${metadataId}`,
-    metadataIdField: "tvdbId",
-  },
+  lookups: [seriesLookup],
   title: {},
   activity: {
     application: "sonarr",
     record: series,
-    child: episode,
+    children: [episode],
     queueInclude: { includeUnknownSeriesItems: true, includeSeries: true, includeEpisode: true },
-    history: { route: "history/series", parameter: series.field },
+    history: { paged: false, route: "history/series", parameter: series.field },
     detailParameter: series.field,
+    unscopedDetail: "queue_details",
+    blocklistMediaFilter: true,
+    protocols: undefined,
   },
   library: {
     calendar: (client, window, request) => sonarr.listCalendar(client, window, request),
-    lookup: (client, window, request) => sonarr.lookupSeries(client, window, request),
+    lookup: seriesLookup.read,
   },
   commands: { rename_files: "RenameFiles", move_record: "MoveSeries" },
   monitorSelections: ["none", "all", "future", "missing", "existing"],
@@ -249,30 +351,40 @@ const sonarrProfile = {
     seriesId: request.recordId,
   }),
   importRowRecord: (mediaId) => ({ seriesId: mediaId }),
+  metadataFailure: undefined,
 } satisfies MediaApplicationProfile;
+
+const movieLookup: MediaLookupProfile = {
+  kind: "movie_lookup",
+  record: "movie",
+  route: radarr.radarrRoutes.movieLookup,
+  term: (metadataId) => `tmdb:${metadataId}`,
+  metadataIdField: "tmdbId",
+  read: (client, window, request) => radarr.lookupMovies(client, window, request),
+};
 
 const radarrProfile = {
   application: "radarr",
   recordRoutes: { movie: movie.route, collection: radarr.radarrRoutes.collection },
   record: movie,
+  children: [],
   file: { kind: "movie_file", route: radarr.radarrRoutes.movieFile, field: "movieFileId" },
-  lookup: {
-    kind: "movie_lookup",
-    route: radarr.radarrRoutes.movieLookup,
-    term: (metadataId) => `tmdb:${metadataId}`,
-    metadataIdField: "tmdbId",
-  },
+  lookups: [movieLookup],
   title: { ownFile: { resource: "movieFile" } },
   activity: {
     application: "radarr",
     record: movie,
+    children: [],
     queueInclude: { includeUnknownMovieItems: true, includeMovie: true },
-    history: { route: "history/movie", parameter: movie.field },
+    history: { paged: false, route: "history/movie", parameter: movie.field },
     detailParameter: movie.field,
+    unscopedDetail: "queue_details",
+    blocklistMediaFilter: true,
+    protocols: undefined,
   },
   library: {
     calendar: (client, window, request) => radarr.listCalendar(client, window, request),
-    lookup: (client, window, request) => radarr.lookupMovies(client, window, request),
+    lookup: movieLookup.read,
   },
   commands: { rename_files: "RenameFiles", move_record: "MoveMovie" },
   monitorSelections: ["none", "all"],
@@ -292,6 +404,101 @@ const radarrProfile = {
     movieId: request.recordId,
   }),
   importRowRecord: (mediaId) => ({ movieId: mediaId }),
+  metadataFailure: undefined,
+} satisfies MediaApplicationProfile;
+
+const artist = {
+  kind: "artist",
+  route: lidarr.lidarrRoutes.artist,
+  field: "artistId",
+  resource: "artist",
+  fileCount: "trackFileCount",
+} as const satisfies MediaRecordProfile;
+
+/** The level monitoring, wanted state, and acquisition live at. */
+const album: MediaChildProfile = {
+  kind: "album",
+  route: lidarr.lidarrRoutes.album,
+  field: "albumId",
+};
+
+/** Read-only detail of an album's selected release. */
+const track: MediaChildProfile = {
+  kind: "track",
+  route: lidarr.lidarrRoutes.track,
+  field: "trackId",
+};
+
+const artistLookup: MediaLookupProfile = {
+  kind: "artist_lookup",
+  record: "artist",
+  route: lidarr.lidarrRoutes.artistLookup,
+  term: lidarr.lidarrLookupTerm,
+  metadataIdField: "foreignArtistId",
+  read: (client, window, request) => lidarr.lookupArtists(client, window, request),
+};
+
+const albumLookup: MediaLookupProfile = {
+  kind: "album_lookup",
+  record: "album",
+  route: lidarr.lidarrRoutes.albumLookup,
+  term: lidarr.lidarrLookupTerm,
+  metadataIdField: "foreignAlbumId",
+  read: (client, window, request) => lidarr.lookupAlbums(client, window, request),
+};
+
+/**
+ * Lidarr 3.1.6.5079, read-only.
+ *
+ * Every member that builds a write, starts a command, or chooses a monitor
+ * selection states that it is not served rather than borrowing another
+ * application's shape: the changes that extend those operations to Lidarr
+ * replace each such entry.
+ */
+const lidarrProfile = {
+  application: "lidarr",
+  recordRoutes: { artist: artist.route, album: album.route, track: track.route },
+  record: artist,
+  children: [album, track],
+  file: { kind: "track_file", route: lidarr.lidarrRoutes.trackFile, field: "trackFileId" },
+  lookups: [artistLookup, albumLookup],
+  title: {},
+  activity: {
+    application: "lidarr",
+    record: artist,
+    children: [album, track],
+    queueInclude: { includeUnknownArtistItems: true, includeArtist: true, includeAlbum: true },
+    history: { paged: true, parameter: "artistIds", childParameter: album.field },
+    detailParameter: artist.field,
+    unscopedDetail: "paged_queue",
+    blocklistMediaFilter: false,
+    // The two built-in `IDownloadProtocol` classes, serialized by class name.
+    protocols: { UsenetDownloadProtocol: "usenet", TorrentDownloadProtocol: "torrent" },
+  },
+  library: {
+    calendar: (client, window, request) => lidarr.listCalendar(client, window, request),
+    lookup: (client, window, request) => lidarr.lookupMusic(client, window, request),
+  },
+  commands: null,
+  monitorSelections: [],
+  addOptions: () => notServed("lidarr", "adding a title"),
+  deletionQuery: () => notServed("lidarr", "deleting a title"),
+  renameQuery: () => notServed("lidarr", "renaming files"),
+  bulkFileBody: () => notServed("lidarr", "a bulk file command"),
+  moveBody: () => notServed("lidarr", "moving a title"),
+  importRowRecord: () => notServed("lidarr", "a manual import"),
+  // Lidarr 3.1.6.5079's `SkyHookProxy` raises every metadata-service failure as
+  // a `SkyHookException`, a client exception of status 503 that the API's
+  // error pipeline answers with `{ message, description }`. Every message it
+  // raises names the service:
+  //   "Unable to communicate with LidarrAPI. Service temporarily unavailable (503)."
+  //   "Search for '…' failed. Unable to communicate with LidarrAPI. …"
+  //   "Search for '…' failed. Invalid response received from LidarrAPI. …"
+  //   "Search for '…' failed. LidarrAPI Temporarily Unavailable (503)"
+  //   "Search by fingerprint failed. Unable to communicate with LidarrAPI. …"
+  //   "Search by fingerprint failed. Invalid response received from LidarrAPI."
+  //   "Search by fingerprint failed. LidarrAPI Temporarily Unavailable (503)"
+  metadataFailure: { status: 503, messageNames: "LidarrAPI" },
 } satisfies MediaApplicationProfile;
 
 /**
@@ -303,6 +510,7 @@ const radarrProfile = {
 const profiles = {
   sonarr: sonarrProfile,
   radarr: radarrProfile,
+  lidarr: lidarrProfile,
 } satisfies Record<MediaApplication, MediaApplicationProfile>;
 
 export const mediaApplicationProfiles: Readonly<Record<MediaApplication, MediaApplicationProfile>> =
@@ -314,8 +522,9 @@ type WrittenProfile = (typeof profiles)[MediaApplication];
 /**
  * The record kinds a title is: each application's own top-level record, the
  * one a title is added as, listed in its library, and removed as. A kind kept
- * under or beside it — a season, an episode, a collection — is not one, so it
- * cannot be read or created as a title.
+ * under or beside it — a season, an episode, an album, a track, a collection —
+ * is not one, so it cannot be read or created as a title, and no read of the
+ * whole collection can be sent for it.
  */
 export type TitleRecordKind = WrittenProfile["record"]["kind"];
 
@@ -394,6 +603,40 @@ export function kindFacts<TKind extends string, TFact>(
 }
 
 /**
+ * The unpaged route that answers one record's history, for a read that re-reads
+ * one record through it. An application whose history is read on the paged
+ * route alone has none, and no operation that re-reads that way serves it yet.
+ */
+export function recordHistoryRoute(profile: MediaActivityProfile): {
+  readonly route: string;
+  readonly parameter: string;
+} {
+  if (profile.history.paged) {
+    throw new UnservedOperationError(profile.application, "re-reading one record's history");
+  }
+  return profile.history;
+}
+
+/** The level of one kind beneath the application's record, where it has one. */
+export function levelOf(
+  profile: { readonly children: readonly MediaChildProfile[] },
+  kind: MediaRecordKind,
+): MediaChildProfile | undefined {
+  return profile.children.find((level) => level.kind === kind);
+}
+
+/**
+ * The lookup a candidate for one record kind is found by, where the
+ * application answers one.
+ */
+export function lookupOf(
+  profile: MediaApplicationProfile,
+  record: MediaRecordKind,
+): MediaLookupProfile | undefined {
+  return profile.lookups.find((lookup) => lookup.record === record);
+}
+
+/**
  * The application's episodes, where its records have children and those
  * children are episodes.
  *
@@ -404,9 +647,9 @@ export function kindFacts<TKind extends string, TFact>(
  * as one with none is, instead of being sent or read as episodes.
  */
 export function episodesOf(profile: {
-  readonly child?: MediaChildProfile | undefined;
+  readonly children: readonly MediaChildProfile[];
 }): MediaChildProfile | undefined {
-  return profile.child?.kind === "episode" ? profile.child : undefined;
+  return levelOf(profile, "episode");
 }
 
 /**

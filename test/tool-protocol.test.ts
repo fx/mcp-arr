@@ -126,6 +126,7 @@ describe("tool protocol surface", () => {
     ).toEqual([
       ["sonarr", "available"],
       ["radarr", "available"],
+      ["lidarr", "unconfigured"],
       ["prowlarr", "available"],
     ]);
     expect(result.content?.[0]).toMatchObject({ type: "text" });

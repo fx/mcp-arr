@@ -1114,6 +1114,7 @@ describe("HTTP transport credential leakage", () => {
     expect(applications.map((entry) => [entry.application, entry.data?.state])).toEqual([
       ["sonarr", "available"],
       ["radarr", "unavailable"],
+      ["lidarr", "unconfigured"],
       ["prowlarr", "unconfigured"],
     ]);
     expect(radarr.requests).toContain("system/status");

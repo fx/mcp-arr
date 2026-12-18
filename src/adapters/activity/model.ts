@@ -79,7 +79,10 @@ export type TrackedDownloadStatus = (typeof trackedDownloadStatuses)[number];
 /**
  * Where the tracked download is in its import lifecycle. This is the field a
  * blocked import is diagnosed from, so every state the applications report is
- * named rather than collapsed.
+ * named rather than collapsed — each in its application's own word. Lidarr
+ * 3.1.6.5079's `TrackedDownloadState` names its failures `downloadFailed` and
+ * `downloadFailedPending` where Sonarr and Radarr say `failed` and
+ * `failedPending`, and adds `importFailed`.
  */
 export const trackedDownloadStates = [
   "unknown",
@@ -91,6 +94,9 @@ export const trackedDownloadStates = [
   "failed_pending",
   "failed",
   "ignored",
+  "download_failed",
+  "download_failed_pending",
+  "import_failed",
 ] as const;
 
 export type TrackedDownloadState = (typeof trackedDownloadStates)[number];
@@ -170,6 +176,8 @@ export interface QueueItem {
   readonly title: string;
   readonly media?: MediaRef | undefined;
   readonly episode?: MediaRef | undefined;
+  /** The Lidarr album the row is for, beside the artist `media` names. */
+  readonly album?: MediaRef | undefined;
   readonly quality?: string | undefined;
   /**
    * The vertical pixel count the release's quality names, where it names one.
@@ -205,10 +213,13 @@ export interface QueueSummary {
 /**
  * The history events this server names.
  *
- * The list is the union of what Sonarr, Radarr, and Prowlarr report, mapped
- * from their camel-cased upstream words. It is closed for the same reason the
- * queue statuses are: an event type decides which typed follow-up intent
- * applies, and an unrecognized word becomes `unknown`.
+ * The list is the union of what Sonarr, Radarr, Lidarr, and Prowlarr report,
+ * mapped from their camel-cased upstream words. Lidarr 3.1.6.5079's
+ * `EntityHistoryEventType` is about tracks and albums: it shares `grabbed`,
+ * `downloadFailed`, and `downloadIgnored` and names the rest itself. The list
+ * is closed for the same reason the queue statuses are: an event type decides
+ * which typed follow-up intent applies, and an unrecognized word becomes
+ * `unknown`.
  */
 export const historyEventTypes = [
   "unknown",
@@ -225,6 +236,13 @@ export const historyEventTypes = [
   "indexer_query",
   "indexer_rss",
   "indexer_auth",
+  "artist_folder_imported",
+  "track_file_imported",
+  "track_file_deleted",
+  "track_file_renamed",
+  "track_file_retagged",
+  "album_import_incomplete",
+  "download_imported",
 ] as const;
 
 export type HistoryEventType = (typeof historyEventTypes)[number];
@@ -277,6 +295,9 @@ export interface HistoryRecord {
   readonly title?: string | undefined;
   readonly media?: MediaRef | undefined;
   readonly episode?: MediaRef | undefined;
+  /** The Lidarr album and track the event is about, where it names them. */
+  readonly album?: MediaRef | undefined;
+  readonly track?: MediaRef | undefined;
   readonly quality?: string | undefined;
   readonly indexer?: IndexerRef | undefined;
   readonly downloadIdentity?: string | undefined;
@@ -306,6 +327,8 @@ export interface BlocklistRecord {
   readonly date?: string | undefined;
   readonly media?: MediaRef | undefined;
   readonly episodes?: readonly MediaRef[] | undefined;
+  /** Every Lidarr album the blocked release covered. */
+  readonly albums?: readonly MediaRef[] | undefined;
   readonly quality?: string | undefined;
   readonly protocol?: string | undefined;
   readonly indexer?: string | undefined;

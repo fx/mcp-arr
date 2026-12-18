@@ -24,10 +24,11 @@ import { z } from "zod";
 /**
  * The most paths one projection may name.
  *
- * The widest payload the server publishes is `arr_library_query`'s calendar, at
- * 56 leaf paths; this is above it with room for a payload to grow.
+ * The widest payload the server publishes is `arr_library_query`'s calendar,
+ * at 65 leaf paths since it dates Lidarr albums as well as episodes and
+ * movies; this is above it with room for a payload to grow.
  */
-export const maxProjectionPaths = 64;
+export const maxProjectionPaths = 72;
 
 /**
  * The longest a single path may be, in characters.
@@ -49,7 +50,8 @@ export const maxProjectionPathLength = 64;
  *
  * The number is a floor read off the same inventory the other two bounds are,
  * not a generous-looking round one. The longest complete path list any payload
- * publishes is `arr_library_query`'s calendar at 1,641 characters, and that list
+ * publishes is `arr_library_query`'s calendar at 1,977 characters, now that it
+ * dates Lidarr albums as well as episodes and movies, and that list
  * is already in the caller's hands from `tools/list` — so a warning costing more
  * than restating the widest inventory in full is strictly worse than one that
  * stops and points at what the caller already holds. This is above that with
@@ -57,7 +59,7 @@ export const maxProjectionPathLength = 64;
  * the generated inventory so a wider payload fails there rather than quietly
  * making the warning uninformative.
  */
-export const maxProjectionWarningLength = 1_800;
+export const maxProjectionWarningLength = 2_100;
 
 /**
  * A projection names fields; it never filters, sorts, renames, or computes.
