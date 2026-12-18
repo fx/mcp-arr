@@ -69,6 +69,7 @@ const allowedFiles = [
   "dist/cli.js",
   "dist/config/base-url.js",
   "dist/config/environment.js",
+  "dist/config/media-kinds.js",
   "dist/http/client.js",
   "dist/http/errors.js",
   "dist/http-transport.js",

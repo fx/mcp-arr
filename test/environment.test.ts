@@ -12,9 +12,11 @@ import {
   loadEnvironment,
   mediaAllowRemoveVariable,
   mediaDefaultVariableNames,
+  mediaDefaultVariables,
   parseEnvironment,
   transportVariable,
 } from "../src/config/environment.js";
+import { kindSettings, titleKinds } from "../src/config/media-kinds.js";
 import { defaultUpstreamTimeoutMs } from "../src/http/client.js";
 
 const sonarrKey = "sonarr-secret-key";
@@ -732,6 +734,56 @@ describe("toolset selection", () => {
     expect(problems).toHaveLength(2);
     expect(problems[0]).toContain("no application is configured");
     expect(problems[1]).toBe(unknownToolset);
+  });
+});
+
+describe("media default variables", () => {
+  /** The four variables Deployment Defaults names, written out as it writes them. */
+  const specified = {
+    movie: {
+      qualityProfile: "ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE",
+      rootFolder: "ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER",
+    },
+    series: {
+      qualityProfile: "ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE",
+      rootFolder: "ARR_MCP_MEDIA_SERIES_ROOT_FOLDER",
+    },
+  };
+
+  it("derives exactly the variables the specification names, in declared order", () => {
+    expect(mediaDefaultVariables).toEqual(specified);
+    expect(mediaDefaultVariableNames).toEqual([
+      "ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE",
+      "ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER",
+      "ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE",
+      "ARR_MCP_MEDIA_SERIES_ROOT_FOLDER",
+    ]);
+  });
+
+  it("reads each kind's setting from its own variable and from nothing else", () => {
+    const read = (extra: EnvironmentRecord) =>
+      parseEnvironment({ ...sonarrEnvironment, ARR_MCP_TOOLSET: "media", ...extra }).toolsets.media;
+    const noDefaults = Object.fromEntries(titleKinds.map((kind) => [kind, {}]));
+    let checked = 0;
+    for (const kind of titleKinds) {
+      for (const setting of kindSettings[kind]) {
+        const variable = specified[kind][setting];
+        expect(read({ [variable]: "Example" }), variable).toEqual({
+          ...noDefaults,
+          [kind]: { [setting]: "Example" },
+        });
+        checked += 1;
+      }
+    }
+    expect(checked).toBe(mediaDefaultVariableNames.length);
+    // A spelling the derivation does not produce is not a setting.
+    expect(
+      read({
+        ARR_MCP_MEDIA_MOVIES_QUALITY_PROFILE: "Example",
+        ARR_MCP_MEDIA_MOVIE_QUALITYPROFILE: "Example",
+        ARR_MCP_MEDIA_SERIES_ROOTFOLDER: "Example",
+      }),
+    ).toEqual(noDefaults);
   });
 });
 

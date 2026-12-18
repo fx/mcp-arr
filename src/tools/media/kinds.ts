@@ -3,7 +3,7 @@ import type {
   MediaLookupKind,
   MediaRecordKind,
 } from "../../adapters/library/model.js";
-import type { MediaDefaultKind } from "../../config/environment.js";
+import type { TitleKind } from "../../config/media-kinds.js";
 
 /**
  * The two kinds of title the `media` toolset talks about, and everything the
@@ -13,9 +13,7 @@ import type { MediaDefaultKind } from "../../config/environment.js";
  * the words a result uses for each kind, are stated once here so no tool can
  * route a kind to one application and describe it as another.
  */
-export const titleKinds = ["movie", "series"] as const satisfies readonly MediaDefaultKind[];
-
-export type TitleKind = (typeof titleKinds)[number];
+export { type TitleKind, titleKinds } from "../../config/media-kinds.js";
 
 interface KindRoute {
   readonly application: MediaApplication;

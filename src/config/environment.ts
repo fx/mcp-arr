@@ -6,6 +6,13 @@ import {
 } from "../applications.js";
 import { defaultUpstreamTimeoutMs } from "../http/client.js";
 import { describeBaseUrlProblem, normalizeBaseUrl } from "./base-url.js";
+import {
+  type KindSetting,
+  kindSettings,
+  type MediaDefaultSetting,
+  type TitleKind,
+  titleKinds,
+} from "./media-kinds.js";
 
 export type EnvironmentRecord = Readonly<Record<string, string | undefined>>;
 
@@ -69,31 +76,36 @@ const allToolsetsAlias = "all";
  */
 const defaultToolsets: readonly ToolsetName[] = ["media"];
 
+/** A setting's name as a variable spells it: `rootFolder` is `ROOT_FOLDER`. */
+function variableWord(name: string): string {
+  return name.replace(/[A-Z]/gu, (letter) => `_${letter}`).toUpperCase();
+}
+
+/** The variable one kind's setting is read from: `ARR_MCP_MEDIA_<KIND>_<SETTING>`. */
+function mediaDefaultVariable(kind: TitleKind, setting: MediaDefaultSetting): string {
+  return `ARR_MCP_MEDIA_${variableWord(kind)}_${variableWord(setting)}`;
+}
+
 /**
- * The deployment defaults the `media` toolset adds new titles with, one
- * quality profile and one root folder per kind of title.
+ * The deployment defaults the `media` toolset adds new titles with: one
+ * variable per setting each kind names in {@link kindSettings}, derived from
+ * the kind and the setting.
  */
-export const mediaDefaultVariables = {
-  movie: {
-    qualityProfile: "ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE",
-    rootFolder: "ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER",
-  },
-  series: {
-    qualityProfile: "ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE",
-    rootFolder: "ARR_MCP_MEDIA_SERIES_ROOT_FOLDER",
-  },
-} as const;
+export const mediaDefaultVariables = Object.fromEntries(
+  titleKinds.map((kind) => [
+    kind,
+    Object.fromEntries(
+      kindSettings[kind].map((setting) => [setting, mediaDefaultVariable(kind, setting)]),
+    ),
+  ]),
+) as {
+  readonly [TKind in TitleKind]: Readonly<Record<KindSetting<TKind>, string>>;
+};
 
-export type MediaDefaultKind = keyof typeof mediaDefaultVariables;
-export type MediaDefaultSetting = keyof (typeof mediaDefaultVariables)[MediaDefaultKind];
-
-/** Every `media` default variable, in a fixed order authored here. */
-export const mediaDefaultVariableNames: readonly string[] = [
-  mediaDefaultVariables.movie.qualityProfile,
-  mediaDefaultVariables.movie.rootFolder,
-  mediaDefaultVariables.series.qualityProfile,
-  mediaDefaultVariables.series.rootFolder,
-];
+/** Every `media` default variable, in the order the kinds and their settings are declared. */
+export const mediaDefaultVariableNames: readonly string[] = titleKinds.flatMap((kind) =>
+  kindSettings[kind].map((setting) => mediaDefaultVariables[kind][setting]),
+);
 
 /**
  * The variable that publishes `media_remove`. It is a `media` setting like the
@@ -139,18 +151,16 @@ export type TransportConfiguration =
 export type HttpTransportConfiguration = Extract<TransportConfiguration, { readonly kind: "http" }>;
 
 /**
- * One kind's configured defaults. Each is a name or path as the operator wrote
- * it, and each is resolved against the instance only when a title is added, so
- * an instance that is unreachable at startup cannot stop the server starting.
+ * One kind's configured defaults, one per setting it names. Each is a name or
+ * path as the operator wrote it, and each is resolved against the instance
+ * only when a title is added, so an instance that is unreachable at startup
+ * cannot stop the server starting.
  */
-export interface MediaKindDefaults {
-  /** The quality profile name new titles of this kind are added with. */
-  readonly qualityProfile?: string | undefined;
-  /** The root folder path new titles of this kind are added under. */
-  readonly rootFolder?: string | undefined;
-}
+export type MediaKindDefaults = {
+  readonly [TSetting in MediaDefaultSetting]?: string | undefined;
+};
 
-export type MediaDefaults = Readonly<Record<MediaDefaultKind, MediaKindDefaults>>;
+export type MediaDefaults = Readonly<Record<TitleKind, MediaKindDefaults>>;
 
 export interface ToolsetSelection {
   /** Never empty, and always in {@link toolsetNames} order. */
@@ -482,15 +492,17 @@ function parseToolsets(env: EnvironmentRecord, problems: string[]): ToolsetSelec
     }
     return state.kind === "value" ? state.value : undefined;
   };
-  const kindDefaults = (kind: MediaDefaultKind): MediaKindDefaults => {
-    const qualityProfile = read(mediaDefaultVariables[kind].qualityProfile);
-    const rootFolder = read(mediaDefaultVariables[kind].rootFolder);
-    return {
-      ...(qualityProfile === undefined ? {} : { qualityProfile }),
-      ...(rootFolder === undefined ? {} : { rootFolder }),
-    };
-  };
-  const media = { movie: kindDefaults("movie"), series: kindDefaults("series") };
+  const kindDefaults = (kind: TitleKind): MediaKindDefaults =>
+    Object.fromEntries(
+      kindSettings[kind].flatMap((setting) => {
+        const value = read(mediaDefaultVariables[kind][setting]);
+        return value === undefined ? [] : [[setting, value]];
+      }),
+    );
+  const media = Object.fromEntries(titleKinds.map((kind) => [kind, kindDefaults(kind)])) as Record<
+    TitleKind,
+    MediaKindDefaults
+  >;
   const allowRemove = parseAllowRemove(env, problems);
   return {
     names,
