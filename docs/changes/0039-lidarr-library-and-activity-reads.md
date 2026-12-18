@@ -16,7 +16,7 @@ Lidarr is close to Sonarr in its API and far from it in its model, and the diffe
 
 - **A deeper record.** An artist holds albums (MusicBrainz release groups); an album holds releases of which exactly one is selected; a release holds media and tracks; a track file may span tracks. Monitoring exists at the artist and album levels only. The profile [0036](./0036-media-application-profiles.md) introduces names a record and whether it has children; Lidarr needs a record with two levels beneath it.
 - **Text identifiers.** Every metadata id is a MusicBrainz UUID, where the arr layer assumes an integer TVDB or TMDB id in its model, lookups, and references.
-- **Unbounded reads.** `GET /album` with no filter returns every album of the library with every release, hundreds of kilobytes even for a modest library, `GET /track` with no filter is refused, and the artist route is not paged. The views must always send the filter that bounds a read.
+- **Unbounded reads.** `GET /album` with no filter returns every album of the library with every release, hundreds of kilobytes even for a modest library, `GET /track` with no filter is refused, and the artist route is not paged. In 3.1.6.5079, `history/artist` and `history/since` are unpaged — the first returns every per-track event of an artist — while the paged `history` route accepts `artistIds` and `albumId`; and `queue/details` is unpaged and answers the whole queue when it names neither `artistId` nor `albumIds`, while the paged `queue` accepts `includeUnknownArtistItems`. The views must always send the filter that bounds a read, and read paged routes wherever one serves the same filter.
 - **An open protocol set.** Lidarr serializes a protocol as `UsenetDownloadProtocol` or `TorrentDownloadProtocol`, not as the words its OpenAPI document claims, and plug-ins add protocols of their own.
 - **Different states and events.** Its tracked states add `downloadFailed`, `downloadFailedPending`, and `importFailed`; its history events are about tracks and albums.
 - **A failing dependency.** Lidarr's lookups, adds, and refreshes depend on a metadata service that has been degraded for long periods. Lidarr reports that as HTTP 503 with an error body whose message names its metadata service, `LidarrAPI`, and whose description is an exception trace. Today that is an `unexpected_response`, which tells a caller nothing it can act on.
@@ -46,7 +46,7 @@ Additionally:
 - The `arr` listing MUST be re-measured over stdio and the ceiling in `test/tool-stdio.test.ts` raised to the new measurement plus a margin smaller than the smallest single `arr` tool's published payload schema, with the comment above it restating both numbers. The ceiling MUST NOT be raised by more than this change's measured growth plus that margin.
 - The `media` listing MUST be byte-identical to the previous commit's, with `media_remove` published, and the PR MUST record the diff: Lidarr is described below the `media` toolset, not served by it, until [0042](./0042-music-media-kinds.md).
 - Every existing Sonarr, Radarr, and Prowlarr test MUST pass with its assertions unchanged.
-- Tests MUST prove each view sends the filter that bounds its read — an album read always names an artist or album ids, a track read always names an album — and that a request the route would answer unbounded is never sent.
+- Tests MUST prove each view sends the filter that bounds its read — an album read always names an artist or album ids, a track read always names an album, an artist-scoped or album-scoped history read goes to the paged `history` route with `artistIds` or `albumId` and a page bound, and a queue-detail read always names an artist or albums or goes to the paged `queue` — and that `history/artist`, `history/since`, an unscoped `queue/details`, or any other request the route would answer unbounded is never sent.
 - Tests MUST prove that a Lidarr 503 whose error body's `message` names `LidarrAPI` is reported as `metadata_unavailable` without its body, trace, or message; that a Lidarr 503 whose body does not — no body, a body that is not JSON, or a message that does not name `LidarrAPI` — is reported as `unexpected_response`, as every 503 is today; that a 503 from Sonarr or Radarr is reported exactly as it is today; and that the new code's remediation and recoverability are those [Tool Contracts — Error Contract](../specs/tool-contracts/#error-contract) states.
 - Tests MUST prove that a protocol word outside Lidarr's two built-ins is reported as `unknown` and never refused or echoed.
 
@@ -81,19 +81,19 @@ What implementing them requires of this change:
   | `album` | `artistId` of an artist with several albums | `albumIds` |
   | `track` | `albumId` of an album with several media or tracks | — |
   | `trackfile` | `artistId` of an artist with files in more than one album | `albumId` |
-  | `wanted/missing`, `wanted/cutoff`, `history`, `blocklist` | the paging and include flags the adapter sends | — |
-  | `calendar` | a window holding at least one album release | — |
+  | `wanted/missing`, `wanted/cutoff`, `blocklist` | the paging and include flags the adapter sends | — |
+  | `history` | the paging and include flags the adapter sends, with `artistIds` of an artist with history | no artist filter; `albumId` |
+  | `calendar` | a window holding at least one album release, within the view's maximum window | — |
   | `artist/lookup` | `term` set to a name whose results include an artist in the library and one that is not | `term` set to `lidarr:<id>` |
   | `album/lookup` | `term` set to a name whose results include an album in the library and one that is not | `term` set to `lidarr:<id>` |
-  | `queue` | the include flags the adapter sends | — |
-  | `queue/details` | the filter the adapter sends | — |
-  | `history/artist` | `artistId` of an artist with history | — |
+  | `queue` | the paging and include flags the adapter sends, with `includeUnknownArtistItems` | — |
+  | `queue/details` | `artistId` of an artist with a queued download | `albumIds` |
   | configuration routes in the domain table below | no query | — |
 - **Profile.** Lidarr's `MediaApplicationProfile`:
   - Record `artist` at route `artist`; children as an ordered list of levels rather than one optional child — `album` (route `album`, filtered by `artistId` or `albumIds`) and beneath it `track` (route `track`, filtered by `albumId`) — with the album as the level monitoring and wanted state live at; file kind `track_file` at route `trackfile`. The two-level profile shape [0036](./0036-media-application-profiles.md) introduces becomes a list of levels, with Sonarr's `[episode]` and Radarr's `[]` expressing today's facts unchanged.
   - Lookup: `artist/lookup` and `album/lookup`, term prefix `lidarr:`, metadata identifier fields `foreignArtistId` and `foreignAlbumId`, typed as strings.
   - Association fields: a queue row files under `artistId` and `albumId`; a history row under `artistId`, `albumId`, and `trackId`; a blocklist row under `artistId` and `albumIds`.
-  - Activity view: queue include flags `includeArtist` and `includeAlbum`; media-scoped history at `history/artist` with `artistId`; no media filter on the blocklist, which Lidarr does not offer.
+  - Activity view: queue include flags `includeArtist` and `includeAlbum`; media-scoped history on the paged `history` route with `artistIds` — every artist the query names, in one request — or `albumId` for one album, always with the query's page bound, never `history/artist` or `history/since`; focused queue detail on `queue/details` always with `artistId` or `albumIds`, and a row that names no artist found on the paged `queue` with `includeUnknownArtistItems` rather than an unscoped `queue/details`; the calendar always within the view's bounded window; no media filter on the blocklist, which Lidarr does not offer.
   - Commands, monitor selections, and mutation builders: not served, as above.
   - Protocol words: `UsenetDownloadProtocol` to `usenet`, `TorrentDownloadProtocol` to `torrent`, anything else to `unknown`.
   - Metadata-source failure: a 503 response whose JSON error body has a `message` containing `LidarrAPI`, the name every metadata-service exception message in Lidarr 3.1.6.5079's metadata proxy carries; the qualifying messages are listed from that source in a comment beside the entry.
