@@ -7,29 +7,27 @@ import { assertNever } from "../src/adapters/media-application.js";
 import { type MediaApplication, mediaApplicationIds } from "../src/applications.js";
 
 /**
- * Holds the arr layer to deciding per-application behavior in one place.
+ * Holds the adapters and both toolsets to deciding per-application behavior in
+ * one place.
  *
  * A condition such as `application === "sonarr" ? seriesThing : movieThing`
  * compiles whatever the media application set becomes, and hands a third
  * application the second branch — Radarr's routes, fields, and vocabulary —
  * without a word from the compiler. So outside the modules that declare the set
- * and describe each member, the adapters and the `arr` tool handlers must not
+ * and describe each member, the adapters and the tool handlers must not
  * compare an application to a name at all: what differs is read from the
- * member's profile in `src/adapters/media-application.ts`, and narrowing a
- * value already discriminated by application is a `switch` whose default is
- * `assertNever`, which the type-level assertion below holds to failing to
- * compile when a member has no branch.
- *
- * `src/tools/media/` is excluded here: the media toolset's conditions are
- * organized by kind of title rather than by application, and replacing them is
- * a later change's.
+ * member's profile in `src/adapters/media-application.ts`, or — in the `media`
+ * toolset — from the kind's profile in `src/tools/media/kinds.ts`, which reads
+ * an application's own fields only through a guard that compares against the
+ * kind's declared application rather than a name. Narrowing a value already
+ * discriminated by application is a `switch` whose default is `assertNever`,
+ * which the type-level assertion below holds to failing to compile when a
+ * member has no branch.
  */
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 
 const scannedDirectories = ["src/adapters", "src/tools"] as const;
-
-const excludedDirectories = ["src/tools/media"] as const;
 
 /**
  * The modules allowed to compare an application to a name: only the profiles
@@ -112,10 +110,6 @@ function comparisonsIn(
   return found;
 }
 
-function isExcluded(file: string): boolean {
-  return excludedDirectories.some((directory) => file.startsWith(`${directory}/`));
-}
-
 /**
  * Every TypeScript source file under the scanned directories, as a repository
  * path. Walked from disk rather than listed from git, so a module not yet
@@ -127,7 +121,7 @@ async function scannedFiles(): Promise<readonly string[]> {
     const entries = await readdir(path.join(repositoryRoot, directory), { recursive: true });
     for (const entry of entries) {
       const file = `${directory}/${entry.split(path.sep).join("/")}`;
-      if (file.endsWith(".ts") && !isExcluded(file)) {
+      if (file.endsWith(".ts")) {
         files.push(file);
       }
     }
@@ -208,14 +202,27 @@ describe("media application generality", () => {
     }
   });
 
-  it("scans every adapter and arr tool module, and only those", async () => {
+  it("scans every adapter, arr tool, and media tool module, and only those", async () => {
     const files = await scannedFiles();
     expect(files.length).toBeGreaterThan(50);
     expect(files).toContain("src/adapters/library/service.ts");
     expect(files).toContain("src/adapters/import/candidates.ts");
     expect(files).toContain("src/tools/library.ts");
     expect(files).toContain("src/adapters/media-application.ts");
-    expect(files.filter(isExcluded)).toEqual([]);
+    // The media toolset is held to the rule like everything else, with no
+    // module of its own allowed: its kinds are where it reads what differs.
+    for (const file of [
+      "src/tools/media/kinds.ts",
+      "src/tools/media/downloads.ts",
+      "src/tools/media/status.ts",
+      "src/tools/media/fix.ts",
+      "src/tools/media/find.ts",
+      "src/tools/media/add.ts",
+      "src/tools/media/search-again.ts",
+    ]) {
+      expect(files).toContain(file);
+      expect(allowedFiles as readonly string[]).not.toContain(file);
+    }
     expect(files.every((file) => file.endsWith(".ts"))).toBe(true);
   });
 
