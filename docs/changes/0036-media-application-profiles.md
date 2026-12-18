@@ -38,7 +38,7 @@ Additionally, because this change claims to preserve behavior:
 - No existing test file's assertions may change, except to import a renamed symbol. A test that has to assert something different is evidence that behavior changed, and the PR MUST explain which behavior and why before it lands.
 - No fixture file may be added, changed, or removed.
 - The `arr` listing measurement recorded in `test/tool-stdio.test.ts` (54,865 bytes) and the `media` listing measurement recorded in `test/media-stdio.test.ts` (11,866 bytes) MUST be unchanged, and the implementer MUST diff each toolset's complete `tools/list` response against the one the previous commit produces and record in the PR that both are byte-identical.
-- A test MUST hold every derived enumeration of the media application set — the published `mediaApplicationSchema`, the `media` support lists in `src/adapters/activity/requests.ts` and `src/tools/operations.ts`, and `mediaApplications` — equal to the one declaration.
+- A test MUST hold every derived enumeration of the media application set — the published `mediaApplicationSchema` and `mediaApplications` — equal to the one declaration, and MUST hold the `media` support lists in `src/adapters/activity/requests.ts` and `src/tools/operations.ts`, which stay written out, to name only members of it.
 - A test MUST scan every source file under `src/adapters/` and `src/tools/`, excluding `src/tools/media/`, for a comparison of an application to the literal `"sonarr"` or `"radarr"` with `===` or `!==`, and MUST fail naming the file and line for any outside the modules that declare the set and the profiles. Its allow-list MUST be written out in the test. [0037](./0037-media-toolset-kind-profiles.md) extends the scan to `src/tools/media/`.
 - A test MUST prove the exhaustiveness helper rejects a value at the type level: a `switch` over the application discriminant that omits a member MUST NOT compile. This is a type-level test, written as a type assertion the type check runs, not a runtime one.
 
@@ -46,10 +46,11 @@ Additionally, because this change claims to preserve behavior:
 
 [Architecture — Media Application Generality](../specs/architecture/#media-application-generality) owns the contract: one declaration of the set, exhaustive per-application description, no comparison outside it, and no published change. Its scenarios are this change's acceptance criteria and are not restated here. What implementing them requires of this change:
 
-- **One declaration.** The media application set MUST be declared beside `applicationIds` in `src/applications.ts`, and `MediaApplication`, `mediaApplications`, `isMediaApplication`, `mediaApplicationSchema`, and the two local `media` arrays MUST be derived from it.
-- **One profile per member.** Everything an adapter or an `arr` tool handler does differently per media application MUST be read from one `Record<MediaApplication, …>` table of profiles, and the existing activity `MediaProfile` MUST become a view of that profile rather than a second table.
+- **One declaration.** The media application set MUST be declared beside `applicationIds` in `src/applications.ts`, and `MediaApplication`, `mediaApplications`, `isMediaApplication`, and `mediaApplicationSchema` MUST be derived from it.
+- **Support lists stay written out.** The two local `media` arrays in `src/adapters/activity/requests.ts` and `src/tools/operations.ts` are support lists, not enumerations of the set: they MUST stay written out, typed as lists of `MediaApplication`, so that declaring a further application does not make any operation claim to serve it ([Architecture — Media Application Generality](../specs/architecture/#media-application-generality)).
+- **One profile per member.** Everything an adapter or an `arr` tool handler does differently per media application MUST be read from one `Record<MediaApplication, …>` table of profiles, apart from the exhaustive narrowing below, and the existing activity `MediaProfile` MUST become a view of that profile rather than a second table.
 - **Shapes as functions.** Where a difference is not a name but a payload shape — the add payload's `addOptions`, the deletion query's exclusion flag, the rename query, the bulk-file body, the move body, a manual-import row's record field — the profile MUST carry the function that builds the shape, so the table stays exhaustive and no builder branches.
-- **Exhaustive narrowing.** Where code must narrow a discriminated union by application — publishing a `MediaItem`, `MediaFile`, or `LookupResult` — it MUST do so with a `switch` whose default passes the value to an exhaustiveness helper typed `never`, so a member added to the union fails to compile there.
+- **Exhaustive narrowing.** Where code must narrow a discriminated union by application — publishing a `MediaItem`, `MediaFile`, or `LookupResult` — it MUST do so with a `switch` whose default passes the value to an exhaustiveness helper typed `never`, so a member added to the union fails to compile there. This is the narrowing the Architecture contract excepts from its rule against comparing applications: each branch only publishes its member's own namespaced fields, and none chooses a behavior.
 - **No `arr` change.** The `arr` toolset's published names, schemas, descriptions, listing size, and behavior MUST NOT change. No fixture, route, or request this server sends MUST change.
 - **No `media` change.** `src/tools/media/` MUST be touched only as far as a renamed import requires. Its own conditions are [0037](./0037-media-toolset-kind-profiles.md)'s.
 
@@ -57,7 +58,7 @@ Additionally, because this change claims to preserve behavior:
 
 ### Approach
 
-- **Declaration.** Add `mediaApplicationIds = ["sonarr", "radarr"] as const` to `src/applications.ts` beside `applicationIds`, with `MediaApplication` derived from it. `src/adapters/library/model.ts` re-exports the type and builds `mediaApplications` and `isMediaApplication` from the list. `mediaApplicationSchema` becomes `z.enum(mediaApplicationIds)`, and the `media` arrays in `requests.ts` and `operations.ts` become the list itself. A test in `test/applications.test.ts` holds each to the declaration and holds the declaration to a subset of `applicationIds`.
+- **Declaration.** Add `mediaApplicationIds = ["sonarr", "radarr"] as const` to `src/applications.ts` beside `applicationIds`, with `MediaApplication` derived from it. `src/adapters/library/model.ts` re-exports the type and builds `mediaApplications` and `isMediaApplication` from the list. `mediaApplicationSchema` becomes `z.enum(mediaApplicationIds)`. The `media` arrays in `requests.ts` and `operations.ts` stay written out as `["sonarr", "radarr"]`, typed `readonly MediaApplication[]`. A test in `test/applications.test.ts` holds the derived enumerations equal to the declaration, the support lists to members of it, and the declaration to a subset of `applicationIds`.
 - **Profile.** Add `src/adapters/media-application.ts` holding `MediaApplicationProfile` and `mediaApplicationProfiles: Readonly<Record<MediaApplication, MediaApplicationProfile>>`. The profile gathers what the conditions choose today:
   - the record kind (`series` / `movie`) and whether the record has children (`episode` / none), and the file kind (`episode_file` / `movie_file`);
   - the lookup kind and the lookup term prefix (`tvdb:` / `tmdb:`) and the metadata identifier field (`tvdbId` / `tmdbId`);
@@ -111,8 +112,8 @@ The changes this one exists to make reviewable, in the order they can land. None
 
 - [ ] Declare the media application set once
   - [ ] Add `mediaApplicationIds` to `src/applications.ts` and derive `MediaApplication`, `mediaApplications`, and `isMediaApplication` in `src/adapters/library/model.ts` from it
-  - [ ] Derive `mediaApplicationSchema` in `src/tools/schemas/common.ts` and the `media` lists in `src/adapters/activity/requests.ts` and `src/tools/operations.ts` from the declaration
-  - [ ] Hold each derived enumeration to the declaration, and the declaration to a subset of `applicationIds`, in `test/applications.test.ts`
+  - [ ] Derive `mediaApplicationSchema` in `src/tools/schemas/common.ts` from the declaration, and type the written-out `media` support lists in `src/adapters/activity/requests.ts` and `src/tools/operations.ts` as lists of `MediaApplication`
+  - [ ] Hold each derived enumeration equal to the declaration, each support list to members of it, and the declaration to a subset of `applicationIds`, in `test/applications.test.ts`
 - [ ] Describe each application once and move the library adapters onto it
   - [ ] Add `src/adapters/media-application.ts` with `MediaApplicationProfile`, `mediaApplicationProfiles`, and `assertNever`, folding in `titleRoutes`, `allowedCommands`, `monitorSelections`, and the activity `MediaProfile` as a view
   - [ ] Replace the conditions in `src/adapters/library/service.ts`, `titles.ts`, `files.ts`, and `changes.ts` with profile reads and builders
@@ -126,7 +127,7 @@ The changes this one exists to make reviewable, in the order they can land. None
 ## Open Questions
 
 - **Does the per-application scan belong in the linter instead?** Default: the test, as decided above. If the pinned linter can forbid a comparison against two literals outside an allow-list, the test may be replaced by that rule in the same PR and the allow-list carried over.
-- **Should `mediaApplicationSchema` widen automatically when the declaration does?** Default: yes. It is derived, so a third application's name is admitted by the `arr` input schemas as soon as it is declared, and the capability report and the operation registry's support lists — which the later change writes deliberately — decide what is served. An admitted application the registry does not support is refused as `unsupported_capability`, which is the existing contract for naming an application an operation does not cover.
+- **Should `mediaApplicationSchema` widen automatically when the declaration does?** Default: yes. It is derived, so a third application's name is admitted by the `arr` input schemas as soon as it is declared, and the capability report and the operation registry's support lists — which stay written out, so the later change extends each one deliberately — decide what is served. An admitted application the registry does not support is refused as `unsupported_capability`, which is the existing contract for naming an application an operation does not cover.
 
 ## References
 

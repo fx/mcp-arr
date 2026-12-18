@@ -139,8 +139,9 @@ The feature contracts are split across:
 The applications that own a media library — Sonarr and Radarr today — differ in their routes, the fields that associate a row with a record, their commands, their monitoring vocabularies, and the record a download is filed under. Those differences are a description of each application, stated once, rather than conditions scattered through the code that choose between two of them.
 
 - The set of applications that own a media library MUST be declared once, and every other enumeration of that set, published in a schema or held internally, MUST be derived from that declaration.
+- A list of the applications one operation supports is not an enumeration of the set. It MUST be written out for that operation, MUST name only members of the set, and MUST NOT be derived from the set, so that an application added to the set is refused as unsupported by every operation that has not been extended to serve it, rather than served by it.
 - Every behavior that differs between media applications MUST be stated per application in a form that is exhaustive over the declared set, so that an application added to the set and not yet described is refused when the project is built rather than served with another application's routes, fields, commands, or vocabulary.
-- Outside those per-application descriptions, behavior MUST NOT be decided by comparing which media application answered.
+- Outside those per-application descriptions, behavior MUST NOT be decided by comparing which media application answered. The one exception is narrowing a value whose type is already discriminated by application, with one branch per member and a default that fails to compile when a member has no branch; such a branch MUST only select the member's own shape, not choose between applications' behaviors.
 - The `media` toolset MUST select the application, the library record, the unit it counts and searches, and the words a result uses through one declaration per kind of title, owned by [Media Toolset — Kinds](../media-toolset/#kinds), and MUST NOT otherwise consult which application a record came from.
 - Describing a further media application MUST NOT change the published schema or listing of any existing tool except where a change document says so and re-measures the listing bounds the toolsets record.
 
@@ -149,6 +150,12 @@ The applications that own a media library — Sonarr and Radarr today — differ
 - **GIVEN** a fourth application is added to the declared set of media applications and no description of it is written
 - **WHEN** the project is built
 - **THEN** the build fails at every place that is exhaustive over the set, and no tool can route the new application to another application's routes, fields, or vocabulary
+
+#### Scenario: Declare an application no operation supports yet
+
+- **GIVEN** an application is added to the declared set of media applications and fully described, and no operation's support list names it
+- **WHEN** a caller names that application for any operation
+- **THEN** the operation refuses it as unsupported rather than serving it
 
 #### Scenario: A behavior-preserving refactor
 
