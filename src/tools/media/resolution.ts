@@ -81,13 +81,21 @@ export interface RatedProfile {
   readonly allowed: number;
 }
 
-export function rateProfile(profile: QualityProfileRecord): RatedProfile {
-  return {
+/** The axis a kind chooses its quality profiles on: a profile's resolution, where it has one. */
+export type QualityAxis = (profile: QualityProfileRecord) => Resolution | undefined;
+
+/** Rates profiles on one axis, for the choice below. */
+export function ratedOn(axis: QualityAxis): (profile: QualityProfileRecord) => RatedProfile {
+  return (profile) => ({
     profile,
-    resolution: profileResolution(profile),
+    resolution: axis(profile),
     allowed: allowedQualityCount(profile),
-  };
+  });
 }
+
+/** Rates a profile on its resolution, the axis both of today's kinds choose on. */
+export const rateProfile: (profile: QualityProfileRecord) => RatedProfile =
+  ratedOn(profileResolution);
 
 /**
  * Orders two names by UTF-16 code unit, which is what "sorts first" means

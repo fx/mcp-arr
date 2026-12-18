@@ -1,7 +1,7 @@
 import {
   addMediaPayload,
   type ConfigurationRecord,
-  createMedia,
+  createRecord,
   type LookupCandidate,
   type QualityProfileRecord,
   readConfigurationRecords,
@@ -10,6 +10,9 @@ import {
   readRecordResource,
 } from "../../adapters/library/changes.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
+import type { MediaKindDefaults } from "../../config/environment.js";
+import type { MediaDefaultSetting } from "../../config/media-kinds.js";
+import type { UpstreamClient } from "../../http/client.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -19,25 +22,14 @@ import {
   mediaError,
   mediaErrorFor,
 } from "./errors.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
-import {
-  chooseProfile,
-  profileResolution,
-  type RatedProfile,
-  type Resolution,
-  rateProfile,
-} from "./resolution.js";
-import type { AddOutcome, AddResult, EpisodeChoice } from "./schemas.js";
+import { chooseProfile, type RatedProfile, type Resolution, ratedOn } from "./resolution.js";
+import type { AddInput, AddOutcome, AddResult } from "./schemas.js";
 
-export interface AddRequest {
-  readonly kind: TitleKind;
-  readonly id: number;
-  readonly resolution?: Resolution | undefined;
-  /** Series only; the schema refuses it for a movie. */
-  readonly episodes?: EpisodeChoice | undefined;
-}
+/** One kind's validated form, whose kind-specific options only its kind reads. */
+export type AddRequest = AddInput;
 
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
@@ -87,7 +79,7 @@ function readCandidate(
   kind: TitleKind,
   id: number,
 ): Promise<Read<LookupCandidate | undefined>> {
-  const route = kindRoutes[kind];
+  const route = kindProfiles[kind];
   return attempt(kind, () =>
     readLookupCandidate(adapter.client, route.application, route.lookup, id),
   );
@@ -111,7 +103,7 @@ async function existingResolution(
   candidate: LookupCandidate,
   profiles: readonly QualityProfileRecord[] | undefined,
 ): Promise<{ readonly resolution: Resolution | undefined; readonly warnings: readonly string[] }> {
-  const route = kindRoutes[kind];
+  const route = kindProfiles[kind];
   try {
     let profileId = profileIdOf(candidate.resource.qualityProfileId);
     if (profileId === undefined && candidate.existingId !== undefined) {
@@ -125,7 +117,7 @@ async function existingResolution(
     }
     const known = profiles ?? (await readQualityProfiles(adapter.client, route.application));
     const profile = known.find((candidateProfile) => candidateProfile.id === profileId);
-    const resolution = profile === undefined ? undefined : profileResolution(profile);
+    const resolution = profile === undefined ? undefined : route.qualityAxis(profile);
     return {
       resolution,
       warnings: profile === undefined ? [unreadResolutionWarning] : [],
@@ -135,77 +127,185 @@ async function existingResolution(
   }
 }
 
-interface ChosenDefaults {
-  readonly rootFolderPath: string;
-  readonly profile: RatedProfile;
+/** What each deployment setting is chosen as for a new title. */
+interface SettingValues {
+  readonly rootFolder: string;
+  readonly qualityProfile: RatedProfile;
+}
+
+/** What one setting is chosen from, and where its problems are collected. */
+interface SettingInput {
+  /** The value the operator configured for this kind and setting, if any. */
+  readonly configured: string | undefined;
+  /** The resolution the call asked for, if any. */
+  readonly resolution: Resolution | undefined;
+  readonly folders: readonly ConfigurationRecord[];
+  /** The kind's quality profiles, rated on its own axis. */
+  readonly profiles: readonly RatedProfile[];
+  readonly problems: DeploymentProblem[];
 }
 
 /**
- * Picks the root folder and quality profile a new title is added with.
+ * How an add chooses each setting a kind may declare, in the order they are
+ * chosen and their problems reported: root folder first.
  *
- * Names and paths are matched exactly as the operator wrote them; a default
- * that names nothing on the instance is reported rather than replaced, whether
- * or not the call asked for a resolution, so a stale setting is never silently
- * bypassed. Every problem is collected, so one call tells the operator
- * everything that has to change.
+ * Keyed by every setting, as {@link SettingValues} is, so a setting declared
+ * later fails to compile here until an add chooses it, rather than being read
+ * from the environment and ignored.
  */
-function chooseDefaults(
-  context: MediaContext,
-  request: AddRequest,
-  folders: readonly ConfigurationRecord[],
-  profiles: readonly QualityProfileRecord[],
-):
-  | { readonly ok: true; readonly value: ChosenDefaults }
-  | { readonly ok: false; readonly problems: readonly DeploymentProblem[] } {
-  const defaults = context.defaults[request.kind];
-  const problems: DeploymentProblem[] = [];
+export type SettingChoosers = {
+  readonly [TSetting in MediaDefaultSetting]: (
+    input: SettingInput,
+  ) => SettingValues[TSetting] | undefined;
+};
 
-  let rootFolderPath: string | undefined;
-  if (defaults.rootFolder !== undefined) {
-    rootFolderPath = folders.find((folder) => folder.name === defaults.rootFolder)?.name;
-    if (rootFolderPath === undefined) {
+/**
+ * The settings a new title is added with, as chosen: exactly the ones its kind
+ * declares. A setting the kind does not declare is not chosen, and the
+ * candidate keeps its own.
+ */
+export type ChosenDefaults = {
+  readonly [TSetting in MediaDefaultSetting]?: SettingValues[TSetting] | undefined;
+};
+
+/**
+ * The configured root folder, else the instance's only one. A configured path
+ * that names nothing is reported rather than replaced.
+ */
+function chooseRootFolder({ configured, folders, problems }: SettingInput): string | undefined {
+  if (configured !== undefined) {
+    const path = folders.find((folder) => folder.name === configured)?.name;
+    if (path === undefined) {
       problems.push({ setting: "rootFolder", reason: "unknown" });
     }
-  } else if (folders.length === 1) {
-    rootFolderPath = folders[0]?.name;
-    if (rootFolderPath === undefined) {
+    return path;
+  }
+  if (folders.length === 1) {
+    const path = folders[0]?.name;
+    if (path === undefined) {
       problems.push({ setting: "rootFolder", reason: "none" });
     }
-  } else {
-    problems.push({ setting: "rootFolder", reason: folders.length === 0 ? "none" : "ambiguous" });
+    return path;
   }
+  problems.push({ setting: "rootFolder", reason: folders.length === 0 ? "none" : "ambiguous" });
+  return undefined;
+}
 
-  const rated = profiles.map(rateProfile);
-  const configured =
-    defaults.qualityProfile === undefined
+/**
+ * The profile a requested resolution chooses, else the configured one, else
+ * the instance's only one. A configured name that names nothing is reported
+ * whether or not the call asked for a resolution, so a stale setting is never
+ * silently bypassed.
+ */
+function chooseQualityProfile({
+  configured,
+  resolution,
+  profiles,
+  problems,
+}: SettingInput): RatedProfile | undefined {
+  const named =
+    configured === undefined
       ? undefined
-      : rated.find((profile) => profile.profile.name === defaults.qualityProfile);
-  if (defaults.qualityProfile !== undefined && configured === undefined) {
+      : profiles.find((profile) => profile.profile.name === configured);
+  if (configured !== undefined && named === undefined) {
     problems.push({ setting: "qualityProfile", reason: "unknown" });
   }
-
-  let profile: RatedProfile | undefined;
-  if (request.resolution !== undefined) {
-    profile = chooseProfile(rated, request.resolution, defaults.qualityProfile);
-    if (profile === undefined) {
+  if (resolution !== undefined) {
+    const chosen = chooseProfile(profiles, resolution, configured);
+    if (chosen === undefined) {
       problems.push({ setting: "resolution" });
     }
-  } else if (defaults.qualityProfile !== undefined) {
-    profile = configured;
-  } else if (rated.length === 1) {
-    profile = rated[0];
-  } else {
-    problems.push({
-      setting: "qualityProfile",
-      reason: rated.length === 0 ? "none" : "ambiguous",
-    });
+    return chosen;
   }
-
-  if (problems.length > 0 || rootFolderPath === undefined || profile === undefined) {
-    return { ok: false, problems };
+  if (configured !== undefined) {
+    return named;
   }
-  return { ok: true, value: { rootFolderPath, profile } };
+  if (profiles.length === 1) {
+    return profiles[0];
+  }
+  problems.push({
+    setting: "qualityProfile",
+    reason: profiles.length === 0 ? "none" : "ambiguous",
+  });
+  return undefined;
 }
+
+const settingChoosers: SettingChoosers = {
+  rootFolder: chooseRootFolder,
+  qualityProfile: chooseQualityProfile,
+};
+
+/** The order settings are chosen in: the order of {@link settingChoosers}. */
+const chooseOrder = Object.keys(settingChoosers) as MediaDefaultSetting[];
+
+type DefaultsOutcome =
+  | {
+      readonly ok: true;
+      readonly chosen: ChosenDefaults;
+      /**
+       * Every quality profile the instance has, which a result's resolution is
+       * read from; absent where they could not be read for a kind that does not
+       * choose one, whose result then reports no resolution.
+       */
+      readonly profiles: readonly QualityProfileRecord[] | undefined;
+    }
+  | { readonly ok: false; readonly errors: readonly MediaError[] };
+
+/**
+ * Reads what a kind's declared settings are chosen from and chooses them, and
+ * nothing else: a setting the kind does not declare is neither read for nor
+ * checked, so a default it does not need can never refuse its add.
+ *
+ * Names and paths are matched exactly as the operator wrote them. Every
+ * problem is collected, in {@link chooseOrder}, so one call tells the operator
+ * everything that has to change. The quality profiles are read whatever the
+ * kind declares, because the resolution a result reports is read from them;
+ * for a kind that does not choose one, that read is best-effort, and failing
+ * it costs the result its resolution rather than the add.
+ */
+export async function chooseDefaults(
+  client: UpstreamClient,
+  kind: TitleKind,
+  settings: readonly MediaDefaultSetting[],
+  configured: MediaKindDefaults,
+  resolution: Resolution | undefined,
+): Promise<DefaultsOutcome> {
+  const { application, qualityAxis } = kindProfiles[kind];
+  const [folders, profiles] = await Promise.all([
+    settings.includes("rootFolder")
+      ? attempt(kind, () => readConfigurationRecords(client, application, "root_folder"))
+      : noFolders,
+    attempt(kind, () => readQualityProfiles(client, application)),
+  ]);
+  if (!folders.ok) {
+    return { ok: false, errors: [folders.error] };
+  }
+  if (!profiles.ok && settings.includes("qualityProfile")) {
+    return { ok: false, errors: [profiles.error] };
+  }
+  const known = profiles.ok ? profiles.value : undefined;
+  const problems: DeploymentProblem[] = [];
+  const rated = (known ?? []).map(ratedOn(qualityAxis));
+  const input = (setting: MediaDefaultSetting): SettingInput => ({
+    configured: configured[setting],
+    resolution,
+    folders: folders.value,
+    profiles: rated,
+    problems,
+  });
+  const chosen: ChosenDefaults = Object.fromEntries(
+    chooseOrder
+      .filter((setting) => settings.includes(setting))
+      .map((setting) => [setting, settingChoosers[setting](input(setting))]),
+  );
+  if (problems.length > 0 || settings.some((setting) => chosen[setting] === undefined)) {
+    return { ok: false, errors: problems.map((problem) => deploymentError(kind, problem)) };
+  }
+  return { ok: true, chosen, profiles: known };
+}
+
+/** No root folders, for a kind that declares none to choose. */
+const noFolders: Read<readonly ConfigurationRecord[]> = { ok: true, value: [] };
 
 /**
  * What became of a create the instance did not confirm.
@@ -225,7 +325,7 @@ function chooseDefaults(
 async function settleUnconfirmed(
   adapter: ApplicationAdapter,
   request: AddRequest,
-  profiles: readonly QualityProfileRecord[],
+  profiles: readonly QualityProfileRecord[] | undefined,
   failure: MediaError | undefined,
 ): Promise<AddResult> {
   const reread = await readCandidate(adapter, request.kind, request.id);
@@ -263,7 +363,7 @@ export async function addTitle(context: MediaContext, request: AddRequest): Prom
  */
 async function settleAdd(context: MediaContext, request: AddRequest): Promise<AddResult> {
   const kind = request.kind;
-  const route = kindRoutes[kind];
+  const route = kindProfiles[kind];
   const served = await kindAdapter(context, kind);
   if (!served.ok) {
     return failed(served.error);
@@ -289,48 +389,46 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
     );
   }
 
-  const [folders, profiles] = await Promise.all([
-    attempt(kind, () => readConfigurationRecords(adapter.client, route.application, "root_folder")),
-    attempt(kind, () => readQualityProfiles(adapter.client, route.application)),
-  ]);
-  if (!folders.ok) {
-    return failed(folders.error);
+  const defaults = await chooseDefaults(
+    adapter.client,
+    kind,
+    route.settings,
+    context.defaults[kind],
+    request.resolution,
+  );
+  if (!defaults.ok) {
+    return failed(...defaults.errors);
   }
-  if (!profiles.ok) {
-    return failed(profiles.error);
-  }
-  const chosen = chooseDefaults(context, request, folders.value, profiles.value);
-  if (!chosen.ok) {
-    return failed(...chosen.problems.map((problem) => deploymentError(kind, problem)));
-  }
+  const { chosen, profiles } = defaults;
+  const sentProfile = chosen.qualityProfile?.profile;
 
   const payload = addMediaPayload(route.application, candidate, {
-    rootFolderPath: chosen.value.rootFolderPath,
-    qualityProfileId: chosen.value.profile.profile.id,
+    rootFolderPath: chosen.rootFolder,
+    qualityProfileId: sentProfile?.id,
     // No tags: the ones the lookup proposed are kept, like every other
     // setting this toolset does not choose.
-    monitor: kind === "series" ? (request.episodes ?? "all") : "all",
+    ...route.addOptions(request),
     searchOnAdd: true,
   });
-  let created: Awaited<ReturnType<typeof createMedia>>;
+  let created: Awaited<ReturnType<typeof createRecord>>;
   try {
-    created = await createMedia(adapter.client, route.application, payload);
+    created = await createRecord(adapter.client, route.record, payload);
   } catch (error) {
     const failure = mediaErrorFor(kind, error);
-    return settleUnconfirmed(adapter, request, profiles.value, failure);
+    return settleUnconfirmed(adapter, request, profiles, failure);
   }
   if (created === undefined) {
-    return settleUnconfirmed(adapter, request, profiles.value, undefined);
+    return settleUnconfirmed(adapter, request, profiles, undefined);
   }
   // A confirmed create is described by the record the instance returned, and
   // that record's own profile is the one reported. It is the profile this call
   // sent unless the instance says otherwise.
   const createdProfileId = profileIdOf(created.qualityProfileId);
   const createdProfile =
-    createdProfileId === undefined || createdProfileId === chosen.value.profile.profile.id
-      ? chosen.value.profile.profile
-      : profiles.value.find((profile) => profile.id === createdProfileId);
+    createdProfileId === undefined || createdProfileId === sentProfile?.id
+      ? sentProfile
+      : profiles?.find((profile) => profile.id === createdProfileId);
   return createdProfile === undefined
     ? succeeded(request, candidate, "added", undefined, [unreadResolutionWarning])
-    : succeeded(request, candidate, "added", profileResolution(createdProfile));
+    : succeeded(request, candidate, "added", route.qualityAxis(createdProfile));
 }

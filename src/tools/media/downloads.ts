@@ -15,20 +15,18 @@ import {
 import { type ImportFileRequest, manualImportCommandName } from "../../adapters/import/execute.js";
 import type { ImportCandidate } from "../../adapters/import/model.js";
 import { commandGoneWarning, readCommandRecord } from "../../adapters/jobs.js";
-import type { MediaApplication } from "../../adapters/library/model.js";
+import { isMediaApplication, type MediaApplication } from "../../adapters/library/model.js";
 import { defaultScanLimit } from "../../adapters/library/paging.js";
-import {
-  type EpisodeState,
-  readEpisodeStates,
-  readLibraryTitleById,
-} from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { PendingAction, PendingOutcome } from "../../state/download-claims.js";
 import type { UpstreamCommandObservation } from "../../state/jobs.js";
 import type { MediaContext } from "./context.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { downloadKindFor, type KindUnits, kindProfiles, type TitleKind } from "./kinds.js";
 import { type Resolution, resolutionOf } from "./resolution.js";
 import type { DownloadState, ReportedDownload } from "./schemas.js";
+import type { NumberedPart, UnitParts } from "./units.js";
+
+export { episodesLabel } from "./units.js";
 
 /**
  * Downloads, as the `media` toolset talks about them.
@@ -283,23 +281,18 @@ function refusalReason(refusal: ImportRefusal): string {
   }
 }
 
-/** The episodes, or the one movie, a candidate is matched to. */
-function matchedTo(
-  application: MediaApplication,
-  candidate: ImportCandidate,
-): readonly number[] | undefined {
-  if (candidate.context.mediaId === undefined) {
+/** The units — the episodes, or the one movie — a candidate is matched to. */
+function matchedTo(units: KindUnits, candidate: ImportCandidate): readonly number[] | undefined {
+  const mediaId = candidate.context.mediaId;
+  if (mediaId === undefined) {
     return undefined;
   }
-  if (application === "radarr") {
-    return [candidate.context.mediaId];
-  }
-  const episodes = candidate.context.episodeIds ?? [];
-  return episodes.length === 0 ? undefined : episodes;
+  const matched = units.ofImport(mediaId, candidate.context.episodeIds ?? []);
+  return matched.length === 0 ? undefined : matched;
 }
 
 /**
- * Whether the library's own records show no file for anything the files map
+ * Whether the library's own records show no file for any unit the files map
  * to. Read from the movie or episode records themselves, never from the scan:
  * the scan's existing-file marker is derived from fields neither supported
  * version sends. Only a record that says `hasFile: false` counts; one that
@@ -307,23 +300,14 @@ function matchedTo(
  */
 export async function libraryFileProblem(
   adapter: ApplicationAdapter,
-  application: MediaApplication,
+  kind: TitleKind,
   mediaId: number,
   mapped: readonly number[],
 ): Promise<string | undefined> {
-  if (application === "radarr") {
-    const record = await readLibraryTitleById(adapter.client, application, mediaId);
-    if (record?.hasFile === true) {
-      return downloadReasons.libraryHasFile;
-    }
-    return record?.hasFile === false ? undefined : downloadReasons.libraryCannotSay;
-  }
-  const episodes = new Map(
-    (await readEpisodeStates(adapter.client, mediaId)).map((episode) => [episode.id, episode]),
-  );
+  const files = await kindProfiles[kind].units.fileStates(adapter.client, mediaId);
   let cannotSay = false;
   for (const id of mapped) {
-    const hasFile = episodes.get(id)?.hasFile;
+    const hasFile = files.get(id);
     if (hasFile === true) {
       return downloadReasons.libraryHasFile;
     }
@@ -377,24 +361,25 @@ export interface ImportGuard {
   reserve(targets: readonly string[]): boolean;
 }
 
-/** The claim key of one movie or episode an import is for. */
+/**
+ * The claim key of one movie or episode an import into an application's
+ * downloads is for: the key the unit's own kind claims it by.
+ */
 export function targetKey(application: MediaApplication, id: number): string {
-  return `${application}\u0000${application === "radarr" ? "movie" : "episode"}:${id}`;
+  return kindProfiles[downloadKindFor[application]].units.claimKey(id);
 }
 
-/** Whether another download being imported covers any of these movies or episodes. */
+/** Whether another download being imported covers any of these units. */
 function coveredByOthers(
-  application: MediaApplication,
-  mediaId: number,
+  units: KindUnits,
   mapped: readonly number[],
   others: readonly Download[],
 ): boolean {
   return others.some((other) =>
-    other.rows.some((row) =>
-      application === "radarr"
-        ? row.context.mediaId === mediaId
-        : row.episode !== undefined && mapped.includes(Number(row.episode.id)),
-    ),
+    other.rows.some((row) => {
+      const unit = units.ofRow(row);
+      return unit !== undefined && mapped.includes(unit);
+    }),
   );
 }
 
@@ -434,7 +419,7 @@ async function confirmImport(
   download: Download,
   guard: ImportGuard,
 ): Promise<Confirmation> {
-  const application = kindRoutes[kind].application;
+  const { application, units } = kindProfiles[kind];
   const first = download.rows[0];
   if (first === undefined) {
     return { ok: false, reason: downloadReasons.filesNotFound };
@@ -463,7 +448,7 @@ async function confirmImport(
 
   const mapped: number[] = [];
   for (const candidate of scan.items) {
-    const targets = matchedTo(application, candidate);
+    const targets = matchedTo(units, candidate);
     if (targets === undefined) {
       return { ok: false, reason: downloadReasons.unmatched };
     }
@@ -479,14 +464,14 @@ async function confirmImport(
   if (!guard.complete) {
     return { ok: false, reason: downloadReasons.queueIncomplete };
   }
-  if (coveredByOthers(application, mediaId, mapped, guard.others)) {
+  if (coveredByOthers(units, mapped, guard.others)) {
     return { ok: false, reason: downloadReasons.targetImporting };
   }
-  if (!guard.reserve(mapped.map((id) => targetKey(application, id)))) {
+  if (!guard.reserve(mapped.map((id) => units.claimKey(id)))) {
     return { ok: false, reason: downloadReasons.targetBeingFixed };
   }
 
-  const held = await libraryFileProblem(adapter, application, mediaId, mapped);
+  const held = await libraryFileProblem(adapter, kind, mediaId, mapped);
   if (held !== undefined) {
     return { ok: false, reason: held };
   }
@@ -600,25 +585,19 @@ export const uncertainHoldMs = 30 * 60 * 1000;
  */
 export const uncertainCommandWindowMs = 2 * 60 * 1000;
 
-/** Whether the library's records show a file for every movie or episode an import is for. */
+/**
+ * Whether the library's records show a file for every unit an import is for,
+ * read as the units of the kind the application's downloads are reported as.
+ */
 async function everyTargetHasFile(
   adapter: ApplicationAdapter,
+  application: MediaApplication,
   claimed: PendingOutcome,
 ): Promise<boolean> {
-  if (claimed.application === "radarr") {
-    const record = await readLibraryTitleById(adapter.client, "radarr", claimed.mediaId);
-    return record?.hasFile === true;
-  }
-  const episodes = new Map(
-    (await readEpisodeStates(adapter.client, claimed.mediaId)).map((episode) => [
-      episode.id,
-      episode,
-    ]),
-  );
-  return (
-    claimed.episodeIds.length > 0 &&
-    claimed.episodeIds.every((id) => episodes.get(id)?.hasFile === true)
-  );
+  const units = kindProfiles[downloadKindFor[application]].units;
+  const targets = units.ofImport(claimed.mediaId, claimed.episodeIds);
+  const files = await units.fileStates(adapter.client, claimed.mediaId);
+  return targets.length > 0 && targets.every((id) => files.get(id) === true);
 }
 
 /**
@@ -639,14 +618,15 @@ async function uncertainImportSettled(
   if (age >= uncertainHoldMs) {
     return true;
   }
-  if (claimed.application !== "sonarr" && claimed.application !== "radarr") {
+  const application = claimed.application;
+  if (!isMediaApplication(application)) {
     return false;
   }
   try {
     const rows = await readQueueForMedia(
       adapter.client,
       claimed.mediaId,
-      profileFor(claimed.application),
+      profileFor(application),
       "summary",
     );
     // Absence counts only from a read that covered the whole answer: a read
@@ -654,7 +634,7 @@ async function uncertainImportSettled(
     if (!rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key)) {
       return true;
     }
-    if (await everyTargetHasFile(adapter, claimed)) {
+    if (await everyTargetHasFile(adapter, application, claimed)) {
       return true;
     }
     if (age < uncertainCommandWindowMs) {
@@ -663,7 +643,7 @@ async function uncertainImportSettled(
     const commands = await readCommands(
       adapter.client,
       { offset: 0, pageSize: defaultScanLimit },
-      claimed.application,
+      application,
     );
     const unfinished = commands.items.some(
       (command) =>
@@ -694,14 +674,15 @@ async function uncertainReplacementSettled(
   if (context.clock.now() - claimed.attemptedAt >= uncertainHoldMs) {
     return true;
   }
-  if (claimed.application !== "sonarr" && claimed.application !== "radarr") {
+  const application = claimed.application;
+  if (!isMediaApplication(application)) {
     return false;
   }
   try {
     const rows = await readQueueForMedia(
       adapter.client,
       claimed.mediaId,
-      profileFor(claimed.application),
+      profileFor(application),
       "summary",
     );
     return !rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key);
@@ -773,87 +754,29 @@ export function pendingAction(context: MediaContext, key: string): PendingAction
   return context.claims.pendingOf(key)?.action;
 }
 
-/** Season and episode numbers, by the episode's own identifier. */
-export type EpisodeNumbers = ReadonlyMap<
-  number,
-  { readonly seasonNumber: number; readonly episodeNumber: number }
->;
-
-/** The numbers of every episode that states both of them. */
-export function episodeNumbersOf(episodes: readonly EpisodeState[]): EpisodeNumbers {
-  const numbers = new Map<number, { seasonNumber: number; episodeNumber: number }>();
-  for (const episode of episodes) {
-    if (episode.seasonNumber !== undefined && episode.episodeNumber !== undefined) {
-      numbers.set(episode.id, {
-        seasonNumber: episode.seasonNumber,
-        episodeNumber: episode.episodeNumber,
-      });
-    }
-  }
-  return numbers;
-}
-
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-/**
- * Names episodes as comma-separated runs: `S02E03`, `S02E01–E10`,
- * `S01E09–E10, S02E01`. A run is consecutive episodes of one season.
- */
-export function episodesLabel(
-  episodes: readonly { readonly seasonNumber: number; readonly episodeNumber: number }[],
-): string | undefined {
-  const unique = new Map<
-    string,
-    { readonly seasonNumber: number; readonly episodeNumber: number }
-  >();
-  for (const episode of episodes) {
-    unique.set(`${episode.seasonNumber}:${episode.episodeNumber}`, episode);
-  }
-  const sorted = [...unique.values()].sort(
-    (left, right) =>
-      left.seasonNumber - right.seasonNumber || left.episodeNumber - right.episodeNumber,
-  );
-  const runs: string[] = [];
-  let index = 0;
-  while (index < sorted.length) {
-    const start = sorted[index];
-    if (start === undefined) {
-      break;
-    }
-    let end = start;
-    while (
-      sorted[index + 1]?.seasonNumber === start.seasonNumber &&
-      sorted[index + 1]?.episodeNumber === end.episodeNumber + 1
-    ) {
-      index += 1;
-      end = sorted[index] ?? end;
-    }
-    const opening = `S${pad(start.seasonNumber)}E${pad(start.episodeNumber)}`;
-    runs.push(end === start ? opening : `${opening}–E${pad(end.episodeNumber)}`);
-    index += 1;
-  }
-  return runs.length === 0 ? undefined : runs.join(", ");
-}
-
-/** Warned when a series download's episodes could not all be named. */
+/** Warned when a download's parts could not all be named. */
 export const unnamedEpisodesWarning =
   "the episodes of a download could not all be named, so it carries no episodes label";
 
 /**
- * The `episodes` label of a series download, or `undefined` with a warning
- * where any of its rows names an episode the numbers do not cover.
+ * The label a download of this kind carries, or `undefined` for a kind that
+ * labels none, and with a warning where any of its rows names a unit the parts
+ * do not cover.
  */
-export function downloadEpisodes(
+export function downloadLabel(
+  kind: TitleKind,
   download: Download,
-  numbers: EpisodeNumbers | undefined,
+  parts: UnitParts | undefined,
   warnings: string[],
 ): string | undefined {
-  const named: { seasonNumber: number; episodeNumber: number }[] = [];
+  const { label, units } = kindProfiles[kind];
+  if (label === undefined) {
+    return undefined;
+  }
+  const named: NumberedPart[] = [];
   for (const row of download.rows) {
-    const id = row.episode === undefined ? undefined : Number(row.episode.id);
-    const found = id === undefined ? undefined : numbers?.get(id);
+    const id = units.ofRow(row);
+    const found = id === undefined ? undefined : parts?.get(id);
     if (found === undefined) {
       if (!warnings.includes(unnamedEpisodesWarning)) {
         warnings.push(unnamedEpisodesWarning);
@@ -862,7 +785,7 @@ export function downloadEpisodes(
     }
     named.push(found);
   }
-  return episodesLabel(named);
+  return label.render(named);
 }
 
 /** A whole percentage of a download's bytes that have arrived, where the sizes say. */

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { objectInput, variantUnion } from "../schemas/publish.js";
 import { mediaErrorSchema } from "./errors.js";
-import { titleKinds } from "./kinds.js";
+import { kindProfiles, type TitleKind, titleIdSchema, titleKinds } from "./kinds.js";
 import { resolutions } from "./resolution.js";
 
 /**
@@ -18,8 +18,7 @@ import { resolutions } from "./resolution.js";
 
 export const titleKindSchema = z.enum(titleKinds);
 
-/** A TMDB id for a movie, a TVDB id for a series. */
-export const titleIdSchema = z.number().int().min(1);
+export { titleIdSchema };
 
 export const resolutionSchema = z.enum(resolutions);
 
@@ -118,21 +117,45 @@ export const episodeChoices = ["all", "future"] as const;
 
 export type EpisodeChoice = (typeof episodeChoices)[number];
 
-export const addInputSchema = variantUnion(
-  z.discriminatedUnion("kind", [
+/**
+ * The forms an input accepts for each kind, keyed by kind so a kind declared
+ * later fails to compile in every such table until its forms are written, and a
+ * kind can never be published in an input's `kind` while no form accepts it.
+ */
+export type KindVariants = Readonly<Record<TitleKind, readonly [z.ZodObject, ...z.ZodObject[]]>>;
+
+/** Every form a kind table holds, in {@link titleKinds} order, as the tuple a union takes. */
+export function variantsOf<TTable extends KindVariants>(
+  table: TTable,
+): [TTable[TitleKind][number], ...TTable[TitleKind][number][]] {
+  return titleKinds.flatMap((kind) => table[kind]) as [
+    TTable[TitleKind][number],
+    ...TTable[TitleKind][number][],
+  ];
+}
+
+export const addVariants = {
+  movie: [
     z.strictObject({
       kind: z.literal("movie"),
-      id: titleIdSchema,
+      id: kindProfiles.movie.identity.schema,
       resolution: resolutionSchema.optional(),
     }),
+  ],
+  series: [
     z.strictObject({
       kind: z.literal("series"),
-      id: titleIdSchema,
+      id: kindProfiles.series.identity.schema,
       resolution: resolutionSchema.optional(),
       episodes: z.enum(episodeChoices).default("all"),
     }),
-  ]),
-);
+  ],
+} as const satisfies KindVariants;
+
+export const addInputSchema = variantUnion(z.discriminatedUnion("kind", variantsOf(addVariants)));
+
+/** A validated `media_add` input: one kind's form, with its own options. */
+export type AddInput = z.output<typeof addInputSchema>;
 
 function foundTitleShape<TError extends z.ZodType, TKind extends z.ZodType>(
   leaves: Leaves<TError, TKind>,
@@ -192,9 +215,12 @@ export type Remedy = (typeof remedies)[number];
  * The rule that neither comes without the other is what the forms are, so the
  * published description states it from the same union that validates.
  */
-export const statusInputSchema = variantUnion(
-  z.union([z.strictObject({}), z.strictObject({ kind: titleKindSchema, id: titleIdSchema })]),
-);
+export const statusVariants = [
+  z.strictObject({}),
+  z.strictObject({ kind: titleKindSchema, id: titleIdSchema }),
+] as const;
+
+export const statusInputSchema = variantUnion(z.union(statusVariants));
 
 /** One download, named by the title it is for rather than by any of its rows. */
 function downloadShape<TError extends z.ZodType, TKind extends z.ZodType>(
@@ -306,22 +332,27 @@ function fixResultShape<TError extends z.ZodType, TKind extends z.ZodType>(
  * an episode is named within its season — are what the forms are, so the
  * published description states them from the same union that validates.
  */
-export const searchAgainInputSchema = variantUnion(
-  z.union([
-    z.strictObject({ kind: z.literal("movie"), id: titleIdSchema }),
+export const searchAgainVariants = {
+  movie: [z.strictObject({ kind: z.literal("movie"), id: kindProfiles.movie.identity.schema })],
+  series: [
     z.strictObject({
       kind: z.literal("series"),
-      id: titleIdSchema,
+      id: kindProfiles.series.identity.schema,
       season: seasonSchema.optional(),
     }),
     z.strictObject({
       kind: z.literal("series"),
-      id: titleIdSchema,
+      id: kindProfiles.series.identity.schema,
       season: seasonSchema,
       episode: episodeSchema,
     }),
-  ]),
-);
+  ],
+} as const satisfies KindVariants;
+
+export const searchAgainInputSchema = variantUnion(z.union(variantsOf(searchAgainVariants)));
+
+/** A validated `media_search_again` input: one kind's form, with its own scope. */
+export type SearchAgainInput = z.output<typeof searchAgainInputSchema>;
 
 function searchAgainResultShape<TError extends z.ZodType, TKind extends z.ZodType>(
   leaves: Leaves<TError, TKind>,

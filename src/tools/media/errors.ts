@@ -1,12 +1,13 @@
 import { z } from "zod";
-import { mediaDefaultVariables } from "../../config/environment.js";
+import { mediaDefaultVariable } from "../../config/environment.js";
+import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import {
   type ToolErrorCode,
   toolErrorCodes,
   toolErrorForThrown,
   toolErrorPolicy,
 } from "../errors.js";
-import { kindRoutes, type TitleKind } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 
 /**
  * The `media` toolset's normalized failure.
@@ -47,7 +48,7 @@ export const mediaErrorSchema = mediaErrorShape(z.enum(toolErrorCodes));
  */
 export type DeploymentProblem =
   | {
-      readonly setting: "qualityProfile" | "rootFolder";
+      readonly setting: MediaDefaultSetting;
       readonly reason: "unknown" | "none" | "ambiguous";
     }
   | { readonly setting: "resolution" };
@@ -85,24 +86,24 @@ const remediations: Readonly<Record<ToolErrorCode, (kind: TitleKind) => string>>
   invalid_input: () =>
     "Correct the arguments to match the tool's declared input schema and call it again.",
   unconfigured_application: (kind) =>
-    `${kindRoutes[kind].pluralSentence} are not available on this server; ask its operator to configure them.`,
+    `${kindProfiles[kind].pluralSentence} are not available on this server; ask its operator to configure them.`,
   unsupported_capability: (kind) =>
-    `Ask this server's operator to upgrade the source of ${kindRoutes[kind].plural}.`,
+    `Ask this server's operator to upgrade the source of ${kindProfiles[kind].plural}.`,
   unavailable_application: (kind) =>
-    `Retry later; if it persists, ask this server's operator to check the source of ${kindRoutes[kind].plural}.`,
+    `Retry later; if it persists, ask this server's operator to check the source of ${kindProfiles[kind].plural}.`,
   upstream_authentication: (kind) =>
-    `Ask this server's operator to correct the credentials for the source of ${kindRoutes[kind].plural}.`,
+    `Ask this server's operator to correct the credentials for the source of ${kindProfiles[kind].plural}.`,
   upstream_rejection: () => "Find the title again and retry with the kind and id it returned.",
   rate_limit: () => "Wait before retrying.",
   timeout: () => "Retry once; if it persists, wait before trying again.",
   stale_reference: (kind) =>
-    `Ask this server's operator to check the version of the source of ${kindRoutes[kind].plural}.`,
+    `Ask this server's operator to check the version of the source of ${kindProfiles[kind].plural}.`,
   stale_plan: (kind) =>
-    `Ask this server's operator to check the version of the source of ${kindRoutes[kind].plural}.`,
+    `Ask this server's operator to check the version of the source of ${kindProfiles[kind].plural}.`,
   conflict: () => "Find the title again to see its current state, then retry.",
   partial_failure: () => "Retry the call.",
   unexpected_response: (kind) =>
-    `Ask this server's operator to check the version of the source of ${kindRoutes[kind].plural}.`,
+    `Ask this server's operator to check the version of the source of ${kindProfiles[kind].plural}.`,
   not_found: () => "Search for the title again and use an id the search returned.",
   deployment_configuration: () =>
     "Ask this server's operator to correct its configuration before retrying.",
@@ -131,7 +132,7 @@ export function callError(
 export function mediaError(kind: TitleKind, code: ToolErrorCode): MediaError {
   return {
     code,
-    message: messages[code](kindRoutes[kind].plural),
+    message: messages[code](kindProfiles[kind].plural),
     recoverable: toolErrorPolicy(code).recoverable,
     remediation: remediations[code](kind),
   };
@@ -156,15 +157,24 @@ export function mediaErrorForCode(kind: TitleKind, code: ToolErrorCode): MediaEr
 export function mediaErrorFor(kind: TitleKind, thrown: unknown): MediaError {
   return mediaErrorForCode(
     kind,
-    toolErrorForThrown(thrown, kindRoutes[kind].application, "server_composed").code,
+    toolErrorForThrown(thrown, kindProfiles[kind].application, "server_composed").code,
   );
 }
+
+/**
+ * How a message names the thing each setting chooses, keyed by every setting
+ * so one declared later fails to compile here until it is named.
+ */
+const settingNouns: Readonly<Record<MediaDefaultSetting, string>> = {
+  qualityProfile: "quality profile",
+  rootFolder: "root folder",
+};
 
 function describeDeploymentProblem(
   kind: TitleKind,
   problem: DeploymentProblem,
 ): { readonly message: string; readonly remediation: string } {
-  const noun = kindRoutes[kind].plural;
+  const noun = kindProfiles[kind].plural;
   if (problem.setting === "resolution") {
     return {
       message: `no quality profile for ${noun} has a cutoff with a known resolution`,
@@ -174,8 +184,8 @@ function describeDeploymentProblem(
     };
   }
 
-  const variable = mediaDefaultVariables[kind][problem.setting];
-  const thing = problem.setting === "qualityProfile" ? "quality profile" : "root folder";
+  const variable = mediaDefaultVariable(kind, problem.setting);
+  const thing = settingNouns[problem.setting];
   switch (problem.reason) {
     case "unknown":
       return {
@@ -219,7 +229,7 @@ export function deploymentError(kind: TitleKind, problem: DeploymentProblem): Me
 export function notInLibraryError(kind: TitleKind): MediaError {
   return {
     code: "conflict",
-    message: `that ${kindRoutes[kind].singular} is not in the library`,
+    message: `that ${kindProfiles[kind].singular} is not in the library`,
     recoverable: toolErrorPolicy("conflict").recoverable,
     remediation: "Add it with media_add first.",
   };
