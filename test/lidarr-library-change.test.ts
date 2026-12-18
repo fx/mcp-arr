@@ -1064,6 +1064,64 @@ describe("one writer per artist", () => {
     expect(settled.ok && settled.record.items?.map((item) => item.status)).toEqual(["ok", "error"]);
   });
 
+  it("settles a call that had an acknowledged write as succeeded even when its lost one failed", async () => {
+    const clock = clockedContext();
+    const artist = await artistRecord();
+    const other = await artistRecord("1");
+    // Artist 17's write is answered; artist 1's never reaches the instance.
+    lidarr.dropWrites(/^artist\/1$/u);
+    const lost = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [artist.reference, other.reference],
+      monitored: false,
+    });
+    lidarr.dropWrites(false);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+
+    clock.advance(30_000 + 120_000);
+    const after = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [other.reference],
+      monitored: true,
+    });
+    expect(after.status).toBe("ok");
+    // Something took effect, so the receipt is not one a repeat may re-send.
+    const settled = context.state.applies.resolve(String(lost.mutation?.receipt?.reference));
+    expect(settled.ok && settled.record.state).toBe("succeeded");
+    expect(settled.ok && settled.record.items?.map((item) => item.status)).toEqual(["ok", "error"]);
+  });
+
+  it("reports a lost deletion settled by reading exactly as a directly answered one", async () => {
+    clockedContext();
+    const album = await albumRecord(albumOne);
+    const args = {
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    };
+    lidarr.loseWriteAnswers(true);
+    const lost = await change(args);
+    lidarr.loseWriteAnswers(false);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+
+    const repeated = await change(args);
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+    // The disclosure an answered deletion carries: the files are not confirmed.
+    expect(repeated.applications[0]?.items).toEqual([
+      {
+        reference: album.reference,
+        status: "ok",
+        warnings: [
+          "the record was removed; deletion of its files was requested and is unconfirmed",
+        ],
+      },
+    ]);
+  });
+
   it("keeps an artist held while any lost deletion under it is unsettled", async () => {
     const clock = clockedContext();
     const one = await albumRecord(albumOne);

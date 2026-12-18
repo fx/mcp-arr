@@ -2734,10 +2734,12 @@ function addSettlement(
   const client = invocation.adapter.client;
   const { candidate, child } = context;
   return {
+    // One request: nothing else of the call was answered.
+    acknowledged: false,
     requests: [
       {
         claims: [context.claim],
-        references: [],
+        items: [],
         verify: async () => {
           const found =
             child === undefined
@@ -2763,6 +2765,7 @@ function itemsSettlement(
   application: MediaApplication,
   context: ItemsContext,
   unresolved: ReadonlySet<string>,
+  outcomes: readonly ItemOutcome[],
 ): UnsettledWrite | undefined {
   const client = invocation.adapter.client;
   const profile = mediaApplicationProfiles[application];
@@ -2787,7 +2790,8 @@ function itemsSettlement(
         const wanted = (write.payload as { monitored?: unknown }).monitored;
         return resting.map((item) => ({
           claims: item.claim === undefined ? [] : [item.claim],
-          references: [item.reference],
+          // A changed record answered directly reports no warning.
+          items: [{ reference: item.reference, warnings: [] }],
           verify: async () => {
             const [album] = await monitoring.readBack(client, application, [item.id]);
             return album?.monitored === wanted
@@ -2803,7 +2807,7 @@ function itemsSettlement(
       return [
         {
           claims,
-          references: resting.map((item) => item.reference),
+          items: resting.map((item) => ({ reference: item.reference, warnings: [] })),
           verify: async () => {
             const now = await readIfPresent(client, application, write.path);
             if (now !== undefined && state(now) === state(write.payload as UpstreamResource)) {
@@ -2823,7 +2827,15 @@ function itemsSettlement(
         },
       ];
     });
-  return requests.length === 0 ? undefined : { requests };
+  // A record this call changed and was answered for is an effect it had.
+  const acknowledged = context.items.some(
+    (item, index) =>
+      item.status === "ok" &&
+      item.changed &&
+      !unresolved.has(item.resourcePath) &&
+      outcomes[index]?.status === "ok",
+  );
+  return requests.length === 0 ? undefined : { requests, acknowledged };
 }
 
 function requestsSettlement(
@@ -2831,6 +2843,7 @@ function requestsSettlement(
   application: MediaApplication,
   context: RequestsContext,
   unresolved: ReadonlySet<string>,
+  outcomes: readonly ItemOutcome[],
 ): UnsettledWrite | undefined {
   const client = invocation.adapter.client;
   const requests = context.requests
@@ -2845,7 +2858,12 @@ function requestsSettlement(
         : [
             {
               claims,
-              references: resting.map((item) => item.reference),
+              // What a directly answered deletion reports for each item,
+              // the unconfirmed file deletion among it.
+              items: resting.map((item) => ({
+                reference: item.reference,
+                warnings: [...(item.warnings ?? []), ...(item.appliedWarnings ?? [])],
+              })),
               // Each of these requests deletes what its path names, so it has
               // landed exactly when the path no longer answers.
               verify: async () =>
@@ -2861,7 +2879,14 @@ function requestsSettlement(
             },
           ];
     });
-  return requests.length === 0 ? undefined : { requests };
+  // A request this call sent and was answered for is an effect it had.
+  const acknowledged = context.items.some(
+    (item, index) =>
+      item.requestPath !== undefined &&
+      !unresolved.has(item.requestPath) &&
+      outcomes[index]?.status === "ok",
+  );
+  return requests.length === 0 ? undefined : { requests, acknowledged };
 }
 
 const startedCommandSchema = z.array(
@@ -2889,10 +2914,13 @@ function commandSettlement(
   const sentAt = invocation.state.clock.now();
   const sent = Object.entries(payload);
   return {
+    // One request: nothing else of the call was answered.
+    acknowledged: false,
     requests: [
       {
         claims: [context.claim],
-        references: [context.reference],
+        // A started command answered directly reports no warning for its record.
+        items: [{ reference: context.reference, warnings: [] }],
         // A command this dispatch started is listed under the allowlisted name,
         // queued no earlier than it was sent, carrying exactly what was sent:
         // the record, and for a move where from and where to.
@@ -3618,6 +3646,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
             application.value,
             context,
             sent.unresolvedPaths ?? new Set(),
+            sent.outcomes,
           );
     return {
       status: "ok",
@@ -3653,6 +3682,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
           application.value,
           context,
           applied.unresolvedPaths ?? new Set(),
+          applied.outcomes,
         );
 
   return {

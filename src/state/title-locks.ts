@@ -50,7 +50,13 @@ export interface WriteVerification {
  */
 export interface UnsettledRequest {
   readonly claims: readonly string[];
-  readonly references: readonly string[];
+  /**
+   * The items resting on the request, each with the warnings a directly
+   * answered success would have reported for it — what a request settled
+   * applied by reading reports, so a reconciled item says everything an
+   * answered one would have.
+   */
+  readonly items: readonly { readonly reference: string; readonly warnings: readonly string[] }[];
   readonly verify: () => Promise<WriteVerification>;
 }
 
@@ -71,6 +77,12 @@ export interface UnsettledRequestState {
  */
 export interface UnsettledEntry {
   readonly receipt: string;
+  /**
+   * Whether any other request of the same call was answered and took effect:
+   * then the call did something, whatever its lost requests turn out to have
+   * done, and its receipt cannot settle as having had no effect.
+   */
+  readonly acknowledged: boolean;
   readonly landsBy: number | undefined;
   readonly requests: readonly UnsettledRequestState[];
 }
@@ -100,6 +112,7 @@ export interface TitleLocks {
     receipt: string,
     landsBy: number | undefined,
     requests: readonly UnsettledRequest[],
+    acknowledged: boolean,
   ): void;
   /** The unsettled writes with a pending request touching any of these titles. */
   unsettledFor(keys: readonly string[]): readonly UnsettledEntry[];
@@ -145,9 +158,10 @@ export function createTitleLocks(): TitleLocks {
       }
       return held();
     },
-    markUnsettled(receipt, landsBy, requests) {
+    markUnsettled(receipt, landsBy, requests, acknowledged) {
       unsettled.set(receipt, {
         receipt,
+        acknowledged,
         landsBy,
         requests: requests.map((request) => ({ request, status: "pending" })),
       });

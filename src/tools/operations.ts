@@ -106,6 +106,8 @@ export interface OperationPlan {
  */
 export interface UnsettledWrite {
   readonly requests: readonly UnsettledRequest[];
+  /** Whether any other request of the call was answered and took effect. */
+  readonly acknowledged: boolean;
 }
 
 export type OperationOutcome =

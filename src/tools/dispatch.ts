@@ -629,10 +629,13 @@ async function runApply(
           result.unsettled?.requests ?? [
             {
               claims: held,
-              references: [],
+              items: [],
               verify: async () => ({ status: "unknown", evidence: "" }),
             },
           ],
+          // Without a description of its requests, the call is not shown to
+          // have done nothing, so it never settles as retryable on that basis.
+          result.unsettled?.acknowledged ?? true,
         );
       }
       return result;
@@ -731,7 +734,7 @@ async function settlePending(
       .join("; ");
     const outcomes = new Map(
       entry.requests.flatMap((state) =>
-        state.request.references.map((reference) => [reference, state] as const),
+        state.request.items.map((item) => [item.reference, { state, item }] as const),
       ),
     );
     await applies.reconcile(entry.receipt, async (record) => {
@@ -742,19 +745,23 @@ async function settlePending(
           message: `${options.application}: the earlier write was not answered`,
           application: options.application,
         });
-      if (applied.length === 0) {
+      // Failed — which a repeat may retry — only where nothing at all took
+      // effect: no lost request landed, and no other request was answered.
+      if (applied.length === 0 && !entry.acknowledged) {
         return { status: "failed", error: failure, evidence };
       }
       return {
         status: "succeeded",
         evidence,
         items: record.items?.map((item) => {
-          const state = outcomes.get(item.reference);
-          if (state === undefined) {
+          const settled = outcomes.get(item.reference);
+          if (settled === undefined) {
             return item;
           }
-          return state.status === "applied"
-            ? { reference: item.reference, status: "ok", warnings: [...item.warnings] }
+          // An item whose request landed reports exactly what a directly
+          // answered success would have, disclosures included.
+          return settled.state.status === "applied"
+            ? { reference: item.reference, status: "ok", warnings: [...settled.item.warnings] }
             : { ...item, status: "error", error: item.error ?? failure };
         }),
       };

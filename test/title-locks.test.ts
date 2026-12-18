@@ -98,10 +98,15 @@ describe("title locks", () => {
   it("holds a title back only while an unsettled request touching it is pending", () => {
     const locks = createTitleLocks();
     const verify = async () => ({ status: "unknown" as const, evidence: "" });
-    locks.markUnsettled("apl_one", 1_000, [
-      { claims: ["artist:a"], references: ["med_1"], verify },
-      { claims: ["artist:b"], references: ["med_2"], verify },
-    ]);
+    locks.markUnsettled(
+      "apl_one",
+      1_000,
+      [
+        { claims: ["artist:a"], items: [{ reference: "med_1", warnings: [] }], verify },
+        { claims: ["artist:b"], items: [{ reference: "med_2", warnings: [] }], verify },
+      ],
+      true,
+    );
 
     expect(locks.unsettledFor(["artist:a"]).map((entry) => entry.receipt)).toEqual(["apl_one"]);
     expect(locks.unsettledFor(["artist:c"])).toEqual([]);
