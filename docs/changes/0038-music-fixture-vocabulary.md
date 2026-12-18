@@ -5,7 +5,7 @@
 Teach the capture and the fixture screen what a music library's recorded body says about the library it came from, before the first Lidarr fixture is captured. A Lidarr body names artists, albums, releases, tracks, and recordings by MusicBrainz ids written as UUID strings, carries track titles, disambiguations, labels, links, and cover art, and uses state, event, and type words neither Sonarr nor Radarr ship. Today the sanitizer knows only integer metadata ids and the Sonarr, Radarr, and Prowlarr vocabularies, and it keys every enumeration by field name across applications, so a Lidarr state word admitted for a field would be admitted in a Sonarr or Radarr body too. This change adds a stand-in for text metadata identifiers, classifies the music identifying and fact fields, lists the words Lidarr ships, and keys each enumeration word to the applications that ship it. [Architecture — Testing Contract](../specs/architecture/#testing-contract) owns the contract.
 
 **Spec:** [Architecture](../specs/architecture/)
-**Status:** draft
+**Status:** complete
 **Depends On:** —
 
 ## Motivation
@@ -107,15 +107,15 @@ Additionally:
 
 ## Tasks
 
-- [ ] Screen and capture by application
-  - [ ] Thread the fixture's application through `validateSanitizedValue` in `scripts/fixture-contract.mjs`, the classifier in `scripts/capture-sanitizer.mjs`, and `classifyValue` in `scripts/identifying-content.mjs`, accepting `lidarr` as an application a body is labelled with
-  - [ ] Restate every closed vocabulary the Per-application vocabularies approach lists with the applications that ship each word, by the membership rule: existing words keep today's memberships unless an application's source shows otherwise, each narrowing citing that source, and fixtures used only as the evidence check
-  - [ ] Prove every existing fixture's verdict and every existing sanitizer test result is unchanged
-- [ ] Add the music vocabulary
-  - [ ] Add the `musicBrainzId` field and its stand-in form, assigned by value, and name it from every key listed above
-  - [ ] Classify the music identifying and fact fields listed above
-  - [ ] List Lidarr's state, event, type, monitor, protocol, quality, profile, codec, health-check, and command words, each with a comment naming its Lidarr 3.1.6.5079 source
-  - [ ] Extend the table-driven rule test, and add the recurring-id test and the per-application word test, in `test/fixture-contract.test.ts` and `test/fixture-capture.test.ts`
+- [x] Screen and capture by application
+  - [x] Thread the fixture's application through `validateSanitizedValue` in `scripts/fixture-contract.mjs`, the classifier in `scripts/capture-sanitizer.mjs`, and `classifyValue` in `scripts/identifying-content.mjs`, accepting `lidarr` as an application a body is labelled with
+  - [x] Restate every closed vocabulary the Per-application vocabularies approach lists with the applications that ship each word, by the membership rule: existing words keep today's memberships unless an application's source shows otherwise, each narrowing citing that source, and fixtures used only as the evidence check
+  - [x] Prove every existing fixture's verdict and every existing sanitizer test result is unchanged
+- [x] Add the music vocabulary
+  - [x] Add the `musicBrainzId` field and its stand-in form, assigned by value, and name it from every key listed above
+  - [x] Classify the music identifying and fact fields listed above
+  - [x] List Lidarr's state, event, type, monitor, protocol, quality, profile, codec, health-check, and command words, each with a comment naming its Lidarr 3.1.6.5079 source
+  - [x] Extend the table-driven rule test, and add the recurring-id test and the per-application word test, in `test/fixture-contract.test.ts` and `test/fixture-capture.test.ts`
 - [x] Record the two rules in [Architecture — Testing Contract](../specs/architecture/#testing-contract), with a changelog row
 
 ## Open Questions

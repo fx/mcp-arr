@@ -305,7 +305,7 @@ changes:
     path: changes/0038-music-fixture-vocabulary.md
     description: Teach the capture and fixture screen a music library's identifying fields, MusicBrainz id stand-ins, and Lidarr's vocabulary, with enumeration words keyed to the applications that ship them
     spec: architecture
-    status: draft
+    status: complete
     depends_on: []
   - id: "0039"
     name: lidarr-library-and-activity-reads
