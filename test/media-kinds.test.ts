@@ -795,6 +795,41 @@ describe("deployment defaults an add chooses", () => {
     }
   });
 
+  it("read the quality profiles best-effort only for a kind that does not choose one", async () => {
+    const folders = await fixtureBody("radarr", "rootfolder");
+    const failing = () =>
+      libraryHarness("radarr", (call) =>
+        call.url.pathname.endsWith("/qualityprofile")
+          ? jsonResponse({ message: "unavailable" }, 500)
+          : jsonResponse(folders),
+      );
+
+    const onlyFolder = await chooseDefaults(
+      failing().client,
+      "movie",
+      ["rootFolder"],
+      {},
+      undefined,
+    );
+    expect(onlyFolder).toEqual({
+      ok: true,
+      chosen: { rootFolder: "/media/example/movies" },
+      profiles: undefined,
+    });
+
+    const both = await chooseDefaults(
+      failing().client,
+      "movie",
+      kindProfiles.movie.settings,
+      {},
+      undefined,
+    );
+    expect(both.ok).toBe(false);
+    if (!both.ok) {
+      expect(both.errors.map((error) => error.code)).toEqual(["unexpected_response"]);
+    }
+  });
+
   it("report every declared setting's problems, root folder first", async () => {
     const both = await instance();
     const outcome = await chooseDefaults(

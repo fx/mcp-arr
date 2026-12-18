@@ -242,8 +242,12 @@ type DefaultsOutcome =
   | {
       readonly ok: true;
       readonly chosen: ChosenDefaults;
-      /** Every quality profile the instance has, which a result's resolution is read from. */
-      readonly profiles: readonly QualityProfileRecord[];
+      /**
+       * Every quality profile the instance has, which a result's resolution is
+       * read from; absent where they could not be read for a kind that does not
+       * choose one, whose result then reports no resolution.
+       */
+      readonly profiles: readonly QualityProfileRecord[] | undefined;
     }
   | { readonly ok: false; readonly errors: readonly MediaError[] };
 
@@ -255,7 +259,9 @@ type DefaultsOutcome =
  * Names and paths are matched exactly as the operator wrote them. Every
  * problem is collected, in {@link chooseOrder}, so one call tells the operator
  * everything that has to change. The quality profiles are read whatever the
- * kind declares, because the resolution a result reports is read from them.
+ * kind declares, because the resolution a result reports is read from them;
+ * for a kind that does not choose one, that read is best-effort, and failing
+ * it costs the result its resolution rather than the add.
  */
 export async function chooseDefaults(
   client: UpstreamClient,
@@ -274,11 +280,12 @@ export async function chooseDefaults(
   if (!folders.ok) {
     return { ok: false, errors: [folders.error] };
   }
-  if (!profiles.ok) {
+  if (!profiles.ok && settings.includes("qualityProfile")) {
     return { ok: false, errors: [profiles.error] };
   }
+  const known = profiles.ok ? profiles.value : undefined;
   const problems: DeploymentProblem[] = [];
-  const rated = profiles.value.map(ratedOn(qualityAxis));
+  const rated = (known ?? []).map(ratedOn(qualityAxis));
   const input = (setting: MediaDefaultSetting): SettingInput => ({
     configured: configured[setting],
     resolution,
@@ -294,7 +301,7 @@ export async function chooseDefaults(
   if (problems.length > 0 || settings.some((setting) => chosen[setting] === undefined)) {
     return { ok: false, errors: problems.map((problem) => deploymentError(kind, problem)) };
   }
-  return { ok: true, chosen, profiles: profiles.value };
+  return { ok: true, chosen, profiles: known };
 }
 
 /** No root folders, for a kind that declares none to choose. */
@@ -318,7 +325,7 @@ const noFolders: Read<readonly ConfigurationRecord[]> = { ok: true, value: [] };
 async function settleUnconfirmed(
   adapter: ApplicationAdapter,
   request: AddRequest,
-  profiles: readonly QualityProfileRecord[],
+  profiles: readonly QualityProfileRecord[] | undefined,
   failure: MediaError | undefined,
 ): Promise<AddResult> {
   const reread = await readCandidate(adapter, request.kind, request.id);
@@ -420,7 +427,7 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
   const createdProfile =
     createdProfileId === undefined || createdProfileId === sentProfile?.id
       ? sentProfile
-      : profiles.find((profile) => profile.id === createdProfileId);
+      : profiles?.find((profile) => profile.id === createdProfileId);
   return createdProfile === undefined
     ? succeeded(request, candidate, "added", undefined, [unreadResolutionWarning])
     : succeeded(request, candidate, "added", route.qualityAxis(createdProfile));
