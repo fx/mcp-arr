@@ -148,6 +148,16 @@ const candidateDetailSchema = z
      * the reason the file identity above is held to it.
      */
     groupMembers: z.array(fileIdentitySchema).min(1).max(maxAlbumGroupMembers).optional(),
+    /** The corrections the album group was reprocessed with, applied again next time. */
+    groupCorrection: z
+      .strictObject({
+        mediaId: recordIdSchema.optional(),
+        albumId: recordIdSchema.optional(),
+        releaseId: recordIdSchema.optional(),
+        quality: labelSchema.optional(),
+        releaseGroup: labelSchema.optional(),
+      })
+      .optional(),
   })
   .refine(
     (detail) =>
@@ -256,6 +266,7 @@ function detailFor(candidate: ImportCandidate): Record<string, unknown> | undefi
     releaseId: candidate.release,
     trackIds: candidate.tracks === undefined ? undefined : trackIds,
     groupMembers: context.groupMembers,
+    groupCorrection: context.groupCorrection,
   };
 }
 
@@ -353,6 +364,11 @@ export function fingerprintFor(detail: CandidateDetail): string {
           detail.releaseId,
           `tracks:${(detail.trackIds ?? []).join(",")}`,
           `group:${(detail.groupMembers ?? []).join(",")}`,
+          detail.groupCorrection?.mediaId,
+          detail.groupCorrection?.albumId,
+          detail.groupCorrection?.releaseId,
+          detail.groupCorrection?.quality,
+          detail.groupCorrection?.releaseGroup,
         ]),
   ]);
 }
@@ -538,5 +554,6 @@ function contextFrom(
     releaseId: detail.releaseId,
     trackIds: detail.trackIds,
     groupMembers: detail.groupMembers,
+    groupCorrection: detail.groupCorrection,
   };
 }

@@ -171,6 +171,11 @@ function stub(
         return jsonResponse(artists.find((artist) => artist.id === artistId));
       case "album":
         return jsonResponse(albums);
+      case "qualitydefinition":
+        return jsonResponse([
+          { id: 1, quality: { id: 6, name: "FLAC" } },
+          { id: 2, quality: { id: 4, name: "MP3-320" } },
+        ]);
       case "queue":
         return jsonResponse({
           page: 1,
@@ -715,6 +720,75 @@ describe("Lidarr album reprocessing", () => {
       }),
     ]);
     expect(JSON.stringify(corrected)).not.toMatch(/\/media\/example|example-download/u);
+  });
+
+  it("keeps a group's earlier corrections when the next reprocess corrects something else", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2, { release: 106 })] }));
+    const [first, second] = (await inspectDownload(target, 501)).candidates;
+    const released = inspection(
+      await call(inspect, target.context, {
+        source: "candidate_reprocess",
+        candidate: second?.reference,
+        mapping: { releaseOf: first?.reference, releaseGroup: "EXAMPLEGRP1" },
+      }),
+    );
+
+    // A quality alone, on a candidate the corrected group published.
+    const requalified = inspection(
+      await call(inspect, target.context, {
+        source: "candidate_reprocess",
+        candidate: released.candidates[1]?.reference,
+        mapping: { quality: "MP3-320" },
+      }),
+    );
+    expect(target.reprocessed).toHaveLength(2);
+    for (const element of target.reprocessed[1] ?? []) {
+      expect(element).toMatchObject({
+        albumReleaseId: 105,
+        releaseGroup: "EXAMPLEGRP1",
+        quality: { quality: { id: 4, name: "MP3-320" } },
+      });
+    }
+    expect(requalified.albums?.[0]).toMatchObject({ releases: ["105"], mixed: false });
+
+    // And a further reprocess naming nothing new keeps every one of them.
+    await call(inspect, target.context, {
+      source: "candidate_reprocess",
+      candidate: requalified.candidates[0]?.reference,
+      mapping: {},
+    });
+    expect(target.reprocessed).toHaveLength(3);
+    for (const element of target.reprocessed[2] ?? []) {
+      expect(element).toMatchObject({
+        albumReleaseId: 105,
+        releaseGroup: "EXAMPLEGRP1",
+        quality: { quality: { id: 4, name: "MP3-320" } },
+      });
+    }
+  });
+
+  it("drops an earlier release correction when a later one moves the group to another album", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2, { release: 106 })] }));
+    const [first, second] = (await inspectDownload(target, 501)).candidates;
+    const released = inspection(
+      await call(inspect, target.context, {
+        source: "candidate_reprocess",
+        candidate: second?.reference,
+        mapping: { releaseOf: first?.reference },
+      }),
+    );
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const other = await libraryReference(target.context, { view: "albums", artist }, 65);
+
+    await call(inspect, target.context, {
+      source: "candidate_reprocess",
+      candidate: released.candidates[0]?.reference,
+      mapping: { album: other },
+    });
+    for (const element of target.reprocessed[1] ?? []) {
+      expect(element).toMatchObject({ albumId: 65 });
+      expect(element).not.toHaveProperty("albumReleaseId");
+    }
   });
 
   it("refuses, sending nothing, a reprocess that would still name two releases for the album", async () => {

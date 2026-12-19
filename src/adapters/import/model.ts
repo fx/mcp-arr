@@ -199,6 +199,23 @@ export interface ImportCandidateContext {
    * files as one group.
    */
   readonly groupMembers?: readonly string[] | undefined;
+  /**
+   * The corrections a reprocess applied to the whole album group this
+   * candidate came from, which the next reprocess of the group applies again
+   * beneath its own: a group corrected to one release stays corrected when it
+   * is next corrected for something else.
+   */
+  readonly groupCorrection?: GroupCorrection | undefined;
+}
+
+/** The corrections one album group was reprocessed with, each where it was made. */
+export interface GroupCorrection {
+  readonly mediaId?: number | undefined;
+  readonly albumId?: number | undefined;
+  readonly releaseId?: number | undefined;
+  /** The quality and release group by the names the caller gave. */
+  readonly quality?: string | undefined;
+  readonly releaseGroup?: string | undefined;
 }
 
 /** The corrected mapping fields a candidate reference carries with it. */

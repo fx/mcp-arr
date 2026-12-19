@@ -14,6 +14,7 @@ import type {
 import type { MediaApplication, MediaKind } from "../adapters/library/model.js";
 import { isMediaApplication } from "../adapters/library/model.js";
 import { decodePageCursor, encodePageCursor, queryDigest } from "../adapters/library/paging.js";
+import { present } from "../adapters/library/parse.js";
 import { mediaApplicationProfiles } from "../adapters/media-application.js";
 import { associatedAlbumKinds, associatedRecordKinds, createMediaMinter } from "./activity.js";
 import { resolveQueueReference } from "./activity-references.js";
@@ -595,9 +596,15 @@ async function reprocessAlbum(
   if (album !== undefined && !album.ok) {
     return { status: "error", error: album.error };
   }
-  const albumId = album?.value ?? retained.albumId;
+  // The group's earlier corrections lie beneath this one's, so correcting one
+  // thing never undoes another. A release belongs to its album, so moving the
+  // group to another album leaves the earlier release behind.
+  const prior = retained.groupCorrection ?? {};
+  const albumCorrection = album?.value ?? prior.albumId;
+  const albumId = albumCorrection ?? retained.albumId;
+  const albumMoved = album !== undefined && album.value !== (prior.albumId ?? retained.albumId);
 
-  let releaseId: number | undefined;
+  let releaseId = albumMoved ? undefined : prior.releaseId;
   if (mapping.releaseOf !== undefined) {
     const source = resolveCandidateReference(
       invocation.state.references,
@@ -620,9 +627,16 @@ async function reprocessAlbum(
     releaseId = source.value.releaseId;
   }
 
+  const correction = present({
+    mediaId: media?.value ?? prior.mediaId,
+    albumId: albumCorrection,
+    releaseId,
+    quality: mapping.quality ?? prior.quality,
+    releaseGroup: mapping.releaseGroup ?? prior.releaseGroup,
+  });
   const compiled = await compileCorrections(invocation.adapter.client, application, {
-    quality: mapping.quality,
-    releaseGroup: mapping.releaseGroup,
+    quality: correction?.quality,
+    releaseGroup: correction?.releaseGroup,
   });
   if (compiled.status !== "ok") {
     return { status: "error", error: invalid(invocation, compiled.reason) };
@@ -641,7 +655,7 @@ async function reprocessAlbum(
     retained.groupMembers,
     {
       ...compiled.compiled.patch,
-      mediaId: media?.value ?? retained.mediaId,
+      mediaId: correction?.mediaId ?? retained.mediaId,
       albumId,
       releaseId,
     },
@@ -651,15 +665,20 @@ async function reprocessAlbum(
   }
 
   const mint = createMediaMinter(invocation.state.references);
-  const shown = decided.candidates.flatMap((candidate) => {
+  const shown = decided.candidates.flatMap((decidedCandidate) => {
+    const candidate = {
+      ...decidedCandidate,
+      context: { ...decidedCandidate.context, groupCorrection: correction },
+    };
     const entry = publishCandidate(invocation, candidate, mint);
     return entry === undefined ? [] : [{ candidate, reference: entry.reference, entry }];
   });
   const corrected = [
     ...(media === undefined ? [] : ["artist"]),
     ...(album === undefined ? [] : ["album"]),
-    ...(releaseId === undefined ? [] : ["release"]),
-    ...compiled.compiled.corrected,
+    ...(mapping.releaseOf === undefined ? [] : ["release"]),
+    ...(mapping.quality === undefined ? [] : ["quality"]),
+    ...(mapping.releaseGroup === undefined ? [] : ["releaseGroup"]),
   ];
   return {
     status: "ok",
