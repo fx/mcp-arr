@@ -162,13 +162,20 @@ const propertyKeyPattern = /^[a-zA-Z0-9_.-]{1,64}$/u;
  * spawned server at 63,283 bytes, up 222 from 63,061, every byte of it in
  * `arr_library_change`: the metadata-profile pointer and new-album monitoring
  * published on `edit_media`, each with the sentence saying only Lidarr accepts
- * it. The ceiling stays at 63,400, now 117 bytes over the measurement.
+ * it. The ceiling stayed at 63,400, then 117 bytes over the measurement.
+ *
+ * Lidarr's artist and album adds raised it again. Re-measured off a spawned
+ * server at 63,638 bytes, up 355 from 63,283, every byte of it in
+ * `arr_library_change`'s `add_media`: the `latest` and `first` monitor
+ * selections, the metadata-profile pointer, and new-album monitoring, each with
+ * the sentence saying only Lidarr accepts it. The ceiling is 64,200: that
+ * measurement plus 562 bytes.
  *
  * The margin is sized against what it has to catch. The cheapest way for the
  * bulk to come back is one tool publishing its payload schema again, and the
  * smallest of those is `arr_job_get`'s at 1,483 bytes — so a margin under that
  * cannot hide even the least expensive regression, while still leaving room for
- * a tool description or a few payload fields. The 117 bytes here are well
+ * a tool description or a few payload fields. The 562 bytes here are well
  * inside it.
  *
  * The number moves in both directions, and lowering it is as deliberate as
@@ -176,7 +183,7 @@ const propertyKeyPattern = /^[a-zA-Z0-9_.-]{1,64}$/u;
  * old measurement would keep the shape of a guard while admitting several times
  * the regression it was written to catch.
  */
-const listingByteCeiling = 63_400;
+const listingByteCeiling = 64_200;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

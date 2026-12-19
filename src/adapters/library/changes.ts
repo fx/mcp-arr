@@ -12,9 +12,11 @@ import {
 } from "../media-application.js";
 import {
   type ConfigurationPointerKind,
+  canonicalMetadataId,
   type MediaApplication,
   type MediaLookupKind,
   type MediaRecordKind,
+  type MetadataId,
   mediaLookupKinds,
   mediaRecordKinds,
 } from "./model.js";
@@ -83,12 +85,24 @@ export type UpstreamResource = z.infer<typeof resourceSchema>;
 
 const candidateSchema = z.looseObject({
   id: optionalUpstreamId,
-  title: z.string(),
+  title: z.unknown().optional(),
+  artistName: z.unknown().optional(),
   tvdbId: optionalUpstreamId,
   tmdbId: optionalUpstreamId,
   foreignArtistId: upstreamText,
   foreignAlbumId: upstreamText,
 });
+
+/**
+ * One lookup's candidates, each holding the field that lookup names its title
+ * in: a series, a movie, and an album are titled, and an artist is named. A
+ * candidate without one is an answer this server cannot read.
+ */
+function candidatesSchema(lookup: MediaLookupProfile) {
+  return z
+    .array(candidateSchema)
+    .refine((results) => results.every((result) => typeof result[lookup.titleField] === "string"));
+}
 
 const configurationSchema = z.looseObject({
   id: upstreamId,
@@ -108,7 +122,8 @@ export interface ConfigurationRecord {
 
 /** A metadata candidate an add intent may create a library record from. */
 export interface LookupCandidate {
-  readonly metadataId: number;
+  /** As the metadata source writes it, which is what a payload naming it sends back. */
+  readonly metadataId: MetadataId;
   readonly title: string;
   /** The library record this candidate already is, when the instance says so. */
   readonly existingId?: number | undefined;
@@ -125,8 +140,12 @@ export interface AddMediaRequest {
    * tags the lookup proposed. An explicit empty list clears them.
    */
   readonly tagIds?: readonly number[] | undefined;
+  /** Absent where the application has no metadata profile. */
+  readonly metadataProfileId?: number | undefined;
   /** The normalized monitor selection, already checked against the application. */
   readonly monitor: string;
+  /** Absent where the application does not model new-item monitoring. */
+  readonly monitorNewItems?: string | undefined;
   readonly searchOnAdd: boolean;
 }
 
@@ -381,20 +400,29 @@ export async function readLookupCandidate(
   client: UpstreamClient,
   application: MediaApplication,
   kind: MediaLookupKind,
-  metadataId: number,
+  metadataId: MetadataId,
 ): Promise<LookupCandidate | undefined> {
   const lookup = lookupProfiles[kind];
   const route = lookup.route;
   const body = await client.get(route, { term: lookup.term(metadataId) });
-  const results = parseUpstream(z.array(candidateSchema), body, application, route);
-  const match = results.find((result) => result[lookup.metadataIdField] === metadataId);
+  const results = parseUpstream(candidatesSchema(lookup), body, application, route);
+  // A MusicBrainz id is compared in its canonical form, so one the source
+  // writes in another case, or padded, is still the one asked for; an integer
+  // id is compared as it is.
+  const match = results.find((result) => {
+    const found = result[lookup.metadataIdField];
+    return typeof found === "string"
+      ? canonicalMetadataId(found) === canonicalMetadataId(metadataId)
+      : found === metadataId;
+  });
   if (match === undefined) {
     return undefined;
   }
   const existingId = count(match.id);
+  const found = match[lookup.metadataIdField];
   return {
-    metadataId,
-    title: match.title,
+    metadataId: typeof found === "string" ? found : metadataId,
+    title: String(match[lookup.titleField]),
     existingId: existingId !== undefined && existingId > 0 ? existingId : undefined,
     resource: { ...match, id: existingId ?? 0 },
   };
@@ -421,7 +449,11 @@ export function addMediaPayload(
     ...(request.qualityProfileId === undefined
       ? {}
       : { qualityProfileId: request.qualityProfileId }),
+    ...(request.metadataProfileId === undefined
+      ? {}
+      : { metadataProfileId: request.metadataProfileId }),
     monitored: request.monitor !== "none",
+    ...(request.monitorNewItems === undefined ? {} : { monitorNewItems: request.monitorNewItems }),
     ...(request.tagIds === undefined ? {} : { tags: [...request.tagIds] }),
     addOptions: mediaApplicationProfiles[application].addOptions(request),
   };
@@ -451,9 +483,30 @@ export function createMedia(
  * does. Only a title's own record kind is accepted: a season is created with
  * its series, never on its own.
  */
-export async function createRecord(
+export function createRecord(
   client: UpstreamClient,
   kind: TitleRecordKind,
+  payload: UpstreamBody,
+): Promise<UpstreamResource | undefined> {
+  return createOnRoute(client, kind, payload);
+}
+
+/**
+ * Creates one record below a title — a Lidarr album — on its own route, with
+ * its title nested in the payload, and confirms what came back as
+ * {@link createMedia} does.
+ */
+export function createChildRecord(
+  client: UpstreamClient,
+  kind: MediaRecordKind,
+  payload: UpstreamBody,
+): Promise<UpstreamResource | undefined> {
+  return createOnRoute(client, kind, payload);
+}
+
+async function createOnRoute(
+  client: UpstreamClient,
+  kind: MediaRecordKind,
   payload: UpstreamBody,
 ): Promise<UpstreamResource | undefined> {
   const application = recordApplications[kind];

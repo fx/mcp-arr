@@ -152,11 +152,13 @@ export const libraryQueryInputSchema = variantUnion(
 );
 
 /**
- * How much of a newly added record is monitored. The normalized selections
- * cover both applications; change 0009 adds the application-specific
- * selections its adapters can prove are supported.
+ * How much of a newly added record is monitored. Each application's profile
+ * names the selections it models: `latest` and `first` are Lidarr's alone, and
+ * naming one for another application is refused rather than approximated.
  */
-export const monitorSelectionSchema = z.enum(["none", "all", "future", "missing", "existing"]);
+export const monitorSelectionSchema = z
+  .enum(["none", "all", "future", "missing", "existing", "latest", "first"])
+  .describe("latest and first are accepted only for Lidarr.");
 
 /** One normalized monitor selection; each application's profile names the ones it models. */
 export type MonitorSelection = z.infer<typeof monitorSelectionSchema>;
@@ -176,6 +178,11 @@ export type NewItemMonitorSelection = z.infer<typeof newItemMonitorSelectionSche
  * Lidarr artist's library holds. No other application has one.
  */
 const metadataProfileSchema = configurationReferenceSchema.describe("Accepted only for Lidarr.");
+
+/** The metadata profile an add names, which every Lidarr add has to. */
+const addMetadataProfileSchema = configurationReferenceSchema.describe(
+  "Accepted only for Lidarr, which requires it.",
+);
 
 const tagSelection = z.array(configurationReferenceSchema).max(maxBulkItems);
 
@@ -241,7 +248,9 @@ export const libraryChangeIntentSchema = z.discriminatedUnion("intent", [
     lookup: mediaReferenceSchema,
     rootFolder: configurationReferenceSchema,
     qualityProfile: configurationReferenceSchema,
+    metadataProfile: addMetadataProfileSchema.optional(),
     monitor: monitorSelectionSchema,
+    monitorNewItems: newItemMonitorSelectionSchema.optional(),
     /** Explicit: adding a record never launches an acquisition search by default. */
     searchOnAdd: z.boolean(),
     tags: tagSelection.optional(),

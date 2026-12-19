@@ -17,7 +17,9 @@ import { fixtureRoot } from "./tool-context.js";
  * change documents name and nothing else, and it never runs the post-add
  * actions on its own. A test settles an artist, or re-arms it, by saying so.
  *
- * What it refuses matters as much as what it answers: a write it refused is
+ * What it refuses matters as much as what it answers. A create that names no
+ * MusicBrainz id, profile, or root folder is the `400` a real instance gives,
+ * an add of a record it already holds is refused, and a write it refused is
  * not recorded as done.
  *
  * Nothing it holds is reached over anything but 127.0.0.1, and nothing reaches
@@ -62,6 +64,18 @@ export interface LidarrInstance {
   settle(artistId: number): void;
   /** Puts add options back on an artist, as an add that has not yet been applied leaves them. */
   rearm(artistId: number, addOptions?: Json): void;
+  /**
+   * Answers each of the next album lookups with the next of these candidate
+   * sets, and every later one with the last: a metadata source whose answer
+   * changes between two reads of one album.
+   */
+  queueAlbumCandidates(sets: readonly (readonly Json[])[]): void;
+  /**
+   * Makes the lookups find a held record only by the exact spelling it is
+   * stored under, as Lidarr's `FindById` does, rather than by any spelling of
+   * its id.
+   */
+  matchLookupsExactly(exact: boolean): void;
   /** The command records `command` and `command/{id}` answer with. */
   replaceCommands(commands: readonly Json[]): void;
   /** Patches one album, as a change made behind a caller's back. */
@@ -126,6 +140,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   const artists = await recordedList("artist");
   const albums = await recordedList("album");
   const trackFiles = await recordedList("trackfile");
+  const artistCandidates = await recordedList("artist/lookup");
+  let albumCandidates = await recordedList("album/lookup");
+  let queuedAlbumCandidates: Json[][] = [];
   let commands = await recordedList("command");
   const configuration = new Map<string, unknown>(
     await Promise.all(
@@ -142,11 +159,25 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let loseAnswers = false;
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
-  // Well clear of every identifier the recorded fixtures use, so a started
-  // command is always distinguishable from one that was already there.
+  // Well clear of every identifier the recorded fixtures use, so a created
+  // record or a started command is always distinguishable from one that was
+  // already there.
+  let nextId = 90_001;
   let nextCommandId = 95_001;
 
   const artistById = (id: number) => artists.find((artist) => artist.id === id);
+  /** Two spellings of one MusicBrainz id: the same id whatever its case or padding. */
+  const sameId = (left: unknown, right: unknown) =>
+    typeof left === "string" &&
+    typeof right === "string" &&
+    left.trim().toLowerCase() === right.trim().toLowerCase();
+  let exactLookups = false;
+  /** Whether a lookup finds a record stored under `stored` when asked for `asked`. */
+  const lookupMatches = (stored: unknown, asked: unknown) =>
+    exactLookups ? stored === asked : sameId(stored, asked);
+  /** The held artist a lookup finds. */
+  const lookupHeldArtist = (id: unknown) =>
+    artists.find((artist) => lookupMatches(artist.foreignArtistId, id));
   const albumById = (id: number) => albums.find((album) => album.id === id);
 
   /** An album as Lidarr answers it: with its artist nested. */
@@ -154,6 +185,68 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     ...album,
     artist: artistById(Number(album.artistId)),
   });
+
+  /** The MusicBrainz id a `lidarr:<id>` term asks for, or `undefined` for a name search. */
+  const lookupId = (term: string | null): string | undefined =>
+    /^lidarr:(.+)$/u.exec(term ?? "")?.[1];
+
+  /**
+   * The artist candidates a term finds. Lidarr answers `lidarr:<id>` with the
+   * library's own record when it holds that artist, and with the metadata
+   * source's otherwise — the recorded candidates, and the artists the recorded
+   * album candidates nest.
+   */
+  const artistLookup = (term: string | null): Json[] => {
+    const id = lookupId(term);
+    if (id === undefined) {
+      return artistCandidates.map(
+        (candidate) => lookupHeldArtist(candidate.foreignArtistId) ?? candidate,
+      );
+    }
+    const held = lookupHeldArtist(id);
+    if (held !== undefined) {
+      return [held];
+    }
+    const candidate =
+      albumCandidates
+        .map((album) => album.artist)
+        .filter(isRecord)
+        .find((artist) => sameId(artist.foreignArtistId, id)) ??
+      artistCandidates.find((record) => sameId(record.foreignArtistId, id));
+    if (candidate === undefined) {
+      return [];
+    }
+    const { id: _id, ...unheld } = candidate;
+    return [unheld];
+  };
+
+  /**
+   * The album candidates a term finds, with the library's own record for an
+   * album it holds and, for one it does not, the library's own artist nested
+   * where it holds that.
+   */
+  const albumLookup = (term: string | null): Json[] => {
+    const id = lookupId(term);
+    const matching =
+      id === undefined
+        ? albumCandidates
+        : albumCandidates.filter((candidate) => sameId(candidate.foreignAlbumId, id));
+    return matching.map((candidate) => {
+      const held = albums.find((album) =>
+        lookupMatches(album.foreignAlbumId, candidate.foreignAlbumId),
+      );
+      if (held !== undefined) {
+        return albumResource(held);
+      }
+      const nested = isRecord(candidate.artist) ? candidate.artist : {};
+      const heldArtist = lookupHeldArtist(nested.foreignArtistId);
+      const { id: _id, ...unheld } = candidate;
+      const { id: _artistId, ...unheldArtist } = nested;
+      return heldArtist === undefined
+        ? { ...unheld, artistId: 0, artist: unheldArtist }
+        : { ...unheld, artistId: heldArtist.id, artist: heldArtist };
+    });
+  };
 
   const send = (response: ServerResponse, status: number, body?: unknown): void => {
     if (body === undefined) {
@@ -177,6 +270,35 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   const refuse = (response: ServerResponse, message: string): void =>
     send(response, 400, [{ propertyName: "", errorMessage: message }]);
 
+  /** A create's artist, refused unless it carries what Lidarr requires of one. */
+  const artistProblem = (artist: Json): string | undefined => {
+    if (typeof artist.foreignArtistId !== "string" || artist.foreignArtistId === "") {
+      return "An artist must carry its foreignArtistId";
+    }
+    if (typeof artist.qualityProfileId !== "number" || artist.qualityProfileId <= 0) {
+      return "Quality Profile must be set";
+    }
+    if (typeof artist.metadataProfileId !== "number" || artist.metadataProfileId <= 0) {
+      return "Metadata Profile must be set";
+    }
+    if (typeof artist.rootFolderPath !== "string" && typeof artist.path !== "string") {
+      return "Root Folder Path must be set";
+    }
+    return undefined;
+  };
+
+  /** Creates an artist with the add options it was sent with still pending on it. */
+  const createArtist = (artist: Json): Json => {
+    const created: Json = {
+      ...artist,
+      id: nextId,
+      path: typeof artist.path === "string" ? artist.path : `${String(artist.rootFolderPath)}/new`,
+    };
+    nextId += 1;
+    artists.push(created);
+    return created;
+  };
+
   const handleWrite = (
     response: ServerResponse,
     method: string,
@@ -185,6 +307,53 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     body: unknown,
   ): void => {
     const request = { method, route, query: queryOf(url), body };
+
+    // Lidarr's `FindById` matches the stored id exactly, so a create finds an
+    // artist or album already held only under the spelling it sends.
+    if (method === "POST" && route === "artist" && isRecord(body)) {
+      const problem = artistProblem(body);
+      if (problem !== undefined) {
+        refuse(response, problem);
+        return;
+      }
+      if (artists.some((artist) => artist.foreignArtistId === body.foreignArtistId)) {
+        refuse(response, "This artist has already been added");
+        return;
+      }
+      writes.push(request);
+      settleWrite(response, 201, createArtist(body));
+      return;
+    }
+
+    if (method === "POST" && route === "album" && isRecord(body)) {
+      if (typeof body.foreignAlbumId !== "string" || !isRecord(body.artist)) {
+        refuse(response, "An album must carry its foreignAlbumId and artist");
+        return;
+      }
+      if (albums.some((album) => album.foreignAlbumId === body.foreignAlbumId)) {
+        refuse(response, "This album has already been added");
+        return;
+      }
+      // Lidarr finds the artist by its MusicBrainz id and adds it only when
+      // the library does not hold it.
+      const nested = body.artist;
+      let artist = artists.find((held) => held.foreignArtistId === nested.foreignArtistId);
+      if (artist === undefined) {
+        const problem = artistProblem(nested);
+        if (problem !== undefined) {
+          refuse(response, problem);
+          return;
+        }
+        artist = createArtist(nested);
+      }
+      const { artist: _artist, addOptions: _options, ...album } = body;
+      const created: Json = { ...album, id: nextId, artistId: artist.id };
+      nextId += 1;
+      albums.push(created);
+      writes.push(request);
+      settleWrite(response, 201, albumResource(created));
+      return;
+    }
 
     if (method === "PUT" && route === "album/monitor" && isRecord(body)) {
       const ids = Array.isArray(body.albumIds) ? body.albumIds : [];
@@ -279,18 +448,43 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       return;
     }
     switch (route) {
-      case "artist":
-        send(response, 200, artists);
+      case "artist": {
+        // Lidarr parses `mbId` as a GUID, writes it back lower-cased, and
+        // matches the stored id exactly.
+        const mbId = query.get("mbId");
+        send(
+          response,
+          200,
+          mbId === null
+            ? artists
+            : artists.filter((artist) => artist.foreignArtistId === mbId.toLowerCase()),
+        );
         return;
+      }
+      case "artist/lookup":
+        send(response, 200, artistLookup(query.get("term")));
+        return;
+      case "album/lookup": {
+        const next = queuedAlbumCandidates.shift();
+        if (next !== undefined) {
+          albumCandidates = next;
+        }
+        send(response, 200, albumLookup(query.get("term")));
+        return;
+      }
       case "album": {
         const ids = query.getAll("albumIds").map(Number);
         const artistId = query.get("artistId");
+        // Lidarr answers this one with the album stored under exactly that
+        // spelling, and with nothing for any other.
+        const foreignAlbumId = query.get("foreignAlbumId");
         send(
           response,
           200,
           albums
             .filter((album) => ids.length === 0 || ids.includes(Number(album.id)))
             .filter((album) => artistId === null || String(album.artistId) === artistId)
+            .filter((album) => foreignAlbumId === null || album.foreignAlbumId === foreignAlbumId)
             .map(albumResource),
         );
         return;
@@ -408,6 +602,12 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       if (artist !== undefined) {
         artist.addOptions = addOptions;
       }
+    },
+    queueAlbumCandidates(sets) {
+      queuedAlbumCandidates = sets.map((set) => set.map((candidate) => structuredClone(candidate)));
+    },
+    matchLookupsExactly(exact) {
+      exactLookups = exact;
     },
     replaceCommands(records) {
       commands = records.map((record) => structuredClone(record));
