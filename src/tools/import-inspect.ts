@@ -131,28 +131,26 @@ function publishCandidate(
 }
 
 /**
- * Publishes the album groups this page's candidates belong to, each with the
- * references of its candidates shown here and the library's context rows for
- * it; the last page adds the albums the scan named only by context rows.
+ * Publishes the album groups a page shows — those its candidates belong to,
+ * and the albums it holds that the scan named only by context rows — each with
+ * the references of its candidates shown here and the library's context rows
+ * for it.
  *
  * A group is a fact about the whole scan, so its releases, its mixed mark, and
  * its member count are the same on every page that shows it, while what one
- * page publishes, and mints references for, is bounded by that page.
+ * page publishes, and mints references for, is bounded by that page's size:
+ * at most an album and an artist reference for each entry of it. Context rows
+ * mint nothing, and are bounded by the scan limit.
  */
 function publishAlbums(
   application: MediaApplication,
   groups: readonly ImportAlbumGroup[],
   shown: readonly { readonly candidate: ImportCandidate; readonly reference: string }[],
   context: readonly ImportContextRow[],
-  last: boolean,
   mint: MediaMinter,
 ) {
   const profile = mediaApplicationProfiles[application];
-  const onPage = new Set(shown.map((entry) => entry.candidate.context.albumId));
-  const published = groups.filter((group) =>
-    group.members === 0 ? last : onPage.has(group.albumId),
-  );
-  return published.map((group) => ({
+  return groups.map((group) => ({
     album:
       group.albumId === undefined
         ? undefined
@@ -372,7 +370,9 @@ async function scan(
   const published = shown.map((item) => item.entry);
   const continuation: Continuation = {
     pageSize: input.pageSize,
-    returned: published.length,
+    // An album the scan names only by context rows takes a slot of the page
+    // as a candidate does.
+    returned: published.length + result.scan.albums.filter((group) => group.members === 0).length,
     hasMore: result.scan.hasMore,
     ...(result.scan.hasMore
       ? { cursor: encodePageCursor(paging.digest, paging.offset + input.pageSize) }
@@ -392,7 +392,6 @@ async function scan(
               result.scan.albums,
               shown,
               result.scan.context,
-              !result.scan.hasMore,
               mint,
             ),
           }),

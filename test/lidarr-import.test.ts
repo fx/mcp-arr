@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { describeApplication } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
+import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -114,7 +115,10 @@ const queueRows = [
   protocol: "UsenetDownloadProtocol",
 }));
 
-function stub(scan: (query: URLSearchParams) => readonly Row[]): Stub {
+function stub(
+  scan: (query: URLSearchParams) => readonly Row[],
+  state: WorkflowState = createWorkflowState(),
+): Stub {
   const requests: string[] = [];
   const scans: Record<string, string>[] = [];
   const prefix = `${describeApplication("lidarr").apiBasePath}/`;
@@ -154,7 +158,7 @@ function stub(scan: (query: URLSearchParams) => readonly Row[]): Stub {
     }
   };
   return {
-    context: createTestToolContext({ environment: lidarrEnvironment, fetch }),
+    context: createTestToolContext({ environment: lidarrEnvironment, fetch, state }),
     requests,
     scans,
   };
@@ -543,6 +547,73 @@ describe("Lidarr import inspection", () => {
         ],
       },
     ]);
+  });
+
+  it("mints no more than a page's worth for albums named only by context rows", async () => {
+    // One candidate, then as many context-only albums as the scan limit
+    // leaves room for: each would need its own album reference, more than the
+    // reference store holds.
+    const scan = [
+      row(1),
+      ...Array.from({ length: defaultScanLimit - 1 }, (_, index) =>
+        row(index + 2, { album: 10_000 + index, context: true }),
+      ),
+    ];
+    const state = createWorkflowState();
+    const target = stub(byDownload({ "example-download-1": scan }), state);
+    const queue = await queueReference(target.context, 501);
+    const pageSize = 100;
+
+    const before = state.references.size();
+    const outcome = onlyOutcome(
+      await call(inspect, target.context, { source: "queue_item", queue, pageSize }),
+    );
+    const data = outcome.data as Inspection;
+    // A candidate reference, an album reference, and an artist reference at
+    // most for each entry the page holds.
+    expect(state.references.size() - before).toBeLessThanOrEqual(3 * pageSize);
+    expect(data.albums).toHaveLength(pageSize);
+    expect(outcome.continuation).toMatchObject({ returned: pageSize, hasMore: true });
+    // The candidate's own reference survives the page that named it.
+    const [candidate] = data.candidates;
+    expect(state.references.resolve(candidate?.reference ?? "", "import_candidate").ok).toBe(true);
+  });
+
+  it("reaches every album named only by context rows by paging, each on one page", async () => {
+    const albums = 250;
+    const scan = [
+      row(1),
+      ...Array.from({ length: albums }, (_, index) =>
+        row(index + 2, { album: 10_000 + index, context: true }),
+      ),
+    ];
+    const target = stub(byDownload({ "example-download-1": scan }));
+    const queue = await queueReference(target.context, 501);
+    const pageSize = 100;
+
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const outcome = onlyOutcome(
+        await call(inspect, target.context, {
+          source: "queue_item",
+          queue,
+          pageSize,
+          ...(cursor === undefined ? {} : { cursor }),
+        }),
+      );
+      const data = outcome.data as Inspection;
+      const contextOnly = (data.albums ?? []).filter((group) => group.members === 0);
+      expect(data.candidates.length + contextOnly.length).toBeLessThanOrEqual(pageSize);
+      seen.push(...contextOnly.map((group) => group.album?.id ?? ""));
+      cursor = outcome.continuation?.cursor;
+      pages += 1;
+    } while (cursor !== undefined);
+
+    expect(pages).toBe(3);
+    expect(seen).toHaveLength(albums);
+    expect(new Set(seen).size).toBe(albums);
   });
 
   it("finds a row that names no artist on the paged queue, never the unscoped queue details", async () => {
