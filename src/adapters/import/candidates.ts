@@ -137,17 +137,21 @@ const candidateSchema = z.object({
   customFormats: customFormatList,
   indexerFlags: indexerFlagValue,
   languages: z.array(z.object({ name: upstreamText })).nullish(),
+  // Kept whole, unknown members included, because an uncorrected reprocess or
+  // import sends it back as the scan reported it: the instance reads a quality
+  // by its `id`, and a revision by its `real` as well as its version, so a
+  // quality narrowed to the members mapped here would arrive as no quality.
   quality: z
-    .object({
+    .looseObject({
       quality: z
-        .object({
+        .looseObject({
           name: upstreamText,
           source: upstreamText,
           resolution: z.number().nullish(),
         })
         .nullish(),
       revision: z
-        .object({ version: z.number().nullish(), isRepack: z.boolean().nullish() })
+        .looseObject({ version: z.number().nullish(), isRepack: z.boolean().nullish() })
         .nullish(),
     })
     .nullish(),
