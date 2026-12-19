@@ -14,7 +14,7 @@ import { testApiKeys } from "./support/tool-context.js";
 
 /**
  * The refresh a job read performs, exercised against the recorded command
- * responses of all three applications.
+ * responses of every application.
  *
  * The single-command route answers with one element of the same collection the
  * `command` list route answers with, so these tests serve a recorded record
@@ -22,7 +22,7 @@ import { testApiKeys } from "./support/tool-context.js";
  * the instance was observed to send.
  */
 
-const applications: readonly ApplicationId[] = ["sonarr", "radarr", "prowlarr"];
+const applications: readonly ApplicationId[] = ["sonarr", "radarr", "lidarr", "prowlarr"];
 
 interface RecordedCommand {
   readonly id: number;
@@ -91,7 +91,7 @@ describe("readCommandRecord", () => {
 
       const refresh = await instance.read(String(command.id));
 
-      const apiVersion = application === "prowlarr" ? "v1" : "v3";
+      const apiVersion = application === "lidarr" || application === "prowlarr" ? "v1" : "v3";
       expect(instance.calls[0]?.url.pathname, application).toBe(
         `/api/${apiVersion}/command/${command.id}`,
       );
@@ -164,7 +164,7 @@ describe("readCommandRecord", () => {
   });
 
   it("reads a running command whose only progress signal is a sentence without carrying the sentence", async () => {
-    // The one progress signal any of the three was observed to send is this
+    // The one progress signal any of them was observed to send is this
     // free-text message. Nothing parses "1 of 1" out of it into the published
     // `{completed, total}` pair — and on a command that is still running,
     // nothing files it as a warning either. A job is refreshed on every read,
