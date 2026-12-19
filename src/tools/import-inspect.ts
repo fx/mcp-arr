@@ -1,3 +1,4 @@
+import { reprocessAlbumGroup } from "../adapters/import/albums.js";
 import {
   type CandidateScanResult,
   reprocessCandidate,
@@ -17,7 +18,12 @@ import { mediaApplicationProfiles } from "../adapters/media-application.js";
 import { associatedAlbumKinds, associatedRecordKinds, createMediaMinter } from "./activity.js";
 import { resolveQueueReference } from "./activity-references.js";
 import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
-import { mintCandidateReference, resolveCandidateReference } from "./import-references.js";
+import {
+  type CandidateReferenceContext,
+  mintCandidateReference,
+  resolveCandidateReference,
+} from "./import-references.js";
+import { resolveUpstreamId } from "./library.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
 import { importInspectInputSchema } from "./schemas/acquisition.js";
 import type { Continuation } from "./schemas/common.js";
@@ -38,6 +44,14 @@ import type { Continuation } from "./schemas/common.js";
  */
 
 const contextKind = "import-inspect";
+
+function unsupported(invocation: OperationInvocation, message: string): ToolError {
+  return createToolError({
+    code: "unsupported_capability",
+    message: `${invocation.application}: ${message}`,
+    application: invocation.application,
+  });
+}
 
 function invalid(invocation: OperationInvocation, message: string): ToolError {
   return createToolError({
@@ -232,6 +246,9 @@ interface InspectInput {
   readonly mapping?: {
     readonly media?: string;
     readonly episodes?: readonly string[];
+    readonly album?: string;
+    readonly releaseOf?: string;
+    readonly tracks?: readonly string[];
     readonly quality?: string;
     readonly languages?: readonly string[];
     readonly releaseGroup?: string;
@@ -436,8 +453,24 @@ async function reprocess(
     return { status: "error", error: resolved.error };
   }
   const retained = resolved.value;
+  if (importsByAlbum(application)) {
+    return reprocessAlbum(invocation, application, input, retained);
+  }
 
   const mapping = input.mapping ?? {};
+  if (
+    mapping.album !== undefined ||
+    mapping.releaseOf !== undefined ||
+    mapping.tracks !== undefined
+  ) {
+    return {
+      status: "error",
+      error: unsupported(
+        invocation,
+        "this application maps a file to no album, release, or tracks",
+      ),
+    };
+  }
   const mediaId = mapping.media === undefined ? undefined : mediaIdOf(invocation, mapping.media);
   if (mediaId !== undefined && !mediaId.ok) {
     return { status: "error", error: mediaId.error };
@@ -504,6 +537,146 @@ async function reprocess(
       compiled.compiled.corrected.length === 0
         ? []
         : [`corrected ${compiled.compiled.corrected.join(", ")}`],
+  };
+}
+
+/**
+ * Re-decides the whole album group a candidate belongs to, with a correction.
+ *
+ * The application judges an album's files as one group and ignores a track
+ * mapping, so a correction naming tracks is refused before anything is read,
+ * and every other correction — the artist, the album, the release, the
+ * quality, the release group — is applied to every candidate of the group the
+ * candidate's inspection returned. A release is named by a candidate whose
+ * release every file takes, which is how a group whose files named two
+ * releases is mapped to the one the caller chose.
+ */
+async function reprocessAlbum(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  input: InspectInput,
+  retained: CandidateReferenceContext,
+): Promise<Awaited<ReturnType<OperationHandler>>> {
+  const mapping = input.mapping ?? {};
+  if (mapping.tracks !== undefined) {
+    return {
+      status: "error",
+      error: unsupported(
+        invocation,
+        "this application discards a track mapping a reprocess is sent and maps the tracks itself; correct the album or the release instead",
+      ),
+    };
+  }
+  if (mapping.episodes !== undefined || mapping.languages !== undefined) {
+    return {
+      status: "error",
+      error: unsupported(invocation, "this application maps a file to no episodes or languages"),
+    };
+  }
+  if (retained.groupMembers === undefined) {
+    return {
+      status: "error",
+      error: invalid(invocation, "that candidate's album group is too large to reprocess as one"),
+    };
+  }
+
+  const record = mediaApplicationProfiles[application].record.kind;
+  const media =
+    mapping.media === undefined
+      ? undefined
+      : resolveUpstreamId(invocation, mapping.media, record, "media");
+  if (media !== undefined && !media.ok) {
+    return { status: "error", error: media.error };
+  }
+  const album =
+    mapping.album === undefined
+      ? undefined
+      : resolveUpstreamId(invocation, mapping.album, "album", "album");
+  if (album !== undefined && !album.ok) {
+    return { status: "error", error: album.error };
+  }
+  const albumId = album?.value ?? retained.albumId;
+
+  let releaseId: number | undefined;
+  if (mapping.releaseOf !== undefined) {
+    const source = resolveCandidateReference(
+      invocation.state.references,
+      mapping.releaseOf,
+      application,
+      "releaseOf",
+    );
+    if (!source.ok) {
+      return { status: "error", error: source.error };
+    }
+    if (source.value.releaseId === undefined || source.value.albumId !== albumId) {
+      return {
+        status: "error",
+        error: invalid(
+          invocation,
+          "releaseOf must name a candidate mapped to a release of this album",
+        ),
+      };
+    }
+    releaseId = source.value.releaseId;
+  }
+
+  const compiled = await compileCorrections(invocation.adapter.client, application, {
+    quality: mapping.quality,
+    releaseGroup: mapping.releaseGroup,
+  });
+  if (compiled.status !== "ok") {
+    return { status: "error", error: invalid(invocation, compiled.reason) };
+  }
+
+  const decided = await reprocessAlbumGroup(
+    invocation.adapter.client,
+    application,
+    {
+      sourceKind: retained.sourceKind,
+      queueItemId: retained.queueItemId,
+      scanMediaId: retained.scanMediaId,
+      seasonNumber: retained.seasonNumber,
+      mediaId: retained.queueMediaId,
+    },
+    retained.groupMembers,
+    {
+      ...compiled.compiled.patch,
+      mediaId: media?.value ?? retained.mediaId,
+      albumId,
+      releaseId,
+    },
+  );
+  if (decided.status !== "ok") {
+    return { status: "error", error: decided.error };
+  }
+
+  const mint = createMediaMinter(invocation.state.references);
+  const shown = decided.candidates.flatMap((candidate) => {
+    const entry = publishCandidate(invocation, candidate, mint);
+    return entry === undefined ? [] : [{ candidate, reference: entry.reference, entry }];
+  });
+  const corrected = [
+    ...(media === undefined ? [] : ["artist"]),
+    ...(album === undefined ? [] : ["album"]),
+    ...(releaseId === undefined ? [] : ["release"]),
+    ...compiled.compiled.corrected,
+  ];
+  return {
+    status: "ok",
+    data: {
+      source: input.source,
+      candidates: shown.map((item) => item.entry),
+      albums: publishAlbums(application, decided.albums, shown, decided.context, mint),
+    },
+    warnings: [
+      "the whole album group was reprocessed together, as this application validates it",
+      ...(corrected.length === 0 ? [] : [`corrected ${corrected.join(", ")}`]),
+      ...(shown.length === decided.candidates.length
+        ? []
+        : [
+            `${String(decided.candidates.length - shown.length)} of the file(s) this instance returned cannot be named by a reference and are not shown`,
+          ]),
+    ],
   };
 }
 

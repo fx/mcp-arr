@@ -192,6 +192,13 @@ export interface ImportCandidateContext {
   readonly albumId?: number | undefined;
   readonly releaseId?: number | undefined;
   readonly trackIds?: readonly number[] | undefined;
+  /**
+   * Every candidate the scan or reprocess this one came from returned for the
+   * same album, by file digest, sorted — this one included. A reprocess of the
+   * album sends every one of them, because the application judges an album's
+   * files as one group.
+   */
+  readonly groupMembers?: readonly string[] | undefined;
 }
 
 /** The corrected mapping fields a candidate reference carries with it. */

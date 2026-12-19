@@ -540,7 +540,22 @@ const lidarrProfile = {
   bulkFileBody: () => notServed("lidarr", "a bulk file command"),
   moveBody: () => notServed("lidarr", "moving a title"),
   importUnit: "album",
-  importRowRecord: () => notServed("lidarr", "a manual import"),
+  // Every Lidarr row is sent with the three flags its resource defaults
+  // otherwise. `replaceExistingFiles` true would make the reprocess drop the
+  // album's tracks already in the library from matching and make a command
+  // delete every existing file of the album; it is never sent.
+  // `disableReleaseSwitching` true would permanently pin the album to the
+  // imported release; it is never sent either. `additionalFile` marks a row
+  // Lidarr itself added as library context, which no row this server sends is.
+  importRowRecord: (mapping) => ({
+    artistId: mapping.mediaId,
+    ...(mapping.albumId === undefined ? {} : { albumId: mapping.albumId }),
+    ...(mapping.releaseId === undefined ? {} : { albumReleaseId: mapping.releaseId }),
+    trackIds: [...(mapping.trackIds ?? [])],
+    replaceExistingFiles: false,
+    disableReleaseSwitching: false,
+    additionalFile: false,
+  }),
   // `replaceExistingFiles` defaults to true on Lidarr's scan, which both
   // leaves the album's tracks already in the library out of matching and,
   // carried into a command, deletes every existing file of the album. It is

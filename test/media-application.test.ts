@@ -108,11 +108,21 @@ describe("mediaApplicationProfiles", () => {
     const profile = mediaApplicationProfiles.lidarr;
     expect(profile.importUnit).toBe("album");
     expect(profile.importScanQuery).toEqual({ replaceExistingFiles: false });
-    // Nothing yet reprocesses or imports into Lidarr: each builder says so
-    // rather than borrowing another application's shape.
-    expect(() => profile.importRowRecord({ mediaId: 7 })).toThrow(
-      "lidarr: a manual import is not available",
-    );
+    // A manual-import row names its album, release, and tracks, and carries the
+    // three flags at their non-destructive values.
+    expect(
+      profile.importRowRecord({ mediaId: 7, albumId: 9, releaseId: 11, trackIds: [13, 12] }),
+    ).toEqual({
+      artistId: 7,
+      albumId: 9,
+      albumReleaseId: 11,
+      trackIds: [13, 12],
+      replaceExistingFiles: false,
+      disableReleaseSwitching: false,
+      additionalFile: false,
+    });
+    // Nothing yet imports into Lidarr: its command builder says so rather than
+    // borrowing another application's shape.
     expect(() => profile.importCommand([], "auto")).toThrow(
       "lidarr: a manual import is not available",
     );

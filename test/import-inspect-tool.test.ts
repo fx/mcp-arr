@@ -291,6 +291,27 @@ describe("correcting a candidate's media through the tools", () => {
     expect(sent).toHaveProperty("path");
   });
 
+  it("refuses an album, release, or track correction, which a series maps no file to", async () => {
+    const candidate = await scannedCandidate();
+    const series = await seriesReference(correctedSeriesId);
+    const sent = instance.reprocessed.length;
+
+    for (const mapping of [
+      { album: series },
+      { releaseOf: candidate.reference },
+      { tracks: [series] },
+    ]) {
+      const result = await run(inspectTool, {
+        source: "candidate_reprocess",
+        candidate: candidate.reference,
+        mapping,
+        applications: ["sonarr"],
+      });
+      expect(sonarrOf(result).error?.code, JSON.stringify(mapping)).toBe("unsupported_capability");
+    }
+    expect(instance.reprocessed).toHaveLength(sent);
+  });
+
   it("publishes the instance's own refusal rather than an importable candidate", async () => {
     const candidate = await scannedCandidate();
     expect(candidate.decision.importable).toBe(true);

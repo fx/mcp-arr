@@ -48,6 +48,7 @@ const allowedFiles = [
   "dist/adapters/configuration/resources.js",
   "dist/adapters/configuration/serialize.js",
   "dist/adapters/configuration/service.js",
+  "dist/adapters/import/albums.js",
   "dist/adapters/import/candidates.js",
   "dist/adapters/import/corrections.js",
   "dist/adapters/import/execute.js",
