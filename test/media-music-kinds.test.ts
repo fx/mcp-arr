@@ -87,7 +87,7 @@ describe("the music kinds", () => {
       expect(declared.application).toBe("lidarr");
       expect(declared.label).toBeUndefined();
       expect(declared.qualityAxis).toBeUndefined();
-      expect(declared.settings).toEqual(["qualityProfile", "rootFolder"]);
+      expect(declared.settings).toEqual(["qualityProfile", "rootFolder", "metadataProfile"]);
     }
   });
 

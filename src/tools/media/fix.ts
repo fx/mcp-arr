@@ -312,8 +312,15 @@ export async function fixTitle(
   const { application, label, library, units } = declaredKindProfiles[kind];
   const record = resolved.record;
   // A record the kind does not count as held — an album its application
-  // keeps unmonitored — is not in the library either.
-  if (record === undefined || !library.held(record)) {
+  // keeps unmonitored — is not in the library either; one that does not say
+  // whether it is held is an answer this server cannot read.
+  let held: boolean;
+  try {
+    held = record !== undefined && library.held(record);
+  } catch (error) {
+    return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
+  }
+  if (record === undefined || !held) {
     return { ...named, warnings: [], errors: [notInLibraryError(kind)] };
   }
   const adapter = resolved.adapter;

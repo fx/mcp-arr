@@ -306,6 +306,14 @@ describe("media_fix for an album", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("refuses an album record that does not say whether it is monitored, reading no queue", async () => {
+    instance.patchAlbum(albumId, { monitored: null });
+    const result = await fix();
+
+    expect(result.errors.map((error) => error.code)).toEqual(["unexpected_response"]);
+    expect(instance.requests.some((request) => request.route.startsWith("queue"))).toBe(false);
+  });
+
   it("refuses an album the library holds unmonitored, reading no queue", async () => {
     instance.patchAlbum(albumId, { monitored: false });
     const result = await fix();

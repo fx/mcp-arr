@@ -1,18 +1,35 @@
+import { searchCommandName, startSearchCommand } from "../../adapters/acquisition/commands.js";
 import {
   addMediaPayload,
   type ConfigurationRecord,
+  createChildRecord,
   createRecord,
+  hasPendingAddOptions,
   type LookupCandidate,
   type QualityProfileRecord,
   readConfigurationRecords,
   readLookupCandidate,
   readQualityProfiles,
   readRecordResource,
+  type UpstreamResource,
 } from "../../adapters/library/changes.js";
+import { canonicalMetadataId } from "../../adapters/library/model.js";
+import type { LibraryTitle } from "../../adapters/library/titles.js";
+import {
+  mediaApplicationProfiles,
+  type TitleRecordKind,
+} from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
-import type { MediaKindDefaults } from "../../config/environment.js";
+import type { MediaDefaults, MediaKindDefaults } from "../../config/environment.js";
 import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
+import {
+  isUnheld,
+  runWithClaims,
+  titleLockKey,
+  type Unheld,
+  unheld,
+} from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -22,20 +39,57 @@ import {
   mediaError,
   mediaErrorFor,
 } from "./errors.js";
-import { kindProfiles, type TitleKind } from "./kinds.js";
+import {
+  type DeclaredAddInput,
+  type DeclaredKind,
+  declaredKindProfiles,
+  type KindProfile,
+} from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import { chooseProfile, type RatedProfile, type Resolution, ratedOn } from "./resolution.js";
 import type { AddInput, AddOutcome, AddResult } from "./schemas.js";
+import type { TitleId } from "./units.js";
 
 /** One kind's validated form, whose kind-specific options only its kind reads. */
-export type AddRequest = AddInput;
+export type AddRequest = DeclaredAddInput;
+
+/** A result for a kind that may not be published yet, naming it as the call did. */
+export type DeclaredAddResult = Omit<AddResult, "kind" | "id"> & {
+  readonly kind?: DeclaredKind | undefined;
+  readonly id?: TitleId | undefined;
+};
+
+/** The resolution a call asked for, where its kind's form accepts one. */
+function requestedResolution(request: AddRequest): Resolution | undefined {
+  return "resolution" in request ? request.resolution : undefined;
+}
+
+/**
+ * The defaults the operator configured for a kind; none for a kind no
+ * variable configures yet.
+ */
+function configuredDefaults(defaults: MediaDefaults, kind: DeclaredKind): MediaKindDefaults {
+  return (defaults as Partial<Record<DeclaredKind, MediaKindDefaults>>)[kind] ?? {};
+}
+
+/** Warned when an existing-title add sends a record under a title the application does not monitor. */
+const unmonitoredParentWarning =
+  "its artist is not monitored, so no search for it runs until the artist is, and it has to be searched for again then";
+
+/** Warned when a record was monitored but the search for it could not be started. */
+const searchNotStartedWarning =
+  "it is now monitored, but the search for it could not be started; search again for it";
+
+/** Warned when neither a record's monitoring nor the search for it could be confirmed. */
+const unconfirmedSearchWarning =
+  "whether it is now monitored is unknown, and the search for it could not be started; search again for it";
 
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
   "the resolution this title already targets could not be read, so none is reported";
 
-function failed(...errors: readonly MediaError[]): AddResult {
+function failed(...errors: readonly MediaError[]): DeclaredAddResult {
   return { warnings: [], errors: [...errors] };
 }
 
@@ -45,13 +99,13 @@ function succeeded(
   outcome: AddOutcome,
   resolution: Resolution | undefined,
   warnings: readonly string[] = [],
-): AddResult {
+): DeclaredAddResult {
   // Upstream text, published by `addTitle` alone, at the one exit every
   // outcome passes through.
   return {
     kind: request.kind,
     id: request.id,
-    title: candidate.title,
+    title: declaredKindProfiles[request.kind].identity.titleOfCandidate(candidate),
     outcome,
     ...(resolution === undefined ? {} : { resolution }),
     warnings: [...warnings],
@@ -64,7 +118,7 @@ type Read<TValue> =
   | { readonly ok: false; readonly error: MediaError };
 
 async function attempt<TValue>(
-  kind: TitleKind,
+  kind: DeclaredKind,
   read: () => Promise<TValue>,
 ): Promise<Read<TValue>> {
   try {
@@ -76,10 +130,10 @@ async function attempt<TValue>(
 
 function readCandidate(
   adapter: ApplicationAdapter,
-  kind: TitleKind,
-  id: number,
+  kind: DeclaredKind,
+  id: TitleId,
 ): Promise<Read<LookupCandidate | undefined>> {
-  const route = kindProfiles[kind];
+  const route = declaredKindProfiles[kind];
   return attempt(kind, () =>
     readLookupCandidate(adapter.client, route.application, route.lookup, id),
   );
@@ -99,11 +153,16 @@ function profileIdOf(value: unknown): number | undefined {
  */
 async function existingResolution(
   adapter: ApplicationAdapter,
-  kind: TitleKind,
+  kind: DeclaredKind,
   candidate: LookupCandidate,
   profiles: readonly QualityProfileRecord[] | undefined,
 ): Promise<{ readonly resolution: Resolution | undefined; readonly warnings: readonly string[] }> {
-  const route = kindProfiles[kind];
+  const route = declaredKindProfiles[kind];
+  const axis = route.qualityAxis;
+  if (axis === undefined) {
+    // A kind with no quality axis reports no resolution, and nothing is missing.
+    return { resolution: undefined, warnings: [] };
+  }
   try {
     let profileId = profileIdOf(candidate.resource.qualityProfileId);
     if (profileId === undefined && candidate.existingId !== undefined) {
@@ -117,7 +176,7 @@ async function existingResolution(
     }
     const known = profiles ?? (await readQualityProfiles(adapter.client, route.application));
     const profile = known.find((candidateProfile) => candidateProfile.id === profileId);
-    const resolution = profile === undefined ? undefined : route.qualityAxis(profile);
+    const resolution = profile === undefined ? undefined : axis(profile);
     return {
       resolution,
       warnings: profile === undefined ? [unreadResolutionWarning] : [],
@@ -131,6 +190,7 @@ async function existingResolution(
 interface SettingValues {
   readonly rootFolder: string;
   readonly qualityProfile: RatedProfile;
+  readonly metadataProfile: ConfigurationRecord;
 }
 
 /** What one setting is chosen from, and where its problems are collected. */
@@ -142,6 +202,9 @@ interface SettingInput {
   readonly folders: readonly ConfigurationRecord[];
   /** The kind's quality profiles, rated on its own axis. */
   readonly profiles: readonly RatedProfile[];
+  /** The instance's metadata profiles, and of them those the kind defaults to. */
+  readonly metadataProfiles: readonly ConfigurationRecord[];
+  readonly metadataDefaults: readonly ConfigurationRecord[];
   readonly problems: DeploymentProblem[];
 }
 
@@ -230,9 +293,38 @@ function chooseQualityProfile({
   return undefined;
 }
 
+/**
+ * The configured metadata profile, else the one the kind defaults to among the
+ * instance's. A configured name that names nothing is reported rather than
+ * replaced.
+ */
+function chooseMetadataProfile({
+  configured,
+  metadataProfiles,
+  metadataDefaults,
+  problems,
+}: SettingInput): ConfigurationRecord | undefined {
+  if (configured !== undefined) {
+    const named = metadataProfiles.find((profile) => profile.name === configured);
+    if (named === undefined) {
+      problems.push({ setting: "metadataProfile", reason: "unknown" });
+    }
+    return named;
+  }
+  if (metadataDefaults.length === 1) {
+    return metadataDefaults[0];
+  }
+  problems.push({
+    setting: "metadataProfile",
+    reason: metadataDefaults.length === 0 ? "none" : "ambiguous",
+  });
+  return undefined;
+}
+
 const settingChoosers: SettingChoosers = {
   rootFolder: chooseRootFolder,
   qualityProfile: chooseQualityProfile,
+  metadataProfile: chooseMetadataProfile,
 };
 
 /** The order settings are chosen in: the order of {@link settingChoosers}. */
@@ -265,32 +357,42 @@ type DefaultsOutcome =
  */
 export async function chooseDefaults(
   client: UpstreamClient,
-  kind: TitleKind,
+  kind: DeclaredKind,
   settings: readonly MediaDefaultSetting[],
   configured: MediaKindDefaults,
   resolution: Resolution | undefined,
 ): Promise<DefaultsOutcome> {
-  const { application, qualityAxis } = kindProfiles[kind];
-  const [folders, profiles] = await Promise.all([
+  const declared = declaredKindProfiles[kind];
+  const { application, qualityAxis } = declared;
+  const [folders, profiles, metadataProfiles] = await Promise.all([
     settings.includes("rootFolder")
       ? attempt(kind, () => readConfigurationRecords(client, application, "root_folder"))
       : noFolders,
     attempt(kind, () => readQualityProfiles(client, application)),
+    settings.includes("metadataProfile")
+      ? attempt(kind, () => readConfigurationRecords(client, application, "metadata_profile"))
+      : noFolders,
   ]);
   if (!folders.ok) {
     return { ok: false, errors: [folders.error] };
+  }
+  if (!metadataProfiles.ok) {
+    return { ok: false, errors: [metadataProfiles.error] };
   }
   if (!profiles.ok && settings.includes("qualityProfile")) {
     return { ok: false, errors: [profiles.error] };
   }
   const known = profiles.ok ? profiles.value : undefined;
   const problems: DeploymentProblem[] = [];
-  const rated = (known ?? []).map(ratedOn(qualityAxis));
+  // A kind with no quality axis rates every profile as having no resolution.
+  const rated = (known ?? []).map(ratedOn(qualityAxis ?? (() => undefined)));
   const input = (setting: MediaDefaultSetting): SettingInput => ({
     configured: configured[setting],
     resolution,
     folders: folders.value,
     profiles: rated,
+    metadataProfiles: metadataProfiles.value,
+    metadataDefaults: declared.metadataProfiles?.(metadataProfiles.value) ?? [],
     problems,
   });
   const chosen: ChosenDefaults = Object.fromEntries(
@@ -304,7 +406,7 @@ export async function chooseDefaults(
   return { ok: true, chosen, profiles: known };
 }
 
-/** No root folders, for a kind that declares none to choose. */
+/** No root folders or metadata profiles, for a kind that declares none to choose. */
 const noFolders: Read<readonly ConfigurationRecord[]> = { ok: true, value: [] };
 
 /**
@@ -327,7 +429,7 @@ async function settleUnconfirmed(
   request: AddRequest,
   profiles: readonly QualityProfileRecord[] | undefined,
   failure: MediaError | undefined,
-): Promise<AddResult> {
+): Promise<DeclaredAddResult> {
   const reread = await readCandidate(adapter, request.kind, request.id);
   const candidate = reread.ok ? reread.value : undefined;
   if (candidate?.existingId === undefined) {
@@ -346,7 +448,12 @@ async function settleUnconfirmed(
  * omitted: the outcome is what the caller acts on, and the title only
  * describes it.
  */
-export async function addTitle(context: MediaContext, request: AddRequest): Promise<AddResult> {
+export function addTitle(context: MediaContext, request: AddInput): Promise<AddResult>;
+export function addTitle(context: MediaContext, request: AddRequest): Promise<DeclaredAddResult>;
+export async function addTitle(
+  context: MediaContext,
+  request: AddRequest,
+): Promise<DeclaredAddResult> {
   const { title: upstreamTitle, ...result } = await settleAdd(context, request);
   const title = upstreamTitle === undefined ? undefined : publishedText(context, upstreamTitle);
   return title === undefined ? result : { ...result, title };
@@ -355,20 +462,48 @@ export async function addTitle(context: MediaContext, request: AddRequest): Prom
 /**
  * Decides one add, carrying the title exactly as the lookup reported it.
  *
- * The duplicate check runs first and on its own: a title already present is
- * reported without consulting any default and without sending anything, so
- * neither a stale default nor a resolution the title does not have can change
- * an existing record. Defaults are resolved against the instance only for a
- * title that is genuinely new, and a problem with them adds nothing.
+ * Where the application keeps an added title's pending add actions on its
+ * record, every add runs under the claim of the title it creates or files
+ * under, and decides whether that title exists only once it holds it: two
+ * overlapping adds of one new title, or of two records below it, then never
+ * both find it absent.
  */
-async function settleAdd(context: MediaContext, request: AddRequest): Promise<AddResult> {
-  const kind = request.kind;
-  const route = kindProfiles[kind];
-  const served = await kindAdapter(context, kind);
+async function settleAdd(context: MediaContext, request: AddRequest): Promise<DeclaredAddResult> {
+  const route = declaredKindProfiles[request.kind];
+  const served = await kindAdapter(context, request.kind);
   if (!served.ok) {
     return failed(served.error);
   }
   const adapter = served.adapter;
+  if (route.add.as === "child") {
+    return addChild(context, adapter, request, route.add.parent);
+  }
+  if (!mediaApplicationProfiles[route.application].pendingAddOptions) {
+    return addTitleRecord(context, adapter, request);
+  }
+  return context.titleLocks.run(titleLockKey(route.add.record, request.id), () =>
+    addTitleRecord(context, adapter, request),
+  );
+}
+
+/**
+ * Adds a title that is a title record of its own.
+ *
+ * The duplicate check runs first and on its own: a title already present is
+ * reported without consulting any default and without sending anything, so
+ * neither a stale default nor a resolution the title does not have can change
+ * an existing record. Where the application can be asked for a title by its
+ * metadata id, it is, since its lookup marks one held only under the spelling
+ * it was asked with. Defaults are resolved against the instance only for a
+ * title that is genuinely new, and a problem with them adds nothing.
+ */
+async function addTitleRecord(
+  context: MediaContext,
+  adapter: ApplicationAdapter,
+  request: AddRequest,
+): Promise<DeclaredAddResult> {
+  const kind = request.kind;
+  const route = declaredKindProfiles[kind];
 
   const read = await readCandidate(adapter, kind, request.id);
   if (!read.ok) {
@@ -378,7 +513,15 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
   if (candidate === undefined) {
     return failed(mediaError(kind, "not_found"));
   }
-  if (candidate.existingId !== undefined) {
+  const findTitle = mediaApplicationProfiles[route.application].findTitle;
+  const found =
+    candidate.existingId !== undefined || findTitle === undefined
+      ? undefined
+      : await attempt(kind, () => findTitle(adapter.client, route.application, request.id));
+  if (found !== undefined && !found.ok) {
+    return failed(found.error);
+  }
+  if (candidate.existingId !== undefined || found?.value !== undefined) {
     const existing = await existingResolution(adapter, kind, candidate, undefined);
     return succeeded(
       request,
@@ -393,8 +536,8 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
     adapter.client,
     kind,
     route.settings,
-    context.defaults[kind],
-    request.resolution,
+    configuredDefaults(context.defaults, kind),
+    requestedResolution(request),
   );
   if (!defaults.ok) {
     return failed(...defaults.errors);
@@ -405,6 +548,7 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
   const payload = addMediaPayload(route.application, candidate, {
     rootFolderPath: chosen.rootFolder,
     qualityProfileId: sentProfile?.id,
+    metadataProfileId: chosen.metadataProfile?.id,
     // No tags: the ones the lookup proposed are kept, like every other
     // setting this toolset does not choose.
     ...route.addOptions(request),
@@ -412,7 +556,7 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
   });
   let created: Awaited<ReturnType<typeof createRecord>>;
   try {
-    created = await createRecord(adapter.client, route.record, payload);
+    created = await createRecord(adapter.client, titleRecordOfAdd(route), payload);
   } catch (error) {
     const failure = mediaErrorFor(kind, error);
     return settleUnconfirmed(adapter, request, profiles, failure);
@@ -430,5 +574,355 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<Ad
       : profiles?.find((profile) => profile.id === createdProfileId);
   return createdProfile === undefined
     ? succeeded(request, candidate, "added", undefined, [unreadResolutionWarning])
-    : succeeded(request, candidate, "added", route.qualityAxis(createdProfile));
+    : succeeded(request, candidate, "added", route.qualityAxis?.(createdProfile));
+}
+
+/** The title record a title-record add creates. */
+function titleRecordOfAdd(route: KindProfile) {
+  if (route.add.as !== "title") {
+    throw new Error("only a title-record add creates a title record");
+  }
+  return route.add.record;
+}
+
+/** The metadata identifier of the title a child candidate nests, where it names one. */
+function parentIdOf(route: KindProfile, candidate: LookupCandidate): string | undefined {
+  const child = mediaApplicationProfiles[route.application].childAdd;
+  const nested = child === undefined ? undefined : candidate.resource[child.parentResource];
+  const id =
+    typeof nested === "object" && nested !== null && child !== undefined
+      ? (nested as Readonly<Record<string, unknown>>)[child.parentMetadataIdField]
+      : undefined;
+  return typeof id === "string" && id.trim() !== "" ? id : undefined;
+}
+
+/**
+ * Adds a record below a title — an album — under the claim of the title it is
+ * filed under, read from the lookup first and confirmed under the claim: a
+ * candidate that names another title by then takes that title's claim once
+ * more, and one that moves again is refused rather than chased.
+ */
+async function addChild(
+  context: MediaContext,
+  adapter: ApplicationAdapter,
+  request: AddRequest,
+  parent: TitleRecordKind,
+): Promise<DeclaredAddResult> {
+  const kind = request.kind;
+  const route = declaredKindProfiles[kind];
+  const first = await readCandidate(adapter, kind, request.id);
+  if (!first.ok) {
+    return failed(first.error);
+  }
+  const firstParent = first.value === undefined ? undefined : parentIdOf(route, first.value);
+  const keys = firstParent === undefined ? [] : [titleLockKey(parent, firstParent)];
+  const run = await runWithClaims(context.titleLocks, keys, async (held) => {
+    const read = await readCandidate(adapter, kind, request.id);
+    if (!read.ok) {
+      return failed(read.error);
+    }
+    const candidate = read.value;
+    if (candidate === undefined) {
+      return failed(mediaError(kind, "not_found"));
+    }
+    const parentId = parentIdOf(route, candidate);
+    if (parentId === undefined) {
+      return failed(mediaError(kind, "unexpected_response"));
+    }
+    const missing = unheld(held, [titleLockKey(parent, parentId)]);
+    return missing ?? decideChild(context, adapter, request, candidate, parentId, held);
+  });
+  return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
+}
+
+/**
+ * Decides an add of a record below a title, holding that title's claim.
+ *
+ * What the application holds of the record decides it: monitored, and it is
+ * already in the library; unmonitored, and it is monitored and searched for;
+ * none, and it is created, under the title as its own record reads where the
+ * library holds the title, or with the title, with the kind's defaults, where
+ * it does not. A record the library already holds is written under the title
+ * it is filed under, whatever title the lookup now names, so that title's
+ * claim is taken too before anything is decided. Under a title the library
+ * holds, nothing is sent until that
+ * title has finished applying its own add, whose pending actions would undo
+ * what this call did, and no default is consulted.
+ */
+async function decideChild(
+  context: MediaContext,
+  adapter: ApplicationAdapter,
+  request: AddRequest,
+  candidate: LookupCandidate,
+  parentId: string,
+  held: readonly string[],
+): Promise<DeclaredAddResult | Unheld> {
+  const kind = request.kind;
+  const route = declaredKindProfiles[kind];
+  const application = mediaApplicationProfiles[route.application];
+  const childAdd = application.childAdd;
+  const findTitle = application.findTitle;
+  if (childAdd === undefined || findTitle === undefined || route.add.as !== "child") {
+    return failed(mediaError(kind, "unsupported_capability"));
+  }
+  const parentKind = route.add.parent;
+  const client = adapter.client;
+
+  const record = await attempt(kind, () => readChild(adapter, request, candidate));
+  if (!record.ok) {
+    return failed(record.error);
+  }
+  const stored = record.value;
+  if (stored === undefined && candidate.existingId !== undefined) {
+    // The lookup holds a record the library cannot be read for: nothing is
+    // created beside it.
+    return failed(mediaError(kind, "unexpected_response"));
+  }
+  if (stored !== undefined) {
+    // A held record is decided under the title it is filed under, whose claim
+    // and settled state decide it, not the one the lookup names.
+    const filed = stored.record.parent;
+    if (filed?.externalId === undefined) {
+      return failed(mediaError(kind, "unexpected_response"));
+    }
+    const missing = unheld(held, [titleLockKey(parentKind, filed.externalId)]);
+    if (missing !== undefined) {
+      return missing;
+    }
+    if (stored.held) {
+      return succeeded(request, candidate, "already_in_library", undefined);
+    }
+    const title = await settledTitle(adapter, kind, parentKind, filed.id, filed.externalId);
+    return "error" in title
+      ? failed(title.error)
+      : monitorChild(adapter, request, candidate, stored.record, title.warnings);
+  }
+
+  const found = await attempt(kind, () => findTitle(client, route.application, parentId));
+  if (!found.ok) {
+    return failed(found.error);
+  }
+  const parentRecord = found.value;
+  if (parentRecord === undefined) {
+    return createChild(context, adapter, request, candidate, { status: "new", parentId });
+  }
+  const title = await settledTitle(adapter, kind, parentKind, parentRecord.id, parentId);
+  return "error" in title
+    ? failed(title.error)
+    : createChild(context, adapter, request, candidate, {
+        status: "existing",
+        resource: title.resource,
+        warnings: title.warnings,
+      });
+}
+
+/**
+ * A title the library holds, read by its own id — the record the
+ * settled-artist guard reads, and the one an add under it sends — once it has
+ * finished applying its own add and names the metadata id it is claimed by.
+ */
+async function settledTitle(
+  adapter: ApplicationAdapter,
+  kind: DeclaredKind,
+  titleKind: TitleRecordKind,
+  id: number,
+  metadataId: string,
+): Promise<
+  | { readonly resource: UpstreamResource; readonly warnings: readonly string[] }
+  | { readonly error: MediaError }
+> {
+  const route = declaredKindProfiles[kind];
+  const field = mediaApplicationProfiles[route.application].childAdd?.parentMetadataIdField;
+  const title = await attempt(kind, () =>
+    readRecordResource(adapter.client, route.application, titleKind, id),
+  );
+  if (!title.ok) {
+    return { error: title.error };
+  }
+  const stored = field === undefined ? undefined : title.value[field];
+  if (
+    hasPendingAddOptions(title.value) ||
+    typeof stored !== "string" ||
+    canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)
+  ) {
+    return { error: mediaError(kind, "conflict") };
+  }
+  return {
+    resource: title.value,
+    warnings: title.value.monitored === false ? [unmonitoredParentWarning] : [],
+  };
+}
+
+/**
+ * The record of a child title the library holds, read under its id as the
+ * source spells it, which the read asks for in its canonical form too, and
+ * whether the kind counts it as held, which a record that does not say
+ * refuses.
+ */
+async function readChild(
+  adapter: ApplicationAdapter,
+  request: AddRequest,
+  candidate: LookupCandidate,
+): Promise<{ readonly record: LibraryTitle; readonly held: boolean } | undefined> {
+  const { library } = declaredKindProfiles[request.kind];
+  const record = await library.read(adapter.client, String(candidate.metadataId));
+  return record === undefined ? undefined : { record, held: library.held(record) };
+}
+
+/** Where an added record is filed: under a title the library holds, or with a new one. */
+type ChildParent =
+  | { readonly status: "new"; readonly parentId: string }
+  | {
+      readonly status: "existing";
+      readonly resource: UpstreamResource;
+      readonly warnings: readonly string[];
+    };
+
+/**
+ * Creates the record, with its new title and the kind's defaults, or under the
+ * title the library holds as its record reads, consulting no default.
+ */
+async function createChild(
+  context: MediaContext,
+  adapter: ApplicationAdapter,
+  request: AddRequest,
+  candidate: LookupCandidate,
+  parent: ChildParent,
+): Promise<DeclaredAddResult> {
+  const kind = request.kind;
+  const route = declaredKindProfiles[kind];
+  const childAdd = mediaApplicationProfiles[route.application].childAdd;
+  if (childAdd === undefined) {
+    return failed(mediaError(kind, "unsupported_capability"));
+  }
+  let chosen: ChosenDefaults = {};
+  if (parent.status === "new") {
+    const defaults = await chooseDefaults(
+      adapter.client,
+      kind,
+      route.settings,
+      configuredDefaults(context.defaults, kind),
+      undefined,
+    );
+    if (!defaults.ok) {
+      return failed(...defaults.errors);
+    }
+    chosen = defaults.chosen;
+  }
+  const nested = candidate.resource[childAdd.parentResource];
+  const payload = childAdd.payload(
+    candidate,
+    parent.status === "existing"
+      ? { status: "existing", resource: parent.resource }
+      : {
+          status: "new",
+          resource:
+            typeof nested === "object" && nested !== null
+              ? (nested as Readonly<Record<string, unknown>>)
+              : {},
+        },
+    {
+      rootFolderPath: chosen.rootFolder,
+      qualityProfileId: chosen.qualityProfile?.profile.id,
+      metadataProfileId: chosen.metadataProfile?.id,
+      ...route.addOptions(request),
+      searchOnAdd: true,
+    },
+  );
+  const warnings = parent.status === "existing" ? parent.warnings : [];
+  try {
+    if ((await createChildRecord(adapter.client, childAdd.kind, payload)) !== undefined) {
+      return succeeded(request, candidate, "added", undefined, warnings);
+    }
+    return settleChild(adapter, request, candidate, undefined, warnings);
+  } catch (error) {
+    return settleChild(adapter, request, candidate, mediaErrorFor(kind, error), warnings);
+  }
+}
+
+/**
+ * What became of a create of a record below a title that the instance did not
+ * confirm, decided as {@link settleUnconfirmed} decides a title's: by whether
+ * the library holds the record now.
+ */
+async function settleChild(
+  adapter: ApplicationAdapter,
+  request: AddRequest,
+  candidate: LookupCandidate,
+  failure: MediaError | undefined,
+  warnings: readonly string[],
+): Promise<DeclaredAddResult> {
+  const reread = await attempt(request.kind, () => readChild(adapter, request, candidate));
+  const held = reread.ok && reread.value?.held === true;
+  if (!held) {
+    return failed(failure ?? mediaError(request.kind, "unexpected_response"));
+  }
+  const outcome =
+    failure !== undefined && toolErrorProvesNoEffect(failure.code) ? "already_in_library" : "added";
+  return succeeded(request, candidate, outcome, undefined, outcome === "added" ? warnings : []);
+}
+
+/**
+ * Monitors a record the application holds unmonitored and searches for it,
+ * changing nothing else. Once it is monitored it is in the library, so a
+ * search that could not be started fails the call partly, and the warning
+ * says how to start it.
+ */
+async function monitorChild(
+  adapter: ApplicationAdapter,
+  request: AddRequest,
+  candidate: LookupCandidate,
+  record: LibraryTitle,
+  warnings: readonly string[],
+): Promise<DeclaredAddResult> {
+  const kind = request.kind;
+  const route = declaredKindProfiles[kind];
+  const monitoring = mediaApplicationProfiles[route.application].childMonitoring;
+  const search = route.units.search([record.id]);
+  const name = searchCommandName(route.application, search.target);
+  if (monitoring === undefined || name === undefined) {
+    return failed(mediaError(kind, "unsupported_capability"));
+  }
+  // An answer that proves the write was refused is final; any other answer,
+  // accepted or lost, is confirmed by reading the record again.
+  let failure: MediaError | undefined;
+  try {
+    await adapter.client.put(monitoring.route, monitoring.body([record.id], true));
+  } catch (error) {
+    failure = mediaErrorFor(kind, error);
+    if (toolErrorProvesNoEffect(failure.code)) {
+      return failed(failure);
+    }
+  }
+  const confirmed = await attempt(kind, () => readChild(adapter, request, candidate));
+  if (confirmed.ok && confirmed.value?.held !== true) {
+    return failed(failure ?? mediaError(kind, "unexpected_response"));
+  }
+  // Monitored, or perhaps monitored: either way it is searched for now, since
+  // a retry finding it monitored would report it in the library and start
+  // nothing.
+  try {
+    await startSearchCommand(adapter.client, route.application, search, name);
+  } catch (error) {
+    if (confirmed.ok) {
+      return {
+        ...succeeded(request, candidate, "added", undefined, [
+          ...warnings,
+          searchNotStartedWarning,
+        ]),
+        errors: [mediaError(kind, "partial_failure")],
+      };
+    }
+    // Neither the monitoring nor the search is known, and a retry finding the
+    // record held would start nothing, so both failures are kept and the
+    // search is left to the caller.
+    return {
+      warnings: [unconfirmedSearchWarning],
+      errors: [failure ?? confirmed.error, mediaErrorFor(kind, error)],
+    };
+  }
+  if (!confirmed.ok) {
+    return failed(failure ?? confirmed.error);
+  }
+  return succeeded(request, candidate, "added", undefined, warnings);
 }

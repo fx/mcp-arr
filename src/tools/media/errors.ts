@@ -7,7 +7,7 @@ import {
   toolErrorForThrown,
   toolErrorPolicy,
 } from "../errors.js";
-import { type DeclaredKind, declaredKindProfiles, type TitleKind } from "./kinds.js";
+import { type DeclaredKind, declaredKindProfiles } from "./kinds.js";
 
 /**
  * The `media` toolset's normalized failure.
@@ -170,10 +170,11 @@ export function mediaErrorFor(kind: DeclaredKind, thrown: unknown): MediaError {
 const settingNouns: Readonly<Record<MediaDefaultSetting, string>> = {
   qualityProfile: "quality profile",
   rootFolder: "root folder",
+  metadataProfile: "metadata profile",
 };
 
 function describeDeploymentProblem(
-  kind: TitleKind,
+  kind: DeclaredKind,
   problem: DeploymentProblem,
 ): { readonly message: string; readonly remediation: string } {
   const noun = declaredKindProfiles[kind].plural;
@@ -214,7 +215,7 @@ function describeDeploymentProblem(
  * concepts, because it is addressed to the operator through the caller and the
  * operator has to know which variable, or which setting, to change.
  */
-export function deploymentError(kind: TitleKind, problem: DeploymentProblem): MediaError {
+export function deploymentError(kind: DeclaredKind, problem: DeploymentProblem): MediaError {
   const { message, remediation } = describeDeploymentProblem(kind, problem);
   return {
     code: "deployment_configuration",
