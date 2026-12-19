@@ -178,7 +178,7 @@ The report is bounded by default: what an instance can do is listed, and what it
 
 One unreachable instance never fails the whole report, and an unconfigured application is reported without needing placeholder credentials.
 
-Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads, import inspection and reprocessing of a download or an artist's folder among them, its release search, grab, and automatic searches, its queue resolution apart from routing a download to manual import, and its job tools; no tool yet changes its library or imports into it.
+Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads, import inspection and reprocessing of a download or an artist's folder among them, its release search, grab, and automatic searches, its queue resolution apart from routing a download to manual import, monitoring and edits of the library records it already holds, and its job tools; no tool yet adds to, deletes from, renames in, or moves within its library, or imports into it, and the `media` toolset does not serve it.
 
 ## Media tools
 
