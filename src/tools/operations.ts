@@ -408,9 +408,9 @@ const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
 /**
  * The media applications the library writes below that name `libraryWrites`
  * serve: Sonarr, Radarr, and Lidarr. Written out for the same reason, so a
- * library write extended to Lidarr is one named here, and one that is not — an
- * add, a deletion, a file deletion, a rename, a move, a file-metadata edit —
- * still refuses it.
+ * library write extended to Lidarr is one named here, and one that is not — a
+ * deletion, a file deletion, a rename, a move, a file-metadata edit — still
+ * refuses it.
  */
 const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
 
@@ -946,9 +946,8 @@ const definitions = [
     "queue.resolve.route_to_manual_import",
     "arr_queue_resolve",
     "route_to_manual_import",
-    // Not Lidarr's yet: it hands a download on to manual import, and a later
-    // change adds Lidarr here.
-    media,
+    // Every application whose queue rows manual import can inspect.
+    acquisition,
     // Declared `read` because that is what it is: the transition sends no
     // upstream request and changes nothing, answering with the import
     // inspection to perform next. Declaring it `mutate` would have been the
@@ -988,7 +987,7 @@ const definitions = [
     "activity.change.mark_history_failed",
     "arr_activity_change",
     "mark_history_failed",
-    media,
+    acquisition,
     "mutate",
     activityChange,
   ),
@@ -996,7 +995,7 @@ const definitions = [
     "activity.change.remove_blocklist_record",
     "arr_activity_change",
     "remove_blocklist_record",
-    media,
+    acquisition,
     "mutate",
     activityChange,
   ),
@@ -1017,7 +1016,7 @@ const definitions = [
     "library.change.add_media",
     "arr_library_change",
     "add_media",
-    media,
+    libraryWrites,
     "mutate",
     libraryChange,
   ),

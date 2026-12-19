@@ -261,6 +261,22 @@ export interface FixtureInstanceOptions {
    * through {@link queueRows}, whether the instance acted on it later.
    */
   readonly loseQueueAnswers?: boolean;
+  /**
+   * Answers the paged `history` from these records, taken as the instance's
+   * whole history — a state no recorded instance is known to hold, since the
+   * recorded page is part of a longer history. A read is filtered by the
+   * download, the event type, and the artists it names, as Lidarr's is, and
+   * reports the count it matched, or {@link historyTotal}'s. Without them the
+   * recorded page answers every read unfiltered, its total the recorded one.
+   */
+  readonly historyRows?: (query: URLSearchParams) => readonly Record<string, unknown>[];
+  /** What a download-filtered `history` read reports as its total, as {@link queueTotal}. */
+  readonly historyTotal?: () => number | null | undefined;
+  /**
+   * Records a mark-failed, then drops the connection instead of answering, as
+   * a lost reply does.
+   */
+  readonly loseHistoryAnswers?: boolean;
 }
 
 export interface UpstreamSearch {
@@ -496,6 +512,31 @@ export async function startFixtureInstance(
       ...(query.has("sortDirection") ? { sortDirection: query.get("sortDirection") } : {}),
       ...totalOf(options.queueTotal?.(), held.length),
       records: held.slice((page - 1) * pageSize, page * pageSize),
+    };
+  };
+
+  /** Lidarr's `EntityHistoryEventType` numbers, for a read filtered by them. */
+  const historyEvents: Readonly<Record<string, string>> = { "1": "grabbed", "4": "downloadFailed" };
+
+  /** One read of the history, filtered by download and event type as Lidarr's paged route is. */
+  const historyPage = (query: URLSearchParams): unknown => {
+    const records = options.historyRows?.(query) ?? [];
+    const download = query.get("downloadId");
+    const events = query.getAll("eventType").map((type) => historyEvents[type]);
+    const artists = query.getAll("artistIds");
+    const matched = records.filter(
+      (record) =>
+        (download === null || record.downloadId === download) &&
+        (events.length === 0 || events.includes(String(record.eventType))) &&
+        (artists.length === 0 || artists.includes(String(record.artistId))),
+    );
+    const page = Number(query.get("page") ?? "1");
+    const pageSize = Number(query.get("pageSize") ?? "10");
+    return {
+      page,
+      pageSize,
+      ...totalOf(options.historyTotal?.(), matched.length),
+      records: matched.slice((page - 1) * pageSize, page * pageSize),
     };
   };
 
@@ -776,11 +817,19 @@ export async function startFixtureInstance(
           return;
         }
         const id = Number(failing[1]);
-        if (!pagedHasId(bodies.get("history"), id)) {
+        const held =
+          options.historyRows === undefined
+            ? pagedHasId(bodies.get("history"), id)
+            : options.historyRows(new URLSearchParams()).some((record) => record.id === id);
+        if (!held) {
           send(response, 404, { message: "unknown history record" });
           return;
         }
         failedHistory.push(id);
+        if (options.loseHistoryAnswers === true) {
+          request.socket.destroy();
+          return;
+        }
         response.writeHead(200);
         response.end();
         return;
@@ -969,6 +1018,10 @@ export async function startFixtureInstance(
 
     if (options.queueRows !== undefined && (route === "queue" || route === "queue/details")) {
       send(response, 200, inlineQueue(options.queueRows, route, url.searchParams));
+      return;
+    }
+    if (route === "history" && options.historyRows !== undefined) {
+      send(response, 200, historyPage(url.searchParams));
       return;
     }
 
