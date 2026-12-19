@@ -291,6 +291,20 @@ describe("media_fix for an album", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("deletes nothing when the title's read repeats the judged queue id and the id is respelled", async () => {
+    // Another album's entry under the same queue id, spelling the download id
+    // as the whole-queue read now spells the judged one.
+    staged.queue = [
+      queueRow(501),
+      { ...queueRow(501, { album: 65 }), downloadId: "example-download-1 " },
+    ];
+    staged.snapshot = () => [{ ...queueRow(501), downloadId: "example-download-1 " }];
+    const result = await fix();
+
+    expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.extentUnread }]);
+    expect(writes()).toEqual([]);
+  });
+
   it("leaves a download alone when the whole queue cannot be read", async () => {
     staged.total = () => 5_000;
     const result = await fix();

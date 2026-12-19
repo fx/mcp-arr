@@ -638,7 +638,8 @@ export interface MediaQueueRows {
   readonly items: readonly QueueItem[];
   /**
    * Each row's download identifier digested exactly as written, by queue item
-   * id, where it names one: what tells two spellings of one identifier apart.
+   * id, where it names one and no other row of the title carries the same id:
+   * what tells two spellings of one identifier apart.
    */
   readonly verbatimIdentities?: ReadonlyMap<number, string> | undefined;
   /**
@@ -685,10 +686,13 @@ export async function readQueueForMedia(
   // A row that names no title may be one of this title's — a season pack's
   // sibling, say — so the read is incomplete rather than merely smaller.
   const unowned = records.some((record) => mediaIdOf(profile, record) === undefined);
+  // Kept only for an id this title's rows carry once: under a repeated id,
+  // which row's identifier a digest belongs to is not established.
+  const owned = records.filter((record) => mediaIdOf(profile, record) === mediaId);
   const verbatim = new Map<number, string>();
-  for (const record of records) {
+  for (const record of owned) {
     const digest = verbatimOf(record.downloadId);
-    if (digest !== undefined) {
+    if (digest !== undefined && owned.filter((other) => other.id === record.id).length === 1) {
       verbatim.set(record.id, digest);
     }
   }
