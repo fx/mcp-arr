@@ -56,6 +56,7 @@ import {
   qualityResolution,
   qualitySchema,
   safeLabel,
+  safeUpstreamLabel,
   safeUpstreamText,
 } from "./parse.js";
 import { type ActivityRequestFor, withinWindow } from "./requests.js";
@@ -290,13 +291,16 @@ const maxStatusMessages = 20;
  * does not control, and one exception is how a sanitizer stops being a
  * guarantee and becomes a habit.
  */
-function safeLanguages(languages: z.infer<typeof languageList>): readonly string[] | undefined {
+function safeLanguages(
+  languages: z.infer<typeof languageList>,
+  withhold: SecretWithholder,
+): readonly string[] | undefined {
   const names = languageNames(languages);
   if (names === undefined) {
     return undefined;
   }
   const cleaned = names
-    .map((name) => safeLabel(name))
+    .map((name) => safeUpstreamLabel(name, withhold))
     .filter((name): name is string => name !== undefined);
   return cleaned.length === 0 ? undefined : cleaned;
 }
@@ -337,7 +341,7 @@ export function mapQueueItem(
     // Present only where the application names one, so a row from an
     // application with no albums carries no such member at all.
     ...defined("album", albumAssociation(profile, record.albumId)),
-    quality: qualityName(record.quality),
+    quality: qualityName(record.quality, withhold),
     resolution: qualityResolution(record.quality),
     evidence: {
       status,
@@ -366,11 +370,11 @@ export function mapQueueItem(
     // in a history record and nothing more.
     origin: present({
       protocol: protocolWord(profile, record.protocol),
-      indexer: safeLabel(record.indexer),
-      downloadClient: safeLabel(record.downloadClient),
+      indexer: safeUpstreamLabel(record.indexer, withhold),
+      downloadClient: safeUpstreamLabel(record.downloadClient, withhold),
       downloadIdentity: downloadIdentity(record.downloadId),
     }),
-    languages: detail === "full" ? safeLanguages(record.languages) : undefined,
+    languages: detail === "full" ? safeLanguages(record.languages, withhold) : undefined,
   };
 }
 
@@ -583,9 +587,9 @@ export function mapBlocklistRecord(
       "albums",
       levelAssociations((value) => albumAssociation(profile, value), record.albumIds),
     ),
-    quality: qualityName(record.quality),
+    quality: qualityName(record.quality, withhold),
     protocol: protocolWord(profile, record.protocol),
-    indexer: safeLabel(record.indexer),
+    indexer: safeUpstreamLabel(record.indexer, withhold),
     message: safeUpstreamText(record.message, withhold),
   };
 }
@@ -661,7 +665,9 @@ export async function readDiskSpace(
     window,
     map: (volume): DiskCondition => ({
       application: profile.application,
-      label: safeLabel(volume.label) ?? safeLabel(volume.path?.split(/[\\/]/u).at(-1)),
+      label:
+        safeUpstreamLabel(volume.label, client.withholdSecrets) ??
+        safeUpstreamLabel(volume.path?.split(/[\\/]/u).at(-1), client.withholdSecrets),
       freeBytes: count(volume.freeSpace),
       totalBytes: count(volume.totalSpace),
     }),
@@ -697,7 +703,7 @@ export function mapMediaHistoryRecord(
     episode: episodeAssociation(profile, record.episodeId),
     ...defined("album", albumAssociation(profile, record.albumId)),
     ...defined("track", levelAssociation(levelOf(profile, "track"), application, record.trackId)),
-    quality: qualityName(record.quality),
+    quality: qualityName(record.quality, withhold),
     downloadIdentity: downloadIdentity(record.downloadId),
     successful: flag(record.successful),
     data: detail === "full" ? historyData(profile, record.data, withhold) : undefined,

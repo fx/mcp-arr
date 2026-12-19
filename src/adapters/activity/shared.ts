@@ -25,7 +25,14 @@ import type {
   HistoryRecord,
 } from "./model.js";
 import { commandStatuses, healthSeverities, historyEventTypes } from "./model.js";
-import { closedWord, parseActivity, qualitySchema, safeLabel, safeUpstreamText } from "./parse.js";
+import {
+  closedWord,
+  parseActivity,
+  qualitySchema,
+  safeLabel,
+  safeUpstreamLabel,
+  safeUpstreamText,
+} from "./parse.js";
 import { type ActivityRequestFor, withinWindow } from "./requests.js";
 
 /**
@@ -80,9 +87,13 @@ export type HistoryDataBag = HistoryUpstream["data"];
  * below leave out is the first line of defence here; `safeLabel` is the second.
  * See {@link mediaHistoryData}.
  */
-export function dataText(data: HistoryDataBag, key: string): string | undefined {
+export function dataText(
+  data: HistoryDataBag,
+  key: string,
+  withhold: SecretWithholder,
+): string | undefined {
   const value = data?.[key];
-  return typeof value === "string" ? safeLabel(value) : undefined;
+  return typeof value === "string" ? safeUpstreamLabel(value, withhold) : undefined;
 }
 
 /**
@@ -133,13 +144,13 @@ export function mediaHistoryData(
   withhold: SecretWithholder,
 ): HistoryData | undefined {
   return present({
-    reason: dataText(data, "reason"),
-    indexer: dataText(data, "indexer"),
-    releaseGroup: dataText(data, "releaseGroup"),
+    reason: dataText(data, "reason", withhold),
+    indexer: dataText(data, "indexer", withhold),
+    releaseGroup: dataText(data, "releaseGroup", withhold),
     sizeBytes: dataNumber(data, "size"),
-    publishedDate: dataText(data, "publishedDate"),
-    protocol: dataText(data, "protocol"),
-    downloadClient: dataText(data, "downloadClient"),
+    publishedDate: dataText(data, "publishedDate", withhold),
+    protocol: dataText(data, "protocol", withhold),
+    downloadClient: dataText(data, "downloadClient", withhold),
     message: safeUpstreamText(
       typeof data?.message === "string" ? data.message : undefined,
       withhold,
@@ -296,7 +307,7 @@ export async function readHealth(
     map: (check): HealthCheck => ({
       application,
       severity: closedWord(check.type, healthSeverities, "unknown"),
-      source: safeLabel(check.source),
+      source: safeUpstreamLabel(check.source, client.withholdSecrets),
       message:
         safeUpstreamText(check.message, client.withholdSecrets) ??
         "the instance reported a health check with no message",
@@ -341,12 +352,15 @@ export async function readCommands(
     map: (command): CommandActivity => ({
       application,
       context: { application, commandId: command.id },
-      name: safeLabel(command.name) ?? safeLabel(command.commandName) ?? "unnamed command",
+      name:
+        safeUpstreamLabel(command.name, client.withholdSecrets) ??
+        safeUpstreamLabel(command.commandName, client.withholdSecrets) ??
+        "unnamed command",
       status: closedWord(command.status, commandStatuses, "unknown"),
       queued: safeLabel(command.queued),
       started: safeLabel(command.started),
       ended: safeLabel(command.ended),
-      trigger: safeLabel(command.trigger),
+      trigger: safeUpstreamLabel(command.trigger, client.withholdSecrets),
       message: safeUpstreamText(command.message, client.withholdSecrets),
     }),
   });

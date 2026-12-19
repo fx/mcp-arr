@@ -236,6 +236,18 @@ export function safeLabel(value: string | null | undefined): string | undefined 
 }
 
 /**
+ * {@link safeLabel}, with the configured API keys taken out around it as
+ * `publishableText` does: a name an operator, an indexer, or a download client
+ * chose may quote a key no credential shape would match.
+ */
+export function safeUpstreamLabel(
+  value: string | null | undefined,
+  withhold: SecretWithholder,
+): string | undefined {
+  return publishableText(value, withhold, safeLabel);
+}
+
+/**
  * The longest a segment may be and still read as a name rather than a folder.
  *
  * The taxonomies {@link safeTaxonomyLabel} spares are terse by construction —
@@ -418,8 +430,11 @@ export const qualitySchema = z
   })
   .nullish();
 
-export function qualityName(value: z.infer<typeof qualitySchema>): string | undefined {
-  return safeLabel(value?.quality?.name);
+export function qualityName(
+  value: z.infer<typeof qualitySchema>,
+  withhold: SecretWithholder,
+): string | undefined {
+  return safeUpstreamLabel(value?.quality?.name, withhold);
 }
 
 /**

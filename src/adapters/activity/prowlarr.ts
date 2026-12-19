@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
+import type { SecretWithholder } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import {
   count,
@@ -20,6 +21,7 @@ import {
   maxTitleLength,
   parseActivity,
   safeLabel,
+  safeUpstreamLabel,
   safeUpstreamText,
 } from "./parse.js";
 import type { ActivityRequestFor } from "./requests.js";
@@ -132,12 +134,15 @@ export function indexerRef(id: number | null | undefined, name?: string | undefi
  * that second defence only holds while every key here stays on the strict
  * sanitizer. Nothing here may be moved onto the tolerant one.
  */
-function prowlarrHistoryData(data: HistoryDataBag): HistoryData | undefined {
+function prowlarrHistoryData(
+  data: HistoryDataBag,
+  withhold: SecretWithholder,
+): HistoryData | undefined {
   return present({
-    queryType: dataText(data, "queryType"),
+    queryType: dataText(data, "queryType", withhold),
     queryResults: dataNumber(data, "queryResults"),
     elapsedTimeMs: dataNumber(data, "elapsedTime"),
-    publishedDate: dataText(data, "publishedDate"),
+    publishedDate: dataText(data, "publishedDate", withhold),
   });
 }
 
@@ -162,7 +167,10 @@ export async function readProwlarrHistory(
     indexer: count(record.indexerId) === undefined ? undefined : indexerRef(record.indexerId),
     downloadIdentity: downloadIdentity(record.downloadId),
     successful: record.successful ?? undefined,
-    data: request.detail === "full" ? prowlarrHistoryData(record.data) : undefined,
+    data:
+      request.detail === "full"
+        ? prowlarrHistoryData(record.data, client.withholdSecrets)
+        : undefined,
   });
 
   return readHistory(client, window, request, { application, map });
@@ -222,7 +230,10 @@ export async function readIndexerStatistics(
     window,
     map: (record): IndexerStatistic => ({
       application,
-      indexer: indexerRef(record.indexerId, safeLabel(record.indexerName)),
+      indexer: indexerRef(
+        record.indexerId,
+        safeUpstreamLabel(record.indexerName, client.withholdSecrets),
+      ),
       queries: count(record.numberOfQueries),
       grabs: count(record.numberOfGrabs),
       rssQueries: count(record.numberOfRssQueries),

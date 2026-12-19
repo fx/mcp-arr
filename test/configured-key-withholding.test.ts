@@ -27,6 +27,23 @@ const freeText = new Set(["title", "sourceTitle", "message", "messages", "errorM
 /** Those, and the labels a release or an import candidate is scrubbed in. */
 const labelled = new Set([...freeText, "reason", "indexer", "releaseGroup", "name"]);
 
+/**
+ * The names an activity view publishes as labels: quality and language names,
+ * indexers and download clients, history data, a health check's source, a
+ * command's name and trigger, and a volume's label. Dates are left out.
+ */
+const activityLabels = new Set([
+  "name",
+  "commandName",
+  "indexer",
+  "downloadClient",
+  "reason",
+  "releaseGroup",
+  "source",
+  "trigger",
+  "label",
+]);
+
 /** Every string under the given field names, in every record, with the key appended. */
 function planted(value: unknown, fields: ReadonlySet<string>, field?: string): unknown {
   if (typeof value === "string") {
@@ -43,17 +60,25 @@ function planted(value: unknown, fields: ReadonlySet<string>, field?: string): u
   return value;
 }
 
-const routes = ["queue", "history", "blocklist", "health", "command"] as const;
-const bodies = new Map<string, unknown>();
+const routes = ["queue", "history", "blocklist", "health", "command", "diskspace"] as const;
+const texts = new Map<string, unknown>();
+const labels = new Map<string, unknown>();
 
 beforeAll(async () => {
-  bodies.set("system/status", await activityFixture("sonarr", "system/status"));
+  const status = await activityFixture("sonarr", "system/status");
+  texts.set("system/status", status);
+  labels.set("system/status", status);
   for (const route of routes) {
-    bodies.set(route, planted(await activityFixture("sonarr", route), freeText));
+    const recorded = await activityFixture("sonarr", route);
+    texts.set(route, planted(recorded, freeText));
+    labels.set(route, planted(recorded, activityLabels));
   }
 });
 
-async function activity(view: string): Promise<ToolResult<unknown>> {
+async function activity(
+  view: string,
+  bodies: ReadonlyMap<string, unknown>,
+): Promise<ToolResult<unknown>> {
   const context = createTestToolContext({
     fetch: async (url) => {
       const route = new URL(url).pathname.replace(/^.*\/api\/v3\//u, "");
@@ -77,7 +102,18 @@ async function activity(view: string): Promise<ToolResult<unknown>> {
 describe("arr_activity_query", () => {
   for (const view of ["queue", "history", "blocklist", "health", "commands"]) {
     it(`withholds a configured key from the titles and messages of the ${view} view`, async () => {
-      const result = await activity(view);
+      const result = await activity(view, texts);
+
+      expect(result.applications[0]?.status, view).toBe("ok");
+      const published = JSON.stringify(result);
+      expect(published, view).not.toContain(key);
+      expect(published, view).toContain("[redacted key]");
+    });
+  }
+
+  for (const view of ["queue", "history", "blocklist", "health", "commands", "disk_space"]) {
+    it(`withholds a configured key from the labels of the ${view} view`, async () => {
+      const result = await activity(view, labels);
 
       expect(result.applications[0]?.status, view).toBe("ok");
       const published = JSON.stringify(result);
