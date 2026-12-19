@@ -3,6 +3,7 @@ import { fileIdentity, reprocessCandidate } from "../src/adapters/import/candida
 import {
   blockingRejections,
   checkFreeSpace,
+  checkFreeSpaceTogether,
   compileCorrections,
   isImportable,
   type MappingCorrections,
@@ -962,6 +963,49 @@ describe("free space", () => {
     expect(
       await checkFreeSpace(running.client, "sonarr", "/media/example", undefined),
     ).toMatchObject({ status: "unknown" });
+  });
+
+  it("sums what several destinations receive onto the one mount they share", async () => {
+    const running = instance({
+      diskspace: [
+        { path: "/media", freeSpace: 1_500, totalSpace: 100_000 },
+        { path: "/media/example/nested", freeSpace: 900, totalSpace: 9_000 },
+      ],
+    });
+    const demands = (bytes: number) => [
+      { destination: "/media/example/one", bytes },
+      { destination: "/media/example/two", bytes },
+    ];
+
+    // Each fits alone; together they do not, because they share one disk.
+    expect(await checkFreeSpaceTogether(running.client, "sonarr", demands(750))).toEqual({
+      status: "sufficient",
+    });
+    expect(await checkFreeSpaceTogether(running.client, "sonarr", demands(800))).toEqual({
+      status: "insufficient",
+      freeBytes: 1_500,
+      requiredBytes: 1_600,
+    });
+    // A nested mount is counted on its own, not against the root above it.
+    expect(
+      await checkFreeSpaceTogether(running.client, "sonarr", [
+        { destination: "/media/example/one", bytes: 1_000 },
+        { destination: "/media/example/nested/two", bytes: 900 },
+      ]),
+    ).toEqual({ status: "sufficient" });
+  });
+
+  it("answers unknown where any destination is on no reported mount", async () => {
+    const running = instance({
+      diskspace: [{ path: "/media", freeSpace: 1_000_000, totalSpace: 2_000_000 }],
+    });
+
+    expect(
+      await checkFreeSpaceTogether(running.client, "sonarr", [
+        { destination: "/media/example", bytes: 1 },
+        { destination: "/media2/example", bytes: 2 },
+      ]),
+    ).toEqual({ status: "unknown", requiredBytes: 2 });
   });
 });
 

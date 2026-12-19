@@ -289,6 +289,7 @@ async function main() {
     validateSanitizedValue,
     fail,
     approved.application,
+    approved.route,
   );
   const fixture = {
     metadata: {

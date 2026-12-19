@@ -42,6 +42,7 @@ const externalIdBases = {
   tvRageId: 500_000,
   tadbId: 600_000,
   discogsId: 700_000,
+  importRowId: 900_000,
 };
 
 const maxStandInOrdinal = 9_999;
@@ -419,6 +420,27 @@ export function identifyingFieldOf(key, parent, container) {
   return fieldsByKey[key];
 }
 
+/**
+ * The fields a route's own records carry that identify something whatever
+ * else sits beside them, keyed by route and then by key.
+ *
+ * Every application numbers a manual-import row by a digest of its file's
+ * path, so the row's number stands for where the file is. A row is known by
+ * the route that returned it rather than by the fields beside its number,
+ * which a row may lack; only a record at the top of the route's body is one,
+ * never an object nested in it, where `id` is a library's own.
+ */
+const routeRecordFields = {
+  manualimport: { id: "externalId:importRowId" },
+};
+
+/** The field a record a route returns at the top of its body holds under `key`. */
+export function routeRecordFieldOf(route, key) {
+  return route === undefined || !Object.hasOwn(routeRecordFields, route)
+    ? undefined
+    : routeRecordFields[route][key];
+}
+
 /** What a `name` names, which depends on what it is the name of. */
 function nameFieldOf(parent, container) {
   if (container === "customFormats" || "specifications" in parent || "score" in parent) {
@@ -617,6 +639,7 @@ const standInForms = {
   "externalId:tvRageId": /^50\d{4}$/u,
   "externalId:tadbId": /^60\d{4}$/u,
   "externalId:discogsId": /^70\d{4}$/u,
+  "externalId:importRowId": /^90\d{4}$/u,
   musicBrainzId: /^00000000-0000-4000-8000-\d{12}$/u,
   catalogId: /^example-catalog-\d+$/u,
   catalogIdNumber: /^80\d{4}$/u,

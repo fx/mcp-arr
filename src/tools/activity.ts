@@ -90,13 +90,14 @@ function isAllowedKind<TKind extends MediaRecordKind>(
  * same two sets, so what a minter accepts and what the contract admits are one
  * decision rather than two that can drift.
  */
-const associatedRecordKinds = ["series", "movie", "artist"] as const;
+export const associatedRecordKinds = ["series", "movie", "artist"] as const;
 const associatedEpisodeKinds = ["episode"] as const;
-const associatedAlbumKinds = ["album"] as const;
+export const associatedAlbumKinds = ["album"] as const;
 const associatedTrackKinds = ["track"] as const;
 
 /**
- * Mints the media references one query's results carry.
+ * Mints the media references one query's results carry — an activity query's,
+ * and an import inspection's album mappings.
  *
  * Identities are deduplicated by the model's own key, so a queue page whose
  * rows all belong to one series mints exactly one reference for it, and nothing
@@ -106,7 +107,7 @@ const associatedTrackKinds = ["track"] as const;
  * fingerprint covers the identity alone. Inventing state for it would be a
  * false snapshot.
  */
-function createMediaMinter(references: ReferenceStore) {
+export function createMediaMinter(references: ReferenceStore) {
   const minted = new Map<string, string>();
 
   return <TKind extends MediaRecordKind>(ref: MediaRef, allowed: readonly TKind[]) => {

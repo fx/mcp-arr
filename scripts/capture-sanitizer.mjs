@@ -7,6 +7,7 @@ import {
   insideTagBlock,
   isKeyValuePair,
   isProviderField,
+  routeRecordFieldOf,
   tagBlockFieldOf,
 } from "./fixture-contract.mjs";
 
@@ -32,13 +33,15 @@ import {
  *
  * Which words a closed list admits depends on the application the body is
  * recorded from, `application`, so a word another application ships is
- * replaced as text rather than kept.
+ * replaced as text rather than kept. `route` is the route the body answers,
+ * which decides what a record at the top of the body holds whatever fields sit
+ * beside it.
  *
  * It is a module of its own so the contract test can run the capture's own
  * replacement over every rule and field the contract defines, without an
  * instance; `fail` is how the caller stops on a body it cannot write.
  */
-export function createSanitizer(screen, fail, application) {
+export function createSanitizer(screen, fail, application, route = undefined) {
   const replacements = new Map();
   const keyReplacements = new Map();
   const identifying = createIdentifyingNeutralizer({ application });
@@ -192,12 +195,21 @@ export function createSanitizer(screen, fail, application) {
    * `context` is where a value sits: the key it is under, the object that key
    * is in, and the key that object sits under, which decide what some fields
    * name. A list's items, however deeply lists nest, sit where the list does.
+   * Called with none, the value is the body itself, whose direct items are
+   * its route's records.
    */
-  const sanitize = (value, context = {}) => {
+  const sanitize = (value, context = { body: true }) => {
     if (Array.isArray(value)) {
       // Only a list's direct items are covered by the field that named it.
       return value.map((item) =>
-        sanitize(item, Array.isArray(item) ? { ...context, classified: false } : context),
+        sanitize(
+          item,
+          Array.isArray(item)
+            ? { ...context, classified: false }
+            : context.body === true
+              ? { ...context, body: false, record: true }
+              : context,
+        ),
       );
     }
     if (typeof value === "object" && value !== null) {
@@ -222,9 +234,12 @@ export function createSanitizer(screen, fail, application) {
       const redactSiblingValue =
         context.tags === undefined && context.fact === undefined && isProviderField(value);
       return objectOf(value, (key, child, disposition) => {
+        // A record its route returns is judged by what the route says it holds.
         const field =
           disposition === "keep" && context.fact === undefined
-            ? identifyingFieldOf(key, value, context.key)
+            ? ((context.record === true || context.body === true
+                ? routeRecordFieldOf(route, key)
+                : undefined) ?? identifyingFieldOf(key, value, context.key))
             : undefined;
         // A fact's context passes to every descendant, whatever its key.
         const fact = context.fact ?? factOf(field);
