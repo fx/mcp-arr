@@ -829,7 +829,7 @@ function settledGuard(
     if (claim === undefined) {
       return createToolError({
         code: "unexpected_response",
-        message: `${application}: a ${profile.record.kind} this write touches names no metadata identifier, so the write cannot be serialized with others to it, and nothing was sent`,
+        message: `${application}: a ${profile.record.kind} this write touches names no metadata identifier, so this item's write cannot be serialized with others to it and was not sent`,
         application,
       });
     }
