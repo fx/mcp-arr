@@ -120,7 +120,7 @@ Additionally:
   - [ ] Test the settled-artist guard on a loopback stub for `add_media` of an album under an existing artist, `set_monitoring` on albums and on artists, and `edit_media`: serving the artist record with `addOptions` present — with its `RefreshArtist` command queued, started, or already failed — refuses as `conflict` and writes nothing; serving it without `addOptions` — even with a refresh command still running — proceeds; a plan made settled and applied after the stub re-arms the options is refused at apply; and no artist write carries `addOptions`. The pending state is an unobserved state served as a captured `artist` record with `addOptions` added inline, and the PR lists it
   - [ ] Test each intent's request and disclosure — explicit deletion flags, file deletion reported as requested and unconfirmed for artist and album deletions with `deleteFiles: true` and as not requested with `deleteFiles: false`, the album-refresh caveat, the queued move on edit, on-disk track-file deletion, cross-album bulk refusal — through the same matrix
   - [ ] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
-  - [ ] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0041](./0041-lidarr-acquisition-and-import.md) has not already, with their tests
+  - [x] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0041](./0041-lidarr-acquisition-and-import.md) has not already, with their tests
 - [x] Amend [Library Management](../specs/library-management/) with its Lidarr requirements and a changelog row
 
 ## Open Questions
