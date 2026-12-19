@@ -723,6 +723,41 @@ describe("Lidarr edits", () => {
 });
 
 describe("Lidarr deletions", () => {
+  it("deletes a track file, and an album with its files, when a file names an unreadable artist", async () => {
+    const album = await albumRecord(albumOne);
+    const [file] = (await view({ view: "track_files", artist: (await artistRecord()).reference }))
+      .filter((published) => published.id !== undefined)
+      .filter((published) =>
+        lidarr
+          .trackFiles()
+          .some((held) => String(held.id) === published.id && held.albumId === albumOne),
+      );
+    const held = lidarr.trackFiles().find((candidate) => String(candidate.id) === file?.id);
+    if (held === undefined) {
+      throw new Error("Expected a track file of the album");
+    }
+    // An artist id that is not an identifier, on a file deleted by its album:
+    // an unobserved state.
+    held.artistId = "x";
+
+    const deleted = await change({
+      intent: "delete_file",
+      mode: "apply",
+      files: [file?.reference],
+    });
+    expect(deleted.status).toBe("ok");
+    expect(sent("DELETE", `trackfile/${String(held.id)}`)).toHaveLength(1);
+    const withFiles = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: true,
+    });
+    expect(withFiles.status).toBe("ok");
+    expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
+  });
+
   it("deletes an album with its files when one file carries a field the deletion does not read", async () => {
     const album = await albumRecord(albumOne);
     const file = lidarr.trackFiles().find((held) => held.albumId === albumOne);

@@ -100,19 +100,26 @@ export type FileResource = z.infer<typeof fileResourceSchema>;
 
 /**
  * What a file deletion depends on, and nothing else: the file, where it is,
- * and the record it is filed under. A field it does not read, malformed, must
- * not stop it, as the architecture's field-shape tolerance requires.
+ * and the record the application groups its file deletions by. Every other
+ * field is ignored rather than validated, so one it does not read, malformed,
+ * cannot stop it, as the architecture's field-shape tolerance requires.
  */
-const deletionFileSchema = fileResourceSchema.pick({
-  id: true,
-  seriesId: true,
-  movieId: true,
-  artistId: true,
-  albumId: true,
-  path: true,
-});
+function deletionFileSchema(application: MediaApplication): z.ZodType<DeletionFile> {
+  const parent = mediaApplicationProfiles[application].file.parent.field;
+  // Typed by hand: the parent's field is named by the profile, so the schema's
+  // own inference cannot know it.
+  return z.looseObject({
+    id: upstreamId,
+    path: upstreamText,
+    [parent]: optionalUpstreamId,
+  }) as unknown as z.ZodType<DeletionFile>;
+}
 
-export type DeletionFile = z.infer<typeof deletionFileSchema>;
+export interface DeletionFile {
+  readonly id: number;
+  readonly path?: string | null | undefined;
+  readonly [field: string]: unknown;
+}
 
 export function fileResourcePath(kind: MediaFileKind, id: number): string {
   return `${fileRoutes[kind]}/${id}`;
@@ -144,7 +151,12 @@ export function parseDeletionFile(
   kind: MediaFileKind,
   id: number,
 ): DeletionFile {
-  return parseUpstream(deletionFileSchema, body, application, fileResourcePath(kind, id));
+  return parseUpstream(
+    deletionFileSchema(application),
+    body,
+    application,
+    fileResourcePath(kind, id),
+  );
 }
 
 /**
@@ -159,7 +171,7 @@ export async function readParentFiles(
   const profile = mediaApplicationProfiles[application];
   const route = profile.file.route;
   const body = await client.get(route, { [profile.file.parent.field]: parentId });
-  return parseUpstream(z.array(deletionFileSchema), body, application, route);
+  return parseUpstream(z.array(deletionFileSchema(application)), body, application, route);
 }
 
 /**
