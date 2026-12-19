@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ApplicationId } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
+import type { TitleLocks } from "../src/state/title-locks.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
@@ -1365,6 +1366,54 @@ describe("arr_library_change delete_media", () => {
       "the record was removed; deletion of its files was requested and is unconfirmed",
       "the application skips deleting this series's files when its folder is, or contains, another series's folder",
     ]);
+  });
+
+  it("takes no claim and reads nothing more for a Sonarr or Radarr deletion", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
+    const movie = (await movieRecords())[0];
+    const files = await movieFileRecords(requireReference(movie?.reference, "movie"));
+    const asked: (readonly string[])[] = [];
+    const titleLocks: TitleLocks = {
+      run: state.titleLocks.run,
+      runAll(keys, action) {
+        asked.push(keys);
+        return state.titleLocks.runAll(keys, action);
+      },
+      get size() {
+        return state.titleLocks.size;
+      },
+    };
+    context = createTestToolContext({
+      environment: allApplicationsEnvironment,
+      fetch: instances.fetch,
+      state: { ...state, titleLocks },
+    });
+    const reads = (from: number) =>
+      instances.requests
+        .slice(from)
+        .filter((request) => request.method === "GET")
+        .map((request) => `${request.application} ${request.route}`);
+
+    const before = instances.requests.length;
+    const deleted = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [series.reference],
+      deleteFiles: false,
+      addImportListExclusion: false,
+    });
+    expect(deleted.status).toBe("ok");
+    expect(reads(before)).toEqual(["sonarr system/status", "sonarr series/14"]);
+
+    const fileBefore = instances.requests.length;
+    const removed = await change({
+      intent: "delete_file",
+      mode: "apply",
+      files: [requireReference(files[0]?.reference, "movie file")],
+    });
+    expect(removed.status).toBe("ok");
+    expect(reads(fileBefore)).toEqual(["radarr system/status", "radarr moviefile/501"]);
+    expect(asked.every((keys) => keys.length === 0)).toBe(true);
   });
 
   it("refuses a plan whose record no longer holds what the plan disclosed", async () => {

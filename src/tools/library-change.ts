@@ -73,7 +73,6 @@ import {
   mediaApplicationProfiles,
   modelsSeasons,
 } from "../adapters/media-application.js";
-
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError } from "../http/errors.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
@@ -816,6 +815,10 @@ function titleIdOf(
  * Every title found settled is also a claim the write must hold, by its
  * metadata identifier, so a title that names none fails the items resting on
  * it: nothing could serialize a write to it with another.
+ *
+ * A deletion or a rename does not race an add's pending actions, so it reads
+ * its titles only for their claims: with `settles` false, a pending title is
+ * not refused and nothing joins the read set.
  */
 interface SettledGuard {
   /** The refusal of one record of a kind, or `undefined` once its title has settled. */
@@ -831,6 +834,7 @@ interface SettledGuard {
 function settledGuard(
   invocation: OperationInvocation,
   application: MediaApplication,
+  settles = true,
 ): SettledGuard {
   const profile = mediaApplicationProfiles[application];
   const titles = new Map<number, Promise<Resolved<UpstreamResource>>>();
@@ -838,7 +842,7 @@ function settledGuard(
   let refused: ToolError | undefined;
 
   const accept = (title: UpstreamResource): ToolError | undefined => {
-    if (hasPendingAddOptions(title)) {
+    if (settles && hasPendingAddOptions(title)) {
       refused ??= pendingAddConflict(invocation, profile);
       return refused;
     }
@@ -896,7 +900,9 @@ function settledGuard(
       if (titleId === undefined) {
         return conflict(
           invocation,
-          `this record names no ${profile.record.kind}, so whether that ${profile.record.kind} has finished being added cannot be read`,
+          settles
+            ? `this record names no ${profile.record.kind}, so whether that ${profile.record.kind} has finished being added cannot be read`
+            : `this record names no ${profile.record.kind}, so a write to it cannot be serialized with others to that ${profile.record.kind}`,
         );
       }
       const title = await readTitle(titleId);
@@ -904,7 +910,7 @@ function settledGuard(
     },
     refusal: () => refused,
     observations: () =>
-      [...settled.keys()].map((id) => ({
+      [...(settles ? settled.keys() : [])].map((id) => ({
         key: `settled:${profile.record.kind}:${id}`,
         value: { pendingAdd: false },
       })),
@@ -1518,6 +1524,7 @@ async function readDeletePreconditions(
   // established neither its title nor that it is gone.
   let unfiledChild = false;
   let unreadChild: ToolError | undefined;
+  const guard = settledGuard(invocation, application, false);
 
   for (const reference of intent.items) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -1564,6 +1571,11 @@ async function readDeletePreconditions(
       } else {
         childTitles.add(titleId);
       }
+    }
+    const unclaimed = await guard.check(resource, checked.value);
+    if (unclaimed !== undefined) {
+      items.push({ reference, error: unclaimed, observation: unreadable(unclaimed) });
+      continue;
     }
 
     // A record files are grouped under has no folder of its own to observe, so
@@ -1628,6 +1640,10 @@ async function readDeletePreconditions(
   // whose record names none would be sent, so it refuses any selection.
   if (unreadChild !== undefined && selectedTitles.size > 0) {
     return blocked(unreadChild);
+  }
+  const refusal = guard.refusal();
+  if (refusal !== undefined) {
+    return blocked(refusal);
   }
   if (unfiledChild) {
     return blocked(
@@ -1715,7 +1731,12 @@ async function readDeletePreconditions(
     effects,
   };
 
-  return { status: "ok", validated: context, observations: itemObservationsFor("media", items) };
+  return {
+    status: "ok",
+    validated: context,
+    observations: itemObservationsFor("media", items),
+    claims: guard.claims(),
+  };
 }
 
 /** Whether an upstream value names a path at all: a string that is not blank. */
@@ -2055,6 +2076,29 @@ async function readFilePreconditions(
     return blocked(grouping);
   }
 
+  // A file deletion is claimed by the title of the one record its files are
+  // grouped under: a Lidarr track file's album's artist.
+  const profile = mediaApplicationProfiles[application];
+  const guard = settledGuard(invocation, application, false);
+  const parentId = read.selected[0]?.parentId;
+  if (intent.intent === "delete_file" && profile.pendingAddOptions && parentId !== undefined) {
+    let parent: UpstreamResource;
+    try {
+      parent = await readRecordResource(
+        invocation.adapter.client,
+        application,
+        profile.file.parent.kind,
+        parentId,
+      );
+    } catch (error) {
+      return blocked(toolErrorForThrown(error, application));
+    }
+    const unclaimed = await guard.check(parent, profile.file.parent.kind);
+    if (unclaimed !== undefined) {
+      return blocked(unclaimed);
+    }
+  }
+
   let resolved: ResolvedFileChanges = { changes: {}, observations: [] };
   if (intent.intent === "update_file_metadata") {
     const changes = await readFileChanges(invocation, application, intent.changes);
@@ -2124,6 +2168,7 @@ async function readFilePreconditions(
     status: "ok",
     validated: context,
     observations: [...resolved.observations, ...itemObservationsFor("file", items)],
+    claims: guard.claims(),
   };
 }
 
@@ -2226,6 +2271,11 @@ async function readRenamePreconditions(
       conflict(invocation, `this record names no ${profile.record.kind} to rename its files under`),
     );
   }
+  const guard = settledGuard(invocation, application, false);
+  const unclaimed = await guard.check(resource, readKind);
+  if (unclaimed !== undefined) {
+    return blocked(unclaimed);
+  }
   const proposals = await readRenameProposals(invocation.adapter.client, application, {
     kind: child ? profile.record.kind : readKind,
     id: titleId,
@@ -2304,6 +2354,7 @@ async function readRenamePreconditions(
         ]),
       },
     ],
+    claims: guard.claims(),
   };
 }
 
@@ -2448,10 +2499,11 @@ export const libraryChangePreconditions: PreconditionReader = async (invocation)
  *
  * Only an application that keeps an added title's pending add actions on its
  * record needs them, because only there can a write race what an add left
- * pending. For it, a monitoring change and an edit take one claim per title
- * they touch — the artist an artist reference names, or the one an album
- * reference is filed under — so two writes to one artist, or a write and a
- * removal of it, run one after the other.
+ * pending. For it, a monitoring change, an edit, a deletion, and a rename take
+ * one claim per title they touch — the artist an artist reference names, the
+ * one an album reference is filed under, or the one a track file's album is —
+ * so two writes to one artist, or a write and a removal of it, run one after
+ * the other.
  *
  * The keys are read here, before they are held, and read again by the
  * precondition read under them, which reports the titles it decided on. Every
@@ -2466,14 +2518,10 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     return [];
   }
   const intent = parseIntent(invocation);
-  if (
-    !intent.ok ||
-    (intent.value.intent !== "set_monitoring" && intent.value.intent !== "edit_media")
-  ) {
+  if (!intent.ok) {
     return [];
   }
   const profile = mediaApplicationProfiles[application.value];
-  const kinds = intent.value.intent === "edit_media" ? editableKinds : monitorableKinds;
   const reads = new Map<string, Promise<UpstreamResource | undefined>>();
   const read = (kind: MediaRecordKind, id: number): Promise<UpstreamResource | undefined> => {
     const path = recordResourcePath(kind, id);
@@ -2487,18 +2535,10 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     return answer;
   };
 
-  const claimOf = async (reference: string): Promise<string | undefined> => {
-    const identity = resolveMediaIdentity(invocation, reference, "items");
-    // The kinds the intent accepts, as `readItems` checks them, so an item it
-    // refuses by its kind claims nothing.
-    const checked = identity.ok
-      ? checkItemKind(invocation, application.value, kinds, identity.value.kind)
-      : undefined;
-    if (!identity.ok || checked === undefined || !checked.ok) {
-      return undefined;
-    }
-    const kind = checked.value;
-    const record = await read(kind, identity.value.id);
+  const claimOfRecord = async (
+    kind: MediaRecordKind,
+    record: UpstreamResource | undefined,
+  ): Promise<string | undefined> => {
     const titleId = record === undefined ? undefined : titleIdOf(record, profile);
     const title =
       kind === profile.record.kind
@@ -2508,17 +2548,71 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
           : await read(profile.record.kind, titleId);
     return title === undefined ? undefined : titleClaim(profile, title);
   };
+  // The kinds the intent accepts, as its precondition read checks them, so an
+  // item it refuses by its kind claims nothing.
+  const recordClaim =
+    (kinds: readonly MediaRecordKind[]) =>
+    async (reference: string): Promise<string | undefined> => {
+      const identity = resolveMediaIdentity(invocation, reference, "items");
+      const checked = identity.ok
+        ? checkItemKind(invocation, application.value, kinds, identity.value.kind)
+        : undefined;
+      if (!identity.ok || checked === undefined || !checked.ok) {
+        return undefined;
+      }
+      return claimOfRecord(checked.value, await read(checked.value, identity.value.id));
+    };
+  // A file is claimed by the title of the record its files are grouped under.
+  const fileClaim = async (reference: string): Promise<string | undefined> => {
+    const identity = resolveFileIdentity(invocation, application.value, reference);
+    const file = identity.ok
+      ? await readFileResource(
+          invocation.adapter.client,
+          application.value,
+          identity.value.kind,
+          identity.value.id,
+        ).catch(() => undefined)
+      : undefined;
+    const parentId =
+      identity.ok && file !== undefined ? fileParentId(identity.value.kind, file) : undefined;
+    const kind = profile.file.parent.kind;
+    return parentId === undefined ? undefined : claimOfRecord(kind, await read(kind, parentId));
+  };
 
-  // Every read above settles rather than rejects, so a batch never abandons
-  // a read still in flight.
+  switch (intent.value.intent) {
+    case "set_monitoring":
+      return claimsInBatches(intent.value.items, recordClaim(monitorableKinds));
+    case "edit_media":
+      return claimsInBatches(intent.value.items, recordClaim(editableKinds));
+    case "delete_media":
+      return claimsInBatches(intent.value.items, recordClaim(deletableKinds));
+    case "rename":
+      return claimsInBatches([intent.value.media], recordClaim(renamableKinds));
+    case "delete_file":
+      return claimsInBatches(intent.value.files, fileClaim);
+    case "add_media":
+    case "update_file_metadata":
+    case "move_media":
+      return [];
+  }
+};
+
+/**
+ * Looks up each reference's claim a few at a time, and returns the keys in
+ * reference order, whichever read answers first. Every lookup settles rather
+ * than rejects, so a batch never abandons a read still in flight.
+ */
+async function claimsInBatches(
+  references: readonly string[],
+  claimOf: (reference: string) => Promise<string | undefined>,
+): Promise<readonly string[]> {
   const keys: string[] = [];
-  const items = intent.value.items;
-  for (let index = 0; index < items.length; index += claimConcurrency) {
-    const found = await Promise.all(items.slice(index, index + claimConcurrency).map(claimOf));
+  for (let index = 0; index < references.length; index += claimConcurrency) {
+    const found = await Promise.all(references.slice(index, index + claimConcurrency).map(claimOf));
     keys.push(...found.filter((key) => key !== undefined));
   }
   return keys;
-};
+}
 
 /** How many items' claims are looked up at once. */
 const claimConcurrency = 4;
