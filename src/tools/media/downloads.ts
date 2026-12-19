@@ -1,12 +1,11 @@
-import { profileFor, readQueueForMedia, readQueueSnapshot } from "../../adapters/activity/media.js";
+import {
+  type MediaProfile,
+  profileFor,
+  readQueueForMedia,
+  readQueueSnapshot,
+} from "../../adapters/activity/media.js";
 import type { QueueItem } from "../../adapters/activity/model.js";
 import { readCommands } from "../../adapters/activity/shared.js";
-import {
-  type AlbumGroupRequest,
-  heldKey,
-  readHeldTracks,
-  validateAlbumImport,
-} from "../../adapters/import/albums.js";
 import {
   type CandidateOrigin,
   readMediaFolder,
@@ -31,7 +30,6 @@ import {
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { PendingAction, PendingOutcome } from "../../state/download-claims.js";
 import type { UpstreamCommandObservation } from "../../state/jobs.js";
-import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import {
   type DeclaredKind,
@@ -75,11 +73,14 @@ export interface Download {
   readonly rows: readonly QueueItem[];
 }
 
-function keyOf(item: QueueItem): { readonly key: string; readonly identified: boolean } {
-  const identity = item.origin?.downloadIdentity;
+function keyOf(
+  application: string,
+  identity: string | undefined,
+  queueItemId: number,
+): { readonly key: string; readonly identified: boolean } {
   return identity === undefined
-    ? { key: `${item.application}\u0000row:${item.context.queueItemId}`, identified: false }
-    : { key: `${item.application}\u0000id:${identity}`, identified: true };
+    ? { key: `${application}\u0000row:${queueItemId}`, identified: false }
+    : { key: `${application}\u0000id:${identity}`, identified: true };
 }
 
 /**
@@ -88,7 +89,11 @@ function keyOf(item: QueueItem): { readonly key: string; readonly identified: bo
 export function groupDownloads(items: readonly QueueItem[]): Download[] {
   const groups = new Map<string, { identified: boolean; rows: QueueItem[] }>();
   for (const item of items) {
-    const { key, identified } = keyOf(item);
+    const { key, identified } = keyOf(
+      item.application,
+      item.origin?.downloadIdentity,
+      item.context.queueItemId,
+    );
     const group = groups.get(key);
     if (group === undefined) {
       groups.set(key, { identified, rows: [item] });
@@ -145,20 +150,18 @@ export const downloadReasons = {
   noSpace: "There is not enough free space to move its files into the library.",
   unverifiedSpace: "Free space for its files could not be confirmed.",
   changed: "Its files changed while they were being checked.",
-  stateChanged: "It changed state while it was being checked, so it is left alone.",
   checkFailed: "Its files could not be checked because a request failed.",
   targetBeingFixed: "Another download for the same movie or episode is being fixed.",
   targetImporting: "Another download for the same movie or episode is being imported.",
   alreadyFixing: "It is already being fixed.",
   queueIncomplete: "This title's queue is too long to read in full, so it is left alone.",
   importFailed: "Its import failed and needs a person to look at it.",
+  importByHand:
+    "It finished downloading but its files were not moved into the library, and a person needs to move them.",
   severalEntries:
     "It spans several queue entries, which this server does not act on together; resolve it directly in the source of albums.",
   extentUnread: "Its full extent could not be read from the queue, so it is left alone.",
-  otherRelease: "A file is matched to a release of its album that the library does not count.",
-  tooManyReleases: "Its album has more releases than can be checked in one call.",
-  mappingChanged:
-    "The library re-checked its files and matched them differently than the import would send.",
+  stateChanged: "It changed state while it was being checked, so it is left alone.",
 } as const;
 
 /** Every tracked state that says the download itself failed, in each application's words. */
@@ -299,25 +302,16 @@ export function classifyDownload(
 export type Judgement =
   | { readonly state: Exclude<DownloadState, "stuck"> }
   | { readonly state: "stuck"; readonly remedy: "replace" | "none"; readonly reason: string }
-  | ({
+  | {
       readonly state: "stuck";
       readonly remedy: "import";
       readonly reason: string;
-    } & ConfirmedImport);
-
-/**
- * What a confirmed import submits: each file on its own, or — into an
- * application that imports by album — the album's whole group.
- */
-export interface ConfirmedImport {
-  /** Every file the import would submit, as the validation just approved it. */
-  readonly files: readonly ImportFileRequest[];
-  /** The album group the import would submit, as its reprocess just validated it. */
-  readonly album?: AlbumGroupRequest | undefined;
-}
+      /** Every file the import would submit, as the validation just approved it. */
+      readonly files: readonly ImportFileRequest[];
+    };
 
 type Confirmation =
-  | ({ readonly ok: true } & ConfirmedImport)
+  | { readonly ok: true; readonly files: readonly ImportFileRequest[] }
   | { readonly ok: false; readonly reason: string };
 
 /** How many files one download may hold and still be checked. */
@@ -363,7 +357,7 @@ export async function libraryFileProblem(
   mediaId: number,
   mapped: readonly number[],
 ): Promise<string | undefined> {
-  const files = await declaredKindProfiles[kind].units.fileStates(adapter.client, mediaId, mapped);
+  const files = await declaredKindProfiles[kind].units.fileStates(adapter.client, mediaId);
   let cannotSay = false;
   for (const id of mapped) {
     const hasFile = files.get(id);
@@ -383,7 +377,13 @@ export async function libraryFileProblem(
  */
 function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileRequest {
   const context = candidate.context;
-  const origin = originOf(context);
+  const origin: CandidateOrigin = {
+    sourceKind: context.sourceKind,
+    queueItemId: context.queueItemId,
+    scanMediaId: context.scanMediaId,
+    seasonNumber: context.seasonNumber,
+    mediaId: context.queueMediaId,
+  };
   // No correction: an `import` remedy imports exactly what the instance
   // itself decided, so the patch is empty. What it decided is pinned, so the
   // submission refuses a file the instance has since mapped elsewhere.
@@ -473,9 +473,6 @@ async function confirmImport(
   guard: ImportGuard,
 ): Promise<Confirmation> {
   const { application, units } = declaredKindProfiles[kind];
-  if (mediaApplicationProfiles[application].importUnit === "album") {
-    return confirmAlbumImport(adapter, kind, mediaId, download, guard);
-  }
   const first = download.rows[0];
   if (first === undefined) {
     return { ok: false, reason: downloadReasons.filesNotFound };
@@ -569,171 +566,52 @@ async function confirmImport(
   return { ok: true, files: approved };
 }
 
-/** Why the album import adapter refused a group, as the one sentence a download is explained with. */
-export function albumRefusalReason(code: string): string {
-  switch (code) {
-    case "upstream_rejection":
-      return downloadReasons.refused;
-    case "conflict":
-      return downloadReasons.mappingChanged;
-    default:
-      return downloadReasons.changed;
-  }
-}
-
 /**
- * Confirms a blocked import into an application that imports by album, or
- * says why not.
+ * A download's state and remedy, decided the one way both `media_status` and
+ * `media_fix` decide it.
  *
- * The download is one queue entry, so one album, by the time this runs. Its
- * files — its own rows; the rows the application adds for tracks the library
- * already holds are context only and are never carried — must be no more than
- * one import names, each importable with no correction, mapped to that album
- * of this title, to the release the album selects, and to tracks the library
- * holds no file for on any of the album's releases. No other download being
- * imported, and no other fix, may hold the album. Then the album's whole group
- * is reprocessed exactly as the import would carry it, by the guard the album
- * import adapter applies again immediately before it sends — the held tracks
- * read here among what it holds unchanged, and the download holding no file
- * the judgement did not see — and the files are checked for room together.
+ * An `import` is never reported or applied on the classifier's word alone: it
+ * is confirmed here against the files and the library first, and any refusal
+ * makes the remedy `none` with the reason it was refused. An upstream failure
+ * while confirming is thrown, so each caller decides what a failed check means
+ * for its own result.
  */
-async function confirmAlbumImport(
+export async function judgeDownload(
   adapter: ApplicationAdapter,
   kind: DeclaredKind,
   mediaId: number,
   download: Download,
+  pending: PendingAction | undefined,
   guard: ImportGuard,
-): Promise<Confirmation> {
-  const { application, units } = declaredKindProfiles[kind];
-  const client = adapter.client;
-  const first = download.rows[0];
-  const albumId = first === undefined ? undefined : units.ofRow(first);
-  if (first === undefined || albumId === undefined) {
-    return { ok: false, reason: downloadReasons.filesNotFound };
+): Promise<Judgement> {
+  const classified = classifyDownload(download, pending);
+  if (classified.state !== "stuck" || classified.remedy === "none") {
+    return classified;
   }
-  const scanned = await scanTrackedDownload(
-    client,
-    application,
-    { queueItemId: first.context.queueItemId, mediaId: first.context.mediaId },
-    { offset: 0, pageSize: maxCheckedFiles },
-  );
-  if (scanned.status !== "ok") {
-    return { ok: false, reason: downloadReasons.filesNotFound };
-  }
-  const scan = scanned.scan;
-  if (scan.unmappable > 0) {
-    return { ok: false, reason: downloadReasons.unidentifiedFiles };
-  }
-  if (scan.hasMore || (scan.warnings?.length ?? 0) > 0 || scan.items.length > maxBulkItems) {
-    return { ok: false, reason: downloadReasons.tooManyFiles };
-  }
-  const [named] = scan.items;
-  if (named === undefined) {
-    return { ok: false, reason: downloadReasons.noFiles };
-  }
-  // The scan found the download again through its queue entry, which may
-  // name another download by now.
+  const application = declaredKindProfiles[kind].application;
+  // Finishing an import by album is not served: a person moves the files.
   if (
-    scan.items.some(
-      (candidate) => candidate.context.downloadIdentity !== first.origin?.downloadIdentity,
-    )
+    classified.remedy === "import" &&
+    mediaApplicationProfiles[application].importUnit === "album"
   ) {
-    return { ok: false, reason: downloadReasons.changed };
+    return { state: "stuck", remedy: "none", reason: downloadReasons.importByHand };
   }
-  const releaseId = named.context.releaseId;
-  if (releaseId === undefined) {
-    return { ok: false, reason: downloadReasons.unmatched };
+  const extent = await extentProblem(adapter, application, mediaId, download);
+  if (extent !== undefined) {
+    return { state: "stuck", remedy: "none", reason: extent };
   }
-  for (const { context } of scan.items) {
-    if ((context.trackIds?.length ?? 0) === 0) {
-      return { ok: false, reason: downloadReasons.unmatched };
-    }
-    if (context.mediaId !== mediaId || context.albumId !== albumId) {
-      return { ok: false, reason: downloadReasons.otherTitle };
-    }
-    if (context.releaseId !== releaseId) {
-      return { ok: false, reason: downloadReasons.otherRelease };
-    }
+  if (classified.remedy !== "import") {
+    return classified;
   }
-  if (!scan.items.every(isImportable)) {
-    return { ok: false, reason: downloadReasons.refused };
-  }
-
-  if (!guard.complete) {
-    return { ok: false, reason: downloadReasons.queueIncomplete };
-  }
-  if (coveredByOthers(units, [albumId], guard.others)) {
-    return { ok: false, reason: downloadReasons.targetImporting };
-  }
-  if (!guard.reserve([units.claimKey(albumId)])) {
-    return { ok: false, reason: downloadReasons.targetBeingFixed };
-  }
-
-  const tracks = scan.items.flatMap((candidate) => candidate.context.trackIds ?? []);
-  const held = await readHeldTracks(client, application, albumId, releaseId, tracks);
-  if (held.status !== "ok") {
-    return {
-      ok: false,
-      reason:
-        held.status === "too_many_releases"
-          ? downloadReasons.tooManyReleases
-          : downloadReasons.libraryCannotSay,
-    };
-  }
-  if (held.reading.selected !== releaseId) {
-    return { ok: false, reason: downloadReasons.otherRelease };
-  }
-  if (tracks.some((track) => held.reading.held.has(track))) {
-    return { ok: false, reason: downloadReasons.libraryHasFile };
-  }
-
-  const destination = await readMediaFolder(client, application, mediaId);
-  if (destination === undefined) {
-    return { ok: false, reason: downloadReasons.noFolder };
-  }
-  const album: AlbumGroupRequest = {
-    albumId,
-    held: heldKey(held.reading),
-    // Exactly what the application itself decided: no correction.
-    members: scan.items.map(({ context }) => ({
-      origin: originOf(context),
-      identity: context.fileIdentity,
-      downloadIdentity: context.downloadIdentity,
-      sizeBytes: context.sizeBytes,
-      inspected: context.selected,
-      revision: context.revision,
-      patch: {
-        mediaId,
-        albumId,
-        releaseId,
-        trackIds: [...(context.trackIds ?? [])],
-      },
-    })),
-  };
-  // The download was judged whole, so a file it holds now that was not judged
-  // refuses, whatever it maps to.
-  const validated = await validateAlbumImport(client, application, [album], {
-    wholeSource: true,
-  });
-  if (validated.status !== "ok") {
-    return { ok: false, reason: albumRefusalReason(validated.error.code) };
-  }
-  let total = 0;
-  for (const member of album.members) {
-    if (member.sizeBytes === undefined) {
-      return { ok: false, reason: downloadReasons.unverifiedSpace };
-    }
-    total += member.sizeBytes;
-  }
-  const room = await checkFreeSpace(client, application, destination, total);
-  if (room.status !== "sufficient") {
-    return {
-      ok: false,
-      reason:
-        room.status === "insufficient" ? downloadReasons.noSpace : downloadReasons.unverifiedSpace,
-    };
-  }
-  return { ok: true, files: [], album };
+  const confirmed = await confirmImport(adapter, kind, mediaId, download, guard);
+  return confirmed.ok
+    ? {
+        state: "stuck",
+        remedy: "import",
+        reason: downloadReasons.importable,
+        files: confirmed.files,
+      }
+    : { state: "stuck", remedy: "none", reason: confirmed.reason };
 }
 
 /**
@@ -811,55 +689,6 @@ async function extentProblem(
     : downloadReasons.stateChanged;
 }
 
-/** The origin a candidate's file is found again through, as the scan retained it. */
-function originOf(context: ImportCandidate["context"]): CandidateOrigin {
-  return {
-    sourceKind: context.sourceKind,
-    queueItemId: context.queueItemId,
-    scanMediaId: context.scanMediaId,
-    seasonNumber: context.seasonNumber,
-    mediaId: context.queueMediaId,
-  };
-}
-
-/**
- * A download's state and remedy, decided the one way both `media_status` and
- * `media_fix` decide it.
- *
- * An `import` is never reported or applied on the classifier's word alone: it
- * is confirmed here against the files and the library first, and any refusal
- * makes the remedy `none` with the reason it was refused. An upstream failure
- * while confirming is thrown, so each caller decides what a failed check means
- * for its own result.
- */
-export async function judgeDownload(
-  adapter: ApplicationAdapter,
-  kind: DeclaredKind,
-  mediaId: number,
-  download: Download,
-  pending: PendingAction | undefined,
-  guard: ImportGuard,
-): Promise<Judgement> {
-  const classified = classifyDownload(download, pending);
-  if (classified.state !== "stuck" || classified.remedy === "none") {
-    return classified;
-  }
-  const application = declaredKindProfiles[kind].application;
-  const extent = await extentProblem(adapter, application, mediaId, download);
-  if (extent !== undefined) {
-    return { state: "stuck", remedy: "none", reason: extent };
-  }
-  if (classified.remedy !== "import") {
-    return classified;
-  }
-  const confirmed = await confirmImport(adapter, kind, mediaId, download, guard);
-  if (!confirmed.ok) {
-    return { state: "stuck", remedy: "none", reason: confirmed.reason };
-  }
-  const { ok: _ok, ...submitted } = confirmed;
-  return { state: "stuck", remedy: "import", reason: downloadReasons.importable, ...submitted };
-}
-
 /**
  * The queue rows a title has, as its kind scopes them. A kind that scopes none
  * has every row filed under the title's own record where it owns its
@@ -871,6 +700,33 @@ export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScop
     return scoped(title);
   }
   return ownsDownloads(kind) ? ownRows(title) : undefined;
+}
+
+/**
+ * Whether a download is shown gone from its application's queue. Where acting
+ * on one entry acts on the whole download, that takes a read of the whole
+ * queue shown complete — the download may have been refiled under another
+ * title meanwhile, where the title's own rows would not show it; elsewhere,
+ * the title's own rows, read in full. A read that cannot show the whole of
+ * what it covers shows nothing gone.
+ */
+async function downloadGone(
+  adapter: ApplicationAdapter,
+  activity: MediaProfile,
+  mediaId: number,
+  key: string,
+): Promise<boolean> {
+  if (activity.downloadScope.kind === "download") {
+    const snapshot = await readQueueSnapshot(adapter.client, activity);
+    return (
+      snapshot.status === "complete" &&
+      !snapshot.rows.some(
+        (row) => keyOf(activity.application, row.downloadIdentity, row.queueItemId).key === key,
+      )
+    );
+  }
+  const rows = await readQueueForMedia(adapter.client, mediaId, activity, "summary");
+  return !rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key);
 }
 
 /** The command states after which an import will not move again. */
@@ -913,31 +769,17 @@ export const uncertainHoldMs = 30 * 60 * 1000;
 export const uncertainCommandWindowMs = 2 * 60 * 1000;
 
 /**
- * The units an application's downloads are counted in: every kind it serves,
- * published or not, counts them alike.
- */
-function downloadUnits(application: MediaApplication): KindUnits {
-  const declared = Object.values(declaredKindProfiles).find(
-    (profile) => profile.application === application,
-  );
-  if (declared === undefined) {
-    throw new Error(`no kind serves the downloads of ${application}`);
-  }
-  return declared.units;
-}
-
-/**
  * Whether the library's records show a file for every unit an import is for,
- * read as the units of the kinds the application serves.
+ * read as the units of the kind the application's downloads are reported as.
  */
 async function everyTargetHasFile(
   adapter: ApplicationAdapter,
   application: MediaApplication,
   claimed: PendingOutcome,
 ): Promise<boolean> {
-  const units = downloadUnits(application);
+  const units = kindProfiles[downloadKindOf(application)].units;
   const targets = units.ofImport(claimed.mediaId, claimed.episodeIds);
-  const files = await units.fileStates(adapter.client, claimed.mediaId, targets);
+  const files = await units.fileStates(adapter.client, claimed.mediaId);
   return targets.length > 0 && targets.every((id) => files.get(id) === true);
 }
 
@@ -964,15 +806,9 @@ async function uncertainImportSettled(
     return false;
   }
   try {
-    const rows = await readQueueForMedia(
-      adapter.client,
-      claimed.mediaId,
-      profileFor(application),
-      "summary",
-    );
     // Absence counts only from a read that covered the whole answer: a read
     // the scan bound cut short says nothing about the rows beyond it.
-    if (!rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key)) {
+    if (await downloadGone(adapter, profileFor(application), claimed.mediaId, key)) {
       return true;
     }
     if (await everyTargetHasFile(adapter, application, claimed)) {
@@ -1000,9 +836,9 @@ async function uncertainImportSettled(
 }
 
 /**
- * Whether a replacement whose answer was lost is settled: a read of the
- * title's whole queue no longer lists the download, or the hold bound has
- * passed. A read cut short, or one that failed, is no evidence. A download
+ * Whether a replacement whose answer was lost is settled: a complete read of
+ * the queue no longer lists the download, or the hold bound has passed. A
+ * read cut short, or one that failed, is no evidence. A download
  * still listed when the bound passes was evidently not removed, so acting on
  * it again is acting on it for the first time.
  */
@@ -1020,13 +856,7 @@ async function uncertainReplacementSettled(
     return false;
   }
   try {
-    const rows = await readQueueForMedia(
-      adapter.client,
-      claimed.mediaId,
-      profileFor(application),
-      "summary",
-    );
-    return !rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key);
+    return await downloadGone(adapter, profileFor(application), claimed.mediaId, key);
   } catch {
     return false;
   }

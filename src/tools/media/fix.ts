@@ -1,14 +1,11 @@
 import { profileFor, readQueueForMedia } from "../../adapters/activity/media.js";
 import { compileQueueTransition } from "../../adapters/activity/transitions.js";
-import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/albums.js";
-import { submitManualImport } from "../../adapters/import/execute.js";
+import { type ImportFileRequest, submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
-  albumRefusalReason,
-  type ConfirmedImport,
   classifyDownload,
   type Download,
   downloadLabel,
@@ -34,6 +31,7 @@ import {
   type QueueScope,
   type TitleKind,
 } from "./kinds.js";
+import { publishedText } from "./published-text.js";
 import { type FixedDownload, type FixResult, maxListedEntries } from "./schemas.js";
 import { resolveTitle } from "./titles.js";
 import { partsOf, type TitleId, type UnitParts } from "./units.js";
@@ -101,45 +99,29 @@ function none(reason: string): Outcome {
 async function startImport(
   scope: FixScope,
   key: string,
-  { files, album }: ConfirmedImport,
+  files: readonly ImportFileRequest[],
 ): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
   const { application, units } = declaredKindProfiles[kind];
-  const episodeIds = [
-    ...new Set(
-      album === undefined
-        ? files.flatMap((file) => file.approved?.episodeIds ?? [])
-        : album.members.flatMap((member) => member.patch.trackIds),
-    ),
-  ];
+  const episodeIds = [...new Set(files.flatMap((file) => file.approved?.episodeIds ?? []))];
   const attemptedAt = context.clock.now();
   let sent = false;
   let gained: string | undefined;
-  let submission: Awaited<ReturnType<typeof submitManualImport>> | AlbumSubmission;
+  let submission: Awaited<ReturnType<typeof submitManualImport>>;
   try {
-    if (album === undefined) {
-      submission = await submitManualImport(adapter.client, application, files, "auto", {
-        confirm: async () => {
-          gained = await libraryFileProblem(
-            adapter,
-            kind,
-            mediaId,
-            units.ofImport(mediaId, episodeIds),
-          );
-          sent = gained === undefined;
-          return sent;
-        },
-      });
-    } else {
-      // The album sender answers every refusal of its own validation — the
-      // held tracks read again, and the whole download scanned again, among
-      // it — and throws only from the command.
-      sent = true;
-      submission = await submitAlbumImport(adapter.client, application, [album], "auto", {
-        wholeSource: true,
-      });
-    }
+    submission = await submitManualImport(adapter.client, application, files, "auto", {
+      confirm: async () => {
+        gained = await libraryFileProblem(
+          adapter,
+          kind,
+          mediaId,
+          units.ofImport(mediaId, episodeIds),
+        );
+        sent = gained === undefined;
+        return sent;
+      },
+    });
   } catch (error) {
     const failure = mediaErrorFor(kind, error);
     if (!sent || toolErrorProvesNoEffect(failure.code)) {
@@ -151,18 +133,7 @@ async function startImport(
   }
   if (submission.status !== "ok") {
     claims.release(key);
-    if ("failed" in submission) {
-      // A request failed before the command: nothing was sent, and nothing
-      // is known about the files either.
-      scope.errors.push(mediaErrorForCode(kind, submission.error.code));
-      return none(fixReasons.requestFailed);
-    }
-    // An album sender's refusal says why, as the confirmation's own would.
-    const refused =
-      album !== undefined && "error" in submission
-        ? albumRefusalReason(submission.error.code)
-        : downloadReasons.changed;
-    return none(gained ?? refused);
+    return none(gained ?? downloadReasons.changed);
   }
   claims.markPending(key, {
     action: "import",
@@ -300,7 +271,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     }
 
     if (judgement.remedy === "import") {
-      return await startImport(scope, key, judgement);
+      return await startImport(scope, key, judgement.files);
     }
 
     claims.release(key);
@@ -337,7 +308,7 @@ export async function fixTitle(
     return { warnings: [], errors: [resolved.error] };
   }
   const named = { kind, id, ...(resolved.title === undefined ? {} : { title: resolved.title }) };
-  const { application, label, library, units } = declaredKindProfiles[kind];
+  const { application, label, library, unitTitles, units } = declaredKindProfiles[kind];
   const record = resolved.record;
   // A record the kind does not count as held — an album its application
   // keeps unmonitored — is not in the library either.
@@ -390,12 +361,32 @@ export async function fixTitle(
     includes: (row) => queue?.includes(row) ?? false,
     errors: [],
   };
+  // Each download is named by the title its unit is, where that is not this
+  // one — an artist's downloads are its albums — and by this one otherwise.
+  let titles: ReadonlyMap<number, string | undefined> = new Map();
+  if (unitTitles !== undefined && considered.length > 0) {
+    const ids = considered.flatMap(({ rows }) => {
+      const unit = rows[0] === undefined ? undefined : units.ofRow(rows[0]);
+      return unit === undefined ? [] : [unit];
+    });
+    try {
+      titles = await unitTitles(adapter.client, [...new Set(ids)]);
+    } catch {
+      titles = new Map();
+    }
+  }
+  const titleOf = (download: Download): string | undefined => {
+    const unit = download.rows[0] === undefined ? undefined : units.ofRow(download.rows[0]);
+    const own = unit === undefined ? undefined : titles.get(unit);
+    return (own === undefined ? undefined : publishedText(context, own)) ?? resolved.title;
+  };
   const outcomes: FixedDownload[] = [];
   for (const download of considered) {
     const episodes = downloadLabel(kind, download, parts, warnings);
     const outcome = await fixOne(scope, download);
+    const title = titleOf(download);
     outcomes.push({
-      ...(resolved.title === undefined ? {} : { title: resolved.title }),
+      ...(title === undefined ? {} : { title }),
       ...(episodes === undefined ? {} : { episodes }),
       ...outcome,
     });

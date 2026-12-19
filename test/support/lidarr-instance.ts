@@ -84,13 +84,16 @@ export interface LidarrInstance {
   /** Replaces one configuration route's body, as a change made behind a caller's back. */
   replaceConfiguration(route: string, body: unknown): void;
   /**
-   * Answers a read of a route this double holds nothing for — the queue, a
-   * scan, a release's tracks — with what `answer` returns for its query: an
-   * inline state a test stages, never a recorded one.
+   * Answers a read of a route this double holds nothing for — the queue — with
+   * what `answer` returns for its query: an inline state a test stages, never a
+   * recorded one.
    */
   answerRead(route: string, answer: (query: URLSearchParams) => unknown): void;
-  /** Answers a manual-import reprocess with what `answer` returns for the rows it was sent. */
-  answerReprocess(answer: (sent: readonly Json[]) => unknown): void;
+  /**
+   * Accepts a deletion on a route this double holds nothing for, running
+   * `apply` with its route and query, as a write it applied.
+   */
+  answerDelete(route: RegExp, apply: (route: string, query: URLSearchParams) => void): void;
   /**
    * Makes `album/monitor` answer as usual but change only these albums of the
    * ones it names — none, for an empty list — or every one again, for
@@ -169,7 +172,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
   const staged = new Map<string, (query: URLSearchParams) => unknown>();
-  let reprocess: ((sent: readonly Json[]) => unknown) | undefined;
+  const deletions: { route: RegExp; apply: (route: string, query: URLSearchParams) => void }[] = [];
   // Well clear of every identifier the recorded fixtures use, so a created
   // record or a started command is always distinguishable from one that was
   // already there.
@@ -425,8 +428,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       return;
     }
 
-    if (method === "POST" && route === "manualimport" && reprocess !== undefined) {
-      send(response, 202, reprocess(Array.isArray(body) ? body.filter(isRecord) : []));
+    const deletion = deletions.find((candidate) => candidate.route.test(route));
+    if (method === "DELETE" && deletion !== undefined) {
+      deletion.apply(route, url.searchParams);
+      writes.push(request);
+      settleWrite(response, 200);
       return;
     }
 
@@ -651,8 +657,8 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     answerRead(route, answer) {
       staged.set(route, answer);
     },
-    answerReprocess(answer) {
-      reprocess = answer;
+    answerDelete(route, apply) {
+      deletions.push({ route, apply });
     },
     monitorOnly(ids) {
       monitoredOnly = ids === undefined ? undefined : [...ids];

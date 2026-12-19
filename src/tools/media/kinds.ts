@@ -23,7 +23,6 @@ import {
   readEpisodeStates,
   readRecordTitleByExternalId,
   readRecordTitleById,
-  readTrackStates,
 } from "../../adapters/library/titles.js";
 import {
   episodesOf,
@@ -34,6 +33,7 @@ import {
   type TitleRecordKind,
   titleRecordOf,
 } from "../../adapters/media-application.js";
+import { UnservedOperationError } from "../../adapters/unserved.js";
 import { mediaApplicationIds } from "../../applications.js";
 import {
   type DeclaredKind,
@@ -117,14 +117,12 @@ export interface KindUnits {
   read(client: UpstreamClient, title: LibraryTitle): Promise<readonly TitleUnit[]>;
   /**
    * Whether the library has a file for each unit of the record with this
-   * library identifier — or, for a kind that imports by track, for each of
-   * these tracks — read from the records themselves; absent where the record
-   * does not say.
+   * library identifier, read from the records themselves; absent where the
+   * record does not say.
    */
   fileStates(
     client: UpstreamClient,
     mediaId: number,
-    unitIds: readonly number[],
   ): Promise<ReadonlyMap<number, boolean | undefined>>;
   /** The vertical resolution of every file the title holds, where the file names one. */
   fileResolutions(client: UpstreamClient, title: LibraryTitle): Promise<readonly number[]>;
@@ -217,6 +215,18 @@ export interface KindProfile<TId extends TitleId = TitleId> {
    * downloads.
    */
   readonly queueScope?: ((title: LibraryTitle) => QueueScope | undefined) | undefined;
+  /**
+   * The title each of these units' downloads is named by, by unit, where it is
+   * not the title itself: an artist's downloads are its albums'. Upstream
+   * text, published only through the tool layer's sanitizer. Absent for a kind
+   * whose downloads are named by the title.
+   */
+  readonly unitTitles?:
+    | ((
+        client: UpstreamClient,
+        unitIds: readonly number[],
+      ) => Promise<ReadonlyMap<number, string | undefined>>)
+    | undefined;
   /** Absent for a kind whose downloads and calendar entries carry no label. */
   readonly label?: KindLabel | undefined;
   /** How a validated `media_search_again` input of this kind narrows its title. */
@@ -522,13 +532,15 @@ function musicBrainzIdOf(value: string | undefined): string | undefined {
 /**
  * What the music kinds share: the album is the unit both count and search by,
  * since it is what the application monitors, lists as wanted, searches for,
- * and queues; neither has a label or a quality axis. An import fills tracks,
- * so whether the library has their files is read from those tracks.
+ * and queues; neither has a label or a quality axis. Which files an import
+ * fills is read by the change that serves importing a music download.
  */
-function musicUnits(): Omit<KindUnits, "claimKey" | "read"> {
+function musicUnits(application: MediaApplication): Omit<KindUnits, "claimKey" | "read"> {
   return {
     kind: "album",
-    fileStates: (client, _mediaId, trackIds) => readTrackStates(client, trackIds),
+    fileStates: () => {
+      throw new UnservedOperationError(application, "reading a music title's track files");
+    },
     fileResolutions: async () => [],
     ofRow: (row) => albumOf(row.album),
     ofImport: (_mediaId, trackIds) => trackIds,
@@ -565,13 +577,20 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     },
     library: titleRecordLibrary(record),
     units: {
-      ...musicUnits(),
+      ...musicUnits(profile.application),
       read: async (client, title) =>
         (await readAlbumTitles(client, { artistId: title.id })).map((album) =>
           albumUnit(album, title.monitored),
         ),
     },
     queueScope: ownRows,
+    unitTitles: async (client, unitIds) =>
+      new Map(
+        (await readAlbumTitles(client, { albumIds: unitIds })).map((album) => [
+          album.id,
+          album.title,
+        ]),
+      ),
     scope: wholeTitle,
     describeScope: () => "",
     // Every album, and every album its source reports later; the choice of
@@ -622,7 +641,7 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
       ),
   },
   units: {
-    ...musicUnits(),
+    ...musicUnits(profile.application),
     read: async (_client, title) => [albumUnit(title, title.parent?.monitored)],
   },
   // The queue files an album's rows under its artist.

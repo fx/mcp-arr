@@ -299,17 +299,6 @@ function elementDigest(element: UpstreamBody): string {
   ]);
 }
 
-/**
- * How much of each source an album import is held to. By default a source may
- * hold other albums' files, which the import leaves where they are. A caller
- * that judged a whole source as one album's sets `wholeSource`, and then any
- * file the source holds that the request does not name — of another album, or
- * of none — refuses, as does any file named without a path.
- */
-export interface AlbumImportOptions {
-  readonly wholeSource?: boolean | undefined;
-}
-
 export type AlbumValidation =
   | { readonly status: "ok"; readonly members: readonly ValidatedAlbumMember[] }
   | { readonly status: "refused"; readonly error: ToolError };
@@ -396,7 +385,6 @@ export async function validateAlbumImport(
   client: UpstreamClient,
   application: MediaApplication,
   groups: readonly AlbumGroupRequest[],
-  options: AlbumImportOptions = {},
 ): Promise<AlbumValidation> {
   if (mediaApplicationProfiles[application].importUnit !== "album") {
     throw new UnservedOperationError(application, "an album manual import");
@@ -438,16 +426,6 @@ export async function validateAlbumImport(
     );
     if (changed !== undefined) {
       return refusal(application, changed.code, changed.message);
-    }
-    if (
-      options.wholeSource === true &&
-      (found.pathless.size > 0 || [...found.candidates.keys()].some((id) => !named.has(id)))
-    ) {
-      return refusal(
-        application,
-        "stale_reference",
-        "this source now holds a file the import does not name; inspect it again",
-      );
     }
     for (const identity of entry.identities) {
       const match = found.rows.get(identity);
@@ -612,12 +590,8 @@ function groupGuard(groups: readonly AlbumGroupRequest[]): string | undefined {
 
 export type AlbumSubmission =
   | { readonly status: "ok"; readonly command: StartedCommand }
-  /**
-   * Refused, or failed before the command was sent: nothing was. `failed` is
-   * set where a request failed — a timeout, an unreadable answer — rather than
-   * the validation refusing what it read.
-   */
-  | { readonly status: "unattempted"; readonly error: ToolError; readonly failed?: true };
+  /** Refused, or failed before the command was sent: nothing was. */
+  | { readonly status: "unattempted"; readonly error: ToolError };
 
 /**
  * Submits one `ManualImport` of whole albums, after validating each exactly
@@ -630,20 +604,16 @@ export async function submitAlbumImport(
   application: MediaApplication,
   groups: readonly AlbumGroupRequest[],
   importMode: ImportMode,
-  options: AlbumImportOptions = {},
 ): Promise<AlbumSubmission> {
   // Whatever stops the validation — a refusal, a timeout, an unreadable
   // answer — stops it before the command, so nothing was sent.
-  let validated: AlbumValidation;
-  try {
-    validated = await validateAlbumImport(client, application, groups, options);
-  } catch (error) {
-    return {
-      status: "unattempted",
-      error: toolErrorForThrown(error, application, "server_composed"),
-      failed: true,
-    };
-  }
+  const validated = await validateAlbumImport(client, application, groups).catch(
+    (error: unknown) =>
+      ({
+        status: "refused",
+        error: toolErrorForThrown(error, application, "server_composed"),
+      }) as const,
+  );
   if (validated.status !== "ok") {
     return { status: "unattempted", error: validated.error };
   }

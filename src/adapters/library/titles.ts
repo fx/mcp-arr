@@ -352,44 +352,13 @@ export async function readEpisodeFileResolutions(
 /** The application whose titles have albums below them, which the readers below serve. */
 const albumProfile = mediaApplicationProfiles.lidarr;
 
-function levelRoute(kind: "album" | "track"): string {
-  const level = albumProfile.children.find((child) => child.kind === kind);
+const albumRoute = (() => {
+  const level = albumProfile.children.find((child) => child.kind === "album");
   if (level === undefined) {
-    throw new Error(`${albumProfile.application} describes no ${kind} to read`);
+    throw new Error(`${albumProfile.application} describes no album to read`);
   }
   return level.route;
-}
-
-const albumRoute = levelRoute("album");
-
-const trackRoute = levelRoute("track");
-
-const trackStateSchema = z.object({ id: upstreamId, hasFile: upstreamFlag });
-
-/**
- * Whether the library holds a file for each of these tracks, read from the
- * tracks themselves by id and matched to them here as well; a track the
- * answer leaves out, or that does not say, is absent from the map.
- */
-export async function readTrackStates(
-  client: UpstreamClient,
-  trackIds: readonly number[],
-): Promise<ReadonlyMap<number, boolean | undefined>> {
-  if (trackIds.length === 0) {
-    return new Map();
-  }
-  const records = parseUpstream(
-    z.array(trackStateSchema),
-    await client.get(trackRoute, { trackIds: [...trackIds] }),
-    albumProfile.application,
-    trackRoute,
-  );
-  return new Map(
-    records
-      .filter((record) => trackIds.includes(record.id))
-      .map((record) => [record.id, flag(record.hasFile)]),
-  );
-}
+})();
 
 /**
  * An album, held to naming its artist and its MusicBrainz id: an album is

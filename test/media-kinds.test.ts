@@ -203,7 +203,7 @@ describe("the series kind", () => {
 
   it("reads which episodes have a file, and the resolutions of the files, by series", async () => {
     const { client, calls } = libraryHarness("sonarr", () => jsonResponse(episodes));
-    const files = await series.units.fileStates(client, 12, []);
+    const files = await series.units.fileStates(client, 12);
     expect([...files]).toEqual([
       [1001, true],
       [1003, false],
@@ -380,9 +380,9 @@ describe("the movie kind", () => {
   it("reads whether a movie has a file from the movie list, and its file's resolution from its record", async () => {
     const movies = await fixtureBody<UpstreamRecord[]>("radarr", "movie");
     const { client, calls } = libraryHarness("radarr", () => jsonResponse(movies));
-    expect([...(await movie.units.fileStates(client, 8, []))]).toEqual([[8, true]]);
-    expect([...(await movie.units.fileStates(client, 9, []))]).toEqual([[9, false]]);
-    expect([...(await movie.units.fileStates(client, 404, []))]).toEqual([]);
+    expect([...(await movie.units.fileStates(client, 8))]).toEqual([[8, true]]);
+    expect([...(await movie.units.fileStates(client, 9))]).toEqual([[9, false]]);
+    expect([...(await movie.units.fileStates(client, 404))]).toEqual([]);
     expect(calls.map((call) => call.url.pathname)).toEqual([
       "/api/v3/movie",
       "/api/v3/movie",
