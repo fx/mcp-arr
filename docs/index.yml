@@ -326,7 +326,7 @@ changes:
     path: changes/0041-lidarr-acquisition-and-import.md
     description: Extend release search, grab, automatic search, queue resolution, history and blocklist changes, and album-group manual import with a non-destructive replace flag and a mapping guard to Lidarr
     spec: acquisition-and-import
-    status: draft
+    status: complete
     depends_on: ["0036", "0039"]
   - id: "0042"
     name: music-media-kinds

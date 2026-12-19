@@ -447,7 +447,10 @@ async function readFromQueue(
         return refuse(
           reference,
           "conflict",
-          "this download spans several queue items (albums or artists); resolve it in Lidarr directly",
+          // Routing to manual import has a supported next step of its own.
+          intent.intent === "route_to_manual_import"
+            ? "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference"
+            : "this download spans several queue items (albums or artists); resolve it in Lidarr directly",
         );
       }
       // Only the row acted on has its state read and checked.

@@ -88,6 +88,11 @@ export interface HistoryReferenceContext {
    * back through the instance's whole history.
    */
   readonly mediaId?: number | undefined;
+  /**
+   * The Lidarr album the record was filed under, where it named one, so a
+   * mark-failed can refuse a grab re-filed since rather than fail another album.
+   */
+  readonly albumId?: number | undefined;
 }
 
 export interface BlocklistReferenceContext {
@@ -208,6 +213,8 @@ export function mintHistoryReference(references: ReferenceStore, record: History
           // is an identifier this server already reports as a media reference,
           // and it is what bounds the re-read a later mark-failed performs.
           mediaId: record.context.mediaId,
+          // A Lidarr grab's album, which failing its download acts on.
+          ...(record.album === undefined ? {} : { albumId: Number(record.album.id) }),
         },
       },
     }),
@@ -269,6 +276,7 @@ const retainedParts = {
   status: "retained queue status",
   trackedState: "retained tracked download state",
   mediaId: "retained media association",
+  albumId: "retained album association",
   downloadCheck: "retained download check",
 } as const;
 
@@ -511,11 +519,17 @@ export function resolveHistoryReference(
   // reference names may be perfectly good, and saying it "does not name a
   // history record" would blame the half that is intact.
   const mediaId = storedId(record.value.detail.mediaId);
-  if (mediaId.state === "invalid") {
-    return {
-      ok: false,
-      error: corruptRetained(application, property, detailKinds.history, retainedParts.mediaId),
-    };
+  const albumId = storedId(record.value.detail.albumId);
+  for (const [stored, part] of [
+    [mediaId, retainedParts.mediaId],
+    [albumId, retainedParts.albumId],
+  ] as const) {
+    if (stored.state === "invalid") {
+      return {
+        ok: false,
+        error: corruptRetained(application, property, detailKinds.history, part),
+      };
+    }
   }
   return {
     ok: true,
@@ -523,6 +537,7 @@ export function resolveHistoryReference(
       application,
       historyRecordId: record.value.id,
       mediaId: mediaId.state === "present" ? mediaId.value : undefined,
+      ...(albumId.state === "present" ? { albumId: albumId.value } : {}),
     },
   };
 }

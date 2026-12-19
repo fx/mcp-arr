@@ -263,10 +263,20 @@ export interface MediaActivityProfile {
    * one read of the whole queue, sent with `include` alone: rows of unknown
    * records, and none of the nested records a plan does not use. Sonarr and
    * Radarr plans are established from the selected row, as they were specified.
+   *
+   * Marking a Lidarr grab failed acts on its whole download too, so its plan
+   * reads the download's grabs, and its failures for reconciliation, filtered
+   * by the history event types numbered `grabbedEventType` and
+   * `failedEventType`.
    */
   readonly downloadScope:
     | { readonly kind: "row" }
-    | { readonly kind: "download"; readonly include: UpstreamQuery };
+    | {
+        readonly kind: "download";
+        readonly include: UpstreamQuery;
+        readonly grabbedEventType: number;
+        readonly failedEventType: number;
+      };
 }
 
 /** What a library title record itself reports, rather than its children. */
@@ -734,7 +744,13 @@ const lidarrProfile = {
     blocklistMediaFilter: false,
     // The two built-in `IDownloadProtocol` classes, serialized by class name.
     protocols: { UsenetDownloadProtocol: "usenet", TorrentDownloadProtocol: "torrent" },
-    downloadScope: { kind: "download", include: { includeUnknownArtistItems: true } },
+    // `EntityHistoryEventType.Grabbed` is 1 and `DownloadFailed` 4.
+    downloadScope: {
+      kind: "download",
+      include: { includeUnknownArtistItems: true },
+      grabbedEventType: 1,
+      failedEventType: 4,
+    },
   },
   library: {
     calendar: (client, window, request) => lidarr.listCalendar(client, window, request),
