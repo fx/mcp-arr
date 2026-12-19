@@ -1,6 +1,6 @@
 import type { AdapterRegistry, ApplicationCapability } from "../adapters/registry.js";
 import { type ApplicationId, applicationIds } from "../applications.js";
-import type { ApplyRecord, ApplySettlement } from "../state/apply-records.js";
+import type { ApplyRecord, ApplySettlement, BeginApplyInput } from "../state/apply-records.js";
 import {
   compareReadSet,
   fingerprintReadSet,
@@ -9,6 +9,7 @@ import {
   type ReadSetObservation,
 } from "../state/plans.js";
 import { type ReferenceStore, referenceKindForToken } from "../state/references.js";
+import { isUnheld, runWithClaims, type Unheld, unheld } from "../state/title-locks.js";
 import type { WorkflowState } from "../state/workflow.js";
 import {
   createToolError,
@@ -300,11 +301,13 @@ async function readPreconditions(
       readonly warnings: readonly string[];
       /** The reader's own resolved state, handed to the handler unchanged. */
       readonly validated: unknown;
+      /** The claim keys of the titles the read found the write touches. */
+      readonly claims: readonly string[];
     }
   | { readonly ok: false; readonly error: ToolError }
 > {
   if (operation.readPreconditions === undefined) {
-    return { ok: true, observations: [], warnings: [], validated: undefined };
+    return { ok: true, observations: [], warnings: [], validated: undefined, claims: [] };
   }
 
   let read: Awaited<ReturnType<typeof operation.readPreconditions>>;
@@ -322,6 +325,7 @@ async function readPreconditions(
     observations: read.observations,
     warnings: read.warnings ?? [],
     validated: read.validated,
+    claims: read.claims ?? [],
   };
 }
 
@@ -544,9 +548,62 @@ async function runApply(
     return replayReceipt(options, existing);
   }
 
+  const reader = options.operation.claims;
+  if (reader === undefined) {
+    return validateAndApply(options, invocation, claim) as Promise<OperationRun>;
+  }
+  let keys: readonly string[];
+  try {
+    keys = await reader(invocation);
+  } catch (error) {
+    return runFor(
+      errorOutcome(options.application, toolErrorForThrown(error, invocation.application)),
+    );
+  }
+  const run = await runWithClaims(options.context.state.titleLocks, keys, (held) => {
+    // Checked again under the claims: an identical apply that held them first
+    // has settled by now, and its receipt answers this one.
+    const settled = options.context.state.applies.find(claim);
+    return settled !== undefined && settled.state !== "failed"
+      ? Promise.resolve(replayReceipt(options, settled))
+      : validateAndApply(options, invocation, claim, held);
+  });
+  if (!isUnheld(run)) {
+    return run;
+  }
+  return runFor(
+    errorOutcome(
+      options.application,
+      createToolError({
+        code: "conflict",
+        message: `${options.application}: the titles this change writes to changed while it was being validated, and nothing was sent`,
+        application: options.application,
+        remediation: "Read the records again, then retry the same call.",
+      }),
+    ),
+  );
+}
+
+/**
+ * Validates an apply against current state and, if it holds, sends it.
+ *
+ * Under claims, `held` is what the apply holds: a read that finds a title it
+ * does not hold answers {@link Unheld} and sends nothing, so the caller can
+ * take that claim and validate again.
+ */
+async function validateAndApply(
+  options: RunOptions,
+  invocation: OperationInvocation,
+  claim: BeginApplyInput,
+  held?: readonly string[],
+): Promise<OperationRun | Unheld> {
   const preconditions = await readPreconditions(options.operation, invocation);
   if (!preconditions.ok) {
     return runFor(errorOutcome(options.application, preconditions.error));
+  }
+  const missing = held === undefined ? undefined : unheld(held, preconditions.claims);
+  if (missing !== undefined) {
+    return missing;
   }
 
   const plan = options.plan;

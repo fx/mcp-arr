@@ -57,6 +57,12 @@ export type PreconditionRead =
        * fingerprints of {@link observations}.
        */
       readonly validated?: unknown;
+      /**
+       * The titles the read found this write touches, by their claim keys. An
+       * apply that does not hold every one of them sends nothing, takes them,
+       * and reads again.
+       */
+      readonly claims?: readonly string[];
     }
   | { readonly status: "blocked"; readonly error: ToolError };
 
