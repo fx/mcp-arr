@@ -268,9 +268,14 @@ export interface FixtureInstanceOptions {
    * the event type, and by the artists it names, as Lidarr's is, and reports
    * the count it matched, or {@link historyTotal}'s.
    */
-  readonly historyRows?: () => readonly Record<string, unknown>[];
+  readonly historyRows?: (query: URLSearchParams) => readonly Record<string, unknown>[];
   /** What a download-filtered `history` read reports as its total, as {@link queueTotal}. */
   readonly historyTotal?: () => number | null | undefined;
+  /**
+   * Records a mark-failed, then drops the connection instead of answering, as
+   * a lost reply does.
+   */
+  readonly loseHistoryAnswers?: boolean;
 }
 
 export interface UpstreamSearch {
@@ -516,7 +521,7 @@ export async function startFixtureInstance(
   const historyPage = (query: URLSearchParams): unknown => {
     const recorded = bodies.get("history");
     const records =
-      options.historyRows?.() ??
+      options.historyRows?.(query) ??
       (isRecord(recorded) && Array.isArray(recorded.records)
         ? (recorded.records as Record<string, unknown>[])
         : []);
@@ -819,12 +824,16 @@ export async function startFixtureInstance(
         const held =
           options.historyRows === undefined
             ? pagedHasId(bodies.get("history"), id)
-            : options.historyRows().some((record) => record.id === id);
+            : options.historyRows(new URLSearchParams()).some((record) => record.id === id);
         if (!held) {
           send(response, 404, { message: "unknown history record" });
           return;
         }
         failedHistory.push(id);
+        if (options.loseHistoryAnswers === true) {
+          request.socket.destroy();
+          return;
+        }
         response.writeHead(200);
         response.end();
         return;

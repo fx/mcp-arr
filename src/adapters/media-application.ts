@@ -213,8 +213,9 @@ export interface MediaActivityProfile {
    * Radarr plans are established from the selected row, as they were specified.
    *
    * Marking a Lidarr grab failed acts on its whole download too, so its plan
-   * reads the download's grabs, filtered by the history event type numbered
-   * `grabbedEventType`.
+   * reads the download's grabs, and its failures for reconciliation, filtered
+   * by the history event types numbered `grabbedEventType` and
+   * `failedEventType`.
    */
   readonly downloadScope:
     | { readonly kind: "row" }
@@ -222,6 +223,7 @@ export interface MediaActivityProfile {
         readonly kind: "download";
         readonly include: UpstreamQuery;
         readonly grabbedEventType: number;
+        readonly failedEventType: number;
       };
 }
 
@@ -613,11 +615,12 @@ const lidarrProfile = {
     blocklistMediaFilter: false,
     // The two built-in `IDownloadProtocol` classes, serialized by class name.
     protocols: { UsenetDownloadProtocol: "usenet", TorrentDownloadProtocol: "torrent" },
-    // `EntityHistoryEventType.Grabbed` is 1.
+    // `EntityHistoryEventType.Grabbed` is 1 and `DownloadFailed` 4.
     downloadScope: {
       kind: "download",
       include: { includeUnknownArtistItems: true },
       grabbedEventType: 1,
+      failedEventType: 4,
     },
   },
   library: {

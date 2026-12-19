@@ -2,7 +2,7 @@ import {
   blocklistRecordState,
   blocklistRemovalEffects,
   checkHistoryFailure,
-  type DownloadGrab,
+  type DownloadHistory,
   type FailureHandlingPolicy,
   failurePolicyState,
   type HistoryRecordLookup,
@@ -13,10 +13,11 @@ import {
   type Reconciliation,
   type RecordLookup,
   readBlocklistRecord,
-  readDownloadGrabs,
+  readDownloadHistory,
   readFailureHandlingPolicy,
   readHistoryRecord,
   reconcileBlocklistRemoval,
+  reconcileDownloadFailure,
   reconcileHistoryFailure,
   removeBlocklistRecord,
 } from "../adapters/activity/changes.js";
@@ -66,11 +67,33 @@ interface ValidatedHistoryItem {
    */
   readonly priorFailureIds: readonly number[];
   /**
-   * The one grab of the download this record belongs to, where the
-   * application fails a whole download: what the plan discloses and
-   * fingerprints as the extent of the failure.
+   * The download this record belongs to, where the application fails a whole
+   * download: what the plan discloses and fingerprints as the extent of the
+   * failure, and what a lost answer is reconciled from.
    */
-  readonly download?: DownloadGrab | undefined;
+  readonly download?: WholeDownload | undefined;
+}
+
+/** One grab a download's history names: the record, and the album and artist it is of. */
+interface DownloadGrab {
+  readonly historyRecordId: number;
+  readonly mediaId?: number | undefined;
+  readonly albumId?: number | undefined;
+}
+
+interface WholeDownload {
+  /** The download's one grab, as the read of its grabs returned it. */
+  readonly grab: DownloadGrab;
+  /**
+   * The download-client identifier, held only for reconciliation's request
+   * and never published or fingerprinted; absent where the record has none.
+   */
+  readonly downloadId?: string | undefined;
+  /**
+   * The download's failures, where they were read whole: the baseline a lost
+   * answer is reconciled against. Absent, a lost answer stays unconfirmed.
+   */
+  readonly priorFailureIds?: readonly number[] | undefined;
 }
 
 interface ValidatedBlocklistItem {
@@ -302,20 +325,20 @@ async function readHistoryPreconditions(
       items.push({ status: "error", reference, error: conflict(invocation, usable.reason) });
       continue;
     }
-    let download: DownloadGrab | undefined;
+    let download: WholeDownload | undefined;
     if (scope.kind === "download" && lookup.status === "found") {
       const extent = await readDownload(
         invocation,
         profile,
         record.record,
         lookup.downloadId,
-        scope.grabbedEventType,
+        scope,
       );
       if (!extent.ok) {
         items.push({ status: "error", reference, error: extent.error });
         continue;
       }
-      download = extent.grab;
+      download = extent.download;
     }
     items.push({
       status: "ok",
@@ -369,9 +392,9 @@ async function readHistoryPreconditions(
                   download: item.record.downloadIdentity ?? null,
                   grabs: [
                     [
-                      item.download.historyRecordId,
-                      item.download.albumId ?? null,
-                      item.download.mediaId ?? null,
+                      item.download.grab.historyRecordId,
+                      item.download.grab.albumId ?? null,
+                      item.download.grab.mediaId ?? null,
                     ],
                   ],
                 },
@@ -400,50 +423,70 @@ async function readDownload(
   profile: ReturnType<typeof profileFor>,
   record: HistoryRecord,
   downloadId: string | undefined,
-  grabbedEventType: number,
+  scope: { readonly grabbedEventType: number; readonly failedEventType: number },
 ): Promise<
-  | { readonly ok: true; readonly grab: DownloadGrab }
+  | { readonly ok: true; readonly download: WholeDownload }
   | { readonly ok: false; readonly error: ToolError }
 > {
-  const own: DownloadGrab = {
+  const own = grabOf(record);
+  if (downloadId === undefined) {
+    return { ok: true, download: { grab: own } };
+  }
+  const refuse = (message: string) => ({
+    ok: false as const,
+    error: conflict(invocation, message),
+  });
+  const read = (number: number, name: "grabbed" | "download_failed") =>
+    readDownloadHistory(invocation.adapter.client, profile, downloadId, { number, name });
+  let grabs: DownloadHistory;
+  try {
+    grabs = await read(scope.grabbedEventType, "grabbed");
+  } catch (error) {
+    return { ok: false, error: toolErrorForThrown(error, invocation.application) };
+  }
+  if (grabs.status === "incomplete") {
+    return refuse(
+      "the grabs of this record's download could not be read whole within this server's history scan bound, so what failing it acts on is not established; nothing was sent",
+    );
+  }
+  if (grabs.status === "mismatched") {
+    return refuse(
+      "the read of this record's download answered a record of another download or event, so what failing it acts on is not established; nothing was sent",
+    );
+  }
+  const [only, ...rest] = grabs.records.map(grabOf);
+  if (only?.historyRecordId !== own.historyRecordId || rest.length > 0) {
+    return refuse(
+      `this record's download names ${grabs.records.length} grab(s), not this one alone, so failing it acts on more than this grab; mark it failed in Lidarr directly`,
+    );
+  }
+  if (only.albumId !== own.albumId || only.mediaId !== own.mediaId) {
+    return refuse(
+      "this grab names another album or artist in the read of its download than it did when it was read, so what failing it acts on is not established; nothing was sent",
+    );
+  }
+  // The baseline only decides whether a lost answer can be confirmed, so a
+  // read that fails or is not whole leaves it unknown rather than refusing.
+  const failures = await read(scope.failedEventType, "download_failed").catch(() => undefined);
+  return {
+    ok: true,
+    download: {
+      grab: only,
+      downloadId,
+      priorFailureIds:
+        failures?.status === "complete"
+          ? failures.records.map((failure) => failure.context.historyRecordId)
+          : undefined,
+    },
+  };
+}
+
+function grabOf(record: HistoryRecord): DownloadGrab {
+  return {
     historyRecordId: record.context.historyRecordId,
     mediaId: record.context.mediaId,
     albumId: record.album === undefined ? undefined : Number(record.album.id),
   };
-  if (downloadId === undefined) {
-    return { ok: true, grab: own };
-  }
-  let read: Awaited<ReturnType<typeof readDownloadGrabs>>;
-  try {
-    read = await readDownloadGrabs(
-      invocation.adapter.client,
-      profile,
-      downloadId,
-      grabbedEventType,
-    );
-  } catch (error) {
-    return { ok: false, error: toolErrorForThrown(error, invocation.application) };
-  }
-  if (read.status === "incomplete") {
-    return {
-      ok: false,
-      error: conflict(
-        invocation,
-        "the grabs of this record's download could not be read whole within this server's history scan bound, so what failing it acts on is not established; nothing was sent",
-      ),
-    };
-  }
-  const [only, ...rest] = read.grabs;
-  if (only?.historyRecordId !== own.historyRecordId || rest.length > 0) {
-    return {
-      ok: false,
-      error: conflict(
-        invocation,
-        `this record's download names ${read.grabs.length} grab(s), not this one alone, so failing it acts on more than this grab; mark it failed in Lidarr directly`,
-      ),
-    };
-  }
-  return { ok: true, grab: only };
 }
 
 /**
@@ -461,7 +504,7 @@ function withDownloadEffects(
     if (item.status !== "ok" || item.download === undefined) {
       return [];
     }
-    const { albumId, mediaId } = item.download;
+    const { albumId, mediaId } = item.download.grab;
     const artist = mediaId === undefined ? "no artist" : `artist ${mediaId}`;
     const album = albumId === undefined ? "no album" : `album ${albumId}`;
     const extent: Effect = {
@@ -691,7 +734,25 @@ async function applyItems(
         context.items,
         application,
         (item) => markHistoryFailed(client, item.record.context.historyRecordId),
-        (item) => reconcileHistoryFailure(client, profile, item.record, item.priorFailureIds),
+        (item) => {
+          // A whole download is reconciled from the download-scoped read its
+          // baseline came from, never from a page of the record's history; one
+          // whose record named no download establishes nothing.
+          const scope = profile.downloadScope;
+          const downloadId = item.download?.downloadId;
+          if (scope.kind !== "download") {
+            return reconcileHistoryFailure(client, profile, item.record, item.priorFailureIds);
+          }
+          return downloadId === undefined
+            ? Promise.resolve({ status: "unconfirmed" })
+            : reconcileDownloadFailure(
+                client,
+                profile,
+                downloadId,
+                scope.failedEventType,
+                item.download?.priorFailureIds,
+              );
+        },
       )
     : applyEach(
         context.items,

@@ -4,7 +4,7 @@ import type { Effect } from "../../tools/results.js";
 import { maxPageSize } from "../../tools/schemas/common.js";
 import type { MediaApplication } from "../library/model.js";
 import { defaultScanLimit } from "../library/paging.js";
-import { count, flag, pagedEnvelope, text, upstreamFlag } from "../library/parse.js";
+import { count, flag, pagedEnvelope, upstreamFlag, verbatim } from "../library/parse.js";
 import { recordHistoryRoute } from "../media-application.js";
 import {
   type BlocklistUpstream,
@@ -14,7 +14,7 @@ import {
   mapMediaHistoryRecord,
   mediaRoutes,
 } from "./media.js";
-import type { BlocklistRecord, HistoryRecord } from "./model.js";
+import type { BlocklistRecord, HistoryEventType, HistoryRecord } from "./model.js";
 import { parseActivity } from "./parse.js";
 import { type HistoryUpstream, historyRecordSchema, sharedRoutes } from "./shared.js";
 
@@ -236,49 +236,45 @@ function foundHistory(
     status: "found",
     record,
     priorFailureIds: failureIdsFor(profile, alongside, record.downloadIdentity),
-    downloadId: text(match.downloadId),
+    downloadId: verbatim(match.downloadId),
   };
 }
 
-/** One grab a download's history names: the record, and the album and artist it is of. */
-export interface DownloadGrab {
-  readonly historyRecordId: number;
-  readonly mediaId?: number | undefined;
-  readonly albumId?: number | undefined;
-}
-
 /**
- * What reading a download's grabs established. `incomplete` is a read that
- * cannot show it holds every grab, and so cannot say what failing it acts on.
+ * What reading one download's history of one event type established.
+ * `incomplete` is a read that cannot show it holds every such record, and
+ * `mismatched` one that answered a record of another download or event type.
  */
-export type DownloadGrabs =
-  | { readonly status: "complete"; readonly grabs: readonly DownloadGrab[] }
-  | { readonly status: "incomplete" };
+export type DownloadHistory =
+  | { readonly status: "complete"; readonly records: readonly HistoryRecord[] }
+  | { readonly status: "incomplete" }
+  | { readonly status: "mismatched" };
 
 /**
- * Every grab of one download, read in one request.
+ * Every record of one event type for one download, read in one request.
  *
  * Lidarr 3.1.6.5079's `FailedDownloadService.MarkAsFailed` fails every album
  * any grab of the record's download names, gathered by
  * `EntityHistoryRepository.FindByDownloadId`. The paged `history` route,
- * filtered by `downloadId` and the grabbed event type, answers from the same
- * join; read as one page the size of the scan bound, it is complete only when
- * its total is a count the page could hold and the page holds exactly that
- * many. Pages read one after another are not one history, and are never read.
- * The identifier is the one the record just re-read carried, used for this
- * request and dropped.
+ * filtered by `downloadId` and an event type, answers from the same join;
+ * read as one page the size of the scan bound, it is complete only when its
+ * total is a count the page could hold and the page holds exactly that many.
+ * Pages read one after another are not one history, and are never read. A
+ * record naming another download, compared exactly as the instance wrote it,
+ * or another event type, is not taken on the filter's word. The identifier is
+ * the one the record just re-read carried, used for this request and dropped.
  */
-export async function readDownloadGrabs(
+export async function readDownloadHistory(
   client: UpstreamClient,
   profile: MediaProfile,
   downloadId: string,
-  grabbedEventType: number,
+  eventType: { readonly number: number; readonly name: HistoryEventType },
   scanLimit = defaultScanLimit,
-): Promise<DownloadGrabs> {
+): Promise<DownloadHistory> {
   const route = sharedRoutes.history;
   const body = await client.get(route, {
     downloadId,
-    eventType: grabbedEventType,
+    eventType: eventType.number,
     page: 1,
     pageSize: scanLimit,
     sortKey: "date",
@@ -294,17 +290,44 @@ export async function readDownloadGrabs(
   if (total === undefined || total > scanLimit || envelope.records.length !== total) {
     return { status: "incomplete" };
   }
-  return {
-    status: "complete",
-    grabs: envelope.records.map((record) => {
-      const mapped = mapMediaHistoryRecord(profile, record, "summary");
-      return {
-        historyRecordId: mapped.context.historyRecordId,
-        mediaId: mapped.context.mediaId,
-        albumId: mapped.album === undefined ? undefined : Number(mapped.album.id),
-      };
-    }),
-  };
+  const records = envelope.records.map((record) => ({
+    downloadId: record.downloadId,
+    mapped: mapMediaHistoryRecord(profile, record, "summary"),
+  }));
+  return records.every(
+    (record) => record.downloadId === downloadId && record.mapped.eventType === eventType.name,
+  )
+    ? { status: "complete", records: records.map((record) => record.mapped) }
+    : { status: "mismatched" };
+}
+
+/**
+ * Reconciles a whole-download mark-failed whose answer was lost, from the same
+ * download-scoped read its baseline was taken from: a failure of the download
+ * that read did not hold confirms it. A baseline that was not read whole, or a
+ * read now that is not, establishes nothing.
+ */
+export async function reconcileDownloadFailure(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  downloadId: string,
+  failedEventType: number,
+  priorFailureIds: readonly number[] | undefined,
+): Promise<Reconciliation> {
+  if (priorFailureIds === undefined) {
+    return { status: "unconfirmed" };
+  }
+  const read = await readDownloadHistory(client, profile, downloadId, {
+    number: failedEventType,
+    name: "download_failed",
+  });
+  if (read.status !== "complete") {
+    return { status: "unconfirmed" };
+  }
+  const known = new Set(priorFailureIds);
+  return read.records.some((record) => !known.has(record.context.historyRecordId))
+    ? { status: "confirmed" }
+    : { status: "unconfirmed" };
 }
 
 /** The `download_failed` events in a read that name the same download. */
@@ -383,12 +406,10 @@ export async function reconcileHistoryFailure(
   }
 
   const mediaId = record.context.mediaId;
-  const history = profile.history;
-  const scoped = mediaId === undefined || history.paged ? undefined : recordHistoryRoute(profile);
+  const scoped = mediaId === undefined ? undefined : recordHistoryRoute(profile);
   const body =
     scoped === undefined
       ? await client.get(sharedRoutes.history, {
-          ...(mediaId === undefined || !history.paged ? {} : { [history.parameter]: mediaId }),
           page: 1,
           pageSize: maxPageSize,
           sortKey: "date",
