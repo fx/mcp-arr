@@ -145,6 +145,7 @@ export const downloadReasons = {
   noSpace: "There is not enough free space to move its files into the library.",
   unverifiedSpace: "Free space for its files could not be confirmed.",
   changed: "Its files changed while they were being checked.",
+  stateChanged: "It changed state while it was being checked, so it is left alone.",
   checkFailed: "Its files could not be checked because a request failed.",
   targetBeingFixed: "Another download for the same movie or episode is being fixed.",
   targetImporting: "Another download for the same movie or episode is being imported.",
@@ -630,6 +631,15 @@ async function confirmAlbumImport(
   if (named === undefined) {
     return { ok: false, reason: downloadReasons.noFiles };
   }
+  // The scan found the download again through its queue entry, which may
+  // name another download by now.
+  if (
+    scan.items.some(
+      (candidate) => candidate.context.downloadIdentity !== first.origin?.downloadIdentity,
+    )
+  ) {
+    return { ok: false, reason: downloadReasons.changed };
+  }
   const releaseId = named.context.releaseId;
   if (releaseId === undefined) {
     return { ok: false, reason: downloadReasons.unmatched };
@@ -737,8 +747,10 @@ async function confirmAlbumImport(
  * show whole, or that names no download to look for, is left alone, and so is
  * one whose entry there is no longer exactly the row judged — the same id,
  * the same download, filed under the same artist and album — since acting on
- * that id would act on whatever download it names now. Where the application
- * acts on one row alone, nothing is read.
+ * that id would act on whatever download it names now. One that is now in
+ * another state, or reports another tracked status, than the row its remedy
+ * was chosen from is left alone too. Where the application acts on one row
+ * alone, nothing is read.
  */
 async function extentProblem(
   adapter: ApplicationAdapter,
@@ -778,16 +790,25 @@ async function extentProblem(
   }
   // Only the entry acted on has its associations read and checked, and one
   // that cannot be read is not shown to be the row judged.
+  let current: QueueItem;
   try {
-    const current = entry.item();
-    return entry.mediaId() === mediaId &&
-      current.album !== undefined &&
-      current.album.id === row.album?.id
-      ? undefined
-      : downloadReasons.extentUnread;
+    current = entry.item();
+    if (
+      entry.mediaId() !== mediaId ||
+      current.album === undefined ||
+      current.album.id !== row.album?.id
+    ) {
+      return downloadReasons.extentUnread;
+    }
   } catch {
     return downloadReasons.extentUnread;
   }
+  const { status, trackedState, trackedStatus } = row.evidence;
+  return current.evidence.status === status &&
+    current.evidence.trackedState === trackedState &&
+    current.evidence.trackedStatus === trackedStatus
+    ? undefined
+    : downloadReasons.stateChanged;
 }
 
 /** The origin a candidate's file is found again through, as the scan retained it. */

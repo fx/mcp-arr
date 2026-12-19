@@ -69,6 +69,14 @@ export interface LidarrInstance {
   /** Replaces one configuration route's body, as a change made behind a caller's back. */
   replaceConfiguration(route: string, body: unknown): void;
   /**
+   * Answers a read of a route this double holds nothing for — the queue, a
+   * scan, a release's tracks — with what `answer` returns for its query: an
+   * inline state a test stages, never a recorded one.
+   */
+  answerRead(route: string, answer: (query: URLSearchParams) => unknown): void;
+  /** Answers a manual-import reprocess with what `answer` returns for the rows it was sent. */
+  answerReprocess(answer: (sent: readonly Json[]) => unknown): void;
+  /**
    * Makes `album/monitor` answer as usual but change only these albums of the
    * ones it names — none, for an empty list — or every one again, for
    * `undefined`.
@@ -142,6 +150,8 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let loseAnswers = false;
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
+  const staged = new Map<string, (query: URLSearchParams) => unknown>();
+  let reprocess: ((sent: readonly Json[]) => unknown) | undefined;
   // Well clear of every identifier the recorded fixtures use, so a started
   // command is always distinguishable from one that was already there.
   let nextCommandId = 95_001;
@@ -246,6 +256,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       return;
     }
 
+    if (method === "POST" && route === "manualimport" && reprocess !== undefined) {
+      send(response, 202, reprocess(Array.isArray(body) ? body.filter(isRecord) : []));
+      return;
+    }
+
     if (method === "POST" && route === "command" && isRecord(body)) {
       if (typeof body.name !== "string" || body.name === "") {
         refuse(response, "unknown command");
@@ -276,6 +291,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     const configured = configuration.get(route);
     if (configured !== undefined) {
       send(response, 200, configured);
+      return;
+    }
+    const answer = staged.get(route);
+    if (answer !== undefined) {
+      send(response, 200, answer(query));
       return;
     }
     switch (route) {
@@ -414,6 +434,12 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     replaceConfiguration(route, body) {
       configuration.set(route, structuredClone(body));
+    },
+    answerRead(route, answer) {
+      staged.set(route, answer);
+    },
+    answerReprocess(answer) {
+      reprocess = answer;
     },
     monitorOnly(ids) {
       monitoredOnly = ids === undefined ? undefined : [...ids];

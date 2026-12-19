@@ -612,8 +612,12 @@ function groupGuard(groups: readonly AlbumGroupRequest[]): string | undefined {
 
 export type AlbumSubmission =
   | { readonly status: "ok"; readonly command: StartedCommand }
-  /** Refused, or failed before the command was sent: nothing was. */
-  | { readonly status: "unattempted"; readonly error: ToolError };
+  /**
+   * Refused, or failed before the command was sent: nothing was. `failed` is
+   * set where a request failed — a timeout, an unreadable answer — rather than
+   * the validation refusing what it read.
+   */
+  | { readonly status: "unattempted"; readonly error: ToolError; readonly failed?: true };
 
 /**
  * Submits one `ManualImport` of whole albums, after validating each exactly
@@ -630,13 +634,16 @@ export async function submitAlbumImport(
 ): Promise<AlbumSubmission> {
   // Whatever stops the validation — a refusal, a timeout, an unreadable
   // answer — stops it before the command, so nothing was sent.
-  const validated = await validateAlbumImport(client, application, groups, options).catch(
-    (error: unknown) =>
-      ({
-        status: "refused",
-        error: toolErrorForThrown(error, application, "server_composed"),
-      }) as const,
-  );
+  let validated: AlbumValidation;
+  try {
+    validated = await validateAlbumImport(client, application, groups, options);
+  } catch (error) {
+    return {
+      status: "unattempted",
+      error: toolErrorForThrown(error, application, "server_composed"),
+      failed: true,
+    };
+  }
   if (validated.status !== "ok") {
     return { status: "unattempted", error: validated.error };
   }

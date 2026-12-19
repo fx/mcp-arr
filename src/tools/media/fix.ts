@@ -151,6 +151,12 @@ async function startImport(
   }
   if (submission.status !== "ok") {
     claims.release(key);
+    if ("failed" in submission) {
+      // A request failed before the command: nothing was sent, and nothing
+      // is known about the files either.
+      scope.errors.push(mediaErrorForCode(kind, submission.error.code));
+      return none(fixReasons.requestFailed);
+    }
     // An album sender's refusal says why, as the confirmation's own would.
     const refused =
       album !== undefined && "error" in submission
@@ -331,12 +337,14 @@ export async function fixTitle(
     return { warnings: [], errors: [resolved.error] };
   }
   const named = { kind, id, ...(resolved.title === undefined ? {} : { title: resolved.title }) };
+  const { application, label, library, units } = declaredKindProfiles[kind];
   const record = resolved.record;
-  if (record === undefined) {
+  // A record the kind does not count as held — an album its application
+  // keeps unmonitored — is not in the library either.
+  if (record === undefined || !library.held(record)) {
     return { ...named, warnings: [], errors: [notInLibraryError(kind)] };
   }
   const adapter = resolved.adapter;
-  const { application, label, units } = declaredKindProfiles[kind];
   await refreshPending(context, adapter);
 
   // Only a title of a kind the queue files its rows under has rows there;

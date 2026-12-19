@@ -152,7 +152,11 @@ const queueAssociationSchema = queueRecordSchema.pick({ artistId: true, albumId:
 /** What a row the resolution acts on is also read for: its associations and its state. */
 const queueRowSchema = queueIdentitySchema.extend({
   ...queueAssociationSchema.shape,
-  ...queueRecordSchema.pick({ status: true, trackedDownloadState: true }).shape,
+  ...queueRecordSchema.pick({
+    status: true,
+    trackedDownloadStatus: true,
+    trackedDownloadState: true,
+  }).shape,
 });
 
 const queueStatusSchema = z.object({
