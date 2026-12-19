@@ -751,6 +751,27 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(lidarr)).toEqual([]);
   });
 
+  it("refuses a whole download when one of its selected rows now names no download", async () => {
+    let rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+
+    // The first row lost its download id; what it was shown under is still
+    // the download the second row belongs to, so neither acts on it.
+    rows = [{ ...row(501, 7, 32, "example-download-9"), downloadId: null }, rows[1] as Row];
+    const applied = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [first, second],
+    });
+    expect(onlyOutcome(applied).items?.map((item) => [item.reference, item.error?.code])).toEqual([
+      [first, "conflict"],
+      [second, "conflict"],
+    ]);
+    expect(queueWrites(lidarr)).toEqual([]);
+  });
+
   it("reconciles a lost answer as applied only once every row of the download is gone from a complete read", async () => {
     let rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
     let total: number | null | undefined;

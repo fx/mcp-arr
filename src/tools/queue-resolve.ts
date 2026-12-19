@@ -288,8 +288,9 @@ function downloadEffects(
  * that now names another record or download than its reference does, is a
  * stale reference; one that names no download is a conflict, since what resolving it
  * acts on is not established. And a download is resolved only when every
- * selected row of it is valid: where one is not, the read cannot be trusted for
- * that download, and its other selected rows are refused with it.
+ * selected row of it is valid — the download a row belongs to now, or the one
+ * its reference was shown under: where one is not, the read cannot be trusted
+ * for that download, and its other selected rows are refused with it.
  */
 async function readFromQueue(
   invocation: OperationInvocation,
@@ -380,10 +381,19 @@ async function readFromQueue(
     },
   );
 
+  // A download is refused through every selected row of it that failed —
+  // the download the row belongs to now, and the one its reference was shown
+  // under, which is all a row that lost its download id still names.
   const refused = new Set(
-    read.flatMap(({ item, identity }) =>
-      item.status === "error" && identity !== undefined ? [identity] : [],
-    ),
+    read.flatMap(({ item, identity }, index) => {
+      const resolved = selected[index]?.resolved;
+      return item.status === "error"
+        ? [
+            queueDownloadCheck(identity),
+            resolved?.ok === true ? resolved.value.downloadCheck : undefined,
+          ].filter((check): check is string => check !== undefined)
+        : [];
+    }),
   );
   // The first selected row of each download acts for all of its rows: one
   // delete resolves the whole download, and a second one for the same
@@ -394,7 +404,7 @@ async function readFromQueue(
       if (item.status === "error" || identity === undefined) {
         return item;
       }
-      if (refused.has(identity)) {
+      if (refused.has(queueDownloadCheck(identity) ?? "")) {
         return {
           status: "error",
           reference: item.reference,
