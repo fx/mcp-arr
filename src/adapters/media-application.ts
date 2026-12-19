@@ -471,7 +471,9 @@ const sonarrProfile = {
   childMonitoring: undefined,
   pendingAddOptions: false,
   recordWriteQueuesMove: false,
-  recordFileDeletion: "before_answer",
+  // `SeriesService.DeleteSeries` publishes `SeriesDeletedEvent` and answers;
+  // `MediaFileDeletionService` deletes the folder in its asynchronous handler.
+  recordFileDeletion: "after_answer",
   deletionObservesPath: false,
   renamePathsAsWritten: false,
   deletionQuery: (choices) => ({

@@ -1342,6 +1342,31 @@ describe("arr_library_change delete_media", () => {
     ]);
   });
 
+  it("says a Sonarr deletion's files are requested and unconfirmed, in the plan and the result", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
+    const planned = await change({
+      intent: "delete_media",
+      mode: "plan",
+      items: [series.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+
+    // Sonarr deletes a series' files in an asynchronous handler, after it answers.
+    expect(planned.mutation?.requestedEffects?.map((effect) => effect.summary)).toContain(
+      "request that the application delete the files of 1 record(s) from disk after it answers; this server cannot confirm that they are deleted",
+    );
+    expect(outcomeFor(planned, "sonarr").warnings.join("\n")).not.toContain(
+      "deleted from disk by this change",
+    );
+
+    const applied = await change({ mode: "apply", plan: planReference(planned) });
+    expect(outcomeFor(applied, "sonarr").items?.[0]?.warnings).toEqual([
+      "the record was removed; deletion of its files was requested and is unconfirmed",
+      "the application skips deleting this series's files when its folder is, or contains, another series's folder",
+    ]);
+  });
+
   it("refuses a plan whose record no longer holds what the plan disclosed", async () => {
     const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
     const planned = await change({

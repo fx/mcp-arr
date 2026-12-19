@@ -1569,7 +1569,10 @@ async function readDeletePreconditions(
       reference,
       requestPath: resourcePath,
       observation: files === undefined ? state : { ...state, files },
-      appliedWarnings: [choices.deleteFiles ? unconfirmedFileDeletion : filesLeftOnDisk],
+      appliedWarnings: [
+        choices.deleteFiles ? unconfirmedFileDeletion : filesLeftOnDisk,
+        ...deletionCaveats(profile, checked.value, choices, unconfirmedFiles),
+      ],
     });
     selectedKinds.add(checked.value);
   }
@@ -1690,13 +1693,43 @@ function unlocatedFiles(application: MediaApplication): ToolError {
 
 /**
  * What a record deletion that asked for its files reports once it succeeded.
- * Every application deletes them only after answering, so nothing confirms it.
+ * Sonarr and Lidarr delete them only after answering, and even where Radarr's
+ * profile says it deletes them first, the answer to the deletion is all this
+ * server observes, so for every application the item says only that the
+ * deletion was requested.
  */
 const unconfirmedFileDeletion =
   "the record was removed; deletion of its files was requested and is unconfirmed";
 
 /** What a record deletion that kept its files reports once it succeeded. */
 const filesLeftOnDisk = "the record was removed; its files were left on disk";
+
+/**
+ * What else one removed record reports, so a direct apply and a replay of its
+ * receipt say what its plan did: that a record below the title deleted without
+ * an exclusion returns at the title's next refresh, and that an application
+ * deleting a title's files after answering skips a folder it shares.
+ */
+function deletionCaveats(
+  profile: MediaApplicationProfile,
+  kind: MediaRecordKind,
+  choices: DeletionChoices,
+  unconfirmedFiles: boolean,
+): readonly string[] {
+  const title = profile.record.kind;
+  if (kind === title) {
+    return unconfirmedFiles
+      ? [
+          `the application skips deleting this ${title}'s files when its folder is, or contains, another ${title}'s folder`,
+        ]
+      : [];
+  }
+  return choices.addImportListExclusion || levelOf(profile, kind) === undefined
+    ? []
+    : [
+        `the ${kind} returns at its ${title}'s next refresh, since no import-list exclusion was added`,
+      ];
+}
 
 /* -------------------------------------------------------------------------- */
 /* update_file_metadata and delete_file                                        */
@@ -2562,17 +2595,17 @@ function unattemptedFailure(applied: AppliedItems): ToolError | undefined {
 }
 
 /**
- * The failure of a file deletion every item of which was refused in a way that
- * proves nothing changed, so its receipt settles `failed` and the same call
- * can be retried. A request whose answer was lost proves nothing, and leaves
- * the outcome unknown instead.
+ * The failure of a deletion every item of which failed while nothing it sent
+ * is unresolved, so its receipt settles `failed` and the same call can be
+ * retried. An item that failed before its request sent nothing, whatever its
+ * error, and one whose request failed is counted only when that failure proves
+ * nothing changed: a request whose answer was lost leaves the outcome unknown
+ * instead.
  */
 function refusedFailure(applied: AppliedItems): ToolError | undefined {
   return applied.unresolved === undefined &&
     applied.outcomes.length > 0 &&
-    applied.outcomes.every(
-      (item) => item.error !== undefined && toolErrorProvesNoEffect(item.error.code),
-    )
+    applied.outcomes.every((item) => item.status === "error")
     ? applied.outcomes[0]?.error
     : undefined;
 }
@@ -2760,7 +2793,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     const sent = await applyRequests(invocation, application.value, context);
     const unattempted =
       unattemptedFailure(sent) ??
-      (context.intent === "delete_file" ? refusedFailure(sent) : undefined);
+      (context.intent === "update_file_metadata" ? undefined : refusedFailure(sent));
     return {
       status: "ok",
       items: sent.outcomes,
