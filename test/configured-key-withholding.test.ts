@@ -12,6 +12,7 @@ import {
   carriesSecret,
   maxCheckedTextLength,
   normalizeHidden,
+  publishableText,
   withheldTextMarker,
 } from "../src/http/secrets.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
@@ -282,6 +283,45 @@ describe("withholding a message that carries a configured key", () => {
       }
     }
     expect(disagreements.slice(0, 10)).toEqual([]);
+  });
+
+  it("publishes a marker that carries no configured key, down to an empty one", () => {
+    const sanitize = (text: string) => text;
+    const withheld = (keys: string[]) =>
+      publishableText(
+        "refused: configured credential here",
+        (text) => carriesSecret(text, keys),
+        sanitize,
+      );
+    expect(withheld(["configured credential"])).toBe("[withheld]");
+    expect(withheld(["configured credential", "withheld"])).toBe("");
+
+    // A rejection whose reason is withheld keeps its type, though nothing is left to read.
+    const mapped = mapReleaseBase(
+      {
+        guid: "example-guid",
+        title: "Example",
+        rejections: [{ reason: "withheld for configured credential", type: "permanent" }],
+      },
+      {
+        detail: "summary",
+        decided: true,
+        withhold: (text) => carriesSecret(text, ["configured credential", "withheld"]),
+      },
+    );
+    expect(mapped.decision?.rejections).toEqual([{ type: "permanent", reason: "" }]);
+  });
+
+  it("finds a key whose full casing changes its length", () => {
+    for (const text of ["refused: STRASSE", "refused: strasse", "refused: Stra\u00dfe"]) {
+      expect(carriesSecret(text, ["stra\u00dfe"]), text).toBe(true);
+    }
+    expect(carriesSecret("refused: strase", ["stra\u00dfe"])).toBe(false);
+  });
+
+  it("finds a key of characters the sanitizer deletes as it is written", () => {
+    expect(carriesSecret("refused: a\u00ad\u00adb", ["\u00ad\u00ad"])).toBe(true);
+    expect(carriesSecret("refused: a\u00adb", ["\u00ad\u00ad"])).toBe(false);
   });
 
   it("always withholds the client's own key, with no other key configured", () => {

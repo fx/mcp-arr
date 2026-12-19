@@ -18,6 +18,22 @@
  */
 export const withheldTextMarker = "[withheld: contained a configured credential]";
 
+/** The shorter marker published where a configured key is part of the usual one. */
+const fallbackMarker = "[withheld]";
+
+/**
+ * The marker a withheld text is published as, under the keys `carriesKey`
+ * checks for: {@link withheldTextMarker}, unless a key is part of it, then a
+ * shorter one, and where a key is part of that too, nothing — a marker must
+ * never publish the key it stands in for.
+ */
+export function withheldMarker(carriesKey: ConfiguredKeyCheck): string {
+  if (!carriesKey(withheldTextMarker)) {
+    return withheldTextMarker;
+  }
+  return carriesKey(fallbackMarker) ? "" : fallbackMarker;
+}
+
 /** Whether a piece of text carries any configured API key. */
 export type ConfiguredKeyCheck = (text: string) => boolean;
 
@@ -109,7 +125,12 @@ function escapePattern(value: string): string {
  * never copied to be normalized or recased.
  */
 function keyPattern(secret: string): RegExp | undefined {
-  const characters = [...normalizeHidden(secret).replaceAll(/\s+/gu, " ")];
+  const normalized = normalizeHidden(secret);
+  // A key the sanitizer would delete whole is looked for exactly as written.
+  if (normalized === "" && secret !== "") {
+    return new RegExp(escapePattern(secret), "u");
+  }
+  const characters = [...normalized.replaceAll(/\s+/gu, " ")];
   if (characters.every((character) => character === " ")) {
     return undefined;
   }
@@ -133,10 +154,20 @@ const compiled = new WeakMap<readonly string[], readonly RegExp[]>();
 function patternsFor(secrets: readonly string[]): readonly RegExp[] {
   let patterns = compiled.get(secrets);
   if (patterns === undefined) {
-    patterns = secrets.flatMap((secret) => {
-      const pattern = keyPattern(secret);
-      return pattern === undefined ? [] : [pattern];
-    });
+    patterns = secrets.flatMap((secret) =>
+      // Case folding maps one character to one, so a key whose full casing
+      // changes its length — a sharp s uppercases to two letters — is also
+      // looked for in that casing.
+      [
+        secret,
+        ...[secret.toUpperCase(), secret.toLowerCase()].filter(
+          (cased) => cased.length !== secret.length,
+        ),
+      ].flatMap((form) => {
+        const pattern = keyPattern(form);
+        return pattern === undefined ? [] : [pattern];
+      }),
+    );
     compiled.set(secrets, patterns);
   }
   return patterns;
@@ -176,5 +207,5 @@ export function publishableText(
   if (typeof value !== "string") {
     return undefined;
   }
-  return carriesKey(value) ? withheldTextMarker : sanitize(value);
+  return carriesKey(value) ? withheldMarker(carriesKey) : sanitize(value);
 }

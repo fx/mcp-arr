@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import { type ConfiguredKeyCheck, withheldTextMarker } from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, withheldMarker } from "../../http/secrets.js";
 import type { MediaApplication, MediaRef } from "../library/model.js";
 import { mediaRef } from "../library/model.js";
 import {
@@ -652,7 +652,7 @@ function volumeLabel(
   withhold: ConfiguredKeyCheck,
 ): string | undefined {
   if ([volume.label, volume.path].some((value) => typeof value === "string" && withhold(value))) {
-    return withheldTextMarker;
+    return withheldMarker(withhold);
   }
   return safeLabel(volume.label) ?? safeLabel(volume.path?.split(/[\\/]/u).at(-1));
 }
