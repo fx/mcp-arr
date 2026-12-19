@@ -14,11 +14,12 @@ import {
 /**
  * Which operations serve Lidarr, as their written-out support lists state.
  *
- * Lidarr is served for reads, and for the job tools that follow and cancel the
- * commands its renames and moves start. Every operation that writes to an
- * instance, starts a job, searches, grabs, resolves a queue row, or imports
- * leaves it off its list, so a caller naming Lidarr for one is refused as an
- * unsupported capability before anything is read.
+ * Lidarr is served for reads, for the job tools that follow and cancel the
+ * commands its renames and moves start, and for queue resolution, apart from
+ * routing a download to manual import. Every other operation that writes to an
+ * instance, starts a job, searches, grabs, or imports leaves it off its list, so
+ * a caller naming Lidarr for one is refused as an unsupported capability before
+ * anything is read.
  */
 
 let statusFixtures: ReadonlyMap<ApplicationId, VersionedFixture<Record<string, unknown>>>;
@@ -31,11 +32,22 @@ const served = operationDefinitions.filter((operation) =>
   operation.applications.includes("lidarr"),
 );
 
-/** The one operation Lidarr is served by that is not a read. */
-const servedWrites = ["job.cancel"];
+/** The queue transitions Lidarr is served by that send something. */
+const queueWrites = [
+  "queue.resolve.ignore_tracking",
+  "queue.resolve.remove_from_client_and_delete_data",
+  "queue.resolve.blocklist_and_remove",
+  "queue.resolve.change_category_mark_imported",
+  "queue.resolve.force_pending_grab",
+  "queue.resolve.remove_pending",
+  "queue.resolve.blocklist_pending",
+];
+
+/** The operations Lidarr is served by that are not reads. */
+const servedWrites = [...queueWrites, "job.cancel"];
 
 describe("the operations Lidarr is served by", () => {
-  it("are reads, apart from the job cancellation", () => {
+  it("are reads, apart from the queue transitions and the job cancellation", () => {
     expect(served.length).toBeGreaterThan(0);
     for (const operation of served) {
       if (!servedWrites.includes(operation.id)) {
@@ -44,7 +56,7 @@ describe("the operations Lidarr is served by", () => {
     }
   });
 
-  it("are exactly the library, activity, configuration, and job operations the changes name", () => {
+  it("are exactly the library, activity, configuration, queue, and job operations the changes name", () => {
     expect(served.map((operation) => operation.id)).toEqual([
       "library.query.artists",
       "library.query.albums",
@@ -77,6 +89,7 @@ describe("the operations Lidarr is served by", () => {
       "config.observe.remote_path_mappings",
       "config.observe.import_list_exclusions",
       "job.get",
+      ...queueWrites,
       "job.cancel",
     ]);
   });
@@ -90,7 +103,7 @@ describe("the operations Lidarr is served by", () => {
         expect(refused, operation.id).toContain(operation);
       }
     }
-    for (const id of ["import.inspect.queue_item"]) {
+    for (const id of ["import.inspect.queue_item", "queue.resolve.route_to_manual_import"]) {
       expect(
         refused.map((operation) => operation.id),
         id,
@@ -119,18 +132,19 @@ describe("arr_capabilities for a configured Lidarr", () => {
       report?.supportedOperations
         .filter((operation) => operation.sideEffect !== "read")
         .map((operation) => operation.tool),
-    ).toEqual(["arr_job_cancel"]);
+    ).toEqual([...queueWrites.map(() => "arr_queue_resolve"), "arr_job_cancel"]);
     expect(report?.supportedOperations.map((operation) => operation.variant)).toContain(
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no library change, search, grab, queue resolution, or import.
+    // no library change, search, grab, activity change, or import.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",
         "arr_activity_query",
         "arr_config_observe",
         "arr_job_get",
+        "arr_queue_resolve",
         "arr_job_cancel",
       ]),
     );

@@ -178,7 +178,7 @@ The report is bounded by default: what an instance can do is listed, and what it
 
 One unreachable instance never fails the whole report, and an unconfigured application is reported without needing placeholder credentials.
 
-Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads and by its job tools; no tool yet writes to it.
+Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads, by its job tools, and by its queue resolution, apart from routing a download to manual import; no other tool writes to it yet.
 
 ## Media tools
 
@@ -251,7 +251,7 @@ Those same paths are what the five collection queries take as an optional `proje
 - `arr_job_get` and `arr_job_cancel` — read and cancel jobs this server projected.
 - `arr_search_start` — starts a supported automatic search and returns a job reference.
 - `arr_release_grab` — grabs releases a previous search returned, by reference only.
-- `arr_queue_resolve` — applies a typed queue transition, each compiling to one exact upstream flag combination.
+- `arr_queue_resolve` — applies a typed queue transition, each compiling to one exact upstream flag combination. A Lidarr queue row is one album of a download, and resolving it acts on the whole download, so a Lidarr plan lists every album and artist that download covers.
 - `arr_activity_change` — marks a history record failed or removes a blocklist record.
 - `arr_import_execute` — imports validated manual-import candidates with an explicit import mode.
 - `arr_library_change` — adds media from a lookup result, sets monitoring, edits typed metadata, deletes records, updates or deletes media files, renames, or moves.

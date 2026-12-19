@@ -184,6 +184,15 @@ export interface MediaActivityProfile {
   /** Whether a blocklist read may be filtered by media record; Lidarr's route offers none. */
   readonly blocklistMediaFilter: boolean;
   readonly protocols: MediaProtocolWords;
+  /**
+   * What a plan to resolve a queue row is established against.
+   *
+   * Lidarr lists one queue row per album of a download, and deleting one row
+   * acts on the whole download — every album it covers, whatever artist each
+   * names. So a Lidarr plan reads the download's every row. Sonarr and Radarr
+   * plans are established from the selected row, as they were specified.
+   */
+  readonly downloadScope: { readonly kind: "row" } | { readonly kind: "download" };
 }
 
 /** What a library title record itself reports, rather than its children. */
@@ -327,6 +336,7 @@ const sonarrProfile = {
     unscopedDetail: "queue_details",
     blocklistMediaFilter: true,
     protocols: undefined,
+    downloadScope: { kind: "row" },
   },
   library: {
     calendar: (client, window, request) => sonarr.listCalendar(client, window, request),
@@ -381,6 +391,7 @@ const radarrProfile = {
     unscopedDetail: "queue_details",
     blocklistMediaFilter: true,
     protocols: undefined,
+    downloadScope: { kind: "row" },
   },
   library: {
     calendar: (client, window, request) => radarr.listCalendar(client, window, request),
@@ -474,6 +485,7 @@ const lidarrProfile = {
     blocklistMediaFilter: false,
     // The two built-in `IDownloadProtocol` classes, serialized by class name.
     protocols: { UsenetDownloadProtocol: "usenet", TorrentDownloadProtocol: "torrent" },
+    downloadScope: { kind: "download" },
   },
   library: {
     calendar: (client, window, request) => lidarr.listCalendar(client, window, request),

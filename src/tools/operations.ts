@@ -395,6 +395,14 @@ const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
  */
 const jobApplications = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
 
+/**
+ * The media applications the acquisition operations below that name
+ * `acquisition` serve: the two `media` serves, and Lidarr, which they are
+ * extended to deliberately. Written out apart from the library writes, so
+ * extending acquisition to an application never extends a library write.
+ */
+const acquisition: readonly MediaApplication[] = ["sonarr", "radarr", "lidarr"];
+
 const media = mediaOperationApplications;
 const mediaReads = mediaReadApplications;
 const sonarr = ["sonarr"] as const;
@@ -838,7 +846,7 @@ const definitions = [
     "queue.resolve.ignore_tracking",
     "arr_queue_resolve",
     "ignore_tracking",
-    media,
+    acquisition,
     "mutate",
     queueResolve,
   ),
@@ -846,7 +854,7 @@ const definitions = [
     "queue.resolve.remove_from_client_and_delete_data",
     "arr_queue_resolve",
     "remove_from_client_and_delete_data",
-    media,
+    acquisition,
     "destructive",
     queueResolve,
   ),
@@ -854,7 +862,7 @@ const definitions = [
     "queue.resolve.blocklist_and_remove",
     "arr_queue_resolve",
     "blocklist_and_remove",
-    media,
+    acquisition,
     "destructive",
     queueResolve,
   ),
@@ -862,7 +870,7 @@ const definitions = [
     "queue.resolve.change_category_mark_imported",
     "arr_queue_resolve",
     "change_category_mark_imported",
-    media,
+    acquisition,
     "mutate",
     queueResolve,
   ),
@@ -870,6 +878,9 @@ const definitions = [
     "queue.resolve.route_to_manual_import",
     "arr_queue_resolve",
     "route_to_manual_import",
+    // Not Lidarr's yet: it answers with an import inspection to perform next,
+    // and `arr_import_inspect` does not serve Lidarr until the change that
+    // extends import to it adds Lidarr here too.
     media,
     // Declared `read` because that is what it is: the transition sends no
     // upstream request and changes nothing, answering with the import
@@ -884,7 +895,7 @@ const definitions = [
     "queue.resolve.force_pending_grab",
     "arr_queue_resolve",
     "force_pending_grab",
-    media,
+    acquisition,
     "start_job",
     queueResolve,
   ),
@@ -892,7 +903,7 @@ const definitions = [
     "queue.resolve.remove_pending",
     "arr_queue_resolve",
     "remove_pending",
-    media,
+    acquisition,
     "mutate",
     queueResolve,
   ),
@@ -900,7 +911,7 @@ const definitions = [
     "queue.resolve.blocklist_pending",
     "arr_queue_resolve",
     "blocklist_pending",
-    media,
+    acquisition,
     "mutate",
     queueResolve,
   ),

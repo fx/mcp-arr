@@ -497,6 +497,98 @@ async function findOnQueuePage(
   return record === undefined ? undefined : mapQueueItem(profile, record, request.detail);
 }
 
+/**
+ * How many rows one page of the download walk asks for. A tenth of the scan
+ * bound, so a walk that reaches the bound has sent ten requests.
+ */
+const downloadWalkPageSize = defaultScanLimit / 10;
+
+/**
+ * What walking the queue for the downloads of some rows established.
+ *
+ * `cut_short` is its own answer rather than a smaller one: a walk that reached
+ * the scan bound before the queue ended has not seen every row of any download,
+ * and a plan disclosing the rows it did see would understate what a delete
+ * acts on.
+ */
+export type DownloadRows =
+  | {
+      readonly status: "complete";
+      /**
+       * Every row of the download each asked-about row belongs to, keyed by
+       * that row's queue id. A row the walk did not find, or one naming no
+       * download, has no entry.
+       */
+      readonly rows: ReadonlyMap<number, readonly QueueItem[]>;
+    }
+  | { readonly status: "cut_short" };
+
+/**
+ * Every queue row of the download each of some rows belongs to, whatever
+ * record each names.
+ *
+ * One download can carry rows for several albums and several artists — a
+ * compilation, a split release — and the queue route offers no download
+ * filter, so the paged `queue` is walked page by page, rows of unknown artists
+ * included, under the scan bound. Each selected row is found on the walk
+ * itself and its download's rows are matched on the salted digest the walk
+ * read for it, so the extent comes from one consistent read. A focused
+ * `queue/details` read is scoped to one artist and would miss the rest, so it
+ * never establishes a download's extent.
+ */
+export async function readDownloadRows(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  queueItemIds: ReadonlySet<number>,
+  scanLimit = defaultScanLimit,
+): Promise<DownloadRows> {
+  const byDownload = new Map<string, QueueItem[]>();
+  const selected = new Map<number, string>();
+  const pageSize = Math.min(downloadWalkPageSize, scanLimit);
+  let seen = 0;
+  for (let page = 1; seen < scanLimit; page += 1) {
+    const body = await client.get(mediaRoutes.queue, {
+      ...profile.queueInclude,
+      page,
+      pageSize,
+      sortKey: "timeleft",
+      sortDirection: "ascending",
+    });
+    const envelope = parseActivity(
+      pagedEnvelope(queueRecordSchema),
+      body,
+      profile.application,
+      mediaRoutes.queue,
+    );
+    for (const record of envelope.records) {
+      const identity = downloadIdentity(record.downloadId);
+      if (identity === undefined) {
+        continue;
+      }
+      if (queueItemIds.has(record.id)) {
+        selected.set(record.id, identity);
+      }
+      const rows = byDownload.get(identity) ?? [];
+      rows.push(mapQueueItem(profile, record, "summary"));
+      byDownload.set(identity, rows);
+    }
+    seen += envelope.records.length;
+    const total = count(envelope.totalRecords);
+    if (envelope.records.length < pageSize || (total !== undefined && seen >= total)) {
+      return {
+        status: "complete",
+        rows: new Map(
+          [...selected].map(([queueItemId, identity]) => [
+            queueItemId,
+            byDownload.get(identity) ?? [],
+          ]),
+        ),
+      };
+    }
+  }
+  return { status: "cut_short" };
+}
+
 /** Every queue row filed under one series or movie, in the order upstream listed them. */
 export interface MediaQueueRows {
   readonly items: readonly QueueItem[];
