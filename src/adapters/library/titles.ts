@@ -441,9 +441,12 @@ export type AlbumQuery =
  *
  * The album route answers an unfiltered read with the whole library, so every
  * read here names what bounds it, and what the instance returns is matched to
- * that bound here as well: an album by its MusicBrainz id in
- * {@link metadataIdOf}'s form, whatever case or spacing either side wrote it
- * with.
+ * that bound here as well. Lidarr matches a MusicBrainz id exactly, so an album
+ * by its id is read under {@link metadataIdOf}'s form and, when it differs, the
+ * caller's trimmed spelling, and matched in that form. Lidarr stores the ids its
+ * metadata service returns, which are already in that form; a stored id spelled
+ * some third way is not found, because finding it would mean reading the whole
+ * library.
  */
 export async function readAlbumTitles(
   client: UpstreamClient,
@@ -458,17 +461,24 @@ export async function readAlbumTitles(
   }
   const sent =
     "albumIds" in query
-      ? { albumIds: [...query.albumIds] }
+      ? [{ albumIds: [...query.albumIds] }]
       : "artistId" in query
-        ? { artistId: query.artistId }
-        : { foreignAlbumId: String(wanted) };
-  const records = parseUpstream(
-    z.array(albumTitleSchema),
-    await client.get(albumRoute, sent),
-    albumProfile.application,
-    albumRoute,
-  );
-  return records
+        ? [{ artistId: query.artistId }]
+        : [...new Set([String(wanted), query.foreignAlbumId.trim()])].map((foreignAlbumId) => ({
+            foreignAlbumId,
+          }));
+  const records = new Map<number, z.infer<typeof albumTitleSchema>>();
+  for (const filter of sent) {
+    for (const record of parseUpstream(
+      z.array(albumTitleSchema),
+      await client.get(albumRoute, filter),
+      albumProfile.application,
+      albumRoute,
+    )) {
+      records.set(record.id, record);
+    }
+  }
+  return [...records.values()]
     .map(mapAlbum)
     .filter((album) =>
       "albumIds" in query

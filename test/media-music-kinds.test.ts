@@ -269,20 +269,49 @@ describe("the album kind", () => {
     }
   });
 
-  it("asks for and matches an album id written in upper case in the one lower-case form", async () => {
+  it("asks for an album id in the caller's spelling and the lower-case one, matching either", async () => {
     const albums = await fixtureBody<UpstreamRecord[]>("lidarr", "album");
     const lettered = albumMbid.replace("-8000-", "-800a-");
-    const stored = albums.map((entry) =>
-      entry.id === 66 ? { ...entry, foreignAlbumId: lettered.toUpperCase() } : entry,
-    );
-    const { client, calls } = libraryHarness("lidarr", () => jsonResponse(stored));
+    /** Lidarr's album route, matching `foreignAlbumId` exactly as `AlbumRepository.FindById` does. */
+    const instance = (stored: string) => {
+      const records = albums.map((entry) =>
+        entry.id === 66 ? { ...entry, foreignAlbumId: stored } : entry,
+      );
+      return libraryHarness("lidarr", (call) =>
+        jsonResponse(
+          records.filter(
+            (entry) => entry.foreignAlbumId === call.url.searchParams.get("foreignAlbumId"),
+          ),
+        ),
+      );
+    };
+    const sent = (calls: readonly { readonly url: URL }[]) =>
+      calls.map((call) => call.url.searchParams.get("foreignAlbumId"));
 
-    const found = await album.library.read(client, ` ${lettered.toUpperCase()}`);
-
-    expect(Object.fromEntries(calls[0]?.url.searchParams ?? [])).toEqual({
-      foreignAlbumId: lettered,
+    // Stored as the metadata source writes it, asked for in upper case.
+    const canonical = instance(lettered);
+    expect(await album.library.read(canonical.client, ` ${lettered.toUpperCase()}`)).toMatchObject({
+      id: 66,
+      externalId: lettered,
     });
-    expect(found).toMatchObject({ id: 66, externalId: lettered });
+    expect(sent(canonical.calls)).toEqual([lettered, lettered.toUpperCase()]);
+
+    // Stored in upper case, asked for in that spelling.
+    const upper = instance(lettered.toUpperCase());
+    expect(await album.library.read(upper.client, lettered.toUpperCase())).toMatchObject({
+      id: 66,
+      externalId: lettered,
+    });
+
+    // Asked for in the lower-case form already: one read.
+    const once = instance(lettered);
+    expect((await album.library.read(once.client, lettered))?.id).toBe(66);
+    expect(sent(once.calls)).toEqual([lettered]);
+
+    // A stored spelling neither read asks for is not found: finding it would
+    // mean reading the whole library.
+    const spaced = instance(` ${lettered} `);
+    expect(await album.library.read(spaced.client, lettered)).toBeUndefined();
   });
 
   it("is in the library only while monitored, as a record or among lookup results", async () => {
