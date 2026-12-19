@@ -1307,6 +1307,40 @@ describe("the Lidarr deletion matrix", () => {
     expect(outcome(timedOut).error).toMatchObject({ code: "timeout", recoverable: true });
     expect(lidarr.writes).toEqual([]);
   });
+
+  it("refuses with a later artist's read failure, however many artists overlap their albums", async () => {
+    const first = await artistRecord();
+    const second = await artistRecord("18");
+    const ownAlbum = await albumRecord(albumOne, first.reference);
+    const movedAlbum = await albumRecord(albumTwo, first.reference);
+    // A second artist holding one of the recorded albums: an unobserved state.
+    lidarr.patchAlbum(albumTwo, { artistId: 18 });
+    // A client whose deadline the second artist's read outlasts, on the same
+    // workflow state so the references still resolve.
+    context = createTestToolContext({
+      environment: { ...lidarrInstanceEnvironment(lidarr), ARR_UPSTREAM_TIMEOUT_MS: "200" },
+      state: context.state,
+    });
+    lidarr.fail({
+      method: "GET",
+      route: "artist/18",
+      status: 200,
+      body: {},
+      times: 1,
+      delayMs: 1_000,
+    });
+
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [ownAlbum.reference, first.reference, movedAlbum.reference, second.reference],
+      deleteFiles: false,
+      addImportListExclusion: true,
+    });
+
+    expect(outcome(result).error).toMatchObject({ code: "timeout", recoverable: true });
+    expect(lidarr.writes).toEqual([]);
+  });
 });
 
 describe("Lidarr paths kept as written", () => {

@@ -1596,10 +1596,11 @@ async function readDeletePreconditions(
   // record under it, and that record's own deletion — with whatever exclusion
   // it asked for — would then fail. It is refused whole, nothing sent, for the
   // caller to name one or the other. A title whose own read failed refuses it
-  // with that failure instead, so whether retrying can help is kept.
-  const overlap = [...childTitles].find((id) => selectedTitles.has(id));
-  if (overlap !== undefined) {
-    const unread = unreadTitles.get(overlap);
+  // with that failure instead, so whether retrying can help is kept, whichever
+  // of the overlapping titles it is.
+  const overlaps = [...childTitles].filter((id) => selectedTitles.has(id));
+  if (overlaps.length > 0) {
+    const unread = overlaps.map((id) => unreadTitles.get(id)).find((error) => error !== undefined);
     if (unread !== undefined) {
       return blocked(unread);
     }
