@@ -358,7 +358,7 @@ async function readFromQueue(
       blocked: toolError(
         "invalid_input",
         application,
-        "this selection names more than one tracked download; resolve one Lidarr download per call",
+        "this selection names more than one tracked queue item; resolve one Lidarr download per call",
       ),
     };
   }
@@ -413,9 +413,16 @@ async function readFromQueue(
         );
       }
       const row = rows[0];
+      // Only the row acted on has its associations read and checked.
+      let mediaId: number | undefined;
+      try {
+        mediaId = row?.mediaId();
+      } catch (error) {
+        return { status: "error", reference, error: toolErrorForThrown(error, application) };
+      }
       if (
         row === undefined ||
-        row.mediaId !== resolved.value.mediaId ||
+        mediaId !== resolved.value.mediaId ||
         // A row that now names no download is the conflict below, not this.
         (row.downloadIdentity !== undefined &&
           queueDownloadCheck(row.downloadIdentity) !== resolved.value.downloadCheck)
@@ -518,7 +525,7 @@ async function readItem(
       }
       // Filed under another record than the reference names is a row that
       // moved, as the scoped read this replaces would have found it gone.
-      current = rows.find((row) => row.mediaId === resolved.value.mediaId)?.item();
+      current = rows.find((row) => row.mediaId() === resolved.value.mediaId)?.item();
     } else {
       current = await readQueueDetails(
         invocation.adapter.client,
@@ -1504,13 +1511,26 @@ export function createQueueReconciliationReader(
           : [],
       ),
     );
-    const targets = options.targets.filter((target) => !refused.has(target.reference));
+    // A row whose request was answered as applied has no lost outcome either:
+    // it is a success as answered, counted toward the call's verdict and kept
+    // as it was reported, never read again — a release queued since under the
+    // same id says nothing about the request that removed the last one.
+    const acknowledged = new Set(
+      (filtered ? (record.items ?? []) : []).flatMap((outcome) =>
+        outcome.status === "ok" ? [outcome.reference] : [],
+      ),
+    );
+    const targets = options.targets.filter(
+      (target) => !refused.has(target.reference) && !acknowledged.has(target.reference),
+    );
     if (targets.length === 0) {
       return { status: "indeterminate" };
     }
 
     const snapshot = queueSnapshotReader(options.client, options.application);
-    const verdicts: TargetVerdict[] = [];
+    const verdicts: TargetVerdict[] = options.targets
+      .filter((target) => acknowledged.has(target.reference))
+      .map(() => "succeeded");
     for (const target of targets) {
       verdicts.push(await reconcileTarget(options, target, snapshot));
     }

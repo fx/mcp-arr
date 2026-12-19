@@ -139,23 +139,21 @@ const queueRecordSchema = z.object({
 type QueueUpstream = z.infer<typeof queueRecordSchema>;
 
 /**
- * What a whole-queue read establishes for every row: which row it is, which
- * record it is filed under, and which download it belongs to, and nothing
- * else, so a row the resolution does not act on cannot stop the read with a
+ * What a whole-queue read establishes for every row: which row it is and which
+ * download it belongs to, and nothing else, so a row the resolution does not act on cannot stop the read with a
  * malformed field. Only an application that acts on whole downloads — Lidarr,
  * whose rows name an artist and an album — reads its queue this way.
  */
-const queueIdentitySchema = queueRecordSchema.pick({
-  id: true,
-  downloadId: true,
-  artistId: true,
-  albumId: true,
-});
+const queueIdentitySchema = queueRecordSchema.pick({ id: true, downloadId: true });
 
-/** What a row the resolution acts on is also read for: the state it is resolved from. */
-const queueRowSchema = queueIdentitySchema.extend(
-  queueRecordSchema.pick({ status: true, trackedDownloadState: true }).shape,
-);
+/** The record and album a row is filed under, read only for a row acted on. */
+const queueAssociationSchema = queueRecordSchema.pick({ artistId: true, albumId: true });
+
+/** What a row the resolution acts on is also read for: its associations and its state. */
+const queueRowSchema = queueIdentitySchema.extend({
+  ...queueAssociationSchema.shape,
+  ...queueRecordSchema.pick({ status: true, trackedDownloadState: true }).shape,
+});
 
 const queueStatusSchema = z.object({
   totalCount: z.number().int(),
@@ -531,10 +529,14 @@ export type QueueSnapshot =
 /** One row of a whole-queue read. */
 export interface QueueSnapshotRow {
   readonly queueItemId: number;
-  /** The record the row is filed under, where it names one. */
-  readonly mediaId?: number | undefined;
   /** The salted digest of the download the row belongs to, where it names one. */
   readonly downloadIdentity?: string | undefined;
+  /**
+   * The record the row is filed under, where it names one, read and checked
+   * only now, for a row the resolution acts on: a malformed one refuses this
+   * row, not the read.
+   */
+  readonly mediaId: () => number | undefined;
   /**
    * The row mapped whole, its state read and checked only now, for a row the
    * resolution acts on: a malformed state refuses this row, not the read.
@@ -596,8 +598,12 @@ export async function readQueueSnapshot(
       const identity = parseActivity(queueIdentitySchema, record, profile.application, route);
       return {
         queueItemId: identity.id,
-        mediaId: mediaIdOf(profile, identity),
         downloadIdentity: downloadIdentity(identity.downloadId),
+        mediaId: () =>
+          mediaIdOf(
+            profile,
+            parseActivity(queueAssociationSchema, record, profile.application, route),
+          ),
         item: () =>
           mapQueueItem(
             profile,

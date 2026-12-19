@@ -1047,6 +1047,75 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(lidarr)).toEqual([]);
   });
 
+  it("reads the whole queue past a malformed artist of a row it does not act on", async () => {
+    let rows: Row[] = [row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    rows = [...rows, { ...row(601, 30, 118, "example-download-30"), artistId: "x" }];
+    const applied = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference],
+    });
+    expect(onlyOutcome(applied).status).toBe("ok");
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("keeps a removal the instance acknowledged when a lost one beside it is reconciled", async () => {
+    // Release 501's removal was answered; 502's answer was lost. Reconciled
+    // against queues the server's own record of the removal cannot hide, so a
+    // release queued again under 501's id can be shown.
+    const own = pending(501, 7, 32);
+    const other = pending(502, 9, 41);
+    let rows: Row[] = [own, other];
+    const { watched, validated } = watchValidated();
+    const { context } = await stub(() => rows, {}, watched);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+    await call(queueResolve, context, {
+      intent: "remove_pending",
+      mode: "plan",
+      items: [first, second],
+    });
+    const acknowledged = { reference: first, status: "ok", warnings: [] };
+    const reader = createQueueReconciliationReader({
+      client: context.registry.adapter("lidarr")?.client as never,
+      application: "lidarr",
+      intent: "remove_pending",
+      targets: reconciliationTargetsFor(validated()),
+    });
+    const record = {
+      items: [
+        acknowledged,
+        {
+          reference: second,
+          status: "error",
+          warnings: [],
+          error: {
+            code: "timeout",
+            message: "the answer to this request was lost",
+            recoverable: true,
+            remediation: "Retry.",
+          },
+        },
+      ],
+    } as never;
+
+    // 501 is queued again, unchanged, and the lost removal has not taken
+    // effect: nothing says the call failed outright.
+    expect((await reader(record)).status).toBe("indeterminate");
+
+    // The lost removal has taken effect: the call succeeded, and the
+    // acknowledged removal is reported as it was answered.
+    rows = [own];
+    const settled = await reader(record);
+    expect(settled.status).toBe("succeeded");
+    const items = settled.status === "succeeded" ? settled.items : undefined;
+    expect(items?.[0]).toEqual(acknowledged);
+    expect(items?.[1]?.status).toBe("ok");
+  });
+
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
     const secret = "canary-lidarr-queue-77ab";
     const rows = [
