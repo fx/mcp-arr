@@ -16,9 +16,10 @@ import { jsonResponse, lidarrEnvironment, loadStatusFixtures } from "./support/t
  *
  * The artist and the album are the recorded artist 17 and its album 64, found
  * by their recorded MusicBrainz ids. The recorded queue holds no stuck download
- * of them, so every queue row, scan row, release, and track here is inline,
- * shaped like the recorded ones, and answered by a stub that records every
- * request; nothing here reaches a live instance.
+ * of them, so every queue row, whole-queue read, scan row, reprocess answer,
+ * release, and track here is an unobserved state: inline, shaped like the
+ * recorded rows, and answered by a stub that records every request. Nothing
+ * here reaches a live instance.
  */
 
 type Row = Record<string, unknown>;
@@ -42,11 +43,14 @@ beforeAll(async () => {
 });
 
 /** One queue row of one album of a download. */
-function queueRow(id: number, options: { album?: number; download?: string; state?: string } = {}) {
+function queueRow(
+  id: number,
+  options: { artist?: number; album?: number; download?: string; state?: string } = {},
+) {
   const download = options.download ?? "example-download-1";
   return {
     id,
-    artistId,
+    artistId: options.artist ?? artistId,
     albumId: options.album ?? albumId,
     downloadId: download,
     outputPath: `/media/example/${download}`,
@@ -87,6 +91,8 @@ function scanRow(track: number, options: { release?: number; context?: boolean }
 interface StubOptions {
   /** The queue, where not one blocked import of the album. */
   readonly queue?: readonly Row[];
+  /** What the whole-queue read answers, where not the same queue. */
+  readonly snapshot?: readonly Row[];
   /** The total the whole-queue read reports, where not its row count. */
   readonly queueTotal?: number;
   /** What the download's scan answers. */
@@ -95,14 +101,19 @@ interface StubOptions {
   readonly held?: readonly number[];
   /** The releases the album lists, where not the recorded two. */
   readonly releases?: readonly number[];
-  /** What a reprocess answers, where not each sent row re-decided as sent. */
-  readonly answer?: (sent: readonly Row[]) => readonly Row[];
+  /**
+   * What a reprocess answers, by its ordinal from 1, where not each sent row
+   * re-decided as sent.
+   */
+  readonly answer?: (sent: readonly Row[], ordinal: number) => readonly Row[] | undefined;
 }
 
 interface Stub {
   readonly fetch: FetchLike;
   /** Every request, as `METHOD route?query`. */
   readonly requests: string[];
+  /** The query of every scan. */
+  readonly scans: Record<string, string>[];
   readonly reprocessed: Row[][];
   readonly commands: Row[];
   readonly deleted: string[];
@@ -110,6 +121,7 @@ interface Stub {
 
 function stub(options: StubOptions = {}): Stub {
   const requests: string[] = [];
+  const scans: Record<string, string>[] = [];
   const reprocessed: Row[][] = [];
   const commands: Row[] = [];
   const deleted: string[] = [];
@@ -129,7 +141,7 @@ function stub(options: StubOptions = {}): Stub {
       const sent = JSON.parse(String(init.body)) as Row[];
       reprocessed.push(sent);
       return jsonResponse(
-        options.answer?.(sent) ??
+        options.answer?.(sent, reprocessed.length) ??
           sent.map((element) => ({
             ...scan.find((candidate) => candidate.path === element.path),
             path: element.path,
@@ -194,20 +206,21 @@ function stub(options: StubOptions = {}): Stub {
         return jsonResponse({
           page: 1,
           pageSize: Number(query.get("pageSize")),
-          totalRecords: options.queueTotal ?? queue.length,
-          records: queue,
+          totalRecords: options.queueTotal ?? (options.snapshot ?? queue).length,
+          records: options.snapshot ?? queue,
         });
       case "queue/details":
         return jsonResponse(
           queue.filter((entry) => String(entry.artistId) === query.get("artistId")),
         );
       case "manualimport":
+        scans.push(Object.fromEntries(query));
         return jsonResponse(query.get("downloadId") === "example-download-1" ? scan : []);
       default:
         return jsonResponse({ message: "not found" }, 404);
     }
   };
-  return { fetch, requests, reprocessed, commands, deleted };
+  return { fetch, requests, scans, reprocessed, commands, deleted };
 }
 
 let claims: DownloadClaims;
@@ -247,6 +260,18 @@ describe("media_fix for an album", () => {
     expect(reprocess?.map((element) => element.trackIds)).toEqual([[1071], [1072]]);
     expect(command).toMatchObject({ name: "ManualImport", replaceExistingFiles: false });
     expect(command?.files).toEqual(reprocess);
+    // Every scan, reprocess row, and command keeps every existing file.
+    expect(upstream.scans.length).toBeGreaterThan(0);
+    for (const scan of upstream.scans) {
+      expect(scan.replaceExistingFiles).toBe("false");
+    }
+    for (const element of upstream.reprocessed.flat()) {
+      expect(element).toMatchObject({
+        replaceExistingFiles: false,
+        disableReleaseSwitching: false,
+      });
+    }
+    expect(upstream.reprocessed.length).toBeGreaterThan(1);
     // The tracks were read before anything was sent, on every release.
     const firstWrite = upstream.requests.findIndex((request) => !request.startsWith("GET"));
     expect(
@@ -254,6 +279,84 @@ describe("media_fix for an album", () => {
     ).toBeLessThan(firstWrite);
     expect(upstream.deleted).toEqual([]);
   });
+
+  it("imports the missing tracks beside tracks the library already holds files for", async () => {
+    const upstream = stub({
+      scan: [scanRow(1), scanRow(2), scanRow(3, { context: true }), scanRow(4, { context: true })],
+      held: [1073, 1074],
+    });
+    const result = await fix(upstream);
+
+    expect(outcomes(result)).toEqual([{ action: "import_started" }]);
+    expect((upstream.commands[0]?.files as Row[]).map((element) => element.trackIds)).toEqual([
+      [1071],
+      [1072],
+    ]);
+  });
+
+  it.each([
+    [
+      "its whole-queue entry now belongs to another download",
+      [{ ...queueRow(501, { state: "downloadFailed" }), downloadId: "example-download-9" }],
+    ],
+    [
+      "its whole-queue entry now names another album",
+      [queueRow(501, { album: 65, state: "downloadFailed" })],
+    ],
+    [
+      "its whole-queue entry now names another artist",
+      [queueRow(501, { artist: 7, album: 32, state: "downloadFailed" })],
+    ],
+  ])("replaces nothing when %s", async (_case, snapshot) => {
+    const upstream = stub({ queue: [queueRow(501, { state: "downloadFailed" })], snapshot });
+    const result = await fix(upstream);
+
+    expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.extentUnread }]);
+    expect(upstream.deleted).toEqual([]);
+  });
+
+  it.each([
+    [
+      "changes a file's release",
+      (sent: readonly Row[]) =>
+        sent.map((element) => ({
+          path: element.path,
+          artist: { id: artistId },
+          album: { id: albumId },
+          albumReleaseId: other,
+          tracks: (element.trackIds as number[]).map((id) => ({ id })),
+          rejections: [],
+        })),
+      "mappingChanged",
+    ],
+    [
+      "omits a file",
+      (sent: readonly Row[]) =>
+        sent.slice(1).map((element) => ({
+          path: element.path,
+          artist: { id: artistId },
+          album: { id: albumId },
+          albumReleaseId: selected,
+          tracks: (element.trackIds as number[]).map((id) => ({ id })),
+          rejections: [],
+        })),
+      "changed",
+    ],
+  ] as const)(
+    "imports nothing when the reprocess before the command %s",
+    async (_case, changed, reason) => {
+      // The reprocess that confirms the remedy answers as sent; the one the
+      // sender makes immediately before the command does not.
+      const upstream = stub({
+        answer: (sent, ordinal) => (ordinal === 2 ? changed(sent) : undefined),
+      });
+      const result = await fix(upstream);
+
+      expect(upstream.reprocessed).toHaveLength(2);
+      expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
+      expect(upstream.commands).toEqual([]);
+    },
+  );
 
   it("starts one import across concurrent and repeated calls", async () => {
     const upstream = stub();
@@ -293,6 +396,19 @@ describe("media_fix for an album", () => {
       queue: [
         queueRow(501, { state: "downloadFailed" }),
         queueRow(502, { album: 65, state: "downloadFailed" }),
+      ],
+    });
+    const result = await fix(upstream);
+
+    expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.severalEntries }]);
+    expect(upstream.requests.filter((request) => !request.startsWith("GET"))).toEqual([]);
+  });
+
+  it("leaves a download alone whose other entry is another artist's", async () => {
+    const upstream = stub({
+      queue: [
+        queueRow(501, { state: "downloadFailed" }),
+        queueRow(502, { artist: 7, album: 32, state: "downloadFailed" }),
       ],
     });
     const result = await fix(upstream);
@@ -347,6 +463,21 @@ describe("media_fix for an album", () => {
             album: { id: albumId },
             albumReleaseId: selected,
             tracks: [{ id: 1079 }],
+            rejections: [],
+          })),
+      },
+      "mappingChanged",
+    ],
+    [
+      "the reprocess matches a file to another release",
+      {
+        answer: (sent: readonly Row[]) =>
+          sent.map((element) => ({
+            path: element.path,
+            artist: { id: artistId },
+            album: { id: albumId },
+            albumReleaseId: other,
+            tracks: (element.trackIds as number[]).map((id) => ({ id })),
             rejections: [],
           })),
       },

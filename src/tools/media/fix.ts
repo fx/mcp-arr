@@ -7,6 +7,7 @@ import type { UpstreamQuery } from "../../http/client.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
+  albumRefusalReason,
   type ConfirmedImport,
   classifyDownload,
   type Download,
@@ -147,7 +148,12 @@ async function startImport(
   }
   if (submission.status !== "ok") {
     claims.release(key);
-    return none(gained ?? downloadReasons.changed);
+    // An album sender's refusal says why, as the confirmation's own would.
+    const refused =
+      album !== undefined && "error" in submission
+        ? albumRefusalReason(submission.error.code)
+        : downloadReasons.changed;
+    return none(gained ?? refused);
   }
   claims.markPending(key, {
     action: "import",

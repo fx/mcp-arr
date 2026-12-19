@@ -569,7 +569,7 @@ async function confirmImport(
 }
 
 /** Why the album import adapter refused a group, as the one sentence a download is explained with. */
-function albumRefusalReason(code: string): string {
+export function albumRefusalReason(code: string): string {
   switch (code) {
     case "upstream_rejection":
       return downloadReasons.refused;
@@ -729,9 +729,12 @@ async function confirmAlbumImport(
  * Its extent is read from one read of the whole queue, never from the
  * title's own rows, since one download can cover several albums of several
  * artists. A download of several entries, or one whose entry's id another
- * entry also carries, is left to be resolved directly; one the read cannot
- * show whole, or that names no download to look for, is left alone. Where the
- * application acts on one row alone, nothing is read.
+ * entry also carries, is left to be resolved directly. One the read cannot
+ * show whole, or that names no download to look for, is left alone, and so is
+ * one whose entry there is no longer exactly the row judged — the same id,
+ * the same download, filed under the same artist and album — since acting on
+ * that id would act on whatever download it names now. Where the application
+ * acts on one row alone, nothing is read.
  */
 async function extentProblem(
   adapter: ApplicationAdapter,
@@ -762,9 +765,25 @@ async function extentProblem(
   if (entries.length > 1) {
     return downloadReasons.severalEntries;
   }
-  return entry?.queueItemId === row.context.queueItemId && entry.mediaId() === mediaId
-    ? undefined
-    : downloadReasons.extentUnread;
+  if (
+    entry === undefined ||
+    entry.queueItemId !== row.context.queueItemId ||
+    entry.downloadIdentity !== identity
+  ) {
+    return downloadReasons.extentUnread;
+  }
+  // Only the entry acted on has its associations read and checked, and one
+  // that cannot be read is not shown to be the row judged.
+  try {
+    const current = entry.item();
+    return entry.mediaId() === mediaId &&
+      current.album !== undefined &&
+      current.album.id === row.album?.id
+      ? undefined
+      : downloadReasons.extentUnread;
+  } catch {
+    return downloadReasons.extentUnread;
+  }
 }
 
 /** The origin a candidate's file is found again through, as the scan retained it. */
