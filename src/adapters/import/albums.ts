@@ -216,16 +216,17 @@ export interface AlbumGroupRequest {
   readonly albumId: number;
   readonly members: readonly AlbumMemberRequest[];
   /**
-   * The album's held tracks and the files backing them, as a plan read them
-   * to disclose what the import replaces, where one did: the library must
-   * still hold exactly those when the command is sent.
+   * The album's selected release, and the held tracks of it and of the
+   * release the import names with the files backing them, as a plan read them
+   * to disclose what the import replaces, where one did (see {@link heldKey}):
+   * the library must still hold exactly those when the command is sent.
    */
-  readonly held?: readonly (readonly [number, number])[] | undefined;
+  readonly held?: string | undefined;
 }
 
 /** A held-track reading as one comparable value, ordered by track. */
-function heldKey(held: ReadonlyMap<number, number>): string {
-  return JSON.stringify([...held].sort(([a], [b]) => a - b));
+export function heldKey(reading: HeldTracks): string {
+  return JSON.stringify([reading.selected, [...reading.held].sort(([a], [b]) => a - b)]);
 }
 
 /** One member of an album import, as its validation found it moments ago. */
@@ -498,9 +499,10 @@ export async function validateAlbumImport(
         );
       }
     }
-    if (group.held !== undefined) {
-      const held = await readHeldTracks(client, application, group.albumId);
-      if (held === undefined || heldKey(held) !== JSON.stringify(group.held)) {
+    const [named] = group.members;
+    if (group.held !== undefined && named !== undefined) {
+      const held = await readHeldTracks(client, application, group.albumId, named.patch.releaseId);
+      if (held === undefined || heldKey(held) !== group.held) {
         return refusal(
           application,
           "stale_reference",
@@ -608,41 +610,81 @@ const heldTrackSchema = z.object({
   trackFileId: optionalUpstreamId,
 });
 
+const albumReleasesSchema = z.object({
+  releases: z.array(z.object({ id: upstreamId, monitored: z.unknown() })).nullish(),
+});
+
+/** Which tracks of an album hold a file, around an import naming one release. */
+export interface HeldTracks {
+  /** The release the album has selected now, which the import may switch from. */
+  readonly selected: number;
+  /** Each held track of the named release, and of the selected one, with its file. */
+  readonly held: ReadonlyMap<number, number>;
+  /** The held tracks of the selected release, where the import names another. */
+  readonly switched: readonly number[];
+}
+
 /**
  * The tracks of one album the library already holds a file for, each with the
- * file backing it, by the library's own track records. An import replaces the
- * file of any track it maps a file to that already has one —
- * `replaceExistingFiles: false` keeps only the album's other files — and with
- * it every other track that file backs, so a plan reads which, and says so.
- * A track that does not say plainly whether it has a file, or a held one that
+ * file backing it, by the library's own track records: those of the release
+ * the import names, and of the release the album has selected where that is
+ * another, since the import switches the album from one to the other.
+ *
+ * A track read by its album is only ever one of the selected release's —
+ * Lidarr 3.1.6.5079's `TrackRepository.GetTracksByAlbum` joins the monitored
+ * release — so each release is read by its own id, which `TrackController`
+ * answers through `GetTracksByRelease`. An import replaces the file of any
+ * track it maps a file to that already has one — `replaceExistingFiles: false`
+ * keeps only the album's other files — and with it every other track that
+ * file backs. An album that does not name exactly one selected release, a
+ * track that does not say plainly whether it has a file, or a held one that
  * names no file, leaves the answer unknown.
  */
 export async function readHeldTracks(
   client: UpstreamClient,
   application: MediaApplication,
   albumId: number,
-): Promise<ReadonlyMap<number, number> | undefined> {
+  releaseId: number,
+): Promise<HeldTracks | undefined> {
   const profile = mediaApplicationProfiles[application];
   const album = levelOf(profile, "album");
   const track = levelOf(profile, "track");
   if (album === undefined || track === undefined) {
     throw new UnservedOperationError(application, "reading an album's tracks");
   }
-  const tracks = parseUpstream(
-    z.array(heldTrackSchema),
-    await client.get(track.route, { [album.field]: albumId }),
+  const route = `${album.route}/${String(albumId)}`;
+  const releases = parseUpstream(
+    albumReleasesSchema,
+    await client.get(route),
     application,
-    track.route,
-  );
+    route,
+  ).releases;
+  const selected = (releases ?? []).filter((release) => release.monitored === true);
+  const [current] = selected;
+  if (current === undefined || selected.length !== 1) {
+    return undefined;
+  }
   const held = new Map<number, number>();
-  for (const entry of tracks) {
-    const file = count(entry.trackFileId);
-    if (typeof entry.hasFile !== "boolean" || (entry.hasFile && (file ?? 0) <= 0)) {
-      return undefined;
-    }
-    if (entry.hasFile && file !== undefined) {
-      held.set(entry.id, file);
+  const switched: number[] = [];
+  for (const release of new Set([releaseId, current.id])) {
+    const tracks = parseUpstream(
+      z.array(heldTrackSchema),
+      await client.get(track.route, { albumReleaseId: release }),
+      application,
+      track.route,
+    );
+    for (const entry of tracks) {
+      const file = count(entry.trackFileId);
+      if (typeof entry.hasFile !== "boolean" || (entry.hasFile && (file ?? 0) <= 0)) {
+        return undefined;
+      }
+      if (entry.hasFile && file !== undefined) {
+        held.set(entry.id, file);
+        if (release !== releaseId) {
+          switched.push(entry.id);
+        }
+      }
     }
   }
-  return held;
+  return { selected: current.id, held, switched: switched.sort((a, b) => a - b) };
 }

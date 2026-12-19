@@ -2,6 +2,7 @@ import { observationForJob } from "../adapters/acquisition/commands.js";
 import {
   type AlbumGroupRequest,
   type AlbumMemberRequest,
+  heldKey,
   readHeldTracks,
   submitAlbumImport,
   validateAlbumImport,
@@ -47,8 +48,11 @@ interface AlbumPlan {
   readonly releaseId: number;
   /** Every track backed by a file the import replaces, ascending. */
   readonly replaced: readonly number[];
-  /** Each held track of the album and the file backing it, by track. */
-  readonly held: readonly (readonly [number, number])[];
+  /** The release the album has selected, and its held tracks where the import switches it. */
+  readonly selected: number;
+  readonly switched: readonly number[];
+  /** The held-track reading, as the read set and the sender compare it. */
+  readonly held: string;
 }
 
 export interface AlbumImportContext {
@@ -306,25 +310,33 @@ export async function albumImportPreconditions(
 
   // Every track backed by a file the import replaces: the held tracks it
   // carries, and every other track their files back.
-  const held = await readHeldTracks(invocation.adapter.client, application, albumId);
-  if (held === undefined) {
+  const reading = await readHeldTracks(
+    invocation.adapter.client,
+    application,
+    albumId,
+    first.retained.releaseId,
+  );
+  if (reading === undefined) {
     return fail(
       invocation,
       "conflict",
       "this application did not say plainly which tracks of this album hold a file, so there is no evidence which files the import replaces",
     );
   }
+  const held = [...reading.held];
   const carried = new Set(selected.flatMap((member) => member.retained.trackIds));
-  const files = new Set([...held].filter(([track]) => carried.has(track)).map(([, file]) => file));
+  const files = new Set(held.filter(([track]) => carried.has(track)).map(([, file]) => file));
   const plan: AlbumPlan = {
     albumId,
     mediaId: first.retained.mediaId,
     releaseId: first.retained.releaseId,
-    replaced: [...held]
+    replaced: held
       .filter(([, file]) => files.has(file))
       .map(([track]) => track)
       .sort((a, b) => a - b),
-    held: [...held].sort(([a], [b]) => a - b),
+    selected: reading.selected,
+    switched: reading.switched,
+    held: heldKey(reading),
   };
   // The sender reads the held tracks again immediately before its command.
   const sent: AlbumGroupRequest = { ...group, held: plan.held };
@@ -442,6 +454,13 @@ function effectsFor(context: AlbumImportContext): readonly Effect[] {
       summary: `album ${String(album.albumId)} of ${recordKind} ${String(album.mediaId)} may switch its selected release to release ${String(album.releaseId)}, the one these files are mapped to`,
     },
   ];
+  if (album.selected !== album.releaseId && album.switched.length > 0) {
+    effects.push({
+      application,
+      severity: "consequential",
+      summary: `switches album ${String(album.albumId)} from release ${String(album.selected)}, whose files back track(s) ${album.switched.join(", ")}; those files stay where they are, but are no longer the files of the album's selected release`,
+    });
+  }
   if (album.replaced.length > 0) {
     effects.push({
       application,

@@ -71,6 +71,7 @@ function row(
     readonly release?: number;
     readonly album?: number;
     readonly context?: boolean;
+    readonly tracks?: readonly number[];
   } = {},
 ): Row {
   const download = options.download ?? "example-download-1";
@@ -83,7 +84,7 @@ function row(
     artist: { id: artistId },
     album: { id: options.album ?? albumId },
     albumReleaseId: options.release ?? 105,
-    tracks: [{ id: 1070 + track }],
+    tracks: (options.tracks ?? [1070 + track]).map((id) => ({ id })),
     quality: {
       quality: { id: 6, name: "FLAC" },
       revision: { version: 1, real: 0, isRepack: false },
@@ -125,6 +126,13 @@ interface StubOptions {
   readonly command?: "accepted" | "failed" | "unreadable" | "lost";
   /** The queue the instance lists, where not the shared one. */
   readonly queue?: readonly Row[];
+  /** The release the album has selected, where not 105. */
+  readonly selectedRelease?: number;
+}
+
+/** The tracks of each release of the album: 105's are 1071 on, 106's 1171 on. */
+function releaseTracks(release: number): readonly number[] {
+  return Array.from({ length: 10 }, (_, index) => (release === 106 ? 1171 : 1071) + index);
 }
 
 /**
@@ -228,18 +236,27 @@ function stub(
         return jsonResponse(artists.find((artist) => artist.id === artistId));
       case "album":
         return jsonResponse(albums);
+      case `album/${String(albumId)}`:
+        return jsonResponse({
+          id: albumId,
+          releases: [105, 106].map((id) => ({
+            id,
+            monitored: id === (options.selectedRelease ?? 105),
+          })),
+        });
       case "track":
         return jsonResponse(
-          Array.from({ length: 10 }, (_, index) => {
-            const id = 1071 + index;
-            const held = (options.held ?? []).includes(id);
-            return {
-              id,
-              albumId: Number(query.get("albumId")),
-              hasFile: options.hasFile === undefined ? held : options.hasFile(id),
-              trackFileId: held ? (options.trackFiles?.[id] ?? 5_000 + id) : 0,
-            };
-          }),
+          releaseTracks(Number(query.get("albumReleaseId") ?? options.selectedRelease ?? 105)).map(
+            (id) => {
+              const held = (options.held ?? []).includes(id);
+              return {
+                id,
+                albumId,
+                hasFile: options.hasFile === undefined ? held : options.hasFile(id),
+                trackFileId: held ? (options.trackFiles?.[id] ?? 5_000 + id) : 0,
+              };
+            },
+          ),
         );
       case "diskspace":
         return jsonResponse([
@@ -1730,6 +1747,63 @@ describe("Lidarr album import", () => {
       plan: planned.mutation?.plan,
     });
     expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("discloses and rechecks the files of both releases when the import names another one", async () => {
+    // The album has selected release 105, whose tracks 1 and 2 hold files; the
+    // import names release 106, whose first track holds one too.
+    const files = [
+      row(1, { release: 106, tracks: [1171] }),
+      row(2, { release: 106, tracks: [1172] }),
+    ];
+    const target = stub(byDownload({ "example-download-1": files }), undefined, {
+      held: [1071, 1072, 1171],
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const planned = await importAll(target, references(scanned), "plan");
+    const summaries = (planned.mutation?.requestedEffects ?? []).map((effect) => effect.summary);
+    expect(summaries.join("\n")).toContain("track(s) 1171 of album");
+    expect(summaries.join("\n")).toContain("from release 105");
+    expect(summaries.join("\n")).toContain("track(s) 1071, 1072");
+    const reads = (from: number) =>
+      target.requests.slice(from).filter((request) => request.startsWith("GET track?"));
+    expect(reads(0)).toEqual(
+      expect.arrayContaining(["GET track?albumReleaseId=106", "GET track?albumReleaseId=105"]),
+    );
+
+    const before = target.requests.length;
+    const applied = await call(execute, target.context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+    expect(onlyOutcome(applied).error).toBeUndefined();
+    expect(target.commands).toHaveLength(1);
+    // The precondition and the sender each read both releases again.
+    expect(reads(before).filter((request) => request.endsWith("=106"))).toHaveLength(2);
+    expect(reads(before).filter((request) => request.endsWith("=105"))).toHaveLength(2);
+  });
+
+  it("refuses, sending no command, when the named release's tracks change before the command", async () => {
+    const held: number[] = [];
+    const files = [
+      row(1, { release: 106, tracks: [1171] }),
+      row(2, { release: 106, tracks: [1172] }),
+    ];
+    const target = stub(byDownload({ "example-download-1": files }), undefined, {
+      held,
+      answer: () => {
+        if (target.reprocessed.length === 2) {
+          held.push(1172);
+        }
+        return undefined;
+      },
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("stale_reference");
     expect(target.commands).toEqual([]);
   });
 
