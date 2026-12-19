@@ -467,7 +467,8 @@ async function overviewOfKind(
     const candidates: Candidate[] = [];
     for (const [position, download] of groupDownloads(associated).entries()) {
       const record = recordOf(download.rows[0]?.context.mediaId);
-      if (record?.externalId === undefined) {
+      // A published kind's title is named by an integer id.
+      if (typeof record?.externalId !== "number") {
         continue;
       }
       const claimed = pendingAction(context, download.key);
