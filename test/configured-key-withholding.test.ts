@@ -313,16 +313,24 @@ describe("withholding a message that carries a configured key", () => {
       -maxCheckedTextLength,
     );
     const throughout = "a\u200b\t".repeat(maxCheckedTextLength / 3);
+    const texts = [...Array.from({ length: 8 }, () => once), throughout];
     const set = ["abcdefgh"];
-    carriesSecret("warm\u200b", set);
-    const start = performance.now();
-    for (let check = 0; check < 8; check += 1) {
-      expect(carriesSecret(once, set)).toBe(false);
+    const timed = (read: (text: string) => unknown) => {
+      read("warm\u200b");
+      const start = performance.now();
+      for (const text of texts) {
+        read(text);
+      }
+      return performance.now() - start;
+    };
+    for (const text of texts) {
+      expect(carriesSecret(text, set)).toBe(false);
     }
-    expect(carriesSecret(throughout, set)).toBe(false);
-    // Nine checks of a whole mebibyte each: a loose bound, well above linear
-    // work and below a rebuild of the text one character at a time.
-    expect(performance.now() - start).toBeLessThan(200);
+    // Measured against a rebuild of the same texts one character at a time,
+    // in the same run, so a slow runner slows both: the checks, reading and
+    // matching included, take well under half as long.
+    const rebuilt = timed(normalizeByCharacter);
+    expect(timed((text) => carriesSecret(text, set))).toBeLessThan(rebuilt / 2);
   });
 
   it("reads a run of hidden and space characters once for a key that starts with one", () => {
@@ -701,14 +709,18 @@ describe("display-only labels", () => {
 function normalizeByCharacter(value: string): string {
   let normalized = "";
   for (const character of value) {
-    if (/\p{Cf}/u.test(character)) {
+    if (formatCharacter.test(character)) {
       continue;
     }
-    if (/\p{Cc}/u.test(character)) {
-      normalized += /\s/u.test(character) ? " " : "";
+    if (controlCharacter.test(character)) {
+      normalized += whitespaceCharacter.test(character) ? " " : "";
       continue;
     }
     normalized += character;
   }
   return normalized;
 }
+
+const formatCharacter = /\p{Cf}/u;
+const controlCharacter = /\p{Cc}/u;
+const whitespaceCharacter = /\s/u;
