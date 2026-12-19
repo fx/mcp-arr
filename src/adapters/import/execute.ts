@@ -2,7 +2,7 @@ import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import type { MediaApplication } from "../library/model.js";
-import { mediaApplicationProfiles } from "../media-application.js";
+import { manualImportCommandName, mediaApplicationProfiles } from "../media-application.js";
 import {
   type CandidateOrigin,
   type ImportScanContext,
@@ -18,10 +18,11 @@ import {
  * This is the one place in the project that asks an application to move a file
  * on the operator's disk, and three rules shape it.
  *
- * **One command name, and it is this module's own constant.** The upstream
- * command endpoint takes any name a caller writes; nothing here forwards one.
- * `ManualImport` is a literal below, so no published input, and no field of any
- * reference, can reach the `name` an instance is asked to run.
+ * **One command name, and it is a constant.** The upstream command endpoint
+ * takes any name a caller writes; nothing here forwards one. `ManualImport` is
+ * a literal the media application profile writes once and builds every command
+ * body around, so no published input, and no field of any reference, can reach
+ * the `name` an instance is asked to run.
  *
  * **Every field is assembled, never forwarded.** The scan row the instance
  * returned is read for the values this project models — the mapping, the
@@ -35,9 +36,6 @@ import {
  * same digest match a correction uses, and it goes straight into the request.
  * No reference, no plan, and no result holds one.
  */
-
-/** The workflow this server may submit, and the only one. */
-export const manualImportCommandName = "ManualImport";
 
 const commandRoute = "command";
 
@@ -193,11 +191,10 @@ export async function submitManualImport(
     };
   }
 
-  const body: UpstreamBody = {
-    name: manualImportCommandName,
+  const body = mediaApplicationProfiles[application].importCommand(
+    prepared.map((file) => file.entry),
     importMode,
-    files: prepared.map((file) => file.entry),
-  };
+  );
   const accepted = readAcceptedCommand(
     await client.post(commandRoute, body),
     application,
@@ -208,7 +205,7 @@ export async function submitManualImport(
     status: "ok",
     command: {
       upstreamId: accepted.upstreamId,
-      // This module's own constant, never the instance's echo of it: the job
+      // This project's own constant, never the instance's echo of it: the job
       // identity a caller reads is this project's vocabulary throughout.
       name: manualImportCommandName,
       observation: accepted.observation,

@@ -19,6 +19,7 @@ import {
   searchTermSchema,
 } from "./common.js";
 import { jobProjectionSchema } from "./jobs.js";
+import { mediaIdentitySchema } from "./library-results.js";
 import { variantUnion } from "./publish.js";
 
 const seasonNumberSchema = z.int().min(0).max(1000);
@@ -283,11 +284,43 @@ const importCandidateSchema = z.strictObject({
   /** Distinguished from a new import, because the two have different remedies. */
   existingLibraryFile: z.boolean(),
   sourceKind: z.enum(["tracked_download", "library_context"]),
+  /** Lidarr: the artist, album, release, and track ids the mapping names. */
+  media: mediaIdentitySchema.optional(),
+  album: mediaIdentitySchema.optional(),
+  release: z.string().optional(),
+  tracks: z.array(z.string()).optional(),
+});
+
+/**
+ * One album's candidates, the unit Lidarr validates and imports.
+ *
+ * A group whose candidates name more than one release is `mixed` and is not
+ * executable until a reprocess maps every file of it to one release. Context
+ * rows are the album's tracks already in the library, shown for completeness
+ * and never candidates.
+ */
+const importAlbumGroupSchema = z.strictObject({
+  album: mediaIdentitySchema.optional(),
+  media: mediaIdentitySchema.optional(),
+  releases: z.array(z.string()),
+  mixed: z.boolean(),
+  /** How many candidates the inspection returned for the album, on any page. */
+  members: z.number(),
+  /** The references of those on this page. */
+  candidates: z.array(importCandidateReferenceSchema),
+  context: z.array(
+    z.strictObject({
+      fileName: z.string().optional(),
+      release: z.string().optional(),
+      tracks: z.array(z.string()).optional(),
+    }),
+  ),
 });
 
 export const importInspectDataSchema = z.strictObject({
   source: z.enum(["queue_item", "library_context", "candidate_reprocess"]),
   candidates: z.array(importCandidateSchema),
+  albums: z.array(importAlbumGroupSchema).optional(),
 });
 
 export const importInspectOutputSchema = toolResultSchema({ data: importInspectDataSchema });

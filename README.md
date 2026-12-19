@@ -178,7 +178,7 @@ The report is bounded by default: what an instance can do is listed, and what it
 
 One unreachable instance never fails the whole report, and an unconfigured application is reported without needing placeholder credentials.
 
-Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads, its release search, grab, and automatic searches, and its job tools; no tool yet changes its library, its queue, or its imports.
+Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads, import inspection of a download or an artist's folder among them, its release search, grab, and automatic searches, and its job tools; no tool yet changes its library or its queue, reprocesses an import candidate, or imports into it.
 
 ## Media tools
 
@@ -246,7 +246,7 @@ Those same paths are what the five collection queries take as an optional `proje
 - `arr_library_query` — reads Sonarr series, seasons, episodes, episode files, missing and cutoff-unmet episodes; Radarr movies, collections, movie files, missing and cutoff-unmet movies; Lidarr artists, an artist's albums, an album's tracks, track files, missing and cutoff-unmet albums; the calendar and metadata lookup for all three. Results are bounded (default 25 records, maximum 100) and a lookup adds nothing.
 - `arr_activity_query` — reads queue status, queue records and details, history, blocklist, health, command activity, disk conditions, and Prowlarr indexer status or sanitized statistics.
 - `arr_release_search` — runs an interactive release search for a Sonarr episode or season, a Radarr movie, a Lidarr album or artist, or across Prowlarr indexers, returning opaque release references instead of protected download URLs.
-- `arr_import_inspect` — discovers manual-import candidates from a tracked queue reference or a library context, and reprocesses one with explicit mapping corrections.
+- `arr_import_inspect` — discovers manual-import candidates from a tracked queue reference or a library context, and reprocesses one with explicit mapping corrections. Lidarr candidates are grouped by album, the unit Lidarr validates and imports, each naming its release; a group naming two releases is marked mixed, and the album's tracks already in the library are shown as context, never as candidates.
 - `arr_config_observe` — reads sanitized current configuration for providers, profiles, formats, tags, roots, remote path mappings, lists, and exclusions. Secret fields are reported as configured or unconfigured, never by value. Configuration is read-only: no tool writes it.
 - `arr_job_get` and `arr_job_cancel` — read and cancel jobs this server projected.
 - `arr_search_start` — starts a supported automatic search and returns a job reference. Lidarr's missing and cutoff-unmet searches cover monitored albums only, so `monitoredOnly: false` is refused for Lidarr.

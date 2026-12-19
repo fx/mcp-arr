@@ -308,28 +308,7 @@ export async function checkFreeSpace(
     return { status: "unknown" };
   }
 
-  const mounts = parseUpstream(
-    z.array(diskSpaceSchema),
-    await client.get(diskSpaceRoute),
-    application,
-    diskSpaceRoute,
-  );
-
-  let best: { path: string; free: number } | undefined;
-  for (const mount of mounts) {
-    const path = mount.path ?? undefined;
-    const free = count(mount.freeSpace);
-    if (path === undefined || path === "" || free === undefined) {
-      continue;
-    }
-    if (!isUnderMount(destination, path)) {
-      continue;
-    }
-    if (best === undefined || path.length > best.path.length) {
-      best = { path, free };
-    }
-  }
-
+  const best = mountOf(await readMounts(client, application), destination);
   if (best === undefined) {
     return { status: "unknown", requiredBytes };
   }
@@ -338,6 +317,77 @@ export async function checkFreeSpace(
     freeBytes: best.free,
     requiredBytes,
   };
+}
+
+/** One mount as the instance reports it: its path and its free bytes. */
+interface Mount {
+  readonly path: string;
+  readonly free: number;
+}
+
+async function readMounts(
+  client: UpstreamClient,
+  application: MediaApplication,
+): Promise<readonly Mount[]> {
+  const mounts = parseUpstream(
+    z.array(diskSpaceSchema),
+    await client.get(diskSpaceRoute),
+    application,
+    diskSpaceRoute,
+  );
+  return mounts.flatMap((mount) => {
+    const path = mount.path ?? undefined;
+    const free = count(mount.freeSpace);
+    return path === undefined || path === "" || free === undefined ? [] : [{ path, free }];
+  });
+}
+
+/**
+ * The mount a destination sits on: the longest reported path it is under, by
+ * path component, which is how a nested mount is told from the root under it.
+ */
+function mountOf(mounts: readonly Mount[], destination: string): Mount | undefined {
+  let best: Mount | undefined;
+  for (const mount of mounts) {
+    if (!isUnderMount(destination, mount.path)) {
+      continue;
+    }
+    if (best === undefined || mount.path.length > best.path.length) {
+      best = mount;
+    }
+  }
+  return best;
+}
+
+/**
+ * Whether several destinations have room for what each is to receive, counted
+ * together per mount.
+ *
+ * Two destinations on one filesystem share its free space, so what both are to
+ * receive is summed onto the one mount each resolves to before it is compared
+ * — two albums that each fit can still not fit together. A destination on no
+ * reported mount answers `unknown`, which is not room enough.
+ */
+export async function checkFreeSpaceTogether(
+  client: UpstreamClient,
+  application: MediaApplication,
+  demands: readonly { readonly destination: string; readonly bytes: number }[],
+): Promise<FreeSpaceCheck> {
+  const mounts = await readMounts(client, application);
+  const totals = new Map<Mount, number>();
+  for (const demand of demands) {
+    const mount = mountOf(mounts, demand.destination);
+    if (mount === undefined) {
+      return { status: "unknown", requiredBytes: demand.bytes };
+    }
+    totals.set(mount, (totals.get(mount) ?? 0) + demand.bytes);
+  }
+  for (const [mount, bytes] of totals) {
+    if (mount.free < bytes) {
+      return { status: "insufficient", freeBytes: mount.free, requiredBytes: bytes };
+    }
+  }
+  return { status: "sufficient" };
 }
 
 /** Why an import may not start, or nothing where it may. */

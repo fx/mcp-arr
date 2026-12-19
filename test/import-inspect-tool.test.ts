@@ -219,9 +219,15 @@ async function scannedCandidate(): Promise<PublishedCandidate> {
     queue: row.reference,
     applications: ["sonarr"],
   });
+  // Sonarr imports file by file, so a scan publishes no album groups and no
+  // candidate names an album mapping: the shape it had before Lidarr's.
+  expect(Object.keys(sonarrOf(scanned).data as object)).toEqual(["source", "candidates"]);
   const candidate = candidatesOf(scanned)[0];
   if (candidate === undefined) {
     throw new Error("Expected the recorded scan to publish a candidate");
+  }
+  for (const key of ["media", "album", "release", "tracks"]) {
+    expect(candidate, key).not.toHaveProperty(key);
   }
   return candidate;
 }

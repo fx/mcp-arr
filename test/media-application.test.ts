@@ -23,6 +23,7 @@ import {
   kindFacts,
   kindOwners,
   kindsOf,
+  manualImportCommandName,
   mediaApplicationProfiles,
   modelsSeasons,
   perMediaApplication,
@@ -85,7 +86,14 @@ describe("mediaApplicationProfiles", () => {
     for (const application of ["sonarr", "radarr"] as const) {
       const profile = mediaApplicationProfiles[application];
       const field = profile.record.field;
-      expect(profile.importRowRecord(7)).toEqual({ [field]: 7 });
+      expect(profile.importRowRecord({ mediaId: 7 })).toEqual({ [field]: 7 });
+      expect(profile.importUnit).toBe("file");
+      expect(profile.importScanQuery).toEqual({});
+      expect(profile.importCommand([{ path: "/a" }], "move")).toEqual({
+        name: manualImportCommandName,
+        importMode: "move",
+        files: [{ path: "/a" }],
+      });
       expect(profile.bulkFileBody(7, [1, 2])).toEqual({ [field]: 7, files: [1, 2] });
       expect(profile.moveBody({ recordId: 7, sourcePath: "/a", destinationPath: "/b" })).toEqual({
         sourcePath: "/a",
@@ -94,6 +102,20 @@ describe("mediaApplicationProfiles", () => {
       });
       expect(profile.renameQuery({ kind: profile.record.kind, id: 7 })[field]).toBe(7);
     }
+  });
+
+  it("imports into Lidarr by album, never scanning with the destructive replace default", () => {
+    const profile = mediaApplicationProfiles.lidarr;
+    expect(profile.importUnit).toBe("album");
+    expect(profile.importScanQuery).toEqual({ replaceExistingFiles: false });
+    // Nothing yet reprocesses or imports into Lidarr: each builder says so
+    // rather than borrowing another application's shape.
+    expect(() => profile.importRowRecord({ mediaId: 7 })).toThrow(
+      "lidarr: a manual import is not available",
+    );
+    expect(() => profile.importCommand([], "auto")).toThrow(
+      "lidarr: a manual import is not available",
+    );
   });
 });
 
