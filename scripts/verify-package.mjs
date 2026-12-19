@@ -99,6 +99,7 @@ const allowedFiles = [
   "dist/tools/definitions.js",
   "dist/tools/dispatch.js",
   "dist/tools/errors.js",
+  "dist/tools/import-albums.js",
   "dist/tools/import-execute.js",
   "dist/tools/import-inspect.js",
   "dist/tools/import-references.js",

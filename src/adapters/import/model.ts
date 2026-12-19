@@ -200,6 +200,11 @@ export interface ImportCandidateContext {
    */
   readonly groupMembers?: readonly string[] | undefined;
   /**
+   * The salted digest of the download a tracked album candidate's scan read:
+   * what tells one source of an album's files from another.
+   */
+  readonly downloadIdentity?: string | undefined;
+  /**
    * The corrections a reprocess applied to the whole album group this
    * candidate came from, which the next reprocess of the group applies again
    * beneath its own: a group corrected to one release stays corrected when it

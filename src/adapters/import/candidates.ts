@@ -4,7 +4,7 @@ import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/cli
 import { isUpstreamError } from "../../http/errors.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { safeLabelList, safeReason, safeTaxonomyList, scrubLabel } from "../acquisition/parse.js";
-import { safeText } from "../activity/parse.js";
+import { downloadIdentity, safeText } from "../activity/parse.js";
 import { type MediaApplication, mediaRef } from "../library/model.js";
 import {
   type AdapterPage,
@@ -669,6 +669,12 @@ export function mapCandidate(
       albumId: music.albumId,
       releaseId: music.releaseId,
       trackIds: music.trackIds,
+      // The download an album candidate's file comes from, as a salted digest:
+      // two queue rows of one download are one source of an album's files.
+      downloadIdentity:
+        music.albumId === undefined || context.sourceKind !== "tracked_download"
+          ? undefined
+          : downloadIdentity(context.downloadId),
       fileIdentity: identity,
       sizeBytes,
       existingFileId,
@@ -762,11 +768,13 @@ export const maxAlbumGroupMembers = 1_000;
  * Maps every candidate row of one album-unit scan or reprocess, each carrying
  * the digests of every candidate of its album, sorted. Context rows are not
  * candidates and are left out; a row with no path to fingerprint is too. An
- * album of more than {@link maxAlbumGroupMembers} candidates retains none.
+ * album of more than {@link maxAlbumGroupMembers} candidates retains none, and
+ * nor does any candidate of a scan cut short, whose groups may be incomplete.
  */
 export function mapAlbumCandidates(
   context: ImportScanContext,
   records: readonly UpstreamCandidate[],
+  complete = true,
 ): readonly ImportCandidate[] {
   const candidates = records.flatMap((record) => {
     const candidate = isContextRow(record) ? undefined : mapCandidate(context, record);
@@ -788,7 +796,7 @@ export function mapAlbumCandidates(
   }
   return candidates.map((candidate) => {
     const group = members.get(candidate.context.albumId) ?? [];
-    return group.length > maxAlbumGroupMembers
+    return !complete || group.length > maxAlbumGroupMembers
       ? candidate
       : { ...candidate, context: { ...candidate.context, groupMembers: group } };
   });
@@ -931,7 +939,9 @@ async function readCandidates(
   // a page is.
   const byAlbum = mediaApplicationProfiles[context.application].importUnit === "album";
   const examined = byAlbum ? records.slice(0, defaultScanLimit) : records;
-  const grouped = byAlbum ? mapAlbumCandidates(context, examined) : undefined;
+  const grouped = byAlbum
+    ? mapAlbumCandidates(context, examined, examined.length === records.length)
+    : undefined;
   const cut = byAlbum && examined.length < records.length;
   const held = grouped === undefined ? [] : contextRows(context, examined);
   const groups = grouped === undefined ? [] : summarizeAlbumGroups(grouped, held);
@@ -1140,6 +1150,10 @@ export type RecoverRowsResult =
         string,
         { readonly row: UpstreamCandidate; readonly path: string }
       >;
+      /** Every candidate the scan holds, by identity, with the album it maps to. */
+      readonly candidates: ReadonlyMap<string, number | undefined>;
+      /** Whether the scan held more rows than the scan limit reads. */
+      readonly cut: boolean;
     }
   | { readonly status: "absent"; readonly error: ToolError }
   | { readonly status: "unmapped"; readonly error: ToolError };
@@ -1162,13 +1176,25 @@ export async function recoverCandidateRows(
     return scanned;
   }
   const rows = new Map<string, { row: UpstreamCandidate; path: string }>();
+  const candidates = new Map<string, number | undefined>();
   for (const row of scanned.rows) {
     const path = identifiablePath(row);
-    if (path !== undefined && !isContextRow(row) && identities.has(fileIdentity(path))) {
-      rows.set(fileIdentity(path), { row, path });
+    if (path === undefined || isContextRow(row)) {
+      continue;
+    }
+    const identity = fileIdentity(path);
+    candidates.set(identity, albumMapping(application, row).albumId);
+    if (identities.has(identity)) {
+      rows.set(identity, { row, path });
     }
   }
-  return { status: "ok", context: scanned.context, rows };
+  return {
+    status: "ok",
+    context: scanned.context,
+    rows,
+    candidates,
+    cut: scanned.rows.length > defaultScanLimit,
+  };
 }
 
 export async function recoverCandidateRow(

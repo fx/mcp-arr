@@ -178,7 +178,7 @@ The report is bounded by default: what an instance can do is listed, and what it
 
 One unreachable instance never fails the whole report, and an unconfigured application is reported without needing placeholder credentials.
 
-Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads, import inspection and reprocessing of a download or an artist's folder among them, its release search, grab, and automatic searches, and its job tools; no tool yet changes its library or its queue, or imports into it.
+Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads, import inspection and reprocessing of a download or an artist's folder among them, its release search, grab, and automatic searches, its guarded album import, and its job tools; no tool yet changes its library or its queue.
 
 ## Media tools
 
@@ -253,7 +253,7 @@ Those same paths are what the five collection queries take as an optional `proje
 - `arr_release_grab` — grabs releases a previous search returned, by reference only.
 - `arr_queue_resolve` — applies a typed queue transition, each compiling to one exact upstream flag combination.
 - `arr_activity_change` — marks a history record failed or removes a blocklist record.
-- `arr_import_execute` — imports validated manual-import candidates with an explicit import mode.
+- `arr_import_execute` — imports validated manual-import candidates with an explicit import mode. A Lidarr import names every candidate of each album it imports, from one source and under one artist and one release; it is re-validated as a whole album immediately before it is sent, and never asks Lidarr to replace an album's existing files.
 - `arr_library_change` — adds media from a lookup result, sets monitoring, edits typed metadata, deletes records, updates or deletes media files, renames, or moves.
 
 Every mutation tool accepts `mode: "plan"` and `mode: "apply"`. Prowlarr has no media library, so no `arr_library_query` view is offered for it.
