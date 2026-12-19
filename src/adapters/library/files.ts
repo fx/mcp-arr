@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
+import { UpstreamError } from "../../http/errors.js";
 import { kindFacts, kindOwners, mediaApplicationProfiles } from "../media-application.js";
 import { UnservedOperationError } from "../unserved.js";
 import type { ResourceRewrite, UpstreamResource } from "./changes.js";
@@ -528,9 +529,17 @@ export async function readRenameProposals(
   const path = profile.renamePathsAsWritten ? verbatim : text;
   return proposals.flatMap((proposal) => {
     const fileId = count(proposal[profile.file.field]);
-    return fileId === undefined || fileId <= 0
-      ? []
-      : [{ fileId, existingPath: path(proposal.existingPath), newPath: path(proposal.newPath) }];
+    if (fileId === undefined || fileId <= 0) {
+      return [];
+    }
+    const existingPath = path(proposal.existingPath);
+    const newPath = path(proposal.newPath);
+    // A rename the plan discloses by its paths cannot be disclosed without
+    // them, so a preview naming a file without both is refused whole.
+    if (profile.renamePathsAsWritten && (existingPath === undefined || newPath === undefined)) {
+      throw new UpstreamError("unexpected-response", { application, operation: route });
+    }
+    return [{ fileId, existingPath, newPath }];
   });
 }
 

@@ -335,6 +335,25 @@ describe("rename and move commands", () => {
     expect(proposals).toEqual([{ fileId: 2001, ...padded }]);
   });
 
+  it("refuses a Lidarr rename preview naming a file without both of its paths", async () => {
+    for (const paths of [
+      { existingPath: "a.flac", newPath: "  " },
+      { newPath: "b.flac" },
+      { existingPath: "", newPath: "b.flac" },
+    ]) {
+      const lidarr = libraryHarness("lidarr", () =>
+        jsonResponse([
+          { trackFileId: 2001, existingPath: "c.flac", newPath: "d.flac" },
+          { trackFileId: 2002, ...paths },
+        ]),
+      );
+      await expect(
+        readRenameProposals(lidarr.client, "lidarr", { kind: "artist", id: 12 }),
+        JSON.stringify(paths),
+      ).rejects.toMatchObject({ kind: "unexpected-response" });
+    }
+  });
+
   it("names one upstream command per workflow and nothing else", () => {
     expect(commandWorkflows).toEqual(["rename_files", "move_record"]);
     expect(upstreamCommandName("sonarr", "move_record")).toBe("MoveSeries");
