@@ -30,7 +30,7 @@ import type {
   BeginApplyInput,
 } from "../state/apply-records.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { resolveQueueReference } from "./activity-references.js";
+import { queueDownloadCheck, resolveQueueReference } from "./activity-references.js";
 import {
   createToolError,
   type ToolError,
@@ -285,8 +285,8 @@ function downloadEffects(
  * one queue rather than several reads moments apart that may disagree. A read
  * that cannot show it holds the whole queue refuses the plan, as a conflict
  * that proves no effect. In a complete read, a selected row that is gone, or
- * that is now filed under another record than its reference names, is a stale
- * reference; one that names no download is a conflict, since what resolving it
+ * that now names another record or download than its reference does, is a
+ * stale reference; one that names no download is a conflict, since what resolving it
  * acts on is not established. And a download is resolved only when every
  * selected row of it is valid: where one is not, the read cannot be trusted for
  * that download, and its other selected rows are refused with it.
@@ -298,7 +298,8 @@ async function readFromQueue(
   version: string,
   intent: QueueResolveIntentInput,
 ): Promise<{ items: readonly ItemValidation[] } | { blocked: ToolError }> {
-  const selected = intent.items.map((reference) => ({
+  // A row selected twice is acted on once, as a selection of it alone would be.
+  const selected = [...new Set(intent.items)].map((reference) => ({
     reference,
     resolved: resolveQueueReference(invocation.state.references, reference, application, {
       requireKind: queueIntentItemKind(intent.intent),
@@ -339,7 +340,13 @@ async function readFromQueue(
         return { item: { status: "error", reference, error: resolved.error } };
       }
       const row = byId.get(resolved.value.queueItemId);
-      if (row === undefined || row.context.mediaId !== resolved.value.mediaId) {
+      if (
+        row === undefined ||
+        row.context.mediaId !== resolved.value.mediaId ||
+        // A row that now names no download is the conflict below, not this.
+        (row.origin?.downloadIdentity !== undefined &&
+          queueDownloadCheck(row.origin.downloadIdentity) !== resolved.value.downloadCheck)
+      ) {
         return {
           item: {
             status: "error",
@@ -349,7 +356,7 @@ async function readFromQueue(
               application,
               row === undefined
                 ? "that queue item is no longer in this instance's queue"
-                : "that queue item is now filed under another record than its reference names",
+                : "that queue item now names another record or download than its reference does",
             ),
           },
           identity: row?.origin?.downloadIdentity,
@@ -588,9 +595,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
       ),
     ],
     warnings: [
-      ...(compiled.length === 0
-        ? []
-        : [`${String(compiled.length)} queue item(s) will be resolved, each independently`]),
+      ...(compiled.length === 0 ? [] : [requestsWarning(compiled)]),
       ...(unresolvable === 0
         ? []
         : [
@@ -617,6 +622,19 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
     ],
   };
 };
+
+/**
+ * How many selected rows a plan resolves, and how many requests that takes.
+ *
+ * Rows of one download share its one request, so where any do, the count of
+ * requests is said rather than claiming each row is resolved on its own.
+ */
+function requestsWarning(compiled: readonly ValidatedItem[]): string {
+  const shared = compiled.filter((item) => item.sameDownloadAs !== undefined).length;
+  return shared === 0
+    ? `${String(compiled.length)} queue item(s) will be resolved, each independently`
+    : `${String(compiled.length)} queue item(s) will be resolved with ${String(compiled.length - shared)} request(s), one for each download they belong to`;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Apply                                                                       */
@@ -1365,13 +1383,17 @@ async function reconcileTarget(
   target: QueueReconciliationTarget,
   snapshot: () => Promise<QueueSnapshot | undefined>,
 ): Promise<TargetVerdict> {
-  // A row of a whole download is read with the rest of its download; any
-  // other row — a pending release, or a row of an application that acts on
-  // rows — is read on its own, as it always was.
-  const row =
-    target.downloadRows !== undefined
-      ? await readFromSnapshot(snapshot, target)
-      : await readTargetRow(options, target);
+  // A row of a whole download is read with the rest of its download, and so
+  // is a row of such an application that names no record, which no scoped read
+  // can find and one page of the queue can only miss. Any other row is read on
+  // its own, as it always was.
+  const wholeQueue =
+    target.downloadRows !== undefined ||
+    (profileFor(options.application).downloadScope.kind === "download" &&
+      target.mediaId === undefined);
+  const row = wholeQueue
+    ? await readFromSnapshot(snapshot, target)
+    : await readTargetRow(options, target);
   if (row.status === "unreadable") {
     return "indeterminate";
   }

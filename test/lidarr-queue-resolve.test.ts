@@ -822,6 +822,116 @@ describe("Lidarr downloads of several albums", () => {
     expect(reconciled.status === "reconciled" && reconciled.record.state).toBe("succeeded");
   });
 
+  it("refuses a selected row now carried by another download, though its id and artist are the same", async () => {
+    let rows = [row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    rows = [row(501, 7, 32, "example-download-11")];
+    const applied = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference],
+    });
+    const outcome = onlyOutcome(applied);
+    expect(outcome.items?.[0]?.error?.code ?? outcome.error?.code).toBe("stale_reference");
+    expect(queueWrites(lidarr)).toEqual([]);
+  });
+
+  it("reads the whole queue past a malformed field of a row it does not act on", async () => {
+    let rows: Row[] = [row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    rows = [
+      ...rows,
+      { ...row(601, 30, 118, "example-download-30"), statusMessages: "unreadable", quality: 5 },
+    ];
+    const applied = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference],
+    });
+    expect(onlyOutcome(applied).status).toBe("ok");
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("acts once on a row selected twice, under the call's own receipt", async () => {
+    const rows = [row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    const applied = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference, reference],
+    });
+    expect(onlyOutcome(applied).items?.map((item) => [item.reference, item.status])).toEqual([
+      [reference, "ok"],
+    ]);
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("says how many requests a plan sends when selected rows share a download", async () => {
+    const rows = [
+      row(501, 7, 32, "example-download-9"),
+      row(502, 9, 41, "example-download-9"),
+      row(503, 9, 42, "example-download-10"),
+    ];
+    const { context } = await stub(() => rows);
+    const selected = [
+      await queueReference(context, 501),
+      await queueReference(context, 502),
+      await queueReference(context, 503),
+    ];
+
+    const shared = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "plan",
+      items: selected,
+    });
+    expect(onlyOutcome(shared).warnings).toContain(
+      "3 queue item(s) will be resolved with 2 request(s), one for each download they belong to",
+    );
+    const apart = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "plan",
+      items: [selected[0], selected[2]],
+    });
+    expect(onlyOutcome(apart).warnings).toContain(
+      "2 queue item(s) will be resolved, each independently",
+    );
+  });
+
+  it("reconciles a lost removal of a pending release naming no artist from a whole read of the queue", async () => {
+    const held = { ...pending(501, 7, 32), artistId: null, albumId: null };
+    let rows = [held, ...filler(10)];
+    const { watched, validated } = watchValidated();
+    const { context, state } = await stub(() => rows, { loseQueueAnswers: true }, watched);
+    const reference = await queueReference(context, 501);
+    const lost = await call(queueResolve, context, {
+      intent: "remove_pending",
+      mode: "apply",
+      items: [reference],
+    });
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+
+    // Still queued, but past the first page a read of one page would see: that
+    // is not the release gone.
+    rows = [...filler(5_000), held];
+    const reconciled = await state.applies.reconcile(
+      lost.mutation?.receipt?.reference as string,
+      createQueueReconciliationReader({
+        client: context.registry.adapter("lidarr")?.client as never,
+        application: "lidarr",
+        intent: "remove_pending",
+        targets: reconciliationTargetsFor(validated()),
+      }),
+    );
+    expect(reconciled.status).toBe("indeterminate");
+  });
+
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
     const secret = "canary-lidarr-queue-77ab";
     const rows = [

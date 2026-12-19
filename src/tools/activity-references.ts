@@ -41,7 +41,9 @@ import type { ReferenceKind } from "./schemas/common.js";
  * media record it is associated with — the evidence change 0006's state machine
  * branches on. It deliberately carries no download-client identifier and no
  * canonical path: those are the two things the readers refuse to map, and a
- * reference that smuggled them back would defeat that at the last step.
+ * reference that smuggled them back would defeat that at the last step. Nor
+ * does it carry the salted download digest: only a digest of that digest,
+ * which can be compared with a later read of the row and never read back.
  */
 
 /** What a resolved queue reference tells a later transition. */
@@ -59,6 +61,20 @@ export interface QueueReferenceContext {
   readonly trackedState?: TrackedDownloadState | undefined;
   /** The series or movie the row is associated with, where upstream named one. */
   readonly mediaId?: number | undefined;
+  /**
+   * {@link queueDownloadCheck} of the download the row belonged to when the
+   * reference was minted, where it named one: what tells a row that now
+   * belongs to another download from the row the caller was shown.
+   */
+  readonly downloadCheck?: string | undefined;
+}
+
+/**
+ * A digest of a row's salted download digest, for comparing two reads of a
+ * row without retaining what either read.
+ */
+export function queueDownloadCheck(downloadIdentity: string | undefined): string | undefined {
+  return downloadIdentity === undefined ? undefined : queryDigest(["download", downloadIdentity]);
 }
 
 export interface HistoryReferenceContext {
@@ -147,7 +163,7 @@ function blocklistFingerprint(record: BlocklistRecord): string {
  * The retained detail is assembled here rather than copied from the row, so
  * what a reference carries is a decision made in one place instead of whatever
  * the mapped model happened to hold. `origin`, which is where the salted
- * download digest lives, is not among it.
+ * download digest lives, is not among it; only its check is.
  */
 export function mintQueueReference(references: ReferenceStore, item: QueueItem): string {
   return references.mint({
@@ -169,6 +185,7 @@ export function mintQueueReference(references: ReferenceStore, item: QueueItem):
           status: item.evidence.status,
           trackedState: item.evidence.trackedState,
           mediaId: item.context.mediaId,
+          downloadCheck: queueDownloadCheck(item.origin?.downloadIdentity),
         },
       },
     }),
@@ -252,6 +269,7 @@ const retainedParts = {
   status: "retained queue status",
   trackedState: "retained tracked download state",
   mediaId: "retained media association",
+  downloadCheck: "retained download check",
 } as const;
 
 type RetainedPart = (typeof retainedParts)[keyof typeof retainedParts];
@@ -408,6 +426,7 @@ export function resolveQueueReference(
   const status = storedWord(detail.status, queueStatuses);
   const trackedState = storedWord(detail.trackedState, trackedDownloadStates);
   const mediaId = storedId(detail.mediaId);
+  const downloadCheck = detail.downloadCheck;
 
   // The status is always written, so absent is as wrong as malformed for it. A
   // tracked state and a media association are not: a pending release has no
@@ -429,6 +448,9 @@ export function resolveQueueReference(
   }
   if (mediaId.state === "invalid") {
     return corruptQueue(retainedParts.mediaId);
+  }
+  if (downloadCheck !== undefined && typeof downloadCheck !== "string") {
+    return corruptQueue(retainedParts.downloadCheck);
   }
 
   // Derived from the status rather than read back, by the same function the
@@ -454,6 +476,7 @@ export function resolveQueueReference(
       status: status.value,
       trackedState: trackedState.state === "present" ? trackedState.value : undefined,
       mediaId: mediaId.state === "present" ? mediaId.value : undefined,
+      downloadCheck,
     },
   };
 }

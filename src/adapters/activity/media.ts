@@ -138,6 +138,23 @@ const queueRecordSchema = z.object({
 
 type QueueUpstream = z.infer<typeof queueRecordSchema>;
 
+/**
+ * The fields of a queue row a resolution acts on, and nothing else: a row it
+ * does not act on whose other fields are malformed must not stop the read.
+ */
+const queueRowSchema = queueRecordSchema.pick({
+  id: true,
+  status: true,
+  trackedDownloadStatus: true,
+  trackedDownloadState: true,
+  downloadId: true,
+  seriesId: true,
+  episodeId: true,
+  movieId: true,
+  artistId: true,
+  albumId: true,
+});
+
 const queueStatusSchema = z.object({
   totalCount: z.number().int(),
   count: z.number().int(),
@@ -541,7 +558,7 @@ export async function readQueueSnapshot(
     sortDirection: "ascending",
   });
   const envelope = parseActivity(
-    pagedEnvelope(queueRecordSchema),
+    pagedEnvelope(queueRowSchema),
     body,
     profile.application,
     mediaRoutes.queue,
