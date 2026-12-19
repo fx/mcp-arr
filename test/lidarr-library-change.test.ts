@@ -3049,6 +3049,47 @@ describe("adding a second album under an artist an earlier album add created", (
 });
 
 describe("one writer per new artist", () => {
+  it("runs an artist deletion and an album add of that artist one after the other, the add deciding from what the deletion left", async () => {
+    // An album candidate nesting the held artist: an unobserved state built
+    // from recorded records.
+    const artist = await artistRecord();
+    const claim = titleLockKey("artist", String(heldArtist().foreignArtistId));
+    await editAlbumCandidate(newAlbum, (record) => ({ ...record, artist: { ...heldArtist() } }));
+    const addition = await addArgs(newAlbum, "album");
+    const recording = recordingContext();
+    lidarr.delayWrites(40);
+
+    const deleting = change(
+      {
+        intent: "delete_media",
+        mode: "apply",
+        items: [artist.reference],
+        deleteFiles: false,
+        addImportListExclusion: false,
+      },
+      recording.context,
+    );
+    // The add starts once the deletion holds the claim and has reached the instance.
+    await until(() => sent("DELETE", `artist/${recordedArtist}`).length === 1);
+    const adding = change(addition, recording.context);
+    const [deleted, added] = await Promise.all([deleting, adding]);
+
+    expect(deleted.status).toBe("ok");
+    expect(added.status).toBe("ok");
+    expect(recording.holds.map((hold) => hold.keys)).toEqual([[claim], [claim]]);
+    const [first, second] = [...recording.holds].sort((a, b) => a.started - b.started);
+    expect(second?.started).toBeGreaterThan(first?.ended ?? Number.POSITIVE_INFINITY);
+    // The add read the artist after the deletion had removed it, so it sent
+    // the artist as new rather than the record that was gone by then.
+    expect(lidarr.writes.map((write) => `${write.method} ${write.route}`)).toEqual([
+      `DELETE artist/${recordedArtist}`,
+      "POST album",
+    ]);
+    expect(bodyOf(sent("POST", "album")[0]).artist).toMatchObject({
+      addOptions: { albumsToMonitor: [newAlbum] },
+    });
+  });
+
   it("serializes two overlapping adds of one new artist's albums, refusing the second while the artist is pending", async () => {
     await twoAlbumsOfOneNewArtist();
     const first = await addArgs(newAlbum, "album");
