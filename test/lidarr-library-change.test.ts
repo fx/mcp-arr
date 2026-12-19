@@ -687,7 +687,10 @@ describe("Lidarr deletions", () => {
       deleteFiles: "false",
       addImportListExclusion: "false",
     });
-    expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([]);
+    expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([
+      "the record was removed; its files were left on disk",
+    ]);
+    expect(outcome(applied).warnings).toEqual([]);
   });
 
   it("refuses a selection naming an artist and one of its albums, sending nothing", async () => {
@@ -767,6 +770,12 @@ describe("Lidarr deletions", () => {
     });
 
     expect(result.applications[0]?.items?.map((item) => item.status)).toEqual(["error", "ok"]);
+    // The album that could not be read claims nothing; the artist reports its removal.
+    expect(result.applications[0]?.items?.map((item) => item.warnings)).toEqual([
+      [],
+      ["the record was removed; its files were left on disk"],
+    ]);
+    expect(outcome(result).warnings).toEqual([]);
     expect(writesSince(0).map((write) => `${write.method} ${write.route}`)).toEqual([
       `DELETE artist/${recordedArtist}`,
     ]);
@@ -814,7 +823,9 @@ describe("Lidarr deletions", () => {
     });
     expect(disclosure(applied)).not.toContain("delete the files");
     expect(disclosure(applied)).not.toContain("skips deleting");
-    expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([]);
+    expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([
+      "the record was removed; its files were left on disk",
+    ]);
   });
 });
 
@@ -833,17 +844,77 @@ describe("Lidarr track files", () => {
     expect(sent("DELETE", /^trackfile\/\d+$/u)).toHaveLength(1);
   });
 
-  it("reports the application's refusal to delete a track file rather than the file deleted", async () => {
+  it("refuses a track-file deletion answered 409 as a conflict, settles it failed, and sends it again on retry", async () => {
     const [file] = await trackFiles();
-    lidarr.fail({ method: "DELETE", route: /^trackfile\//u, status: 409, body: { message: "x" } });
-    const applied = await change({
-      intent: "delete_file",
-      mode: "apply",
-      files: [file?.reference],
+    const args = { intent: "delete_file", mode: "apply", files: [file?.reference] };
+    lidarr.fail({
+      method: "DELETE",
+      route: /^trackfile\//u,
+      status: 409,
+      body: { message: "x" },
+      times: 1,
     });
 
-    expect(applied.applications[0]?.items?.[0]?.status).toBe("error");
-    expect(applied.mutation?.receipt?.state).not.toBe("succeeded");
+    const refused = await change(args);
+    expect(refused.applications[0]?.items?.[0]?.error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+    });
+    expect(refused.applications[0]?.items?.[0]?.warnings).toEqual([]);
+    expect(refused.mutation?.receipt?.state).toBe("failed");
+
+    // A refusal changed nothing, so the same call is a retry rather than a repeat.
+    const retried = await change(args);
+    expect(retried.status).toBe("ok");
+    expect(retried.applications[0]?.items?.[0]?.warnings).toEqual([
+      "the file was deleted from disk",
+    ]);
+    expect(sent("DELETE", /^trackfile\//u)).toHaveLength(2);
+  });
+
+  it("leaves a track-file deletion whose answer was lost unknown, not refused", async () => {
+    const [file] = await trackFiles();
+    lidarr.loseWriteAnswers(true);
+    const lost = await change({ intent: "delete_file", mode: "apply", files: [file?.reference] });
+    lidarr.loseWriteAnswers(false);
+
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+  });
+
+  it("reports a deleted file and a refused one of one album apart, and keeps both on a repeat", async () => {
+    const files = (await trackFiles()) as readonly (Published & {
+      lidarr?: { albumId?: number };
+    })[];
+    const [deleted, refused] = files.filter(
+      (file) => file.lidarr?.albumId === files[0]?.lidarr?.albumId,
+    );
+    if (deleted === undefined || refused === undefined) {
+      throw new Error("Expected two track files of one album");
+    }
+    const args = { intent: "delete_file", files: [deleted.reference, refused.reference] };
+
+    const planned = await change({ ...args, mode: "plan" });
+    expect(planned.applications[0]?.items?.map((item) => item.warnings)).toEqual([[], []]);
+
+    lidarr.fail({
+      method: "DELETE",
+      route: `trackfile/${refused.id}`,
+      status: 409,
+      body: { message: "x" },
+    });
+    const applied = await change({ ...args, mode: "apply" });
+    const items = applied.applications[0]?.items;
+    expect(items?.map((item) => [item.status, item.error?.code, item.warnings])).toEqual([
+      ["ok", undefined, ["the file was deleted from disk"]],
+      ["error", "conflict", []],
+    ]);
+
+    const before = lidarr.requests.length;
+    const repeated = await change({ ...args, mode: "apply" });
+    expect(repeated.mutation?.receipt?.reference).toBe(applied.mutation?.receipt?.reference);
+    expect(repeated.applications[0]?.items).toEqual(items);
+    expect(writesSince(before)).toEqual([]);
+    expect(sent("DELETE", /^trackfile\//u)).toHaveLength(2);
   });
 
   it("refuses a bulk selection spanning albums, sending nothing", async () => {

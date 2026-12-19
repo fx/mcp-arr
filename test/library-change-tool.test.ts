@@ -1281,6 +1281,11 @@ describe("arr_library_change delete_media", () => {
 
     expect(applied.status).toBe("ok");
     expect(applied.mutation?.receipt).toMatchObject({ state: "succeeded" });
+    // The result reports what happened to each record, and nothing for the call.
+    expect(outcomeFor(applied, "sonarr").warnings).toEqual([]);
+    expect(outcomeFor(applied, "sonarr").items?.[0]?.warnings).toEqual([
+      "the record was removed; its files were left on disk",
+    ]);
     // Both choices travel explicitly, including the false one: leaving it out
     // would let the instance's own default decide it.
     expect(writes("sonarr")).toEqual([
@@ -1320,6 +1325,11 @@ describe("arr_library_change delete_media", () => {
         severity: "consequential",
         summary: "exclude 1 record(s) from future import-list additions",
       }),
+    ]);
+    // Radarr deletes the files after it answers, as every application does.
+    expect(outcomeFor(applied, "radarr").warnings).toEqual([]);
+    expect(outcomeFor(applied, "radarr").items?.[0]?.warnings).toEqual([
+      "the record was removed; deletion of its files was requested and is unconfirmed",
     ]);
     // Radarr spells the exclusion differently from Sonarr, and the difference
     // is the adapter's business rather than the caller's.
@@ -1399,10 +1409,16 @@ describe("arr_library_change delete_media", () => {
     });
 
     expect(applied.status).toBe("partial");
+    // Only the record that was removed reports it.
     expect(outcomeFor(applied, "sonarr").items).toEqual([
-      expect.objectContaining({ reference: kept.reference, status: "ok" }),
-      expect.objectContaining({ reference: gone.reference, status: "error" }),
+      expect.objectContaining({
+        reference: kept.reference,
+        status: "ok",
+        warnings: ["the record was removed; its files were left on disk"],
+      }),
+      expect.objectContaining({ reference: gone.reference, status: "error", warnings: [] }),
     ]);
+    expect(outcomeFor(applied, "sonarr").warnings).toEqual([]);
     expect(writes("sonarr")).toEqual([
       expect.objectContaining({ method: "DELETE", route: "series/14" }),
     ]);

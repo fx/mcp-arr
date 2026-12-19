@@ -1569,7 +1569,7 @@ async function readDeletePreconditions(
       reference,
       requestPath: resourcePath,
       observation: files === undefined ? state : { ...state, files },
-      ...(unconfirmedFiles ? { appliedWarnings: [unconfirmedFileDeletion] } : {}),
+      appliedWarnings: [choices.deleteFiles ? unconfirmedFileDeletion : filesLeftOnDisk],
     });
     selectedKinds.add(checked.value);
   }
@@ -1661,8 +1661,10 @@ async function readDeletePreconditions(
     intent: "delete_media",
     items,
     requests: [...requests.values()],
-    warnings,
-    planWarnings: [],
+    // The result reports each record removed on its own item, so the call's
+    // wording, which no refused or failed record may borrow, is the plan's.
+    warnings: [],
+    planWarnings: warnings,
     effects,
   };
 
@@ -1687,11 +1689,14 @@ function unlocatedFiles(application: MediaApplication): ToolError {
 }
 
 /**
- * What a record deletion that asked for its files reports once it succeeded,
- * where the application deletes them only after answering.
+ * What a record deletion that asked for its files reports once it succeeded.
+ * Every application deletes them only after answering, so nothing confirms it.
  */
 const unconfirmedFileDeletion =
   "the record was removed; deletion of its files was requested and is unconfirmed";
+
+/** What a record deletion that kept its files reports once it succeeded. */
+const filesLeftOnDisk = "the record was removed; its files were left on disk";
 
 /* -------------------------------------------------------------------------- */
 /* update_file_metadata and delete_file                                        */
@@ -2510,7 +2515,13 @@ async function applyRequests(
     try {
       await request.send(invocation.adapter.client);
     } catch (error) {
-      const failure = toolErrorForThrown(error, application);
+      // A file deletion answered 409 is one the instance refused as
+      // conflicting with its own state: nothing was deleted, and a retry may
+      // succeed once that state has moved on.
+      const failure =
+        context.intent === "delete_file" && isUpstreamError(error) && error.status === 409
+          ? conflict(invocation, "the instance refused to delete this file, and it was not deleted")
+          : toolErrorForThrown(error, application);
       failures.set(request.path, failure);
       if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
         unresolved = failure;
@@ -2546,6 +2557,22 @@ function unattemptedFailure(applied: AppliedItems): ToolError | undefined {
   return applied.dispatched === 0 &&
     applied.outcomes.length > 0 &&
     applied.outcomes.every((item) => item.status === "error")
+    ? applied.outcomes[0]?.error
+    : undefined;
+}
+
+/**
+ * The failure of a file deletion every item of which was refused in a way that
+ * proves nothing changed, so its receipt settles `failed` and the same call
+ * can be retried. A request whose answer was lost proves nothing, and leaves
+ * the outcome unknown instead.
+ */
+function refusedFailure(applied: AppliedItems): ToolError | undefined {
+  return applied.unresolved === undefined &&
+    applied.outcomes.length > 0 &&
+    applied.outcomes.every(
+      (item) => item.error !== undefined && toolErrorProvesNoEffect(item.error.code),
+    )
     ? applied.outcomes[0]?.error
     : undefined;
 }
@@ -2731,7 +2758,9 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     }
 
     const sent = await applyRequests(invocation, application.value, context);
-    const unattempted = unattemptedFailure(sent);
+    const unattempted =
+      unattemptedFailure(sent) ??
+      (context.intent === "delete_file" ? refusedFailure(sent) : undefined);
     return {
       status: "ok",
       items: sent.outcomes,
