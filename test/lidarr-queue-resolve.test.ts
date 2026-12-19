@@ -1,10 +1,18 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
+import { type OperationDefinition, operationDefinitions } from "../src/tools/operations.js";
+import {
+  createQueueReconciliationReader,
+  queueResolveHandler,
+  reconciliationTargetsFor,
+} from "../src/tools/queue-resolve.js";
 import type { ToolResult } from "../src/tools/results.js";
 import type { ActivityViewResult } from "../src/tools/schemas/activity-results.js";
 import {
   type FixtureInstance,
+  type FixtureInstanceOptions,
   instanceEnvironment,
   startFixtureInstance,
 } from "./support/instance-server.js";
@@ -195,7 +203,7 @@ type Row = Record<string, unknown>;
 /** The queue transitions an instance received, as `queue/{id}` with their flags. */
 function deletes(lidarr: FixtureInstance) {
   return lidarr.queueResolutions.map((resolution) => ({
-    route: `queue/${String(resolution.queueItemId)}`,
+    route: `queue/${resolution.method === "POST" ? "grab/" : ""}${String(resolution.queueItemId)}`,
     method: resolution.method,
     query: resolution.flags,
   }));
@@ -240,14 +248,32 @@ describe("Lidarr downloads of several albums", () => {
 
   /** The loopback stand-in answering these rows for its queue, and a context pointed at it. */
   async function stub(
-    rows: () => readonly Row[],
-  ): Promise<{ context: ToolContext; lidarr: FixtureInstance }> {
-    const lidarr = await startFixtureInstance("lidarr", { queueRows: rows });
+    rows: NonNullable<FixtureInstanceOptions["queueRows"]>,
+    options: Omit<FixtureInstanceOptions, "queueRows"> = {},
+    operations?: readonly OperationDefinition[],
+  ): Promise<{ context: ToolContext; lidarr: FixtureInstance; state: WorkflowState }> {
+    const lidarr = await startFixtureInstance("lidarr", { ...options, queueRows: rows });
     started.push(lidarr);
+    const state = createWorkflowState();
     return {
       lidarr,
-      context: createTestToolContext({ environment: instanceEnvironment([lidarr]) }),
+      state,
+      context: createTestToolContext({
+        environment: instanceEnvironment([lidarr]),
+        state,
+        ...(operations === undefined ? {} : { operations }),
+      }),
     };
+  }
+
+  /** A pending release held for one album: no download yet, and no download id. */
+  function pending(id: number, artistId: number, albumId: number): Row {
+    const {
+      downloadId: _downloadId,
+      trackedDownloadState: _state,
+      ...held
+    } = row(id, artistId, albumId, "");
+    return { ...held, status: "delay" };
   }
 
   it("lists every album and artist of the download, though one artist's details show one row", async () => {
@@ -471,6 +497,220 @@ describe("Lidarr downloads of several albums", () => {
     ]);
     expect(queueWrites(lidarr)).toEqual([]);
   });
+
+  it("resolves every remaining queue intent with its exact request, pending ones without the download read", async () => {
+    const completed = {
+      ...row(501, 7, 32, "example-download-9"),
+      status: "completed",
+      trackedDownloadState: "importPending",
+    };
+    const cases = [
+      [
+        "change_category_mark_imported",
+        completed,
+        "DELETE",
+        {
+          removeFromClient: "false",
+          blocklist: "false",
+          skipRedownload: "true",
+          changeCategory: "true",
+        },
+      ],
+      [
+        "remove_pending",
+        pending(501, 7, 32),
+        "DELETE",
+        {
+          removeFromClient: "false",
+          blocklist: "false",
+          skipRedownload: "true",
+          changeCategory: "false",
+        },
+      ],
+      [
+        "blocklist_pending",
+        pending(501, 7, 32),
+        "DELETE",
+        {
+          removeFromClient: "false",
+          blocklist: "true",
+          skipRedownload: "true",
+          changeCategory: "false",
+        },
+      ],
+      ["force_pending_grab", pending(501, 7, 32), "POST", {}],
+    ] as const;
+    for (const [intent, selected, method, query] of cases) {
+      const { context, lidarr } = await stub(() => [selected]);
+      const reference = await queueReference(context, 501);
+      const before = lidarr.searches.length;
+
+      const applied = await call(queueResolve, context, {
+        intent,
+        mode: "apply",
+        items: [reference],
+      });
+      expect(onlyOutcome(applied).status, intent).toBe("ok");
+      expect(deletes(lidarr), intent).toEqual([
+        { route: method === "POST" ? "queue/grab/501" : "queue/501", method, query },
+      ]);
+      // Only a tracked download is read whole; a pending release is one row.
+      expect(queuePages(lidarr, before), intent).toEqual(
+        intent === "change_category_mark_imported" ? [["1", "5000"]] : [],
+      );
+    }
+  });
+
+  it("removes every row of the download from the queue once one of them is resolved", async () => {
+    const rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+    const { context } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference],
+    });
+    const queue = view(await call(activity, context, { view: "queue", applications: ["lidarr"] }));
+    expect(queue.view === "queue" ? queue.items.map((item) => item.id) : undefined).toEqual([]);
+  });
+
+  it("compiles a row from the whole-queue read, refusing one it finds unfinished, sending nothing", async () => {
+    // The focused read says the download finished; the whole-queue read, moments
+    // later, says it is still downloading. The category change is compiled for
+    // a finished download, so neither read is trusted to act on.
+    const finished = {
+      ...row(501, 7, 32, "example-download-9"),
+      status: "completed",
+      trackedDownloadState: "importPending",
+    };
+    const running = { ...row(501, 7, 32, "example-download-9"), status: "downloading" };
+    const { context, lidarr } = await stub((route) =>
+      route === "queue/details" ? [finished] : [running],
+    );
+    const reference = await queueReference(context, 501);
+
+    const applied = await call(queueResolve, context, {
+      intent: "change_category_mark_imported",
+      mode: "apply",
+      items: [reference],
+    });
+    expect(onlyOutcome(applied).items?.[0]?.error?.message).toContain("has not finished");
+    expect(queueWrites(lidarr)).toEqual([]);
+  });
+
+  it("replays a download whose answer was lost when another of its rows is resolved alone", async () => {
+    const rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows, { loseQueueAnswers: true });
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+
+    const lost = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [first],
+    });
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+
+    // The other row of the same download, named on its own: the download's one
+    // request may already have resolved it, so nothing is sent again.
+    const sibling = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [second],
+    });
+    expect(onlyOutcome(sibling).items?.[0]?.status ?? onlyOutcome(sibling).status).toBe("error");
+    expect(sibling.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("sends one request when two calls resolve rows of one download at once", async () => {
+    const rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+
+    await Promise.all(
+      [first, second].map((reference) =>
+        call(queueResolve, context, {
+          intent: "ignore_tracking",
+          mode: "apply",
+          items: [reference],
+        }),
+      ),
+    );
+    expect(queueWrites(lidarr)).toHaveLength(1);
+  });
+
+  it("reconciles a lost answer for two rows of one download into both rows' outcomes", async () => {
+    let rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+    let validated: unknown;
+    const watched: readonly OperationDefinition[] = operationDefinitions.map((operation) =>
+      operation.tool === "arr_queue_resolve"
+        ? {
+            ...operation,
+            handler: async (invocation) => {
+              validated = invocation.validated;
+              return await queueResolveHandler(invocation);
+            },
+          }
+        : operation,
+    );
+    const { context, lidarr, state } = await stub(() => rows, { loseQueueAnswers: true }, watched);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+
+    const lost = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [first, second],
+    });
+    const receipt = lost.mutation?.receipt;
+    expect(receipt?.state).toBe("outcome_unknown");
+    expect(onlyOutcome(lost).items?.map((item) => [item.reference, item.status])).toEqual([
+      [first, "error"],
+      [second, "error"],
+    ]);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+
+    // The instance had acted on the download after all: both rows are gone.
+    rows = [];
+    const reconciled = await state.applies.reconcile(
+      receipt?.reference as string,
+      createQueueReconciliationReader({
+        client: context.registry.adapter("lidarr")?.client as never,
+        application: "lidarr",
+        intent: "ignore_tracking",
+        targets: reconciliationTargetsFor(validated),
+      }),
+    );
+    expect(reconciled.status).toBe("reconciled");
+    const record = reconciled.status === "reconciled" ? reconciled.record : undefined;
+    expect(record?.state).toBe("succeeded");
+    expect(record?.items?.map((item) => [item.reference, item.status])).toEqual([
+      [first, "ok"],
+      [second, "ok"],
+    ]);
+  });
+
+  for (const [name, total] of [
+    ["the queue reports no total", null],
+    ["the queue returns fewer rows than its total", 3],
+  ] as const) {
+    it(`refuses as a conflict, sending nothing, when ${name}`, async () => {
+      const rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+      const { context, lidarr } = await stub(() => rows, { queueTotal: total });
+      const reference = await queueReference(context, 501);
+
+      const result = await call(queueResolve, context, {
+        intent: "ignore_tracking",
+        mode: "apply",
+        items: [reference],
+      });
+      expect(onlyOutcome(result).error?.code).toBe("conflict");
+      expect(queueWrites(lidarr)).toEqual([]);
+    });
+  }
 
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
     const secret = "canary-lidarr-queue-77ab";

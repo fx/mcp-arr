@@ -243,12 +243,24 @@ export interface FixtureInstanceOptions {
    * Answers `queue` and `queue/details` from these rows instead of the recorded
    * queue, for a state no recorded instance holds — a download covering several
    * albums, or a queue past the scan bound. Called on every read and every
-   * queue write, so a test can change the queue between a plan and its apply.
-   * The paged route pages the rows as an instance does, and `queue/details` is
-   * scoped to the artist it names, as Lidarr's is. A resolved row is gone from
-   * both.
+   * queue write with the route it is for — a write is checked against `queue` —
+   * so a test can change the queue between a plan and its apply, or between the
+   * two routes. The paged route pages the rows as an instance does, and
+   * `queue/details` is scoped to the artist it names, as Lidarr's is. A resolved
+   * row is gone from both.
    */
-  readonly queueRows?: () => readonly Record<string, unknown>[];
+  readonly queueRows?: (route: "queue" | "queue/details") => readonly Record<string, unknown>[];
+  /**
+   * What the inline paged `queue` reports as its total, where it is not the
+   * rows' count; `null` leaves the total out of the answer.
+   */
+  readonly queueTotal?: number | null;
+  /**
+   * Drops the connection instead of answering a queue transition, and does not
+   * perform it — so a test can produce a lost answer and decide for itself,
+   * through {@link queueRows}, whether the instance acted on it later.
+   */
+  readonly loseQueueAnswers?: boolean;
 }
 
 export interface UpstreamSearch {
@@ -456,6 +468,32 @@ export async function startFixtureInstance(
     return { ...body, records: kept, totalRecords: kept.length };
   };
 
+  /**
+   * The other rows of the download a Lidarr queue row belongs to, which one
+   * request for that row resolves with it: Lidarr removes or stops tracking the
+   * whole download. A pending release names no download and is resolved alone,
+   * as every Sonarr and Radarr row is.
+   */
+  const sameDownload = (id: number): number[] => {
+    if (application !== "lidarr") {
+      return [];
+    }
+    const body = bodies.get("queue");
+    const rows =
+      options.queueRows === undefined
+        ? isRecord(body) && Array.isArray(body.records)
+          ? body.records.filter(isRecord)
+          : []
+        : options.queueRows("queue");
+    const download = rows.find((record) => record.id === id)?.downloadId;
+    if (typeof download !== "string" || download === "") {
+      return [];
+    }
+    return rows.flatMap((record) =>
+      record.id !== id && record.downloadId === download ? [Number(record.id)] : [],
+    );
+  };
+
   /** One read of the inline queue rows, paged or scoped as the route is. */
   const inlineQueue = (
     rows: NonNullable<FixtureInstanceOptions["queueRows"]>,
@@ -464,21 +502,21 @@ export async function startFixtureInstance(
   ): unknown => {
     if (route === "queue/details") {
       const artist = query.get("artistId");
-      return rows().filter(
+      return rows("queue/details").filter(
         (record) =>
           !resolvedQueue.includes(Number(record.id)) &&
           (artist === null || String(record.artistId) === artist),
       );
     }
     const page = Number(query.get("page") ?? "1");
-    const held = rows().filter((record) => !resolvedQueue.includes(Number(record.id)));
+    const held = rows("queue").filter((record) => !resolvedQueue.includes(Number(record.id)));
     const pageSize = Number(query.get("pageSize") ?? String(held.length));
     return {
       page,
       pageSize,
       ...(query.has("sortKey") ? { sortKey: query.get("sortKey") } : {}),
       ...(query.has("sortDirection") ? { sortDirection: query.get("sortDirection") } : {}),
-      totalRecords: held.length,
+      ...(options.queueTotal === null ? {} : { totalRecords: options.queueTotal ?? held.length }),
       records: held.slice((page - 1) * pageSize, page * pageSize),
     };
   };
@@ -717,12 +755,16 @@ export async function startFixtureInstance(
       const held =
         options.queueRows === undefined
           ? pagedHasId(bodies.get("queue"), id)
-          : options.queueRows().some((record) => record.id === id);
+          : options.queueRows("queue").some((record) => record.id === id);
       if (!held || resolvedQueue.includes(id)) {
         send(response, 404, { message: "unknown queue item" });
         return;
       }
-      resolvedQueue.push(id);
+      if (options.loseQueueAnswers === true) {
+        request.socket.destroy();
+        return;
+      }
+      resolvedQueue.push(id, ...sameDownload(id));
       queueResolutions.push({
         queueItemId: id,
         method: queueItem !== null ? "DELETE" : "POST",

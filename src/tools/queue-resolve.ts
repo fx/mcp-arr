@@ -290,6 +290,7 @@ async function withDownloads(
   application: MediaApplication,
   profile: MediaProfile,
   items: readonly ItemValidation[],
+  compile: (reference: string, current: QueueItem) => ItemValidation,
 ): Promise<{ items: readonly ItemValidation[] } | { blocked: ToolError }> {
   if (profile.downloadScope.kind !== "download") {
     return { items };
@@ -331,15 +332,9 @@ async function withDownloads(
         return item;
       }
       const download = rows.get(item.observed.queueItemId);
-      const identity = download?.[0]?.origin?.downloadIdentity;
-      if (download !== undefined && download.length > 0 && identity !== undefined) {
-        const first = firstOfDownload.get(identity);
-        if (first !== undefined) {
-          return { ...item, download, sameDownloadAs: first };
-        }
-        firstOfDownload.set(identity, item.reference);
-      }
-      if (download === undefined || download.length === 0) {
+      const own = download?.find((row) => row.context.queueItemId === item.observed.queueItemId);
+      const identity = own?.origin?.downloadIdentity;
+      if (download === undefined || own === undefined || identity === undefined) {
         return {
           status: "error",
           reference: item.reference,
@@ -350,7 +345,19 @@ async function withDownloads(
           ),
         };
       }
-      return { ...item, download };
+      // The extent is the whole queue's, so the row is compiled again from that
+      // same read: what is sent, fingerprinted, and reconciled against is then
+      // one read of the queue, not two moments apart that may disagree.
+      const compiled = compile(item.reference, own);
+      if (compiled.status === "error") {
+        return compiled;
+      }
+      const first = firstOfDownload.get(identity);
+      if (first !== undefined) {
+        return { ...compiled, download, sameDownloadAs: first };
+      }
+      firstOfDownload.set(identity, item.reference);
+      return { ...compiled, download };
     }),
   };
 }
@@ -408,6 +415,17 @@ async function readItem(
     };
   }
 
+  return compileItem(application, version, intent, reference, current);
+}
+
+/** Compiles one selected row's transition from a read of that row. */
+function compileItem(
+  application: MediaApplication,
+  version: string,
+  intent: QueueResolveIntentInput,
+  reference: string,
+  current: QueueItem,
+): ItemValidation {
   const observed = observedFrom(current);
   const compilation = compileQueueTransition({
     application,
@@ -481,7 +499,9 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
       await readItem(invocation, application, profile, capability.version, intent, reference),
     );
   }
-  const scoped = await withDownloads(invocation, application, profile, read);
+  const scoped = await withDownloads(invocation, application, profile, read, (reference, current) =>
+    compileItem(application, capability.version, intent, reference, current),
+  );
   if ("blocked" in scoped) {
     return blocked(scoped.blocked);
   }
@@ -645,7 +665,7 @@ async function applyItems(
       continue;
     }
 
-    const claim = perItemClaim(invocation, context, item);
+    const claim = downloadClaim(context, item) ?? perItemClaim(invocation, context, item);
     let record: string | undefined;
     if (claim !== undefined) {
       const attempt = invocation.state.applies.begin(claim);
@@ -854,6 +874,36 @@ function perItemClaim(
       typeof input === "object" && input !== null
         ? { ...(input as Record<string, unknown>), items: [item.reference] }
         : { items: [item.reference] },
+  };
+}
+
+/**
+ * The claim a row of a whole download is applied under: the download itself.
+ *
+ * One request resolves every row of the download, so the rows share one
+ * record, keyed by the download's salted digest and the intent rather than by
+ * any one row's reference. Whichever row a later call names — alone, in another
+ * selection, or while this one is still in flight — reaches that record and
+ * is answered from it, so a download whose answer was lost is never sent a
+ * second request through a sibling row. The digest is only ever fingerprinted
+ * into the record's key.
+ */
+function downloadClaim(
+  context: QueueResolveContext,
+  item: { readonly status: "ok" } & ValidatedItem,
+): BeginApplyInput | undefined {
+  if (item.download === undefined || item.downloadIdentity === undefined) {
+    return undefined;
+  }
+  return {
+    tool: "arr_queue_resolve",
+    variant: context.intent,
+    application: context.application,
+    intent: {
+      download: item.downloadIdentity,
+      intent: context.intent,
+      replacementSearch: context.replacementSearch ?? null,
+    },
   };
 }
 
@@ -1328,17 +1378,18 @@ export function createQueueReconciliationReader(
  *
  * Only rows whose transition sends something are targets. A routed manual
  * import makes no upstream request, so there is no lost outcome to reconcile
- * for it — the same reason it claims no apply record of its own.
+ * for it — the same reason it claims no apply record of its own. A row resolved
+ * by another row's request for the same download is a target all the same: it
+ * sent nothing of its own, but its outcome is that request's, and what upstream
+ * now holds for it is what reconciles it.
  */
 export function reconciliationTargetsFor(validated: unknown): readonly QueueReconciliationTarget[] {
   if (!isQueueResolveContext(validated)) {
     return [];
   }
-  // A row resolved by another row's request sent nothing of its own.
   return validated.items
     .filter((item): item is { status: "ok" } & ValidatedItem => item.status === "ok")
     .filter((item) => item.transition.action.kind === "upstream")
-    .filter((item) => item.sameDownloadAs === undefined)
     .map((item) => ({
       reference: item.reference,
       queueItemId: item.observed.queueItemId,
