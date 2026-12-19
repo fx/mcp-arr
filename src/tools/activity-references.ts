@@ -426,7 +426,8 @@ export function resolveQueueReference(
   const status = storedWord(detail.status, queueStatuses);
   const trackedState = storedWord(detail.trackedState, trackedDownloadStates);
   const mediaId = storedId(detail.mediaId);
-  const downloadCheck = detail.downloadCheck;
+  // Null and undefined are both absent, as for every retained field.
+  const downloadCheck = detail.downloadCheck ?? undefined;
 
   // The status is always written, so absent is as wrong as malformed for it. A
   // tracked state and a media association are not: a pending release has no

@@ -873,57 +873,24 @@ describe("Lidarr downloads of several albums", () => {
     expect(reconciled.status).toBe("succeeded");
   });
 
-  it("acts once on one row named by two references from separate reads", async () => {
-    const rows = [row(501, 7, 32, "example-download-9")];
-    const { context, lidarr } = await stub(() => rows);
-    const first = await queueReference(context, 501);
-    const second = await queueReference(context, 501);
-    expect(second).not.toBe(first);
+  it("refuses a selection naming one row by two references, sending nothing", async () => {
+    for (const selected of [row(501, 7, 32, "example-download-9"), pending(501, 7, 32)] as const) {
+      const { context, lidarr } = await stub(() => [selected]);
+      const first = await queueReference(context, 501);
+      const second = await queueReference(context, 501);
+      expect(second).not.toBe(first);
+      const intent = selected.status === "delay" ? "remove_pending" : "ignore_tracking";
 
-    const applied = await call(queueResolve, context, {
-      intent: "ignore_tracking",
-      mode: "apply",
-      items: [first, second],
-    });
-    expect(onlyOutcome(applied).items).toHaveLength(1);
-    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
-  });
-
-  it("replays a row whose answer was lost under two references when it is named alone", async () => {
-    const rows = [row(501, 7, 32, "example-download-9")];
-    const { context, lidarr } = await stub(() => rows, { loseQueueAnswers: true });
-    const first = await queueReference(context, 501);
-    const second = await queueReference(context, 501);
-
-    const lost = await call(queueResolve, context, {
-      intent: "ignore_tracking",
-      mode: "apply",
-      items: [first, second],
-    });
-    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-
-    const alone = await call(queueResolve, context, {
-      intent: "ignore_tracking",
-      mode: "apply",
-      items: [first],
-    });
-    expect(alone.mutation?.receipt?.state).toBe("outcome_unknown");
-    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
-  });
-
-  it("acts once on one pending release named by two references from separate reads", async () => {
-    const { context, lidarr } = await stub(() => [pending(501, 7, 32)]);
-    const first = await queueReference(context, 501);
-    const second = await queueReference(context, 501);
-    expect(second).not.toBe(first);
-
-    const applied = await call(queueResolve, context, {
-      intent: "remove_pending",
-      mode: "apply",
-      items: [first, second],
-    });
-    expect(onlyOutcome(applied).items).toHaveLength(1);
-    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+      const applied = await call(queueResolve, context, {
+        intent,
+        mode: "apply",
+        items: [first, second],
+      });
+      const error = onlyOutcome(applied).error;
+      expect(error?.code, intent).toBe("invalid_input");
+      expect(error?.message).toContain("name each queue item once");
+      expect(queueWrites(lidarr)).toEqual([]);
+    }
   });
 
   it("refuses a pending release whose queue id another artist's row also carries, sending nothing", async () => {

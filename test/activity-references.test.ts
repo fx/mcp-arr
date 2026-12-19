@@ -607,5 +607,23 @@ describe("activity references retain what a transition needs", () => {
         resolveQueueReference(store, plant("queue", { ...queueDetail, mediaId: -1 }), "sonarr"),
       ),
     ).toContain("retained media association is unusable");
+    expect(
+      messageOf(
+        resolveQueueReference(
+          store,
+          plant("queue", { ...queueDetail, downloadCheck: 7 }),
+          "sonarr",
+        ),
+      ),
+    ).toContain("retained download check is unusable");
+
+    // A null download check is absent, as an undefined one is: the row named
+    // no download when the reference was minted.
+    const absent = resolveQueueReference(
+      store,
+      plant("queue", { ...queueDetail, downloadCheck: null }),
+      "sonarr",
+    );
+    expect(absent.ok && absent.value.downloadCheck).toBeUndefined();
   });
 });

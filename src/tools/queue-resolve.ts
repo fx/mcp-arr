@@ -272,35 +272,47 @@ function downloadEffects(
 }
 
 /**
- * The selected references, each row once.
+ * The selected references, each once, or the refusal of a selection that names
+ * one row by two different references.
  *
- * A row selected twice — by one reference repeated, or by two references
- * separate reads minted for it — is acted on once, as a selection of it alone
- * would be, and answered under the first reference that named it. A reference
- * that does not resolve keeps its place and its own error.
+ * A reference repeated is acted on once, under the call's own receipt, as a
+ * selection of it alone would be. Two different references to one row — minted
+ * by separate reads — are refused outright, with nothing sent: which of them
+ * the row's outcome is reported under, and which of them a later apply of one
+ * alone would find a receipt for, would otherwise depend on their order. A
+ * reference that does not resolve keeps its place and its own error.
  */
-function distinctRows(
+function distinctReferences(
   invocation: OperationInvocation,
   application: MediaApplication,
   intent: QueueResolveIntentInput,
-): readonly { reference: string; resolved: ReturnType<typeof resolveQueueReference> }[] {
-  const named = new Set<number>();
-  return [...new Set(intent.items)]
-    .map((reference) => ({
-      reference,
-      resolved: resolveQueueReference(invocation.state.references, reference, application, {
-        requireKind: queueIntentItemKind(intent.intent),
-        property: "items",
-      }),
-    }))
-    .filter(({ resolved }) => {
-      if (!resolved.ok) {
-        return true;
+):
+  | {
+      readonly selected: readonly {
+        reference: string;
+        resolved: ReturnType<typeof resolveQueueReference>;
+      }[];
+    }
+  | { readonly blocked: ToolError } {
+  const selected = [...new Set(intent.items)].map((reference) => ({
+    reference,
+    resolved: resolveQueueReference(invocation.state.references, reference, application, {
+      requireKind: queueIntentItemKind(intent.intent),
+      property: "items",
+    }),
+  }));
+  const rows = selected.flatMap(({ resolved }) =>
+    resolved.ok ? [resolved.value.queueItemId] : [],
+  );
+  return new Set(rows).size < rows.length
+    ? {
+        blocked: toolError(
+          "invalid_input",
+          application,
+          "two of the selected references name the same queue item; name each queue item once",
+        ),
       }
-      const repeated = named.has(resolved.value.queueItemId);
-      named.add(resolved.value.queueItemId);
-      return !repeated;
-    });
+    : { selected };
 }
 
 /**
@@ -330,7 +342,11 @@ async function readFromQueue(
   version: string,
   intent: QueueResolveIntentInput,
 ): Promise<{ items: readonly ItemValidation[] } | { blocked: ToolError }> {
-  const selected = distinctRows(invocation, application, intent);
+  const distinct = distinctReferences(invocation, application, intent);
+  if ("blocked" in distinct) {
+    return distinct;
+  }
+  const selected = distinct.selected;
 
   let snapshot: QueueSnapshot = { status: "complete", rows: [] };
   if (selected.some((entry) => entry.resolved.ok)) {
@@ -599,12 +615,16 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
   ) {
     scoped = await readFromQueue(invocation, application, profile, capability.version, intent);
   } else {
-    // Where the application acts on whole downloads, a row selected twice is
-    // acted on once here too; Sonarr and Radarr keep the selection as given.
-    const references =
+    // Where the application acts on whole downloads, a selection is held to
+    // the same rule here too; Sonarr and Radarr keep the selection as given.
+    const distinct =
       profile.downloadScope.kind === "download"
-        ? distinctRows(invocation, application, intent).map(({ reference }) => reference)
-        : intent.items;
+        ? distinctReferences(invocation, application, intent)
+        : { selected: intent.items.map((reference) => ({ reference })) };
+    if ("blocked" in distinct) {
+      return blocked(distinct.blocked);
+    }
+    const references = distinct.selected.map(({ reference }) => reference);
     const snapshot = queueSnapshotReader(invocation.adapter.client, application);
     const read: ItemValidation[] = [];
     for (const reference of references) {
@@ -955,25 +975,11 @@ function perItemClaim(
   // selection of one valid row beside one stale row with no record for the row
   // that did send — so a later direct apply of it, whose key differs from this
   // call's, would have sent it a second time. A mixed selection of inspect and
-  // sending rows therefore still claims for the rows that send. And it is the
-  // selection as the caller named it, not as it was left once a row named by
-  // two references was acted on once: the call's own record is keyed by the
-  // references named, as a set, so only a selection of this one reference —
-  // however often it is repeated — shares its key.
-  const input = invocation.input;
-  const named =
-    typeof input === "object" &&
-    input !== null &&
-    Array.isArray((input as { items?: unknown }).items)
-      ? (input as { items: readonly unknown[] }).items
-      : undefined;
-  if (
-    named === undefined
-      ? context.items.length < 2
-      : new Set(named).size === 1 && named[0] === item.reference
-  ) {
+  // sending rows therefore still claims for the rows that send.
+  if (context.items.length < 2) {
     return undefined;
   }
+  const input = invocation.input;
   return {
     tool: "arr_queue_resolve",
     variant: context.intent,
