@@ -10,6 +10,7 @@ import {
   allApplicationsEnvironment,
   createTestToolContext,
   jsonResponse,
+  testApiKeys,
 } from "./support/tool-context.js";
 
 /**
@@ -53,6 +54,8 @@ interface Instance {
   readonly reprocessed: Record<string, unknown>[];
   /** Every command body, which for this surface means every import. */
   readonly commands: Record<string, unknown>[];
+  /** The sentence the instance writes about a command it accepted, if any. */
+  commandMessage: string | undefined;
 }
 
 /**
@@ -80,9 +83,10 @@ async function createInstance(): Promise<Instance> {
   const reprocessed: Record<string, unknown>[] = [];
   const commands: Record<string, unknown>[] = [];
 
-  return {
+  const instance: Instance = {
     reprocessed,
     commands,
+    commandMessage: undefined,
     fetch: async (input, init) => {
       const url = new URL(input);
       const route = url.pathname.slice(url.pathname.indexOf("/api/v3/") + "/api/v3/".length);
@@ -104,7 +108,12 @@ async function createInstance(): Promise<Instance> {
       }
       if (route === "command" && method === "POST") {
         commands.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-        return jsonResponse({ id: 7701, name: "ManualImport", status: "queued" });
+        return jsonResponse({
+          id: 7701,
+          name: "ManualImport",
+          status: "queued",
+          ...(instance.commandMessage === undefined ? {} : { message: instance.commandMessage }),
+        });
       }
 
       switch (route) {
@@ -142,6 +151,7 @@ async function createInstance(): Promise<Instance> {
       }
     },
   };
+  return instance;
 }
 
 let instance: Instance;
@@ -385,5 +395,22 @@ describe("correcting a candidate's media through the tools", () => {
     // The season travels with a mapping the caller completed: what is re-decided
     // is the mapping as a whole rather than the parts of it a caller named.
     expect(sent?.seasonNumber).toBe(1);
+  });
+
+  it("withholds a configured API key the instance's answer to the import quotes", async () => {
+    const candidate = await scannedCandidate();
+    // A key that is not the generic 32-character shape, which only the exact
+    // configured value can catch.
+    instance.commandMessage = `Import queued with key ${testApiKeys.sonarr}`;
+
+    const applied = await run(executeTool, {
+      mode: "apply",
+      candidates: [candidate.reference],
+      importMode: "auto",
+    });
+
+    expect(instance.commands).toHaveLength(1);
+    expect(JSON.stringify(applied)).not.toContain(testApiKeys.sonarr);
+    expect(JSON.stringify(applied)).toContain("[redacted key]");
   });
 });

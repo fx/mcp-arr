@@ -91,7 +91,12 @@ export async function readCommandRecord(
 ): Promise<CommandRefresh> {
   const route = commandRecordRoute(upstreamId);
   try {
-    const accepted = readAcceptedCommand(await client.get(route), application, route);
+    const accepted = readAcceptedCommand(
+      await client.get(route),
+      application,
+      route,
+      client.withholdSecrets,
+    );
     return {
       status: "observed",
       observation: observationForJob(accepted.observation, accepted.message),

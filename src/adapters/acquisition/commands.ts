@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
+import { publishableText, type SecretWithholder } from "../../http/secrets.js";
 import {
   isTerminalJobStatus,
   normalizeJobStatus,
@@ -156,10 +157,14 @@ const acceptedCommandSchema = z.object({
  * credential shape a command message can carry and that a run of fewer than
  * thirty-two characters would otherwise slip through. Composing two audited
  * redactors is deliberate — neither is widened here, and no third denylist is
- * invented.
+ * invented. The configured API keys, which need not look like either, are
+ * taken out around both by exact value.
  */
-function commandMessage(value: string | null | undefined): string | undefined {
-  return safeReason(safeText(value));
+function commandMessage(
+  value: string | null | undefined,
+  withhold: SecretWithholder,
+): string | undefined {
+  return publishableText(value, withhold, (message) => safeReason(safeText(message)));
 }
 
 /** The record kinds an automatic search can name. */
@@ -358,6 +363,7 @@ export function readAcceptedCommand(
   body: unknown,
   application: ApplicationId,
   route: string,
+  withhold: SecretWithholder,
 ): {
   readonly upstreamId: string;
   readonly observation: UpstreamCommandObservation;
@@ -367,7 +373,7 @@ export function readAcceptedCommand(
   // Sanitized rather than passed through: the message is the one field on this
   // response an instance composes for itself, so it is the one place the values
   // kept off the model-facing contract can still appear.
-  const message = commandMessage(accepted.message);
+  const message = commandMessage(accepted.message, withhold);
   return {
     upstreamId: String(accepted.id),
     observation: {
@@ -390,6 +396,7 @@ export async function startSearchCommand(
     await client.post(route, commandBody(application, name, request)),
     application,
     route,
+    client.withholdSecrets,
   );
   return {
     upstreamId: accepted.upstreamId,

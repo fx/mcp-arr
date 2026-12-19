@@ -15,7 +15,13 @@ import type {
   IndexerStatistic,
   IndexerStatus,
 } from "./model.js";
-import { downloadIdentity, maxTitleLength, parseActivity, safeLabel, safeText } from "./parse.js";
+import {
+  downloadIdentity,
+  maxTitleLength,
+  parseActivity,
+  safeLabel,
+  safeUpstreamText,
+} from "./parse.js";
 import type { ActivityRequestFor } from "./requests.js";
 import {
   dataNumber,
@@ -152,7 +158,7 @@ export async function readProwlarrHistory(
     context: { application, historyRecordId: record.id },
     eventType: historyEventType(record.eventType),
     date: safeLabel(record.date),
-    title: safeText(record.sourceTitle, maxTitleLength),
+    title: safeUpstreamText(record.sourceTitle, client.withholdSecrets, maxTitleLength),
     indexer: count(record.indexerId) === undefined ? undefined : indexerRef(record.indexerId),
     downloadIdentity: downloadIdentity(record.downloadId),
     successful: record.successful ?? undefined,

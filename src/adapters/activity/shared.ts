@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
+import type { SecretWithholder } from "../../http/secrets.js";
 import {
   type AdapterPage,
   type PageWindow,
@@ -24,7 +25,7 @@ import type {
   HistoryRecord,
 } from "./model.js";
 import { commandStatuses, healthSeverities, historyEventTypes } from "./model.js";
-import { closedWord, parseActivity, qualitySchema, safeLabel, safeText } from "./parse.js";
+import { closedWord, parseActivity, qualitySchema, safeLabel, safeUpstreamText } from "./parse.js";
 import { type ActivityRequestFor, withinWindow } from "./requests.js";
 
 /**
@@ -127,7 +128,10 @@ export function historyEventType(value: string | null | undefined): HistoryEvent
  * adding a key should assume the allowlist is the whole defence and add nothing
  * that names a location on the operator's disk.
  */
-export function mediaHistoryData(data: HistoryDataBag): HistoryData | undefined {
+export function mediaHistoryData(
+  data: HistoryDataBag,
+  withhold: SecretWithholder,
+): HistoryData | undefined {
   return present({
     reason: dataText(data, "reason"),
     indexer: dataText(data, "indexer"),
@@ -136,7 +140,10 @@ export function mediaHistoryData(data: HistoryDataBag): HistoryData | undefined 
     publishedDate: dataText(data, "publishedDate"),
     protocol: dataText(data, "protocol"),
     downloadClient: dataText(data, "downloadClient"),
-    message: safeText(typeof data?.message === "string" ? data.message : undefined),
+    message: safeUpstreamText(
+      typeof data?.message === "string" ? data.message : undefined,
+      withhold,
+    ),
   });
 }
 
@@ -290,7 +297,9 @@ export async function readHealth(
       application,
       severity: closedWord(check.type, healthSeverities, "unknown"),
       source: safeLabel(check.source),
-      message: safeText(check.message) ?? "the instance reported a health check with no message",
+      message:
+        safeUpstreamText(check.message, client.withholdSecrets) ??
+        "the instance reported a health check with no message",
     }),
   });
 }
@@ -338,7 +347,7 @@ export async function readCommands(
       started: safeLabel(command.started),
       ended: safeLabel(command.ended),
       trigger: safeLabel(command.trigger),
-      message: safeText(command.message),
+      message: safeUpstreamText(command.message, client.withholdSecrets),
     }),
   });
 }

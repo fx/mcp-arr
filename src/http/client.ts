@@ -6,6 +6,7 @@ import {
   type UpstreamErrorKind,
   upstreamErrorKindForStatus,
 } from "./errors.js";
+import { withholdSecrets } from "./secrets.js";
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -36,6 +37,11 @@ export interface UpstreamClientOptions {
    * body read to classify it and for nothing else: no part of it is kept.
    */
   readonly metadataFailure?: MetadataFailure | undefined;
+  /**
+   * The API keys no text read through this client may be published with: every
+   * configured application's, since an instance can quote another's.
+   */
+  readonly withheldSecrets?: readonly string[] | undefined;
 }
 
 /**
@@ -117,6 +123,12 @@ export interface UpstreamClient {
    * still a configured value, so keep it out of tool results and diagnostics.
    */
   readonly apiBaseUrl: string;
+  /**
+   * The text with every configured API key taken out, or `undefined` where it
+   * cannot be published at all, as {@link withholdSecrets} decides. Adapters
+   * pass it to `publishableText` with the sanitizer for the field.
+   */
+  withholdSecrets(text: string, marker?: string): string | undefined;
   get(path: string, query?: UpstreamQuery): Promise<unknown>;
   /** Creates an upstream resource. Only a mutation adapter may call this. */
   post(path: string, body: UpstreamRequestBody, query?: UpstreamQuery): Promise<unknown>;
@@ -470,9 +482,13 @@ export function createUpstreamClient(options: UpstreamClientOptions): UpstreamCl
     }
   };
 
+  const secrets = options.withheldSecrets ?? [];
+
   return {
     application,
     apiBaseUrl,
+
+    withholdSecrets: (text: string, marker?: string) => withholdSecrets(text, secrets, marker),
 
     get(path: string, query?: UpstreamQuery): Promise<unknown> {
       return send("GET", path, query, undefined);

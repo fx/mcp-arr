@@ -139,8 +139,8 @@ export async function reprocessAlbumGroup(
     const scanned = members.find((member) => member.path === row.path);
     return isContextRow(row) || scanned === undefined ? row : decidedAlbumRow(scanned.row, row);
   });
-  const candidates = mapAlbumCandidates(found.context, decided);
-  const context = contextRows(found.context, decided);
+  const candidates = mapAlbumCandidates(found.context, decided, client.withholdSecrets);
+  const context = contextRows(found.context, decided, client.withholdSecrets);
   return {
     status: "ok",
     candidates,

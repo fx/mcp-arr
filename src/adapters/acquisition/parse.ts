@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
+import { publishableText, type SecretWithholder } from "../../http/secrets.js";
 import { safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
 import {
   count,
@@ -224,8 +225,9 @@ export function safeReason(
 export function scrubLabel(
   value: string | null | undefined,
   known: readonly string[],
+  withhold: SecretWithholder,
 ): string | undefined {
-  return safeLabel(safeReason(value, known));
+  return publishableText(value, withhold, (label) => safeLabel(safeReason(label, known)));
 }
 
 /**
@@ -241,8 +243,9 @@ export function scrubLabel(
 export function scrubTaxonomyLabel(
   value: string | null | undefined,
   known: readonly string[],
+  withhold: SecretWithholder,
 ): string | undefined {
-  return safeTaxonomyLabel(safeReason(value, known));
+  return publishableText(value, withhold, (label) => safeTaxonomyLabel(safeReason(label, known)));
 }
 
 /**
@@ -280,8 +283,9 @@ function namesNothing(label: string): boolean {
 export function safeLabelList(
   values: readonly (string | null | undefined)[] | null | undefined,
   known: readonly string[],
+  withhold: SecretWithholder,
 ): readonly string[] | undefined {
-  return scrubbedList(values, known, scrubLabel);
+  return scrubbedList(values, (value) => scrubLabel(value, known, withhold));
 }
 
 /**
@@ -295,20 +299,20 @@ export function safeLabelList(
 export function safeTaxonomyList(
   values: readonly (string | null | undefined)[] | null | undefined,
   known: readonly string[],
+  withhold: SecretWithholder,
 ): readonly string[] | undefined {
-  return scrubbedList(values, known, scrubTaxonomyLabel);
+  return scrubbedList(values, (value) => scrubTaxonomyLabel(value, known, withhold));
 }
 
 function scrubbedList(
   values: readonly (string | null | undefined)[] | null | undefined,
-  known: readonly string[],
-  scrub: (value: string | null | undefined, known: readonly string[]) => string | undefined,
+  scrub: (value: string | null | undefined) => string | undefined,
 ): readonly string[] | undefined {
   if (!Array.isArray(values)) {
     return undefined;
   }
   const cleaned = values
-    .map((value) => scrub(value, known))
+    .map((value) => scrub(value))
     .filter((value): value is string => value !== undefined && !namesNothing(value));
   return cleaned.length === 0 ? undefined : cleaned;
 }
@@ -323,10 +327,13 @@ function rejectionType(value: string | null | undefined): ReleaseRejectionType {
  * reasons — an application that names the release it refused would otherwise
  * publish the GUID this server deliberately holds beside the candidate.
  */
-function releaseRejections(record: UpstreamRelease): readonly ReleaseRejection[] {
+function releaseRejections(
+  record: UpstreamRelease,
+  withhold: SecretWithholder,
+): readonly ReleaseRejection[] {
   return (record.rejections ?? []).flatMap((rejection): ReleaseRejection[] => {
     const raw = typeof rejection === "string" ? rejection : rejection.reason;
-    const reason = safeReason(raw, [record.guid]);
+    const reason = publishableText(raw, withhold, (text) => safeReason(text, [record.guid]));
     if (reason === undefined) {
       return [];
     }
@@ -362,8 +369,11 @@ function releaseApproved(
   return rejected === false || rejections.length === 0;
 }
 
-export function releaseDecision(record: UpstreamRelease): ReleaseDecision {
-  const rejections = releaseRejections(record);
+export function releaseDecision(
+  record: UpstreamRelease,
+  withhold: SecretWithholder,
+): ReleaseDecision {
+  const rejections = releaseRejections(record, withhold);
   return { approved: releaseApproved(record, rejections), rejections };
 }
 
@@ -407,14 +417,15 @@ function releaseAgeMinutes(record: UpstreamRelease): number | undefined {
 function releaseQuality(
   quality: UpstreamRelease["quality"],
   known: readonly string[],
+  withhold: SecretWithholder,
 ): ReleaseQuality | undefined {
   if (quality === null || quality === undefined) {
     return undefined;
   }
   const version = count(quality.revision?.version);
   return present({
-    name: scrubLabel(quality.quality?.name, known),
-    source: scrubLabel(quality.quality?.source, known),
+    name: scrubLabel(quality.quality?.name, known, withhold),
+    source: scrubLabel(quality.quality?.source, known, withhold),
     resolution: count(quality.quality?.resolution),
     proper: version === undefined ? undefined : version > 1,
     repack: flag(quality.revision?.isRepack),
@@ -439,6 +450,7 @@ function releaseDetail(
   detail: ReleaseDetailLevel,
   categories: readonly string[] | undefined,
   known: readonly string[],
+  withhold: SecretWithholder,
 ): ReleaseDetail | undefined {
   if (detail !== "full") {
     return undefined;
@@ -451,9 +463,10 @@ function releaseDetail(
     customFormats: safeTaxonomyList(
       (record.customFormats ?? []).map((format) => format.name),
       known,
+      withhold,
     ),
     customFormatScore: count(record.customFormatScore),
-    indexerFlags: safeLabelList(indexerFlagStrings(record.indexerFlags), known),
+    indexerFlags: safeLabelList(indexerFlagStrings(record.indexerFlags), known, withhold),
     categories,
   });
 }
@@ -467,6 +480,8 @@ export interface ReleaseBaseOptions {
    */
   readonly decided: boolean;
   readonly categories?: readonly string[] | undefined;
+  /** Takes the configured API keys out of every text the release carries. */
+  readonly withhold: SecretWithholder;
   /** The application's own protocol words, where it does not write the normalized ones. */
   readonly protocols?: MediaProtocolWords;
 }
@@ -495,23 +510,25 @@ export function mapReleaseBase(
   options: ReleaseBaseOptions,
 ): ReleaseCandidateBase {
   const known = [record.guid];
+  const withhold = options.withhold;
   return {
     title: record.title,
-    indexer: { id: count(record.indexerId), name: scrubLabel(record.indexer, known) },
+    indexer: { id: count(record.indexerId), name: scrubLabel(record.indexer, known, withhold) },
     protocol: releaseProtocol(record.protocol, options.protocols),
-    quality: releaseQuality(record.quality, known),
+    quality: releaseQuality(record.quality, known, withhold),
     languages: safeLabelList(
       (record.languages ?? []).map((language) => language.name),
       known,
+      withhold,
     ),
     sizeBytes: count(record.size),
     publishedAt: text(record.publishDate),
     ageMinutes: releaseAgeMinutes(record),
     seeders: count(record.seeders),
     leechers: count(record.leechers),
-    releaseGroup: scrubLabel(record.releaseGroup, known),
-    decision: options.decided ? releaseDecision(record) : undefined,
-    detail: releaseDetail(record, options.detail, options.categories, known),
+    releaseGroup: scrubLabel(record.releaseGroup, known, withhold),
+    decision: options.decided ? releaseDecision(record, withhold) : undefined,
+    detail: releaseDetail(record, options.detail, options.categories, known, withhold),
   };
 }
 

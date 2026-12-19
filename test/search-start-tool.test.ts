@@ -14,6 +14,7 @@ import {
   jsonResponse,
   loadStatusFixtures,
   sampleReferences,
+  testApiKeys,
 } from "./support/tool-context.js";
 
 /**
@@ -361,6 +362,33 @@ describe("arr_search_start apply mode", () => {
     expect(data.job.cancellable).toBe(false);
     expect(result.mutation?.job).toBe(data.job.job);
     expect(result.mutation?.receipt?.state).toBe("succeeded");
+  });
+
+  it("withholds a configured API key the instance's answer quotes", async () => {
+    const state = createWorkflowState();
+    const instance = upstream({
+      command: (request) =>
+        jsonResponse(
+          {
+            ...commandRecords.get("sonarr"),
+            name: request.body?.name,
+            status: "queued",
+            message: `Queued with key ${testApiKeys.sonarr}`,
+          },
+          201,
+        ),
+    });
+    const context = contextFor(instance, state);
+
+    const result = await call(searchStartTool, context, {
+      target: "sonarr_episode",
+      mode: "apply",
+      episodes: [mintMedia(state, "sonarr", "episode", "1001")],
+    });
+
+    expect(result.status).toBe("ok");
+    expect(JSON.stringify(result)).not.toContain(testApiKeys.sonarr);
+    expect(outcomeFor(result, "sonarr").warnings.join(" ")).toContain("[redacted key]");
   });
 
   it("hands the caller a job reference arr_job_get already understands", async () => {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
 import { isUpstreamError, type UpstreamErrorKind } from "../../http/errors.js";
+import type { SecretWithholder } from "../../http/secrets.js";
 import type { Clock } from "../../state/clock.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import {
@@ -93,10 +94,15 @@ function isInstanceFailure(kind: UpstreamErrorKind): boolean {
   return kind === "authentication" || kind === "invalid-request";
 }
 
-function mapRelease(record: ProwlarrRelease, detail: ReleaseDetailLevel): ReleaseCandidate {
+function mapRelease(
+  record: ProwlarrRelease,
+  detail: ReleaseDetailLevel,
+  withhold: SecretWithholder,
+): ReleaseCandidate {
   return {
     ...mapReleaseBase(record, {
       detail,
+      withhold,
       // Prowlarr holds no library, profile, or custom formats, so it reaches no
       // acceptance decision. Publishing an empty rejection list would read as
       // an approval nothing actually granted.
@@ -109,6 +115,7 @@ function mapRelease(record: ProwlarrRelease, detail: ReleaseDetailLevel): Releas
       categories: safeTaxonomyList(
         (record.categories ?? []).map((category) => category.name),
         [record.guid],
+        withhold,
       ),
     }),
     application,
@@ -124,8 +131,8 @@ function mapRelease(record: ProwlarrRelease, detail: ReleaseDetailLevel): Releas
  * after the tracker URL it points at is an ordinary way for one to be named,
  * and that is the one thing the name may not carry out.
  */
-function indexerOf(indexer: ProwlarrIndexer): ReleaseIndexer {
-  return { id: indexer.id, name: scrubLabel(indexer.name, []) };
+function indexerOf(indexer: ProwlarrIndexer, withhold: SecretWithholder): ReleaseIndexer {
+  return { id: indexer.id, name: scrubLabel(indexer.name, [], withhold) };
 }
 
 /** Reads the configured indexers this search may query, newest identifier last. */
@@ -196,7 +203,7 @@ async function searchIndexer(
   request: ReleaseRequestFor<"prowlarr_aggregate">,
   blockedUntil: string | undefined,
 ): Promise<IndexerSearch> {
-  const identity = indexerOf(indexer);
+  const identity = indexerOf(indexer, client.withholdSecrets);
   if (blockedUntil !== undefined) {
     return {
       outcome: {
@@ -242,7 +249,7 @@ async function searchIndexer(
   return {
     outcome: { indexer: identity, state: "succeeded", releases: releases.length },
     items: releases.map((record) => ({
-      release: mapRelease(record, request.detail),
+      release: mapRelease(record, request.detail, client.withholdSecrets),
       identity: cacheIdentity(application, record),
     })),
   };

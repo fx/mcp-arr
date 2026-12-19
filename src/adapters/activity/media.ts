@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
+import type { SecretWithholder } from "../../http/secrets.js";
 import type { MediaApplication, MediaRef } from "../library/model.js";
 import { mediaRef } from "../library/model.js";
 import {
@@ -55,7 +56,7 @@ import {
   qualityResolution,
   qualitySchema,
   safeLabel,
-  safeText,
+  safeUpstreamText,
 } from "./parse.js";
 import { type ActivityRequestFor, withinWindow } from "./requests.js";
 import {
@@ -302,15 +303,16 @@ function safeLanguages(languages: z.infer<typeof languageList>): readonly string
 
 function statusMessages(
   groups: z.infer<typeof statusMessageSchema>[] | null | undefined,
+  withhold: SecretWithholder,
 ): readonly QueueStatusMessage[] {
   if (!Array.isArray(groups)) {
     return [];
   }
   return groups.slice(0, maxStatusMessageGroups).map((group) => ({
-    title: safeText(group.title, maxTitleLength),
+    title: safeUpstreamText(group.title, withhold, maxTitleLength),
     messages: (group.messages ?? [])
       .slice(0, maxStatusMessages)
-      .map((message) => safeText(message))
+      .map((message) => safeUpstreamText(message, withhold))
       .filter((message): message is string => message !== undefined),
   }));
 }
@@ -319,6 +321,7 @@ export function mapQueueItem(
   profile: MediaProfile,
   record: QueueUpstream,
   detail: DetailLevel,
+  withhold: SecretWithholder,
 ): QueueItem {
   const application = profile.application;
   const status = closedWord(record.status, queueStatuses, "unknown");
@@ -328,7 +331,7 @@ export function mapQueueItem(
     application,
     kind,
     context: { application, kind, queueItemId: record.id, mediaId },
-    title: safeText(record.title, maxTitleLength) ?? `queue item ${record.id}`,
+    title: safeUpstreamText(record.title, withhold, maxTitleLength) ?? `queue item ${record.id}`,
     media: mediaAssociation(profile, mediaId),
     episode: episodeAssociation(profile, record.episodeId),
     // Present only where the application names one, so a row from an
@@ -348,8 +351,8 @@ export function mapQueueItem(
         trackedDownloadStates,
         "unknown",
       ),
-      statusMessages: statusMessages(record.statusMessages),
-      errorMessage: safeText(record.errorMessage),
+      statusMessages: statusMessages(record.statusMessages, withhold),
+      errorMessage: safeUpstreamText(record.errorMessage, withhold),
     },
     progress: present({
       sizeBytes: count(record.size),
@@ -421,7 +424,7 @@ export async function readQueue(
   });
 
   return filteredUpstreamPage(
-    records.map((record) => mapQueueItem(profile, record, request.detail)),
+    records.map((record) => mapQueueItem(profile, record, request.detail, client.withholdSecrets)),
     window,
     envelope.records.length,
     count(envelope.totalRecords),
@@ -461,7 +464,7 @@ export async function readQueueDetails(
     source: records,
     window: { offset: 0, pageSize: 1 },
     include: (record) => record.id === request.queueItemId,
-    map: (record) => mapQueueItem(profile, record, request.detail),
+    map: (record) => mapQueueItem(profile, record, request.detail, client.withholdSecrets),
   });
   return page.items[0];
 }
@@ -494,7 +497,9 @@ async function findOnQueuePage(
     mediaRoutes.queue,
   );
   const record = envelope.records.find((candidate) => candidate.id === request.queueItemId);
-  return record === undefined ? undefined : mapQueueItem(profile, record, request.detail);
+  return record === undefined
+    ? undefined
+    : mapQueueItem(profile, record, request.detail, client.withholdSecrets);
 }
 
 /** Every queue row filed under one series or movie, in the order upstream listed them. */
@@ -539,7 +544,7 @@ export async function readQueueForMedia(
     source: records,
     window: { offset: 0, pageSize: defaultScanLimit },
     include: (record) => mediaIdOf(profile, record) === mediaId,
-    map: (record) => mapQueueItem(profile, record, detail),
+    map: (record) => mapQueueItem(profile, record, detail, client.withholdSecrets),
   });
   // A row that names no title may be one of this title's — a season pack's
   // sibling, say — so the read is incomplete rather than merely smaller.
@@ -563,13 +568,14 @@ export type BlocklistUpstream = z.infer<typeof blocklistRecordSchema>;
 export function mapBlocklistRecord(
   profile: MediaProfile,
   record: BlocklistUpstream,
+  withhold: SecretWithholder,
 ): BlocklistRecord {
   const application = profile.application;
   const mediaId = mediaIdOf(profile, record);
   return {
     application,
     context: { application, blocklistRecordId: record.id },
-    title: safeText(record.sourceTitle, maxTitleLength),
+    title: safeUpstreamText(record.sourceTitle, withhold, maxTitleLength),
     date: safeLabel(record.date),
     media: mediaAssociation(profile, mediaId),
     episodes: levelAssociations((value) => episodeAssociation(profile, value), record.episodeIds),
@@ -580,7 +586,7 @@ export function mapBlocklistRecord(
     quality: qualityName(record.quality),
     protocol: protocolWord(profile, record.protocol),
     indexer: safeLabel(record.indexer),
-    message: safeText(record.message),
+    message: safeUpstreamText(record.message, withhold),
   };
 }
 
@@ -624,7 +630,7 @@ export async function readBlocklist(
   });
 
   return filteredUpstreamPage(
-    records.map((record) => mapBlocklistRecord(profile, record)),
+    records.map((record) => mapBlocklistRecord(profile, record, client.withholdSecrets)),
     window,
     envelope.records.length,
     count(envelope.totalRecords),
@@ -673,6 +679,7 @@ export function mapMediaHistoryRecord(
   profile: MediaProfile,
   record: HistoryUpstream,
   detail: DetailLevel,
+  withhold: SecretWithholder,
 ): HistoryRecord {
   const application = profile.application;
   const mediaId = mediaIdOf(profile, record);
@@ -685,7 +692,7 @@ export function mapMediaHistoryRecord(
     context: { application, historyRecordId: record.id, mediaId },
     eventType: historyEventType(record.eventType),
     date: safeLabel(record.date),
-    title: safeText(record.sourceTitle, maxTitleLength),
+    title: safeUpstreamText(record.sourceTitle, withhold, maxTitleLength),
     media: mediaAssociation(profile, mediaId),
     episode: episodeAssociation(profile, record.episodeId),
     ...defined("album", albumAssociation(profile, record.albumId)),
@@ -693,13 +700,17 @@ export function mapMediaHistoryRecord(
     quality: qualityName(record.quality),
     downloadIdentity: downloadIdentity(record.downloadId),
     successful: flag(record.successful),
-    data: detail === "full" ? historyData(profile, record.data) : undefined,
+    data: detail === "full" ? historyData(profile, record.data, withhold) : undefined,
   };
 }
 
 /** A history record's allowlisted data, with its protocol in the server's words. */
-function historyData(profile: MediaProfile, bag: HistoryUpstream["data"]) {
-  const data = mediaHistoryData(bag);
+function historyData(
+  profile: MediaProfile,
+  bag: HistoryUpstream["data"],
+  withhold: SecretWithholder,
+) {
+  const data = mediaHistoryData(bag, withhold);
   return data === undefined || data.protocol === undefined
     ? data
     : { ...data, protocol: protocolWord(profile, data.protocol) };
@@ -715,7 +726,7 @@ export async function readMediaHistory(
   const wanted = request.mediaIds === undefined ? undefined : new Set(request.mediaIds);
 
   const map = (record: HistoryUpstream): HistoryRecord =>
-    mapMediaHistoryRecord(profile, record, request.detail);
+    mapMediaHistoryRecord(profile, record, request.detail, client.withholdSecrets);
 
   const history = profile.history;
   if (history.paged) {

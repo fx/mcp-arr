@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
 import { UpstreamError } from "../../http/errors.js";
+import { publishableText, type SecretWithholder } from "../../http/secrets.js";
 import { text } from "../library/parse.js";
 
 /**
@@ -199,6 +200,19 @@ export function safeText(
   maxLength = maxMessageLength,
 ): string | undefined {
   return sanitize(value, maxLength, redactResidual);
+}
+
+/**
+ * {@link safeText}, with the configured API keys taken out around it as
+ * `publishableText` does: what an instance writes for itself — a message, a
+ * title it chose — may quote a key no credential shape would match.
+ */
+export function safeUpstreamText(
+  value: string | null | undefined,
+  withhold: SecretWithholder,
+  maxLength = maxMessageLength,
+): string | undefined {
+  return publishableText(value, withhold, (text) => safeText(text, maxLength));
 }
 
 /** A short sanitized label: an indexer name, a download client, a quality. */
