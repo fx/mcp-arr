@@ -148,11 +148,13 @@ describe("mediaApplicationProfiles", () => {
       disableReleaseSwitching: false,
       additionalFile: false,
     });
-    // Nothing yet imports into Lidarr: its command builder says so rather than
-    // borrowing another application's shape.
-    expect(() => profile.importCommand([], "auto")).toThrow(
-      "lidarr: a manual import is not available",
-    );
+    // The command carries its own replace flag, false, whatever it imports.
+    expect(profile.importCommand([{ path: "/a" }], "copy")).toEqual({
+      name: manualImportCommandName,
+      importMode: "copy",
+      replaceExistingFiles: false,
+      files: [{ path: "/a" }],
+    });
   });
 });
 

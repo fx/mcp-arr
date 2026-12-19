@@ -97,6 +97,16 @@ export function isMediaLookupKind(kind: unknown): kind is MediaLookupKind {
 export type MetadataId = number | string;
 
 /**
+ * A metadata identifier in the one form two spellings of it are compared and
+ * keyed in: trimmed and lower-cased. A MusicBrainz id is a UUID, which a
+ * metadata source may write in either case and an operator's library may
+ * store padded; an integer id is unchanged.
+ */
+export function canonicalMetadataId(id: MetadataId): string {
+  return String(id).trim().toLowerCase();
+}
+
+/**
  * An application-qualified upstream identity.
  *
  * The identifier is kept as a string so a composite identity — a season, which

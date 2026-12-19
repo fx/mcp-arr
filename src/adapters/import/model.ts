@@ -200,12 +200,30 @@ export interface ImportCandidateContext {
    */
   readonly groupMembers?: readonly string[] | undefined;
   /**
+   * The salted digest of the download a tracked album candidate's scan read:
+   * what tells one source of an album's files from another.
+   */
+  readonly downloadIdentity?: string | undefined;
+  /**
+   * The revision of the quality the scan reported, where the application
+   * imports by album: a correction replaces the quality, never its revision,
+   * so a file whose revision moved is not the file that was inspected.
+   */
+  readonly revision?: QualityRevision | undefined;
+  /**
    * The corrections a reprocess applied to the whole album group this
    * candidate came from, which the next reprocess of the group applies again
    * beneath its own: a group corrected to one release stays corrected when it
    * is next corrected for something else.
    */
   readonly groupCorrection?: GroupCorrection | undefined;
+}
+
+/** A quality's revision as a scan reports it. */
+export interface QualityRevision {
+  readonly version?: number | undefined;
+  readonly real?: number | undefined;
+  readonly isRepack?: boolean | undefined;
 }
 
 /** The corrections one album group was reprocessed with, each where it was made. */
