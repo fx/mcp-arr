@@ -833,6 +833,17 @@ function settledGuard(
         application,
       });
     }
+    // Two reads of one title in this call that name it differently leave no
+    // one claim every write resting on it is held under, so the whole call is
+    // refused rather than one of them kept.
+    const earlier = settled.get(title.id);
+    if (earlier !== undefined && earlier !== claim) {
+      refused ??= conflict(
+        invocation,
+        `this ${profile.record.kind}'s metadata identifier changed between two reads of it in this call, and nothing was sent`,
+      );
+      return refused;
+    }
     settled.set(title.id, claim);
     return undefined;
   };
@@ -2204,6 +2215,7 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     return [];
   }
   const profile = mediaApplicationProfiles[application.value];
+  const kinds = intent.value.intent === "edit_media" ? editableKinds : monitorableKinds;
   const reads = new Map<string, Promise<UpstreamResource | undefined>>();
   const read = (kind: MediaRecordKind, id: number): Promise<UpstreamResource | undefined> => {
     const path = recordResourcePath(kind, id);
@@ -2219,13 +2231,15 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
 
   const claimOf = async (reference: string): Promise<string | undefined> => {
     const identity = resolveMediaIdentity(invocation, reference, "items");
-    if (!identity.ok || !isRecordKind(identity.value.kind)) {
+    // The kinds the intent accepts, as `readItems` checks them, so an item it
+    // refuses by its kind claims nothing.
+    const checked = identity.ok
+      ? checkItemKind(invocation, application.value, kinds, identity.value.kind)
+      : undefined;
+    if (!identity.ok || checked === undefined || !checked.ok) {
       return undefined;
     }
-    const kind = identity.value.kind;
-    if (recordApplications[kind] !== application.value) {
-      return undefined;
-    }
+    const kind = checked.value;
     const record = await read(kind, identity.value.id);
     const titleId = record === undefined ? undefined : titleIdOf(record, profile);
     const title =

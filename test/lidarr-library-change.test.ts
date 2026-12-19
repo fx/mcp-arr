@@ -1235,6 +1235,63 @@ describe("one writer per artist", () => {
     expect(recording.holds.map((hold) => hold.requested)).toEqual([ids.map(claimOf)]);
   });
 
+  it("refuses a selection whose two reads of one artist name different ids, sending nothing", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const id = String(heldArtist().foreignArtistId);
+    const other = "00000000-0000-4000-8000-0000000000cd";
+    // Under the claim, the artist's own read answers another id and the read
+    // of it as the album's artist answers the claimed one again: an unobserved
+    // state, an artist whose id moved and moved back between two reads.
+    let reads = 0;
+    lidarr.onRequest((request) => {
+      if (request.method !== "GET" || request.route !== `artist/${recordedArtist}`) {
+        return undefined;
+      }
+      reads += 1;
+      if (reads === 2) {
+        heldArtist().foreignArtistId = other;
+      } else if (reads === 3) {
+        heldArtist().foreignArtistId = id;
+      }
+      return undefined;
+    });
+    const before = lidarr.requests.length;
+
+    const result = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [artist.reference, album.reference],
+      monitored: false,
+    });
+
+    expect(reads).toBe(3);
+    expect(errorCode(result)).toBe("conflict");
+    expect(writesSince(before)).toEqual([]);
+  });
+
+  it("claims no artist for an item the intent refuses by its kind", async () => {
+    const album = await albumRecord(albumOne);
+    const other = await artistRecord("18");
+    const recording = recordingContext();
+
+    const result = await change(
+      {
+        intent: "edit_media",
+        mode: "apply",
+        items: [album.reference, other.reference],
+        changes: { monitored: false },
+      },
+      recording.context,
+    );
+
+    expect(result.applications[0]?.items?.map((item) => item.error?.code)).toEqual([
+      "unsupported_capability",
+      undefined,
+    ]);
+    expect(recording.asked).toEqual([[claimOf(18)]]);
+  });
+
   it("holds no claim once a write is refused, fails upstream, or names an artist it cannot key", async () => {
     const artist = await artistRecord();
     const write = (monitored: boolean) =>
