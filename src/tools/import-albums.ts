@@ -326,6 +326,8 @@ export async function albumImportPreconditions(
       .sort((a, b) => a - b),
     held: [...held].sort(([a], [b]) => a - b),
   };
+  // The sender reads the held tracks again immediately before its command.
+  const sent: AlbumGroupRequest = { ...group, held: plan.held };
 
   const room = await checkRoom(invocation, application, selected);
   if (room !== undefined) {
@@ -336,7 +338,7 @@ export async function albumImportPreconditions(
     kind: contextKind,
     application,
     importMode,
-    group,
+    group: sent,
     references: selected.map((candidate) => candidate.reference),
     album: plan,
     tracked: selected.some((candidate) => candidate.retained.sourceKind === "tracked_download"),

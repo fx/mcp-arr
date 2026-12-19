@@ -1667,6 +1667,44 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
+  it("refuses, sending no command, when the fresh reprocess answers a track with no id", async () => {
+    const files = [row(1), row(2)];
+    let changed = false;
+    const target = stub(byDownload({ "example-download-1": files }), undefined, {
+      answer: (sent) =>
+        changed
+          ? redecide(files, sent).map((answer, index) =>
+              index === 0 ? { ...answer, tracks: [{ id: 1071 }, { id: null }] } : answer,
+            )
+          : undefined,
+    });
+    const scanned = await inspectDownload(target, 501);
+    changed = true;
+
+    expect(onlyOutcome(await importAll(target, references(scanned))).error?.code).toBe("conflict");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("refuses, sending no command, when a track gains a file during the last validation", async () => {
+    const held: number[] = [];
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      held,
+      // The sender's own reprocess is the second; the library takes track 1
+      // while it runs.
+      answer: () => {
+        if (target.reprocessed.length === 2) {
+          held.push(1071);
+        }
+        return undefined;
+      },
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("stale_reference");
+    expect(target.commands).toEqual([]);
+  });
+
   it("refuses, sending nothing, a selection whose candidates carry different group corrections", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }));
     const scanned = await inspectDownload(target, 501);

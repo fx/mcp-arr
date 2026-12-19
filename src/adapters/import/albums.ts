@@ -202,6 +202,17 @@ export interface AlbumMemberRequest {
 export interface AlbumGroupRequest {
   readonly albumId: number;
   readonly members: readonly AlbumMemberRequest[];
+  /**
+   * The album's held tracks and the files backing them, as a plan read them
+   * to disclose what the import replaces, where one did: the library must
+   * still hold exactly those when the command is sent.
+   */
+  readonly held?: readonly (readonly [number, number])[] | undefined;
+}
+
+/** A held-track reading as one comparable value, ordered by track. */
+function heldKey(held: ReadonlyMap<number, number>): string {
+  return JSON.stringify([...held].sort(([a], [b]) => a - b));
 }
 
 /** One member of an album import, as its validation found it moments ago. */
@@ -270,12 +281,13 @@ function albumElement(
   };
 }
 
-/** The track ids an answered row names, in the order it names them. */
-function answeredTracks(row: UpstreamCandidate): readonly number[] {
-  return (row.tracks ?? []).flatMap((track) => {
-    const id = count(track.id);
-    return id === undefined ? [] : [id];
-  });
+/**
+ * The track ids an answered row names, in the order it names them; a track
+ * named without an id stays in its place, so it never compares equal to one
+ * the command sends.
+ */
+function answeredTracks(row: UpstreamCandidate): readonly (number | undefined)[] {
+  return (row.tracks ?? []).map((track) => count(track.id));
 }
 
 /**
@@ -470,6 +482,16 @@ export async function validateAlbumImport(
           application,
           "conflict",
           "the tracks or release the application validated for this album differ from the ones the import would send; inspect it again",
+        );
+      }
+    }
+    if (group.held !== undefined) {
+      const held = await readHeldTracks(client, application, group.albumId);
+      if (held === undefined || heldKey(held) !== JSON.stringify(group.held)) {
+        return refusal(
+          application,
+          "stale_reference",
+          "the tracks of this album the library holds a file for changed since this import was validated; plan it again",
         );
       }
     }

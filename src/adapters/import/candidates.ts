@@ -1195,7 +1195,9 @@ export async function recoverCandidateRows(
   }
   const rows = new Map<string, { row: UpstreamCandidate; path: string }>();
   const candidates = new Map<string, number | undefined>();
-  for (const row of scanned.rows) {
+  // Read within the scan limit, as an inspection reads; a scan past it says so.
+  const examined = scanned.rows.slice(0, defaultScanLimit);
+  for (const row of examined) {
     const path = identifiablePath(row);
     if (path === undefined || isContextRow(row)) {
       continue;
@@ -1212,7 +1214,7 @@ export async function recoverCandidateRows(
     rows,
     candidates,
     cut: scanned.rows.length > defaultScanLimit,
-    pathless: pathlessAlbums(application, scanned.rows),
+    pathless: pathlessAlbums(application, examined),
   };
 }
 
