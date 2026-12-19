@@ -1273,6 +1273,34 @@ describe("capture of a music library", () => {
     ).not.toThrow();
   });
 
+  it("replaces a manual-import row's number, a digest of its file's path, and refuses it raw", () => {
+    const row = (id: number) => ({
+      id,
+      artist: { id: 7 },
+      album: { id: 32 },
+      albumReleaseId: 105,
+      additionalFile: false,
+    });
+    const body = [row(1_829_018_327), row(204_431_552), row(1_829_018_327)];
+
+    // Left as the instance numbered it, the screen refuses it.
+    expect(() =>
+      validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
+    ).toThrow(/is not neutralized at body\[0\]\.id/u);
+
+    const written = sanitizeLidarr(body);
+    // One stand-in per distinct row, the same wherever it recurs; the library
+    // ids beside it are the application's own and stay.
+    expect(written).toMatchObject([
+      { id: 900_001, artist: { id: 7 }, album: { id: 32 }, albumReleaseId: 105 },
+      { id: 900_002 },
+      { id: 900_001 },
+    ]);
+    expect(() =>
+      validateSanitizedValue(written, "body", undefined, { application: "lidarr" }),
+    ).not.toThrow();
+  });
+
   it("keeps Lidarr's two built-in protocol names wherever a route writes one, and no other", () => {
     const builtIns = ["UsenetDownloadProtocol", "TorrentDownloadProtocol"];
     const plugin = "ExamplePluginDownloadProtocol";

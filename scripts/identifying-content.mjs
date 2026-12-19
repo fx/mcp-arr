@@ -42,6 +42,7 @@ const externalIdBases = {
   tvRageId: 500_000,
   tadbId: 600_000,
   discogsId: 700_000,
+  importRowId: 900_000,
 };
 
 const maxStandInOrdinal = 9_999;
@@ -408,6 +409,11 @@ export function identifyingFieldOf(key, parent, container) {
   if (key === "reason" && container === "rejections") {
     return "message";
   }
+  // Lidarr numbers a manual-import row by a digest of its file's path, so the
+  // row's number stands for where the file is.
+  if (key === "id" && "additionalFile" in parent && "albumReleaseId" in parent) {
+    return "externalId:importRowId";
+  }
   if (!Object.hasOwn(fieldsByKey, key)) {
     return undefined;
   }
@@ -617,6 +623,7 @@ const standInForms = {
   "externalId:tvRageId": /^50\d{4}$/u,
   "externalId:tadbId": /^60\d{4}$/u,
   "externalId:discogsId": /^70\d{4}$/u,
+  "externalId:importRowId": /^90\d{4}$/u,
   musicBrainzId: /^00000000-0000-4000-8000-\d{12}$/u,
   catalogId: /^example-catalog-\d+$/u,
   catalogIdNumber: /^80\d{4}$/u,
@@ -2093,6 +2100,11 @@ export const contextualFieldProbes = [
   { field: "texts", key: "required", parent: { indexerId: 0, enabled: true } },
   { field: "texts", key: "ignored", parent: { indexerId: 0, enabled: true } },
   { field: "path", key: "name", parent: { albumReleaseId: 0 } },
+  {
+    field: "externalId:importRowId",
+    key: "id",
+    parent: { additionalFile: false, albumReleaseId: 1 },
+  },
   { field: "text", key: "name", parent: { defaultQualityProfileId: 0 } },
   { field: "text", key: "name", parent: { bypassIfHighestQuality: false } },
 ];
