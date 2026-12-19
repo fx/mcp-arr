@@ -220,25 +220,11 @@ describe("withholding a message that carries a configured key", () => {
     expect(published).toBe(withheldTextMarker);
   });
 
-  it("finds a key whatever casing the text holds it in, Greek sigma included", () => {
-    // Capital omicron and sigma lowercase to a final sigma on their own and to
-    // a medial one inside a longer word, so no one lowercasing of both strings
-    // finds the key, though it is there as written.
-    expect(carriesSecret("\u039f\u03a3\u0391", ["\u039f\u03a3"])).toBe(true);
-    expect(carriesSecret("refused: \u03bf\u03c3\u03b1", ["\u039f\u03a3"])).toBe(true);
-    expect(carriesSecret("refused: RADARR-SECRET-KEY", [key])).toBe(true);
-    expect(carriesSecret("refused: nothing", ["\u039f\u03a3"])).toBe(false);
-    // A capital sharp s lowercases to a sharp s on its own, though it
-    // uppercases no further, and the whole string's casings disagree with it.
-    expect(carriesSecret("\u1e9e\u03bf\u03c3\u03b1", ["\u00df\u039f\u03a3"])).toBe(true);
-  });
-
   it("decides on a reply just under the size cap as on a short one, and withholds a longer one unread", () => {
     const under = "ab "
       .repeat(maxCheckedTextLength)
       .slice(0, maxCheckedTextLength - key.length - 6);
     expect(carriesSecret(`${key} ${under}`, [key])).toBe(true);
-    expect(carriesSecret(`${under}${key.toUpperCase()}`, [key])).toBe(true);
     // Found though a zero-width space the sanitizer deletes splits it.
     expect(carriesSecret(`${under}${key.slice(0, 5)}\u200b${key.slice(5)}`, [key])).toBe(true);
     expect(carriesSecret(under, [key, "abc  def"])).toBe(false);
@@ -261,10 +247,25 @@ describe("withholding a message that carries a configured key", () => {
     // The text as the upstream-text sanitizer reads it: what it deletes
     // deleted, and each whitespace run one space.
     const read = (value: string) => normalizeHidden(value).replaceAll(/\s+/gu, " ");
+    // A text carries a key it holds as written, or as the sanitizer reads both,
+    // where the key read that way still has something but whitespace in it.
+    const carries = (text: string, readText: string, key: string, readKey: string) =>
+      text.includes(key) || (readKey.trim() !== "" && readText.includes(readKey));
     const hidden = ["\u200b", "\ufeff", "\u061c", "\u00ad", "\u180e", "\u0000", "\u001b", "\u0085"];
     const spaces = [" ", "\t", "\n", "\r", "\u000b", "\u000c", "\u00a0", "\u2028", "\u3000"];
     const alphabet = ["a", "b", ...hidden, ...spaces];
-    const keys = ["ab", "a b", "a  b", "a\tb", "a\u200bb", " ab", "ab ", "a b a"];
+    const keys = [
+      "ab",
+      "a b",
+      "a  b",
+      "a\tb",
+      "a\u200bb",
+      " ab",
+      "ab ",
+      "a b a",
+      "\u00ad \u00ad",
+      "\u200b\u200b",
+    ];
     const texts: string[] = [""];
     for (let length = 1; length <= 4; length += 1) {
       for (const text of texts.filter((value) => [...value].length === length - 1)) {
@@ -281,7 +282,7 @@ describe("withholding a message that carries a configured key", () => {
       const set = [key];
       const readKey = read(key);
       for (const [text, readText] of readTexts) {
-        if (carriesSecret(text, set) !== readText.includes(readKey)) {
+        if (carriesSecret(text, set) !== carries(text, readText, key, readKey)) {
           disagreements.push(`${JSON.stringify(key)} in ${JSON.stringify(text)}`);
         }
       }
@@ -305,13 +306,6 @@ describe("withholding a message that carries a configured key", () => {
     // Doubling the run about doubles the time; a rescan of the run from each
     // of its characters would quadruple it.
     expect(long).toBeLessThan(short * 3.5 + 20);
-  });
-
-  it("finds a key's double s as a sharp s and a sharp s as a double s", () => {
-    expect(carriesSecret("refused: STRASSE-KEY", ["stra\u00dfe-key"])).toBe(true);
-    expect(carriesSecret("refused: stra\u00dfe-key", ["STRASSE-KEY"])).toBe(true);
-    expect(carriesSecret("refused: STRA\u1e9eE-KEY", ["strasse-key"])).toBe(true);
-    expect(carriesSecret("refused: strase-key", ["STRASSE-KEY"])).toBe(false);
   });
 
   it("publishes a marker that carries no configured key, down to an empty one", () => {
@@ -341,16 +335,28 @@ describe("withholding a message that carries a configured key", () => {
     expect(mapped.decision?.rejections).toEqual([{ type: "permanent", reason: "" }]);
   });
 
-  it("finds a key whose full casing changes its length", () => {
-    for (const text of ["refused: STRASSE", "refused: strasse", "refused: Stra\u00dfe"]) {
-      expect(carriesSecret(text, ["stra\u00dfe"]), text).toBe(true);
-    }
-    expect(carriesSecret("refused: strase", ["stra\u00dfe"])).toBe(false);
-  });
-
   it("finds a key of characters the sanitizer deletes as it is written", () => {
     expect(carriesSecret("refused: a\u00ad\u00adb", ["\u00ad\u00ad"])).toBe(true);
     expect(carriesSecret("refused: a\u00adb", ["\u00ad\u00ad"])).toBe(false);
+  });
+
+  it("withholds a rejection quoting a key the sanitizer would read as only a space", () => {
+    const softly = "\u00ad \u00ad";
+    const mapped = mapReleaseBase(
+      { guid: "example-guid", title: "Example", rejections: [`refused \u00ad \u00ad here`] },
+      { detail: "summary", decided: true, withhold: (text) => carriesSecret(text, [softly]) },
+    );
+    expect(mapped.decision?.rejections[0]?.reason).toBe(withheldTextMarker);
+    expect(carriesSecret("refused   here", [softly])).toBe(false);
+  });
+
+  it("looks for a key in linear time, however much of it the text repeats", () => {
+    const set = [`${"a".repeat(128)}b`];
+    const text = "a".repeat(maxCheckedTextLength);
+    carriesSecret("warm", set);
+    const start = performance.now();
+    expect(carriesSecret(text, set)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(50);
   });
 
   it("always withholds the client's own key, with no other key configured", () => {

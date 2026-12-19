@@ -158,13 +158,15 @@ const acceptedCommandSchema = z.object({
  * thirty-two characters would otherwise slip through. Composing two audited
  * redactors is deliberate — neither is widened here, and no third denylist is
  * invented. A message quoting a configured API key, which need not look like
- * either, is withheld whole.
+ * either, is withheld whole — and where no marker is left to stand for it, is
+ * no message at all, since a message is never empty.
  */
 function commandMessage(
   value: string | null | undefined,
   withhold: ConfiguredKeyCheck,
 ): string | undefined {
-  return publishableText(value, withhold, (message) => safeReason(safeText(message)));
+  const message = publishableText(value, withhold, (text) => safeReason(safeText(text)));
+  return message === "" ? undefined : message;
 }
 
 /** The record kinds an automatic search can name. */

@@ -10,6 +10,7 @@ import type { ToolResult } from "../src/tools/results.js";
 import type { SearchStartResultData } from "../src/tools/schemas/acquisition-results.js";
 import { fixtureBody } from "./support/library.js";
 import {
+  allApplicationsEnvironment,
   createTestToolContext,
   jsonResponse,
   loadStatusFixtures,
@@ -391,6 +392,38 @@ describe("arr_search_start apply mode", () => {
     expect(outcomeFor(result, "sonarr").warnings.join(" ")).toContain(
       "[withheld: contained a configured credential]",
     );
+  });
+
+  it("publishes no empty warning where no marker is left to stand for a withheld reply", async () => {
+    const state = createWorkflowState();
+    const instance = upstream({
+      command: (request) =>
+        jsonResponse(
+          {
+            ...commandRecords.get("sonarr"),
+            name: request.body?.name,
+            status: "queued",
+            message: "Queued, withheld for now",
+          },
+          201,
+        ),
+    });
+    // A configured key that both markers carry, so a withheld reply has none.
+    const context = createTestToolContext({
+      fetch: instance.fetch,
+      state,
+      environment: { ...allApplicationsEnvironment, RADARR_API_KEY: "withheld" },
+    });
+
+    const result = await call(searchStartTool, context, {
+      target: "sonarr_episode",
+      mode: "apply",
+      episodes: [mintMedia(state, "sonarr", "episode", "1001")],
+    });
+
+    expect(result.status).toBe("ok");
+    expect(outcomeFor(result, "sonarr").warnings).not.toContain("");
+    expect(JSON.stringify(result)).not.toContain("withheld");
   });
 
   it("hands the caller a job reference arr_job_get already understands", async () => {

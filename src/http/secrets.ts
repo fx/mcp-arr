@@ -98,105 +98,47 @@ export function normalizeHidden(value: string): string {
 export const maxCheckedTextLength = 1024 * 1024;
 
 /**
- * What the upstream-text sanitizer deletes from a text: a format character,
- * and a control that is not whitespace. Whitespace controls — a tab, a line
- * break — it turns into a space instead.
+ * A text as the upstream-text sanitizer reads it, with the hidden characters it
+ * deletes deleted and each run of whitespace collapsed to one space: neither
+ * can keep a key apart until the sanitizer has put it back together.
  */
-const deleted = String.raw`(?:\p{Cf}|(?!\s)\p{Cc})`;
-
-/**
- * A run of whitespace as the sanitizer collapses it: what it reads as
- * whitespace — never a format character, which it deletes, though JavaScript
- * counts the byte order mark as whitespace — with anything it deletes before
- * or inside the run.
- */
-const spaced = String.raw`${deleted}*[^\S\p{Cf}][\s\p{Cf}\p{Cc}]*`;
-
-function escapePattern(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
+function comparable(value: string): string {
+  // Most text already reads as written — no hidden character, and no
+  // whitespace but single plain spaces — and is then not copied at all.
+  return changedByReading.test(value) ? normalizeHidden(value).replaceAll(/\s+/gu, " ") : value;
 }
 
-/**
- * The pattern a key is found by in a text as written, matching it as the
- * upstream-text sanitizer would read both: any character it deletes may sit
- * between two of the key's, a whitespace run in the key matches any run of
- * whitespace, and case is matched by Unicode case folding — so a final and a
- * medial sigma, a capital and a small sharp s, are one letter. The text is
- * never copied to be normalized or recased.
- */
-function keyPattern(secret: string): RegExp | undefined {
-  const normalized = normalizeHidden(secret);
-  // A key the sanitizer would delete whole is looked for exactly as written.
-  if (normalized === "" && secret !== "") {
-    return new RegExp(escapePattern(secret), "u");
-  }
-  const characters = [...normalized.replaceAll(/\s+/gu, " ")];
-  if (characters.every((character) => character === " ")) {
-    return undefined;
-  }
-  // A key that starts with whitespace matches only from the start of a run of
-  // whitespace and deleted characters, so a miss reads each run once rather
-  // than again from each of its characters.
-  let source = characters[0] === " " ? String.raw`(?<![\s\p{Cf}\p{Cc}])` : "";
-  for (let index = 0; index < characters.length; index += 1) {
-    const character = characters[index] as string;
-    if (character === " ") {
-      source += spaced;
-      continue;
-    }
-    if (index > 0 && characters[index - 1] !== " ") {
-      source += `${deleted}*`;
-    }
-    // A double s also matches a sharp s, as an uppercased sharp s is a double s.
-    if (character.toLowerCase() === "s" && characters[index + 1]?.toLowerCase() === "s") {
-      source += `(?:s${deleted}*s|\u00df|\u1e9e)`;
-      index += 1;
-      continue;
-    }
-    source += escapePattern(character);
-  }
-  return new RegExp(source, "iu");
-}
-
-/** The patterns of one set of keys, compiled once for as long as the set is held. */
-const compiled = new WeakMap<readonly string[], readonly RegExp[]>();
-
-function patternsFor(secrets: readonly string[]): readonly RegExp[] {
-  let patterns = compiled.get(secrets);
-  if (patterns === undefined) {
-    patterns = secrets.flatMap((secret) =>
-      // Case folding maps one character to one, so a key whose full casing
-      // changes its length — a sharp s uppercases to two letters — is also
-      // looked for in that casing.
-      [
-        secret,
-        ...[secret.toUpperCase(), secret.toLowerCase()].filter(
-          (cased) => cased.length !== secret.length,
-        ),
-      ].flatMap((form) => {
-        const pattern = keyPattern(form);
-        return pattern === undefined ? [] : [pattern];
-      }),
-    );
-    compiled.set(secrets, patterns);
-  }
-  return patterns;
-}
+/** What the sanitizer's reading changes: a hidden character, or any whitespace but a single space. */
+const changedByReading = /[\p{Cf}\p{Cc}]|[^\S ]| {2}/u;
 
 /**
  * Whether a text carries any of the given secrets.
  *
  * An exact-value rule, beside the shape rules the upstream-text sanitizers
  * apply, because a configured key need not look like one: an operator may have
- * set a short or hand-written key that no credential shape would match. Each
- * secret is looked for as {@link keyPattern} describes. A text longer than
- * {@link maxCheckedTextLength} counts as carrying one, unread.
+ * set a short or hand-written key that no credential shape would match. A key
+ * is carried where the text holds it exactly as configured, or where the text
+ * read as the sanitizer reads it holds the key read the same way — so a hidden
+ * character or a run of whitespace cannot keep it apart. A key that reads as
+ * nothing but whitespace is looked for only as configured, since read that way
+ * it would be found in any text with a space. Matching is exact and
+ * case-sensitive, as an API key is and as an instance echoes one. The text is
+ * read that way once, and only where no key is found as configured; a text
+ * longer than {@link maxCheckedTextLength} counts as carrying one, unread.
  */
 export function carriesSecret(text: string, secrets: readonly string[]): boolean {
   if (text.length > maxCheckedTextLength) {
     return true;
   }
-  return patternsFor(secrets).some((pattern) => pattern.test(text));
+  if (secrets.some((secret) => secret !== "" && text.includes(secret))) {
+    return true;
+  }
+  const keys = secrets.map(comparable).filter((key) => key.trim() !== "");
+  if (keys.length === 0) {
+    return false;
+  }
+  const read = comparable(text);
+  return keys.some((key) => read.includes(key));
 }
 
 /**
