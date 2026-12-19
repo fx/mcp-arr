@@ -245,8 +245,9 @@ describe("withholding a message that carries a configured key", () => {
 
   it("agrees with the text as the sanitizer reads it, around every hidden and space character", () => {
     // The text as the upstream-text sanitizer reads it: what it deletes
-    // deleted, and each whitespace run one space.
-    const read = (value: string) => normalizeHidden(value).replaceAll(/\s+/gu, " ");
+    // deleted, and each whitespace run one space — read one character at a
+    // time, as the sanitizer once did, so the bulk reading is held to it.
+    const read = (value: string) => normalizeByCharacter(value).replaceAll(/\s+/gu, " ");
     // A text carries a key it holds as written, or as the sanitizer reads both,
     // where the key read that way still has something but whitespace in it.
     const carries = (text: string, readText: string, key: string, readKey: string) =>
@@ -288,6 +289,40 @@ describe("withholding a message that carries a configured key", () => {
       }
     }
     expect(disagreements.slice(0, 10)).toEqual([]);
+  });
+
+  it("normalizes every character exactly as a reading one character at a time does", () => {
+    // Both readings decide each character alone, so agreeing on every code
+    // point, lone surrogates included, is agreeing on every text.
+    const differing: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code += 1) {
+      const character = String.fromCodePoint(code);
+      if (normalizeHidden(character) !== normalizeByCharacter(character)) {
+        differing.push(code.toString(16));
+      }
+    }
+    expect(differing.slice(0, 10)).toEqual([]);
+    const mixed = "a\u200b\tb\ufeff\u0000 \u0085c\r\n\u061cd\ud800e\u{e0001}";
+    expect(normalizeHidden(mixed)).toBe(normalizeByCharacter(mixed));
+  });
+
+  it("checks a message as long as the bound, hidden characters and all, in bounded time", () => {
+    // A key-free message the sanitizer has to read: one hidden character in
+    // it, or hidden characters throughout.
+    const once = `${"refused here ".repeat(maxCheckedTextLength / 13)}\u200b`.slice(
+      -maxCheckedTextLength,
+    );
+    const throughout = "a\u200b\t".repeat(maxCheckedTextLength / 3);
+    const set = ["abcdefgh"];
+    carriesSecret("warm\u200b", set);
+    const start = performance.now();
+    for (let check = 0; check < 8; check += 1) {
+      expect(carriesSecret(once, set)).toBe(false);
+    }
+    expect(carriesSecret(throughout, set)).toBe(false);
+    // Nine checks of a whole mebibyte each: a loose bound, well above linear
+    // work and below a rebuild of the text one character at a time.
+    expect(performance.now() - start).toBeLessThan(200);
   });
 
   it("reads a run of hidden and space characters once for a key that starts with one", () => {
@@ -661,3 +696,19 @@ describe("display-only labels", () => {
     }
   });
 });
+
+/** The sanitizer's reading as it once was, one character at a time: the oracle {@link normalizeHidden} is held to. */
+function normalizeByCharacter(value: string): string {
+  let normalized = "";
+  for (const character of value) {
+    if (/\p{Cf}/u.test(character)) {
+      continue;
+    }
+    if (/\p{Cc}/u.test(character)) {
+      normalized += /\s/u.test(character) ? " " : "";
+      continue;
+    }
+    normalized += character;
+  }
+  return normalized;
+}

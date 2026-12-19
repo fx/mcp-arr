@@ -53,9 +53,8 @@ export type ConfiguredKeyCheck = (text: string) => boolean;
  * `\s` guard over both classes would have exempted the byte order mark — the
  * one format character an attacker is most likely to reach for.
  */
-const formatPattern = /\p{Cf}/u;
-const controlPattern = /\p{Cc}/u;
-const whitespacePattern = /\s/u;
+const deletedPattern = /\p{Cf}|(?!\s)\p{Cc}/gu;
+const controlPattern = /\p{Cc}/gu;
 
 /**
  * Removes what can hide inside a token, and spaces what genuinely separates.
@@ -76,18 +75,12 @@ const whitespacePattern = /\s/u;
  * as the sanitizer will.
  */
 export function normalizeHidden(value: string): string {
-  let normalized = "";
-  for (const character of value) {
-    if (formatPattern.test(character)) {
-      continue;
-    }
-    if (controlPattern.test(character)) {
-      normalized += whitespacePattern.test(character) ? " " : "";
-      continue;
-    }
-    normalized += character;
-  }
-  return normalized;
+  // Two linear passes over the whole text, rather than a rebuild one
+  // character at a time: every format character and every control that is not
+  // whitespace is deleted, and then each control left — only whitespace ones
+  // are — becomes a space. Each pattern matches a single character, so neither
+  // can backtrack.
+  return value.replaceAll(deletedPattern, "").replaceAll(controlPattern, " ");
 }
 
 /**
@@ -105,8 +98,17 @@ export const maxCheckedTextLength = 1024 * 1024;
 function comparable(value: string): string {
   // Most text already reads as written — no hidden character, and no
   // whitespace but single plain spaces — and is then not copied at all.
-  return changedByReading.test(value) ? normalizeHidden(value).replaceAll(/\s+/gu, " ") : value;
+  return changedByReading.test(value)
+    ? normalizeHidden(value).replaceAll(collapsedWhitespace, " ")
+    : value;
 }
+
+/**
+ * Each run of whitespace but a lone plain space, which already reads as
+ * itself: the same text as every run made one space, with no work spent on
+ * the spaces between words.
+ */
+const collapsedWhitespace = /[^\S ]\s*| \s+/gu;
 
 /** What the sanitizer's reading changes: a hidden character, or any whitespace but a single space. */
 const changedByReading = /[\p{Cf}\p{Cc}]|[^\S ]| {2}/u;
