@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
+import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
 import {
   count,
@@ -229,6 +230,19 @@ export function scrubLabel(
 }
 
 /**
+ * {@link scrubLabel} for a label that is shown and nothing else — never
+ * matched, translated, or sent back upstream — withheld whole where it quotes a
+ * configured API key.
+ */
+export function scrubShownLabel(
+  value: string | null | undefined,
+  known: readonly string[],
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  return publishableText(value, withhold, (label) => scrubLabel(label, known));
+}
+
+/**
  * The same, for the two fields whose values carry a path separator by design.
  *
  * A Prowlarr category is `TV/HD` and a custom format can be `Repack/Proper`, so
@@ -321,12 +335,17 @@ function rejectionType(value: string | null | undefined): ReleaseRejectionType {
 /**
  * Maps one release's rejections, keeping its own cache identity out of its own
  * reasons — an application that names the release it refused would otherwise
- * publish the GUID this server deliberately holds beside the candidate.
+ * publish the GUID this server deliberately holds beside the candidate. A
+ * reason quoting a configured API key is withheld whole, and kept: a rejection
+ * dropped for what its reason said would leave the release looking approved.
  */
-function releaseRejections(record: UpstreamRelease): readonly ReleaseRejection[] {
+function releaseRejections(
+  record: UpstreamRelease,
+  withhold: ConfiguredKeyCheck,
+): readonly ReleaseRejection[] {
   return (record.rejections ?? []).flatMap((rejection): ReleaseRejection[] => {
     const raw = typeof rejection === "string" ? rejection : rejection.reason;
-    const reason = safeReason(raw, [record.guid]);
+    const reason = publishableText(raw, withhold, (text) => safeReason(text, [record.guid]));
     if (reason === undefined) {
       return [];
     }
@@ -362,8 +381,11 @@ function releaseApproved(
   return rejected === false || rejections.length === 0;
 }
 
-export function releaseDecision(record: UpstreamRelease): ReleaseDecision {
-  const rejections = releaseRejections(record);
+export function releaseDecision(
+  record: UpstreamRelease,
+  withhold: ConfiguredKeyCheck,
+): ReleaseDecision {
+  const rejections = releaseRejections(record, withhold);
   return { approved: releaseApproved(record, rejections), rejections };
 }
 
@@ -466,6 +488,8 @@ export interface ReleaseBaseOptions {
    * empty rejection list that would read as an approval.
    */
   readonly decided: boolean;
+  /** Whether a rejection's reason or a shown label quotes a configured API key. */
+  readonly withhold: ConfiguredKeyCheck;
   readonly categories?: readonly string[] | undefined;
   /** The application's own protocol words, where it does not write the normalized ones. */
   readonly protocols?: MediaProtocolWords;
@@ -497,7 +521,10 @@ export function mapReleaseBase(
   const known = [record.guid];
   return {
     title: record.title,
-    indexer: { id: count(record.indexerId), name: scrubLabel(record.indexer, known) },
+    indexer: {
+      id: count(record.indexerId),
+      name: scrubShownLabel(record.indexer, known, options.withhold),
+    },
     protocol: releaseProtocol(record.protocol, options.protocols),
     quality: releaseQuality(record.quality, known),
     languages: safeLabelList(
@@ -510,7 +537,7 @@ export function mapReleaseBase(
     seeders: count(record.seeders),
     leechers: count(record.leechers),
     releaseGroup: scrubLabel(record.releaseGroup, known),
-    decision: options.decided ? releaseDecision(record) : undefined,
+    decision: options.decided ? releaseDecision(record, options.withhold) : undefined,
     detail: releaseDetail(record, options.detail, options.categories, known),
   };
 }

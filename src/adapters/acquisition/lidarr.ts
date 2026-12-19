@@ -1,10 +1,11 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import { flag, parseUpstream, upstreamFlag, upstreamText } from "../library/parse.js";
 import { mediaApplicationProfiles } from "../media-application.js";
 import type { LidarrReleaseFields, ReleaseCandidate, ReleaseSearchItem } from "./model.js";
-import { cacheIdentity, mapReleaseBase, releaseSchema, scrubLabel } from "./parse.js";
+import { cacheIdentity, mapReleaseBase, releaseSchema, scrubShownLabel } from "./parse.js";
 import type { ReleaseDetailLevel, ReleaseRequestFor } from "./requests.js";
 
 /**
@@ -84,19 +85,25 @@ function mapRelease(
   detail: ReleaseDetailLevel,
   searched: LidarrReleaseFields["searched"],
   named: ReadonlyMap<number, string>,
+  withhold: ConfiguredKeyCheck,
 ): ReleaseCandidate {
   return {
     ...mapReleaseBase(
       { ...record, indexerFlags: flagNames(record.indexerFlags, named) },
-      { detail, decided: true, protocols: mediaApplicationProfiles.lidarr.activity.protocols },
+      {
+        detail,
+        decided: true,
+        withhold,
+        protocols: mediaApplicationProfiles.lidarr.activity.protocols,
+      },
     ),
     application,
     lidarr: {
       searched,
       // Parsed out of the indexer's release name, so they are labels of the
       // same provenance as the release group and are scrubbed with it.
-      artistName: scrubLabel(record.artistName, [record.guid]),
-      albumTitle: scrubLabel(record.albumTitle, [record.guid]),
+      artistName: scrubShownLabel(record.artistName, [record.guid], withhold),
+      albumTitle: scrubShownLabel(record.albumTitle, [record.guid], withhold),
       discography: flag(record.discography),
     },
   };
@@ -123,7 +130,7 @@ async function search(
     source: releases,
     window,
     map: (record): ReleaseSearchItem => ({
-      release: mapRelease(record, detail, searched, named),
+      release: mapRelease(record, detail, searched, named, client.carriesConfiguredKey),
       identity: cacheIdentity(application, record),
     }),
   });

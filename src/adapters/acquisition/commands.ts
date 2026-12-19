@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
+import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import {
   isTerminalJobStatus,
   normalizeJobStatus,
@@ -156,10 +157,16 @@ const acceptedCommandSchema = z.object({
  * credential shape a command message can carry and that a run of fewer than
  * thirty-two characters would otherwise slip through. Composing two audited
  * redactors is deliberate — neither is widened here, and no third denylist is
- * invented.
+ * invented. A message quoting a configured API key, which need not look like
+ * either, is withheld whole — and where no marker is left to stand for it, is
+ * no message at all, since a message is never empty.
  */
-function commandMessage(value: string | null | undefined): string | undefined {
-  return safeReason(safeText(value));
+function commandMessage(
+  value: string | null | undefined,
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  const message = publishableText(value, withhold, (text) => safeReason(safeText(text)));
+  return message === "" ? undefined : message;
 }
 
 /** The record kinds an automatic search can name. */
@@ -358,6 +365,7 @@ export function readAcceptedCommand(
   body: unknown,
   application: ApplicationId,
   route: string,
+  withhold: ConfiguredKeyCheck,
 ): {
   readonly upstreamId: string;
   readonly observation: UpstreamCommandObservation;
@@ -367,7 +375,7 @@ export function readAcceptedCommand(
   // Sanitized rather than passed through: the message is the one field on this
   // response an instance composes for itself, so it is the one place the values
   // kept off the model-facing contract can still appear.
-  const message = commandMessage(accepted.message);
+  const message = commandMessage(accepted.message, withhold);
   return {
     upstreamId: String(accepted.id),
     observation: {
@@ -390,6 +398,7 @@ export async function startSearchCommand(
     await client.post(route, commandBody(application, name, request)),
     application,
     route,
+    client.carriesConfiguredKey,
   );
   return {
     upstreamId: accepted.upstreamId,

@@ -15,6 +15,7 @@ import {
   arrToolset,
   createTestToolContext,
   jsonResponse,
+  testApiKeys,
 } from "./support/tool-context.js";
 
 const closeables: Array<{ close(): Promise<void> }> = [];
@@ -486,6 +487,37 @@ describe("arr_job_get", () => {
     // still explains the failure without asking the instance a second time.
     expect(again.applications[0]?.warnings).toContain("Search failed: no indexer answered");
     expect(requested).toEqual([commandRoute("sonarr")]);
+  });
+
+  it("withholds a configured API key the failed command's sentence quotes", async () => {
+    // A key that is not the generic 32-character shape, which only the exact
+    // configured value can catch.
+    const { context, state } = harness([
+      {
+        record: commandRecord({
+          status: "failed",
+          result: "unsuccessful",
+          message: `Search failed: indexer refused key ${testApiKeys.sonarr}`,
+        }),
+      },
+    ]);
+    const record = state.jobs.project({
+      application: "sonarr",
+      command,
+      observation: { state: "started" },
+      cancellation: { supported: false },
+    });
+
+    const failed = await callTool(context, "arr_job_get", { job: record.reference });
+    const again = await callTool(context, "arr_job_get", { job: record.reference });
+
+    expect(projectionOf(failed).status).toBe("failed");
+    for (const result of [failed, again]) {
+      expect(JSON.stringify(result)).not.toContain(testApiKeys.sonarr);
+      expect(result.applications[0]?.warnings.join(" ")).toContain(
+        "[withheld: contained a configured credential]",
+      );
+    }
   });
 
   it("still answers from the terminal snapshot after the instance goes away", async () => {

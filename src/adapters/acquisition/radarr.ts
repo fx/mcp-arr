@@ -1,9 +1,10 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import { count, parseUpstream, textList, upstreamNumber, upstreamText } from "../library/parse.js";
 import type { ReleaseCandidate, ReleaseSearchItem } from "./model.js";
-import { cacheIdentity, mapReleaseBase, releaseSchema, scrubLabel } from "./parse.js";
+import { cacheIdentity, mapReleaseBase, releaseSchema, scrubShownLabel } from "./parse.js";
 import type { ReleaseDetailLevel, ReleaseRequestFor } from "./requests.js";
 
 /**
@@ -36,9 +37,13 @@ function movieTitles(record: RadarrRelease): readonly string[] | undefined {
   return textList([...(record.movieTitles ?? []), record.movieTitle]);
 }
 
-function mapRelease(record: RadarrRelease, detail: ReleaseDetailLevel): ReleaseCandidate {
+function mapRelease(
+  record: RadarrRelease,
+  detail: ReleaseDetailLevel,
+  withhold: ConfiguredKeyCheck,
+): ReleaseCandidate {
   return {
-    ...mapReleaseBase(record, { detail, decided: true }),
+    ...mapReleaseBase(record, { detail, decided: true, withhold }),
     application,
     radarr: {
       // The matched movie's titles are Radarr's own library metadata and are
@@ -48,7 +53,7 @@ function mapRelease(record: RadarrRelease, detail: ReleaseDetailLevel): ReleaseC
       // scrubbed with it.
       movieTitles: movieTitles(record),
       year: count(record.year),
-      edition: scrubLabel(record.edition, [record.guid]),
+      edition: scrubShownLabel(record.edition, [record.guid], withhold),
     },
   };
 }
@@ -67,7 +72,7 @@ export async function searchMovie(
     source: releases,
     window,
     map: (record): ReleaseSearchItem => ({
-      release: mapRelease(record, request.detail),
+      release: mapRelease(record, request.detail, client.carriesConfiguredKey),
       identity: cacheIdentity(application, record),
     }),
   });

@@ -28,10 +28,10 @@ export type DeclaredKind = TitleKind | MusicKind;
 
 /**
  * Every setting a kind may name a deployment default for: the quality profile
- * name new titles are added with, and the root folder path they are added
- * under.
+ * name new titles are added with, the root folder path they are added under,
+ * and, for a kind whose titles carry one, the metadata profile name.
  */
-export const mediaDefaultSettings = ["qualityProfile", "rootFolder"] as const;
+export const mediaDefaultSettings = ["qualityProfile", "rootFolder", "metadataProfile"] as const;
 
 export type MediaDefaultSetting = (typeof mediaDefaultSettings)[number];
 
@@ -39,10 +39,8 @@ export type MediaDefaultSetting = (typeof mediaDefaultSettings)[number];
 export const kindSettings = {
   movie: ["qualityProfile", "rootFolder"],
   series: ["qualityProfile", "rootFolder"],
-  // The metadata profile a new artist also needs joins these with the add
-  // that chooses it, since every setting declared here must have its chooser.
-  artist: ["qualityProfile", "rootFolder"],
+  artist: ["qualityProfile", "rootFolder", "metadataProfile"],
   // An album's settings are the ones the artist an album add creates is added
   // with; an album added under an artist already in the library reads none.
-  album: ["qualityProfile", "rootFolder"],
+  album: ["qualityProfile", "rootFolder", "metadataProfile"],
 } as const satisfies Readonly<Record<DeclaredKind, readonly MediaDefaultSetting[]>>;

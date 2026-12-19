@@ -1,29 +1,60 @@
+import { lookupProfiles } from "../../adapters/library/changes.js";
 import type { LookupResult } from "../../adapters/library/model.js";
 import { runLookupQuery } from "../../adapters/library/service.js";
+import { metadataIdOf } from "../../adapters/library/titles.js";
 import { maxPageSize } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
-import { type MediaError, mediaError, mediaErrorForCode } from "./errors.js";
-import { kindProfiles, type TitleKind, titleKinds } from "./kinds.js";
+import { type MediaError, mediaError, mediaErrorFor, mediaErrorForCode } from "./errors.js";
+import { type DeclaredKind, declaredKindProfiles, type TitleKind, titleKinds } from "./kinds.js";
 import { configuredKinds, kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import type { FindResult, FoundTitle } from "./schemas.js";
+import type { TitleId } from "./units.js";
 
 /** The most titles `media_find` returns for one kind. */
 export const maxFoundTitlesPerKind = 5;
 
 export interface FindRequest {
   readonly text: string;
-  readonly kind?: TitleKind | undefined;
+  readonly kind?: DeclaredKind | undefined;
 }
 
+/** A found title of a kind that may not be published yet. */
+export type DeclaredFoundTitle = Omit<FoundTitle, "kind" | "id"> & {
+  readonly kind: DeclaredKind;
+  readonly id: TitleId;
+};
+
+/** A result for a kind that may not be published yet. */
+export type DeclaredFindResult = Omit<FindResult, "titles" | "unavailable"> & {
+  readonly titles: readonly DeclaredFoundTitle[];
+  readonly unavailable: readonly { readonly kind: DeclaredKind; readonly error: MediaError }[];
+};
+
 type KindSearch =
-  | { readonly ok: true; readonly titles: readonly FoundTitle[] }
+  | { readonly ok: true; readonly titles: readonly DeclaredFoundTitle[] }
   | { readonly ok: false; readonly error: MediaError };
 
-/** The metadata identifier a lookup result carries for its kind, where it is a usable one. */
-function metadataId(kind: TitleKind, result: LookupResult): number | undefined {
-  const id = kindProfiles[kind].identity.of(result);
-  return id !== undefined && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+/**
+ * The metadata identifier a lookup result carries for its kind, where the
+ * kind's own identity admits it: anything else — a value that is no id, or
+ * text that is not one, a credential among them — is never published.
+ */
+function metadataId(kind: DeclaredKind, result: LookupResult): TitleId | undefined {
+  const { identity } = declaredKindProfiles[kind];
+  const id = identity.schema.safeParse(identity.of(result));
+  return id.success ? id.data : undefined;
+}
+
+/**
+ * The term a kind searches its lookup with: the text, or, where the text is
+ * an id the kind's own identity admits, the term that asks for exactly that
+ * id. An integer-identified kind admits no text, so it searches by name.
+ */
+function searchTerm(kind: DeclaredKind, text: string): string {
+  const { identity, lookup } = declaredKindProfiles[kind];
+  const id = identity.schema.safeParse(metadataIdOf(text));
+  return id.success ? lookupProfiles[lookup].term(id.data) : text;
 }
 
 /**
@@ -38,23 +69,26 @@ function metadataId(kind: TitleKind, result: LookupResult): number | undefined {
  */
 function foundTitle(
   context: MediaContext,
-  kind: TitleKind,
+  kind: DeclaredKind,
   result: LookupResult,
-  held: ReadonlySet<number>,
-): FoundTitle | undefined {
+):
+  | { readonly result: LookupResult; readonly found: Omit<DeclaredFoundTitle, "in_library"> }
+  | undefined {
   const id = metadataId(kind, result);
-  const title = publishedText(context, kindProfiles[kind].identity.titleOf(result));
+  const title = publishedText(context, declaredKindProfiles[kind].identity.titleOf(result));
   if (id === undefined || title === undefined) {
     return undefined;
   }
   return {
-    kind,
-    id,
-    title,
-    ...(result.year !== undefined && Number.isSafeInteger(result.year) && result.year > 0
-      ? { year: result.year }
-      : {}),
-    in_library: result.existing !== undefined && held.has(Number(result.existing.id)),
+    result,
+    found: {
+      kind,
+      id,
+      title,
+      ...(result.year !== undefined && Number.isSafeInteger(result.year) && result.year > 0
+        ? { year: result.year }
+        : {}),
+    },
   };
 }
 
@@ -68,16 +102,17 @@ function foundTitle(
  */
 async function searchKind(
   context: MediaContext,
-  kind: TitleKind,
+  kind: DeclaredKind,
   text: string,
 ): Promise<KindSearch> {
   const served = await kindAdapter(context, kind);
   if (!served.ok) {
     return served;
   }
-  const outcome = await runLookupQuery(kindProfiles[kind].lookup, served.adapter.client, {
+  const declared = declaredKindProfiles[kind];
+  const outcome = await runLookupQuery(declared.lookup, served.adapter.client, {
     view: "lookup",
-    term: text,
+    term: searchTerm(kind, text),
     detail: "summary",
     paging: { pageSize: maxPageSize },
   });
@@ -87,16 +122,39 @@ async function searchKind(
   if (outcome.data.view !== "lookup") {
     return { ok: false, error: mediaError(kind, "unexpected_response") };
   }
+  const found = outcome.data.items
+    .map((result) => foundTitle(context, kind, result))
+    .filter((entry) => entry !== undefined)
+    .slice(0, maxFoundTitlesPerKind);
   // A result the library already has a record of is in it only where the kind
-  // counts that record as held.
-  const existing = outcome.data.items.flatMap((result) =>
+  // counts that record as held; one the lookup left unmarked is asked for by
+  // its id, where the kind's lookup can leave a held one so. Either read fails
+  // this kind alone, as its lookup would.
+  const existing = found.flatMap(({ result }) =>
     result.existing === undefined ? [] : [Number(result.existing.id)],
   );
-  const held = await kindProfiles[kind].library.heldOf(served.adapter.client, existing);
-  const titles = outcome.data.items
-    .map((result) => foundTitle(context, kind, result, held))
-    .filter((title): title is FoundTitle => title !== undefined)
-    .slice(0, maxFoundTitlesPerKind);
+  const unmarked = found.flatMap(({ result, found }) =>
+    result.existing === undefined ? [found.id] : [],
+  );
+  let held: ReadonlySet<number>;
+  let heldUnmarked: ReadonlySet<TitleId>;
+  try {
+    [held, heldUnmarked] = await Promise.all([
+      declared.library.heldOf(served.adapter.client, existing),
+      declared.library.heldUnmarked === undefined || unmarked.length === 0
+        ? new Set<TitleId>()
+        : declared.library.heldUnmarked(served.adapter.client, unmarked),
+    ]);
+  } catch (error) {
+    return { ok: false, error: mediaErrorFor(kind, error) };
+  }
+  const titles = found.map(({ result, found }) => ({
+    ...found,
+    in_library:
+      result.existing === undefined
+        ? heldUnmarked.has(found.id)
+        : held.has(Number(result.existing.id)),
+  }));
   return { ok: true, titles };
 }
 
@@ -108,8 +166,21 @@ async function searchKind(
  * and the call fails only when no kind could be searched at all. Nothing here
  * writes anything upstream.
  */
-export async function findTitles(context: MediaContext, request: FindRequest): Promise<FindResult> {
-  const kinds = request.kind === undefined ? configuredKinds(context, titleKinds) : [request.kind];
+export function findTitles(
+  context: MediaContext,
+  request: FindRequest & { readonly kind?: TitleKind | undefined },
+): Promise<FindResult>;
+export function findTitles(
+  context: MediaContext,
+  request: FindRequest,
+): Promise<DeclaredFindResult>;
+export async function findTitles(
+  context: MediaContext,
+  request: FindRequest,
+): Promise<DeclaredFindResult> {
+  // Only the published kinds are searched when none is named.
+  const kinds: readonly DeclaredKind[] =
+    request.kind === undefined ? configuredKinds(context, titleKinds) : [request.kind];
   if (kinds.length === 0) {
     // Nothing this toolset serves is configured; each kind says so for itself.
     return {
