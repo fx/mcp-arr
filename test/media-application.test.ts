@@ -105,6 +105,23 @@ describe("mediaApplicationProfiles", () => {
     }
   });
 
+  it("sets Lidarr's album monitoring in one request, and still serves no other record write", () => {
+    const profile = mediaApplicationProfiles.lidarr;
+    expect(profile.childMonitoring?.body([3, 4], false)).toEqual({
+      albumIds: [3, 4],
+      monitored: false,
+    });
+    for (const unserved of [
+      () => profile.addOptions({ monitor: "all", searchOnAdd: false }),
+      () => profile.deletionQuery({ deleteFiles: false, addImportListExclusion: false }),
+      () => profile.renameQuery({ kind: "artist", id: 7 }),
+      () => profile.bulkFileBody(7, [1, 2]),
+      () => profile.moveBody({ recordId: 7, sourcePath: "/a", destinationPath: "/b" }),
+    ]) {
+      expect(unserved).toThrow("is not available");
+    }
+  });
+
   it("imports into Lidarr by album, never scanning with the destructive replace default", () => {
     const profile = mediaApplicationProfiles.lidarr;
     expect(profile.importUnit).toBe("album");

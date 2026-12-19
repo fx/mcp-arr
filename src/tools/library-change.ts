@@ -4,6 +4,7 @@ import {
   type ConfigurationRecord,
   createMedia,
   currentTagIds,
+  hasPendingAddOptions,
   type LookupCandidate,
   lookupApplications,
   monitorSelections,
@@ -18,6 +19,7 @@ import {
   rewriteResource,
   supportsMonitorSelection,
   type UpstreamResource,
+  withoutAddOptions,
   writeResource,
 } from "../adapters/library/changes.js";
 import {
@@ -62,7 +64,11 @@ import {
   isMediaLookupKind,
   mediaRecordKinds,
 } from "../adapters/library/model.js";
-import { mediaApplicationProfiles, modelsSeasons } from "../adapters/media-application.js";
+import {
+  type MediaApplicationProfile,
+  mediaApplicationProfiles,
+  modelsSeasons,
+} from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import {
@@ -144,8 +150,15 @@ type ItemValidation =
 interface ResourceWrite {
   /** The upstream route this resource is read from and written back to. */
   readonly path: string;
-  readonly payload: UpstreamResource;
+  readonly payload: UpstreamBody;
   readonly changed: boolean;
+  /**
+   * Set for a write that names several records in one request rather than
+   * sending one record back: re-reads them once it has been answered and says
+   * which of them now hold the requested state, so each item reports what the
+   * application actually did rather than what the one answer implied.
+   */
+  readonly confirm?: ((client: UpstreamClient) => Promise<ReadonlySet<number>>) | undefined;
 }
 
 interface AddContext {
@@ -282,7 +295,7 @@ type Resolved<TValue> =
  * Reads the media application a mutation targets.
  *
  * Prowlarr has no library, and the operation registry already declares these
- * variants for Sonarr and Radarr only, so this narrows a type rather than
+ * variants for the media applications only, so this narrows a type rather than
  * enforcing a policy — but it refuses rather than assuming, because assuming
  * would mean sending a library write to whatever instance answered.
  */
@@ -359,6 +372,8 @@ const resolvableKinds: readonly string[] = [
   "episode",
   "movie",
   "collection",
+  "artist",
+  "album",
   "series_lookup",
   "movie_lookup",
 ];
@@ -490,6 +505,22 @@ async function readDependencies(
         }),
       };
     }
+    // A root folder named by its path that reports none has nothing that
+    // could be sent as a destination on disk.
+    if (
+      request.kind === "root_folder" &&
+      mediaApplicationProfiles[application].rootFoldersByPath &&
+      record.name === undefined
+    ) {
+      return {
+        ok: false,
+        error: createToolError({
+          code: "unexpected_response",
+          message: `${application}: the ${request.property} this call names reports no path on this instance`,
+          application,
+        }),
+      };
+    }
     results.push({ request, record });
   }
 
@@ -501,7 +532,12 @@ function dependencyObservations(
 ): readonly ReadSetObservation[] {
   return results.map((result) => ({
     key: `${result.request.property}:${result.request.token}`,
-    value: { kind: result.request.kind, id: result.record.id, name: result.record.name },
+    // A metadata profile is sent and disclosed by its id alone, so its display
+    // name is nothing a plan rests on, and renaming it leaves the plan valid.
+    value:
+      result.request.kind === "metadata_profile"
+        ? { kind: result.request.kind, id: result.record.id }
+        : { kind: result.request.kind, id: result.record.id, name: result.record.name },
   }));
 }
 
@@ -674,7 +710,7 @@ function addEffects(application: MediaApplication, context: AddContext): readonl
 /* set_monitoring and edit_media                                               */
 /* -------------------------------------------------------------------------- */
 
-const editableKinds: readonly MediaRecordKind[] = ["series", "movie", "collection"];
+const editableKinds: readonly MediaRecordKind[] = ["series", "movie", "collection", "artist"];
 
 const monitorableKinds: readonly MediaRecordKind[] = [
   "series",
@@ -682,7 +718,158 @@ const monitorableKinds: readonly MediaRecordKind[] = [
   "episode",
   "movie",
   "collection",
+  "artist",
+  "album",
 ];
+
+/**
+ * Checks the edits only some applications model: a metadata profile and
+ * new-item monitoring. Naming either for an application without it is refused
+ * rather than sent, because the write replaces a whole resource and would tell
+ * the application something about itself that is not true of it.
+ */
+function checkTitleOptions(
+  invocation: OperationInvocation,
+  profile: MediaApplicationProfile,
+  changes: {
+    readonly metadataProfile?: string | undefined;
+    readonly monitorNewItems?: string | undefined;
+  },
+): ToolError | undefined {
+  if (changes.metadataProfile !== undefined && !profile.metadataProfiles) {
+    return unsupported(invocation, "this application has no metadata profiles");
+  }
+  if (
+    changes.monitorNewItems !== undefined &&
+    !profile.newItemMonitorSelections.some((selection) => selection === changes.monitorNewItems)
+  ) {
+    return unsupported(invocation, "this application does not model monitorNewItems");
+  }
+  return undefined;
+}
+
+/**
+ * The refusal of a write that could race the actions an added title still has
+ * pending. Static: it names no record, because what the caller does next —
+ * wait, then retry — does not depend on which one.
+ */
+function pendingAddConflict(
+  invocation: OperationInvocation,
+  profile: MediaApplicationProfile,
+): ToolError {
+  return createToolError({
+    code: "conflict",
+    message: `${invocation.application}: the application is still applying this ${profile.record.kind}'s initial add, and would undo this change when it finishes`,
+    application: invocation.application,
+    remediation: `Wait a short while for the application to finish adding the ${profile.record.kind}, then retry the same call.`,
+  });
+}
+
+/**
+ * The title a record below one names: the artist an album is filed under, by
+ * the field the application's rows name their title in.
+ */
+function titleIdOf(
+  resource: UpstreamResource,
+  profile: MediaApplicationProfile,
+): number | undefined {
+  const id = resource[profile.record.field];
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/**
+ * The pending-add guard of one monitoring change or edit.
+ *
+ * Where the application keeps an added title's pending add actions on its
+ * record, a title is refused while its own actions are still pending, and a
+ * record under it while its title's are, because applying them after the
+ * write reported success would undo or re-arm what it did. Any other
+ * application passes everything and reads nothing.
+ *
+ * A title that is still pending refuses the whole call, in plan mode as in
+ * apply, rather than one item of it, so a plan is never recorded while one is
+ * unsettled. A title that cannot be read at all fails only the items resting
+ * on it, as any other unreadable selection does. Each title is read once per
+ * call, and every title found settled joins the read set, so a plan made
+ * against it is refused at apply once its options are pending again.
+ */
+interface SettledGuard {
+  /** The refusal of one record of a kind, or `undefined` once its title has settled. */
+  check(record: UpstreamResource, kind: MediaRecordKind): Promise<ToolError | undefined>;
+  /** The refusal of the whole call, once any title checked has refused it. */
+  refusal(): ToolError | undefined;
+  /** Every title found settled, for the read set. */
+  observations(): readonly ReadSetObservation[];
+}
+
+function settledGuard(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+): SettledGuard {
+  const profile = mediaApplicationProfiles[application];
+  const titles = new Map<number, Promise<Resolved<UpstreamResource>>>();
+  const settled = new Set<number>();
+  let refused: ToolError | undefined;
+
+  const accept = (title: UpstreamResource): ToolError | undefined => {
+    if (hasPendingAddOptions(title)) {
+      refused ??= pendingAddConflict(invocation, profile);
+      return refused;
+    }
+    settled.add(title.id);
+    return undefined;
+  };
+  const readTitle = (id: number): Promise<Resolved<UpstreamResource>> => {
+    let read = titles.get(id);
+    if (read === undefined) {
+      read = readRecordResource(
+        invocation.adapter.client,
+        application,
+        profile.record.kind,
+        id,
+      ).then(
+        (value): Resolved<UpstreamResource> => ({ ok: true, value }),
+        (error: unknown): Resolved<UpstreamResource> => ({
+          ok: false,
+          error: toolErrorForThrown(error, application),
+        }),
+      );
+      titles.set(id, read);
+    }
+    return read;
+  };
+
+  return {
+    async check(record, kind) {
+      if (!profile.pendingAddOptions) {
+        return undefined;
+      }
+      if (kind === profile.record.kind) {
+        return accept(record);
+      }
+      const titleId = titleIdOf(record, profile);
+      if (titleId === undefined) {
+        return conflict(
+          invocation,
+          `this record names no ${profile.record.kind}, so whether that ${profile.record.kind} has finished being added cannot be read`,
+        );
+      }
+      const title = await readTitle(titleId);
+      return title.ok ? accept(title.value) : title.error;
+    },
+    refusal: () => refused,
+    observations: () =>
+      [...settled].map((id) => ({
+        key: `settled:${profile.record.kind}:${id}`,
+        value: { pendingAdd: false },
+      })),
+  };
+}
+
+/** The monitored flag a record reports, where it reports one. */
+function monitoredFlag(resource: UpstreamResource): boolean | undefined {
+  return typeof resource.monitored === "boolean" ? resource.monitored : undefined;
+}
 
 /**
  * Checks that one selected reference names a record this intent can act on.
@@ -755,6 +942,7 @@ function tagChangesFor(resource: UpstreamResource, changes: ItemChanges): readon
 interface ReadItemsResult {
   readonly items: readonly ItemValidation[];
   readonly writes: readonly ResourceWrite[];
+  readonly guard: SettledGuard;
 }
 
 /**
@@ -765,6 +953,9 @@ interface ReadItemsResult {
  * Every item's change is then written over the accumulated resource rather than
  * over a fresh copy, so the resource that is eventually sent carries all of
  * them; sending one rewrite per item would undo every change but the last.
+ *
+ * The records of a level whose monitoring is set in bulk — Lidarr's albums —
+ * are instead collected into the one request that names them all.
  *
  * A reference that cannot be resolved or read fails that item alone. Blocking
  * the whole call would hide the outcome of every other item, and a bulk change
@@ -777,11 +968,16 @@ async function readItems(
   references: readonly string[],
   changes: ItemChanges,
 ): Promise<ReadItemsResult> {
+  const profile = mediaApplicationProfiles[application];
   const items: ItemValidation[] = [];
   // Insertion-ordered, so the writes are sent in the order the caller's items
   // first named their resources.
-  const writes = new Map<string, ResourceWrite>();
+  const rewritten = new Map<string, { resource: UpstreamResource; changed: boolean }>();
   const originals = new Map<string, UpstreamResource>();
+  const guard = settledGuard(invocation, application);
+  const monitored = intent === "set_monitoring" ? changes.changes.monitored : undefined;
+  const bulk = monitored === undefined ? undefined : profile.childMonitoring;
+  const bulkIds: number[] = [];
 
   for (const reference of references) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -819,10 +1015,36 @@ async function readItems(
       originals.set(resourcePath, original);
     }
 
+    const refusal = await guard.check(original, kind);
+    if (refusal !== undefined) {
+      items.push({ status: "error", reference, error: refusal });
+      continue;
+    }
+
+    if (bulk !== undefined && bulk.kind === kind) {
+      const changed = monitoredFlag(original) !== monitored;
+      if (changed && !bulkIds.includes(identity.value.id)) {
+        bulkIds.push(identity.value.id);
+      }
+      items.push({
+        status: "ok",
+        reference,
+        kind,
+        id: identity.value.id,
+        // Only a record the request changes rests on it: one already in the
+        // requested state is not named in it, and keeps its own outcome
+        // whatever the request's is.
+        resourcePath: changed ? bulk.route : resourcePath,
+        resource: original,
+        changed,
+      });
+      continue;
+    }
+
     // Tags are resolved against the record as it currently stands upstream, so
     // naming the same record twice cannot add a tag against a list that already
     // includes it.
-    const base = writes.get(resourcePath)?.payload ?? original;
+    const base = rewritten.get(resourcePath)?.resource ?? original;
     const rewrite = rewriteResource(base, {
       kind,
       seasonNumber: identity.value.seasonNumber,
@@ -838,10 +1060,9 @@ async function readItems(
       continue;
     }
 
-    writes.set(resourcePath, {
-      path: resourcePath,
-      payload: rewrite.resource,
-      changed: rewrite.changed || (writes.get(resourcePath)?.changed ?? false),
+    rewritten.set(resourcePath, {
+      resource: rewrite.resource,
+      changed: rewrite.changed || (rewritten.get(resourcePath)?.changed ?? false),
     });
     items.push({
       status: "ok",
@@ -855,7 +1076,33 @@ async function readItems(
     });
   }
 
-  return { items, writes: [...writes.values()] };
+  const writes: ResourceWrite[] = [...rewritten].map(([path, write]) => ({
+    path,
+    // A record write never carries add options back: sent with the options
+    // it was read with, it would re-arm the actions clearing them marked done.
+    payload: profile.pendingAddOptions ? withoutAddOptions(write.resource) : write.resource,
+    changed: write.changed,
+  }));
+  if (bulk !== undefined && monitored !== undefined) {
+    const ids = [...bulkIds];
+    writes.push({
+      path: bulk.route,
+      payload: bulk.body(ids, monitored),
+      changed: ids.length > 0,
+      confirm: async (client) => {
+        // Only the records it asked about: a row the answer adds unasked says
+        // nothing about what this request did.
+        const reread = await bulk.readBack(client, application, ids);
+        return new Set(
+          reread
+            .filter((record) => ids.includes(record.id) && monitoredFlag(record) === monitored)
+            .map((record) => record.id),
+        );
+      },
+    });
+  }
+
+  return { items, writes, guard };
 }
 
 /**
@@ -868,19 +1115,47 @@ async function readItems(
  * and different is exactly what makes that stale; a key that is simply absent
  * is not, because a plan makes no claim about what it never observed.
  */
-function itemObservations(items: readonly ItemValidation[]): readonly ReadSetObservation[] {
+function itemObservations(
+  application: MediaApplication,
+  items: readonly ItemValidation[],
+): readonly ReadSetObservation[] {
+  const profile = mediaApplicationProfiles[application];
   return items.map((item) => ({
     key: `media:${item.reference}`,
     value:
-      item.status === "ok"
-        ? recordState(item.resource, item.seasonNumber)
-        : { unreadable: item.error.code },
+      item.status !== "ok"
+        ? { unreadable: item.error.code }
+        : // Where the pending-add guard reads a record's title, the title it is
+          // filed under is part of what the plan rests on: one filed under
+          // another since was guarded against a different title.
+          profile.pendingAddOptions && item.kind !== profile.record.kind
+          ? {
+              ...recordState(application, item.resource, item.seasonNumber),
+              [profile.record.field]: titleIdOf(item.resource, profile) ?? null,
+            }
+          : recordState(application, item.resource, item.seasonNumber),
   }));
 }
 
+/**
+ * How many distinct records a selection names: a record named twice is one
+ * record, changed once.
+ */
+function distinctRecords(items: readonly ItemValidation[]): readonly ValidatedItem[] {
+  const seen = new Set<string>();
+  return items.flatMap((item) => {
+    const key =
+      item.status === "ok" ? `${item.kind}:${item.id}:${item.seasonNumber ?? ""}` : undefined;
+    if (item.status !== "ok" || key === undefined || seen.has(key)) {
+      return [];
+    }
+    seen.add(key);
+    return [item];
+  });
+}
+
 function describeCount(items: readonly ItemValidation[]): string {
-  const count = items.filter((item) => item.status === "ok").length;
-  return `${count} record(s)`;
+  return `${distinctRecords(items).length} record(s)`;
 }
 
 /** What a failed selection contributes to the read set: that it could not be read. */
@@ -909,19 +1184,25 @@ function describeSelection(items: readonly SelectedItem[], noun: string): string
  *
  * The dependency reads happen once for the whole call and block it on failure,
  * because a profile that does not exist is not one item's problem; the
- * per-record reads happen per item and fail only that item.
+ * per-record reads happen per item and fail only that item. A title whose add
+ * is still being applied blocks the call too, as {@link settledGuard} says.
  */
 async function readItemPreconditions(
   invocation: OperationInvocation,
   application: MediaApplication,
   intent: Extract<LibraryChangeIntent, { intent: "set_monitoring" | "edit_media" }>,
 ): Promise<PreconditionRead> {
+  const profile = mediaApplicationProfiles[application];
   if (intent.intent === "edit_media") {
     const foreign = foreignEditFields(application, intent.changes);
     if (foreign.length > 0) {
       return blocked(
         unsupported(invocation, `this application does not model ${foreign.join(" or ")}`),
       );
+    }
+    const options = checkTitleOptions(invocation, profile, intent.changes);
+    if (options !== undefined) {
+      return blocked(options);
     }
   }
 
@@ -931,6 +1212,7 @@ async function readItemPreconditions(
       ? { monitored: intent.monitored }
       : {
           monitored: intent.changes.monitored,
+          monitorNewItems: intent.changes.monitorNewItems,
           seriesType: intent.changes.seriesType,
           minimumAvailability: intent.changes.minimumAvailability,
         };
@@ -941,6 +1223,13 @@ async function readItemPreconditions(
         token: intent.changes.qualityProfile,
         kind: "quality_profile",
         property: "qualityProfile",
+      });
+    }
+    if (intent.changes.metadataProfile !== undefined) {
+      requests.push({
+        token: intent.changes.metadataProfile,
+        kind: "metadata_profile",
+        property: "metadataProfile",
       });
     }
     if (intent.changes.rootFolder !== undefined) {
@@ -970,11 +1259,13 @@ async function readItemPreconditions(
   const rootFolder = dependencies.value.find((entry) => entry.request.property === "rootFolder");
   const rootFolderPath = rootFolder?.record.name;
   const qualityProfileId = found("qualityProfile")[0];
+  const metadataProfileId = found("metadataProfile")[0];
 
   const itemChanges: ItemChanges = {
     changes: {
       ...changes,
       ...(qualityProfileId === undefined ? {} : { qualityProfileId }),
+      ...(metadataProfileId === undefined ? {} : { metadataProfileId }),
       ...(rootFolderPath === undefined ? {} : { rootFolderPath }),
     },
     addTags: found("tags.add"),
@@ -982,6 +1273,10 @@ async function readItemPreconditions(
   };
 
   const read = await readItems(invocation, application, intent.intent, intent.items, itemChanges);
+  const refusal = read.guard.refusal();
+  if (refusal !== undefined) {
+    return blocked(refusal);
+  }
   const context: ItemsContext = {
     kind: contextKind,
     form: "items",
@@ -993,14 +1288,26 @@ async function readItemPreconditions(
         ? []
         : [
             "the selected records are re-pointed under the new root folder; no file is moved on disk by this change",
+            // The move job such an application queues on the update is sent
+            // without moving files: it leaves them, and still re-points the
+            // file records it finds under the old folder at the new one.
+            ...(profile.recordWriteQueuesMove
+              ? [
+                  `the application's queued move job leaves the files where they are, but records the ${profile.file.kind.replaceAll("_", " ")}s of the re-pointed ${profile.record.kind} record(s) under the new folder, if the old folder exists`,
+                ]
+              : []),
           ],
-    effects: describeEffects(application, intent, read.items),
+    effects: describeEffects(application, intent, read.items, metadataProfileId),
   };
 
   return {
     status: "ok",
     validated: context,
-    observations: [...dependencyObservations(dependencies.value), ...itemObservations(read.items)],
+    observations: [
+      ...dependencyObservations(dependencies.value),
+      ...itemObservations(application, read.items),
+      ...read.guard.observations(),
+    ],
   };
 }
 
@@ -1015,10 +1322,29 @@ function describeEffects(
   application: MediaApplication,
   intent: Extract<LibraryChangeIntent, { intent: "set_monitoring" | "edit_media" }>,
   items: readonly ItemValidation[],
+  metadataProfileId?: number,
 ): readonly Effect[] {
   const scope = describeCount(items);
+  const profile = mediaApplicationProfiles[application];
+  // Every title record this call sends back queues the application's move job,
+  // whatever changed on it, so the plan says so for exactly those it will send.
+  const titlesWritten = distinctRecords(items).filter(
+    (item) => item.changed && item.kind === profile.record.kind,
+  ).length;
+  const queuedMoves =
+    profile.recordWriteQueuesMove && titlesWritten > 0
+      ? [
+          effect(
+            application,
+            `queue the application's move job for ${titlesWritten} ${profile.record.kind} record(s), as it does on every ${profile.record.kind} update; this change does not ask it to move any file`,
+          ),
+        ]
+      : [];
   if (intent.intent === "set_monitoring") {
-    return [effect(application, `${intent.monitored ? "monitor" : "stop monitoring"} ${scope}`)];
+    return [
+      effect(application, `${intent.monitored ? "monitor" : "stop monitoring"} ${scope}`),
+      ...queuedMoves,
+    ];
   }
 
   const changes = intent.changes;
@@ -1030,6 +1356,30 @@ function describeEffects(
   }
   if (changes.qualityProfile !== undefined) {
     effects.push(effect(application, `change the quality profile of ${scope}`));
+  }
+  if (changes.metadataProfile !== undefined) {
+    effects.push(effect(application, `change the metadata profile of ${scope}`));
+    // A title whose metadata profile changes is refreshed against its metadata
+    // source under the new profile, which decides the records below it the
+    // library holds: Lidarr's `ArtistEditedService` queues `RefreshArtist`.
+    const refreshed = distinctRecords(items).filter(
+      (item) =>
+        item.kind === profile.record.kind && item.resource.metadataProfileId !== metadataProfileId,
+    ).length;
+    const level = profile.children[0]?.kind;
+    if (profile.metadataProfiles && refreshed > 0 && level !== undefined) {
+      effects.push(
+        effect(
+          application,
+          `refresh ${refreshed} ${profile.record.kind} record(s) whose metadata profile changes, which can change which ${level}s the library holds`,
+        ),
+      );
+    }
+  }
+  if (changes.monitorNewItems !== undefined) {
+    effects.push(
+      effect(application, `set the new-item monitoring of ${scope} to ${changes.monitorNewItems}`),
+    );
   }
   if (changes.rootFolder !== undefined) {
     effects.push(
@@ -1050,7 +1400,7 @@ function describeEffects(
   if ((changes.tags?.add ?? []).length > 0 || (changes.tags?.remove ?? []).length > 0) {
     effects.push(effect(application, `change the tags of ${scope}`));
   }
-  return effects;
+  return [...effects, ...queuedMoves];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1844,6 +2194,7 @@ async function applyItems(
   const failures = new Map<string, ToolError>();
   let unresolved: ToolError | undefined;
   let dispatched = 0;
+  const confirmed = new Map<string, ReadonlySet<number>>();
 
   for (const write of context.writes) {
     if (!write.changed) {
@@ -1858,6 +2209,32 @@ async function applyItems(
       if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
         unresolved = failure;
       }
+      continue;
+    }
+    if (write.confirm !== undefined) {
+      try {
+        const reread = await write.confirm(invocation.adapter.client);
+        confirmed.set(write.path, reread);
+        // A re-read finding a record unchanged does not prove the answered
+        // request left it alone: another client may have put it back before
+        // the re-read ran. So any record it names and does not find changed
+        // leaves the receipt open, whatever the others show.
+        const named = context.items.filter(
+          (item) => item.status === "ok" && item.changed && item.resourcePath === write.path,
+        );
+        if (named.some((item) => item.status === "ok" && !reread.has(item.id))) {
+          unresolved ??= conflict(
+            invocation,
+            "the application answered the change, but a re-read shows some of it not in effect, so what it did is not known",
+          );
+        }
+      } catch (error) {
+        // The write was answered, so whatever the re-read failed with, what it
+        // did is not known: the receipt stays open to reconciliation.
+        const failure = toolErrorForThrown(error, application);
+        failures.set(write.path, failure);
+        unresolved ??= failure;
+      }
     }
   }
 
@@ -1868,6 +2245,17 @@ async function applyItems(
     const failure = failures.get(item.resourcePath);
     if (failure !== undefined) {
       return itemOutcome(item.reference, failure, []);
+    }
+    const reread = confirmed.get(item.resourcePath);
+    if (reread !== undefined && item.changed && !reread.has(item.id)) {
+      return itemOutcome(
+        item.reference,
+        conflict(
+          invocation,
+          "the application answered the change, but a re-read shows this record unchanged",
+        ),
+        [],
+      );
     }
     return itemOutcome(
       item.reference,
