@@ -791,3 +791,29 @@ describe("what a music find and add rest on", () => {
     expect(writesSince(before)).toEqual([]);
   });
 });
+
+describe("an album whose monitoring and search both cannot be confirmed", () => {
+  it("keeps both failures and says to search for it again, claiming no monitoring", async () => {
+    lidarr.patchAlbum(heldAlbumId, { monitored: false });
+    // The monitoring write's answer lost, the read that would confirm it
+    // failing, and the search refused: an unobserved state.
+    lidarr.onRequest((request) => {
+      if (request.method === "PUT" && request.route === "album/monitor") {
+        lidarr.loseWriteAnswers(true);
+        lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 1 });
+        lidarr.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+      }
+      return undefined;
+    });
+
+    const result = await add("album", heldAlbum);
+
+    expect(result.outcome).toBeUndefined();
+    expect(result.errors).toHaveLength(2);
+    expect(result.warnings).toEqual([
+      "whether it is now monitored is unknown, and the search for it could not be started; search again for it",
+    ]);
+    expect(JSON.stringify(result)).not.toContain("now monitored, but");
+    expect(sent("POST", "command")).toHaveLength(1);
+  });
+});

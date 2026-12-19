@@ -81,6 +81,10 @@ const unmonitoredParentWarning =
 const searchNotStartedWarning =
   "it is now monitored, but the search for it could not be started; search again for it";
 
+/** Warned when neither a record's monitoring nor the search for it could be confirmed. */
+const unconfirmedSearchWarning =
+  "whether it is now monitored is unknown, and the search for it could not be started; search again for it";
+
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
   "the resolution this title already targets could not be read, so none is reported";
@@ -899,16 +903,23 @@ async function monitorChild(
   // nothing.
   try {
     await startSearchCommand(adapter.client, route.application, search, name);
-  } catch {
-    return confirmed.ok
-      ? {
-          ...succeeded(request, candidate, "added", undefined, [
-            ...warnings,
-            searchNotStartedWarning,
-          ]),
-          errors: [mediaError(kind, "partial_failure")],
-        }
-      : failed(failure ?? confirmed.error);
+  } catch (error) {
+    if (confirmed.ok) {
+      return {
+        ...succeeded(request, candidate, "added", undefined, [
+          ...warnings,
+          searchNotStartedWarning,
+        ]),
+        errors: [mediaError(kind, "partial_failure")],
+      };
+    }
+    // Neither the monitoring nor the search is known, and a retry finding the
+    // record held would start nothing, so both failures are kept and the
+    // search is left to the caller.
+    return {
+      warnings: [unconfirmedSearchWarning],
+      errors: [failure ?? confirmed.error, mediaErrorFor(kind, error)],
+    };
   }
   if (!confirmed.ok) {
     return failed(failure ?? confirmed.error);
