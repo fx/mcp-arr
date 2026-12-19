@@ -178,15 +178,8 @@ interface ItemsContext {
   readonly intent: "set_monitoring" | "edit_media";
   readonly items: readonly ItemValidation[];
   readonly writes: readonly ResourceWrite[];
-  /** Call-level notes the plan and the apply both repeat. */
+  /** Call-level notes the plan and the apply both repeat, such as a root move. */
   readonly warnings: readonly string[];
-  /**
-   * What the plan says its writes will do, such as a root move. The apply does
-   * not repeat it: each changed item whose write succeeded reports
-   * {@link appliedItemWarnings} instead, so a failed write claims nothing.
-   */
-  readonly planWarnings: readonly string[];
-  readonly appliedItemWarnings: readonly string[];
   readonly effects: readonly Effect[];
 }
 
@@ -1265,7 +1258,6 @@ async function readItemPreconditions(
   };
 
   const read = await readItems(invocation, application, intent.intent, intent.items, itemChanges);
-  const files = `${profile.file.kind.replaceAll("_", " ")}s`;
   const refusal = read.guard.refusal();
   if (refusal !== undefined) {
     return blocked(refusal);
@@ -1276,8 +1268,7 @@ async function readItemPreconditions(
     intent: intent.intent,
     items: read.items,
     writes: read.writes,
-    warnings: [],
-    planWarnings:
+    warnings:
       rootFolder === undefined
         ? []
         : [
@@ -1287,18 +1278,7 @@ async function readItemPreconditions(
             // file records it finds under the old folder at the new one.
             ...(profile.recordWriteQueuesMove
               ? [
-                  `the application's queued move job leaves the files where they are, but records the ${files} of the re-pointed ${profile.record.kind} record(s) under the new folder, if the old folder exists`,
-                ]
-              : []),
-          ],
-    appliedItemWarnings:
-      rootFolder === undefined
-        ? []
-        : [
-            "this record was re-pointed under the new root folder; no file was moved on disk",
-            ...(profile.recordWriteQueuesMove
-              ? [
-                  `the application's queued move job leaves its files where they are, but records its ${files} under the new folder, if the old folder exists`,
+                  `the application's queued move job leaves the files where they are, but records the ${profile.file.kind.replaceAll("_", " ")}s of the re-pointed ${profile.record.kind} record(s) under the new folder, if the old folder exists`,
                 ]
               : []),
           ],
@@ -2381,7 +2361,7 @@ async function applyItems(
       item.reference,
       undefined,
       item.changed
-        ? context.appliedItemWarnings
+        ? []
         : ["this record already matched the requested state; nothing was sent for it"],
     );
   });
@@ -2516,7 +2496,6 @@ function planForItems(context: ItemsContext): {
     // would overstate what the plan is going to do.
     predictedEffects: changing === 0 ? [] : context.effects,
     warnings: [
-      ...context.planWarnings,
       ...context.warnings,
       ...(changing === 0 ? ["every selected record already matches the requested state"] : []),
       ...(failing === 0

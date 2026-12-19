@@ -607,29 +607,23 @@ describe("Lidarr edits", () => {
     held.path = "/media/example/elsewhere/example-3";
     held.rootFolderPath = "/media/example/elsewhere";
 
-    const planned = await change({
+    const applied = await change({
       intent: "edit_media",
-      mode: "plan",
+      mode: "apply",
       items: [artist.reference],
       changes: { rootFolder },
     });
-    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
 
     expect(applied.status).toBe("ok");
     expect(bodyOf(sent("PUT", `artist/${recordedArtist}`)[0])).toMatchObject({
       rootFolderPath: "/media/example/example-1/example-2",
     });
     // The move job Lidarr queues on the update leaves the files where they are
-    // and records the artist's track files under the new folder, as the plan
-    // says and as the record whose write succeeded reports.
-    expect(disclosure(planned)).toContain(
+    // and records the artist's track files under the new folder.
+    expect(disclosure(applied)).toContain(
       "the application's queued move job leaves the files where they are, but records the track files of the re-pointed artist record(s) under the new folder",
     );
-    expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([
-      "this record was re-pointed under the new root folder; no file was moved on disk",
-      "the application's queued move job leaves its files where they are, but records its track files under the new folder, if the old folder exists",
-    ]);
-    expect(JSON.stringify(applied)).not.toMatch(/files (are|were) moved/u);
+    expect(disclosure(applied)).not.toMatch(/files (are|were) moved/u);
   });
 });
 
