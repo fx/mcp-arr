@@ -47,6 +47,10 @@ A finding that needs a configured key to equal or contain text this server compo
 
 A performance finding that needs a configured key far longer than the applications generate — more than 64 characters — or one built as an adversarial pattern, such as a long run of one character around a near-match, is a false positive too. With keys of the length the applications generate, every check stays linear in practice.
 
+## A Rename Preview Discloses the Operator's Own Names and Paths
+
+A rename preview's record names and file paths are the operator's own library metadata and filesystem paths, returned to that operator. They are disclosed verbatim apart from configured-key withholding. A finding that needs those names or paths to contain URLs, credentials, control characters, or ambiguous separators is tracked as one follow-up for every application (rename-disclosure hardening) and is not a finding on a single PR.
+
 ## Planning Builds the Same Request an Apply Sends
 
 `runConfigurationReconciliation` runs one sequence for both modes: it compiles the desired state, reads the record, builds the complete upstream resource, and then either returns the plan or sends it. Planning a credential change therefore requires the credential, and the writer assigns it into a payload the plan mode discards.

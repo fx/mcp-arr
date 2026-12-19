@@ -39,7 +39,7 @@ Skipping or weakening any of these rules to land the PR MUST be treated as a bug
 
 Additionally:
 
-- No test or capture may write to a live instance. Request bodies are asserted against a loopback stub; any read-only route this change needs that [0039](./0039-lidarr-library-and-activity-reads.md) did not capture is captured at 3.1.6.5079 and registered, one fixture per route as 0039's Fixtures approach describes. The `rename` route is captured once, with `--query artistId=` for an artist whose files span more than one album; the album-scoped preview, `rename?artistId=&albumId=`, returns the same resource list and is covered by a test asserting the request it sends over that body.
+- No test or capture may write to a live instance. Request bodies are asserted against a loopback stub; any read-only route this change needs that [0039](./0039-lidarr-library-and-activity-reads.md) did not capture is captured at 3.1.6.5079 and registered, one fixture per route as 0039's Fixtures approach describes. The `rename` route is captured once, with `--query artistId=` for an artist whose files span more than one album; the album-scoped preview, `rename?artistId=&albumId=`, returns the same resource list and is covered by a test asserting the request it sends over that body. The recorded capture is for an artist whose files span two albums, for which Lidarr proposed no renames, so its body is an empty list; the populated and album-scoped previews the tests use are built inline over that recorded shape and listed as unobserved states.
 - A test MUST prove that an artist deletion overlapping an album add for the same artist runs one after the other under the shared `artist:<id>` claim, the later re-reading the artist's existence and deciding from what the earlier left.
 - A test MUST prove that two overlapping album adds of distinct albums of one artist that is not in the library — run concurrently against a loopback stub — create the artist exactly once: one sends the album add that creates it, and the other, finding under the per-artist claim the artist the first created with `addOptions` still set, is refused as `conflict` and sends nothing; and that an artist add overlapping an album add of the same new artist likewise sends at most one create.
 - A test MUST prove that a second album add, or an album or artist monitoring change, or an artist edit, made while the artist created by an earlier add still carries `addOptions` — whether its `RefreshArtist` command is queued, started, or failed — is refused as `conflict` with nothing written, and that the same write proceeds once the stub's artist record carries none.
@@ -109,20 +109,29 @@ Additionally:
 - `update_file_metadata` and retagging for Lidarr.
 - Automatic searches beyond search-on-add, release search and grab, queue resolution, and manual import, which belong to [0041](./0041-lidarr-acquisition-and-import.md).
 - Any `media` toolset kind or published `media` byte, which belongs to [0042](./0042-music-media-kinds.md).
-- Any change to Sonarr or Radarr mutations.
+- Any change to Sonarr or Radarr mutations, except these deliberate corrections to `delete_media` and `delete_file`, which apply to every application:
+  - An apply reports each removed record or deleted file on its own item, with the call-level wording kept for the plan alone.
+  - A file `DELETE` answered 409 is a recoverable `conflict` that proves no effect.
+  - A call whose every item was refused with no effect settles `failed`, so the same call is retried rather than answered from its receipt.
+  - A record or file named twice in one selection is counted once.
+  - Sonarr's record deletion with `deleteFiles` is disclosed as requested and unconfirmed, because `SeriesService.DeleteSeries` answers before `MediaFileDeletionService` deletes the files in an asynchronous handler.
+  - A rename withholds a disclosed name or proposed path that carries a configured key.
 
 ## Tasks
 
-- [ ] Add artists and albums
+- [x] Add artists and albums
   - [x] Replace Lidarr's not-served add member with the artist and album payload builders, publish the Lidarr-only monitoring values, `monitorNewItems`, and the metadata-profile pointer with their variant documentation, and extend `add_media`'s support list
   - [x] Run Lidarr's `set_monitoring` and `edit_media` applies under the per-artist claim keyed `artist:<MusicBrainz id>`, re-reading the records and the settled-artist state under it, taking once more the claim of an artist the read under it finds instead, and test overlapping writes to one artist, two spellings of one id, an artist moved between the two reads, and a removal holding the claim
-  - [ ] Run every Lidarr artist add, album add, and artist or album deletion under the same claim, re-reading existence and the settled-artist state under it, and test overlapping adds of one new artist's albums and an overlapping artist and album add
+  - [x] Run Lidarr's artist and album deletions and renames under the same claim, by the artist each touches, re-reading it under the claim, and test an overlapping monitoring change and album deletion, an overlapping artist and album deletion, and that no claim outlives a refused or failed deletion
+  - [ ] Run Lidarr's track-file deletions under the same claim, by the artist of the files' album
+  - [x] Run every Lidarr artist add and album add under the same claim, re-reading existence and the settled-artist state under it, and test overlapping adds of one new artist's albums and an overlapping artist and album add
   - [x] Test every payload against a loopback stub, the `albumsToMonitor` rule, the existing-artist album add over two successive adds of one artist's albums, duplicate refusal, `metadata_unavailable` on an add whose 503 names the metadata service and `unexpected_response` on any other 503, plan disclosure of the nested artist and the exclusion removal, and the plan/apply, stale-plan, retry, partial-failure, and redaction matrix
 - [ ] Monitor, edit, and delete (Lidarr's `move_media` is deferred to a later change, as Requirements state)
   - [x] Replace Lidarr's not-served monitoring and edit members with builders, and extend those two intents' support lists
-  - [ ] Replace Lidarr's not-served deletion, track-file deletion, and rename members with builders, extend those three intents' support lists, and capture `rename` once with `--query artistId=`, and any other read-only route the plans read that is not yet recorded, one fixture per route
+  - [x] Replace Lidarr's not-served deletion and rename members with builders, extend those two intents' support lists, and capture `rename` once with `--query artistId=`, and any other read-only route the plans read that is not yet recorded, one fixture per route
+  - [ ] Extend `delete_file`'s support list to Lidarr's track files, with its on-disk deletion and cross-album bulk refusal tested through the same matrix
   - [x] Test the settled-artist guard on a loopback stub for `add_media` of an album under an existing artist, `set_monitoring` on albums and on artists, and `edit_media`: serving the artist record with `addOptions` present — with its `RefreshArtist` command queued, started, or already failed — refuses as `conflict` and writes nothing; serving it without `addOptions` — even with a refresh command still running — proceeds; a plan made settled and applied after the stub re-arms the options is refused at apply; and no artist write carries `addOptions`. The pending state is an unobserved state served as a captured `artist` record with `addOptions` added inline, and the PR lists it
-  - [ ] Test each intent's request and disclosure — explicit deletion flags, file deletion reported as requested and unconfirmed for artist and album deletions with `deleteFiles: true` and as not requested with `deleteFiles: false`, the album-refresh caveat, the queued move on edit, on-disk track-file deletion, cross-album bulk refusal — through the same matrix
+  - [x] Test each intent's request and disclosure — explicit deletion flags, file deletion reported as requested and unconfirmed for artist and album deletions with `deleteFiles: true` and as not requested with `deleteFiles: false`, the album-refresh caveat, the queued move on edit — through the same matrix
   - [x] Re-measure the `arr` listing, and record the byte-identical `media` listing
   - [x] Move the `arr` listing's ceiling for the Lidarr library mutations
   - [x] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0041](./0041-lidarr-acquisition-and-import.md) has not already, with their tests

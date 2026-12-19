@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
+import { UpstreamError } from "../../http/errors.js";
 import { kindFacts, kindOwners, mediaApplicationProfiles } from "../media-application.js";
 import { UnservedOperationError } from "../unserved.js";
 import type { ResourceRewrite, UpstreamResource } from "./changes.js";
@@ -17,10 +18,11 @@ import {
   text,
   upstreamId,
   upstreamText,
+  verbatim,
 } from "./parse.js";
 
 /**
- * The Sonarr and Radarr file and path write adapters.
+ * The Sonarr, Radarr, and Lidarr file and path write adapters.
  *
  * These are the operations that touch the filesystem rather than the database,
  * so three rules hold on top of the ones the record adapters already keep.
@@ -106,6 +108,28 @@ export async function readFileResource(
 ): Promise<FileResource> {
   const route = fileResourcePath(kind, id);
   return parseUpstream(fileResourceSchema, await client.get(route), application, route);
+}
+
+/**
+ * What an album deletion with its files observes of each: the file and where
+ * it is. The listing is already selected by the album, so nothing else is
+ * read, and a field it does not read, malformed, cannot stop the deletion.
+ */
+const listedFileSchema = z.looseObject({ id: upstreamId, path: upstreamText });
+
+/**
+ * The files the library holds under one record of the level files are grouped
+ * by — a Lidarr album's track files — read bounded by naming that record.
+ */
+export async function readParentFiles(
+  client: UpstreamClient,
+  application: MediaApplication,
+  parentId: number,
+): Promise<readonly z.infer<typeof listedFileSchema>[]> {
+  const profile = mediaApplicationProfiles[application];
+  const route = profile.file.route;
+  const body = await client.get(route, { [profile.file.parent.field]: parentId });
+  return parseUpstream(z.array(listedFileSchema), body, application, route);
 }
 
 /**
@@ -368,11 +392,14 @@ const fileCountFields: readonly string[] = mediaApplications.map(
  * How much data goes with it is observed only when the caller asked for the
  * files too. Then it is the scope of what the plan disclosed destroying, and a
  * record that grew files since must not be taken silently; when the files stay
- * on disk, the same numbers are just an instance doing its job.
+ * on disk, the same numbers are just an instance doing its job. Where the
+ * application's profile says so, the record's path is observed with them, so a
+ * record re-pointed at another folder does not have that folder's files taken.
  */
 export function recordDeletionState(
   resource: UpstreamResource,
   choices: DeletionChoices,
+  application?: MediaApplication,
 ): Readonly<Record<string, unknown>> {
   if (!choices.deleteFiles) {
     return { id: resource.id };
@@ -395,6 +422,9 @@ export function recordDeletionState(
       undefined,
     ),
     sizeOnDisk: statistics?.sizeOnDisk,
+    ...(application !== undefined && mediaApplicationProfiles[application].deletionObservesPath
+      ? { path: resource.path }
+      : {}),
   };
 }
 
@@ -429,15 +459,28 @@ export function recordPathState(
   resource: UpstreamResource,
   depends: PathDependency,
 ): Readonly<Record<string, unknown>> {
-  const disclosed = { id: resource.id, title: resource.title };
+  const disclosed = { id: resource.id, title: recordTitle(resource) };
   return depends === "record" ? disclosed : { ...disclosed, path: resource.path };
 }
 
-/** The record a rename preview is read for. A season narrows it to one season. */
+/**
+ * The name a plan quotes a record by: a series, a movie, or an album is
+ * titled, and an artist is named.
+ */
+export function recordTitle(resource: UpstreamResource): string | undefined {
+  const title = resource.title ?? resource.artistName;
+  return typeof title === "string" ? title : undefined;
+}
+
+/**
+ * The title a rename preview is read for. A season narrows it to one season,
+ * and a record below the title — a Lidarr album — to that record.
+ */
 export interface RenameTarget {
   readonly kind: MediaRecordKind;
   readonly id: number;
   readonly seasonNumber?: number | undefined;
+  readonly childId?: number | undefined;
 }
 
 /** One file the instance proposes to rename, and where it proposes to put it. */
@@ -479,17 +522,22 @@ export async function readRenameProposals(
     route,
   );
 
+  // As written where the profile says so: a trailing space is a different
+  // name on disk, and the plan discloses and fingerprints exactly these paths.
+  const path = profile.renamePathsAsWritten ? verbatim : text;
   return proposals.flatMap((proposal) => {
     const fileId = count(proposal[profile.file.field]);
-    return fileId === undefined || fileId <= 0
-      ? []
-      : [
-          {
-            fileId,
-            existingPath: text(proposal.existingPath),
-            newPath: text(proposal.newPath),
-          },
-        ];
+    if (fileId === undefined || fileId <= 0) {
+      return [];
+    }
+    const existingPath = path(proposal.existingPath);
+    const newPath = path(proposal.newPath);
+    // A rename the plan discloses by its paths cannot be disclosed without
+    // them, so a preview naming a file without both is refused whole.
+    if (profile.renamePathsAsWritten && (existingPath === undefined || newPath === undefined)) {
+      throw new UpstreamError("unexpected-response", { application, operation: route });
+    }
+    return [{ fileId, existingPath, newPath }];
   });
 }
 
