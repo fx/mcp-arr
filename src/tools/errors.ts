@@ -190,6 +190,13 @@ export interface ToolErrorInput {
   readonly code: ToolErrorCode;
   readonly message: string;
   readonly application?: ApplicationId | undefined;
+  /**
+   * A static hint naming the one next step that resolves this particular
+   * failure, where the code's own hint would send the caller somewhere less
+   * useful. Like the code's hint it is a literal this project wrote and is
+   * never built from upstream content.
+   */
+  readonly remediation?: string | undefined;
 }
 
 export function createToolError(input: ToolErrorInput): ToolError {
@@ -199,7 +206,7 @@ export function createToolError(input: ToolErrorInput): ToolError {
     message: input.message,
     ...(input.application === undefined ? {} : { application: input.application }),
     recoverable: policy.recoverable,
-    remediation: policy.remediation,
+    remediation: input.remediation ?? policy.remediation,
   };
 }
 

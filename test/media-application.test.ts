@@ -95,6 +95,36 @@ describe("mediaApplicationProfiles", () => {
       expect(profile.renameQuery({ kind: profile.record.kind, id: 7 })[field]).toBe(7);
     }
   });
+
+  it("builds Lidarr's writes with its own fields, and still serves no add or manual import", () => {
+    const profile = mediaApplicationProfiles.lidarr;
+    expect(profile.bulkFileBody(7, [1, 2])).toEqual({ artistId: 7, files: [1, 2] });
+    expect(profile.moveBody({ recordId: 7, sourcePath: "/a", destinationPath: "/b" })).toEqual({
+      sourcePath: "/a",
+      destinationPath: "/b",
+      artistId: 7,
+    });
+    // An album narrows the preview of its artist rather than naming a route of its own.
+    expect(profile.renameQuery({ kind: "artist", id: 7 })).toEqual({ artistId: 7 });
+    expect(profile.renameQuery({ kind: "artist", id: 7, childId: 9 })).toEqual({
+      artistId: 7,
+      albumId: 9,
+    });
+    // Both choices, false included, so the instance's own default decides neither.
+    expect(profile.deletionQuery({ deleteFiles: false, addImportListExclusion: false })).toEqual({
+      deleteFiles: false,
+      addImportListExclusion: false,
+    });
+    expect(profile.childMonitoring?.body([3, 4], false)).toEqual({
+      albumIds: [3, 4],
+      monitored: false,
+    });
+    expect(profile.file.parent).toEqual({ kind: "album", field: "albumId" });
+    expect(() => profile.addOptions({ monitor: "all", searchOnAdd: false })).toThrow(
+      "lidarr: adding a title is not available",
+    );
+    expect(() => profile.importRowRecord(7)).toThrow("lidarr: a manual import is not available");
+  });
 });
 
 describe("perMediaApplication", () => {
@@ -156,7 +186,7 @@ describe("kindFacts", () => {
         expect(recordRoutes[level.kind]).toBe(level.route);
       }
       expect(fileResourcePath(profile.file.kind, 7)).toBe(`${profile.file.route}/7`);
-      expect(fileParentKinds[profile.file.kind]).toBe(profile.record.kind);
+      expect(fileParentKinds[profile.file.kind]).toBe(profile.file.parent.kind);
     }
   });
 

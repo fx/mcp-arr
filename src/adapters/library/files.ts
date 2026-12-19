@@ -20,7 +20,7 @@ import {
 } from "./parse.js";
 
 /**
- * The Sonarr and Radarr file and path write adapters.
+ * The Sonarr, Radarr, and Lidarr file and path write adapters.
  *
  * These are the operations that touch the filesystem rather than the database,
  * so three rules hold on top of the ones the record adapters already keep.
@@ -59,13 +59,13 @@ const fileRoutes: Readonly<Record<MediaFileKind, string>> = kindFacts(
  * The record a file hangs off.
  *
  * A bulk file operation is grouped by this, because it is the boundary upstream
- * itself organizes files by: the rename endpoints are asked about one series or
- * one movie, and a request that spanned two of them would ask a handler for
- * something it has no single answer to.
+ * itself organizes files by: the file endpoints are asked about one series,
+ * one movie, or one album, and a request that spanned two of them would ask a
+ * handler for something it has no single answer to.
  */
 export const fileParentKinds: Readonly<Record<MediaFileKind, MediaRecordKind>> = kindFacts(
   fileApplications,
-  (profile) => profile.record.kind,
+  (profile) => profile.file.parent.kind,
 );
 
 const qualityWrapperSchema = z.looseObject({
@@ -85,6 +85,7 @@ const fileResourceSchema = z.looseObject({
   seriesId: optionalUpstreamId,
   movieId: optionalUpstreamId,
   artistId: optionalUpstreamId,
+  albumId: optionalUpstreamId,
   seasonNumber: optionalUpstreamId,
   relativePath: upstreamText,
   releaseGroup: upstreamText,
@@ -116,7 +117,7 @@ export async function readFileResource(
  * that names it groups under where it actually is now.
  */
 export function fileParentId(kind: MediaFileKind, resource: FileResource): number | undefined {
-  const parent = mediaApplicationProfiles[fileApplications[kind]].record.field;
+  const parent = mediaApplicationProfiles[fileApplications[kind]].file.parent.field;
   const id = count(resource[parent]);
   return id === undefined || id <= 0 ? undefined : id;
 }
@@ -429,15 +430,28 @@ export function recordPathState(
   resource: UpstreamResource,
   depends: PathDependency,
 ): Readonly<Record<string, unknown>> {
-  const disclosed = { id: resource.id, title: resource.title };
+  const disclosed = { id: resource.id, title: recordTitle(resource) };
   return depends === "record" ? disclosed : { ...disclosed, path: resource.path };
 }
 
-/** The record a rename preview is read for. A season narrows it to one season. */
+/**
+ * The name a plan quotes a record by: a series, a movie, or an album is
+ * titled, and an artist is named.
+ */
+export function recordTitle(resource: UpstreamResource): string | undefined {
+  const title = resource.title ?? resource.artistName;
+  return typeof title === "string" ? title : undefined;
+}
+
+/**
+ * The title a rename preview is read for. A season narrows it to one season,
+ * and a record below the title — a Lidarr album — to that record.
+ */
 export interface RenameTarget {
   readonly kind: MediaRecordKind;
   readonly id: number;
   readonly seasonNumber?: number | undefined;
+  readonly childId?: number | undefined;
 }
 
 /** One file the instance proposes to rename, and where it proposes to put it. */

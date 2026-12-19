@@ -132,6 +132,34 @@ describe("library mutation reads", () => {
     ]);
   });
 
+  it("names a root folder by its display name on Sonarr and Radarr, and by its path on Lidarr", async () => {
+    // A root folder carrying both a name and a path. Sonarr and Radarr keep
+    // naming it as they always have; only Lidarr, whose root folders are named
+    // for display, is matched and sent by the path a record points at.
+    const folder = [{ id: 1, name: "Example display name", path: "/media/example/music" }];
+    for (const application of ["sonarr", "radarr"] as const) {
+      const harness = libraryHarness(application, () => jsonResponse(folder));
+      await expect(
+        readConfigurationRecords(harness.client, application, "root_folder"),
+      ).resolves.toEqual([{ id: 1, name: "Example display name" }]);
+    }
+    const lidarr = libraryHarness("lidarr", () => jsonResponse(folder));
+    await expect(readConfigurationRecords(lidarr.client, "lidarr", "root_folder")).resolves.toEqual(
+      [{ id: 1, name: "/media/example/music" }],
+    );
+    // One reporting no path is named by nothing, never by its display name.
+    const pathless = libraryHarness("lidarr", () =>
+      jsonResponse([{ id: 1, name: "Example display name" }]),
+    );
+    await expect(
+      readConfigurationRecords(pathless.client, "lidarr", "root_folder"),
+    ).resolves.toEqual([{ id: 1, name: undefined }]);
+    // A profile is named by its name everywhere.
+    await expect(
+      readConfigurationRecords(lidarr.client, "lidarr", "quality_profile"),
+    ).resolves.toEqual([{ id: 1, name: "Example display name" }]);
+  });
+
   it("reads a season through the series resource that holds it", async () => {
     const harness = harnessFor("sonarr", () => jsonResponse(firstSeries()));
     await readRecordResource(harness.client, "sonarr", "season", 12);
@@ -274,15 +302,33 @@ describe("library resource rewriting", () => {
 
   it("fingerprints only the state a change depends on", () => {
     const series = firstSeries();
-    const state = recordState(series);
+    const state = recordState("sonarr", series);
 
     expect(state).toMatchObject({ id: 12, monitored: true, qualityProfileId: 1, tags: [3] });
     // A field a mutation cannot change must not move the fingerprint, or every
     // plan would go stale the moment an unrelated statistic did.
-    expect(recordState({ ...series, statistics: { episodeCount: 99 } })).toEqual(state);
-    expect(recordState({ ...series, monitored: false })).not.toEqual(state);
-    expect(recordState(series, 2)).toMatchObject({ seasonNumber: 2, present: true });
-    expect(recordState(series, 99)).toMatchObject({ present: false });
+    expect(recordState("sonarr", { ...series, statistics: { episodeCount: 99 } })).toEqual(state);
+    expect(recordState("sonarr", { ...series, monitored: false })).not.toEqual(state);
+    expect(recordState("sonarr", series, 2)).toMatchObject({ seasonNumber: 2, present: true });
+    expect(recordState("sonarr", series, 99)).toMatchObject({ present: false });
+  });
+
+  it("fingerprints new-item monitoring and a metadata profile only where the change can set them", () => {
+    const series = firstSeries();
+    const state = recordState("sonarr", series);
+    // A Sonarr series carries new-item monitoring, which no change here sets.
+    expect(recordState("sonarr", { ...series, monitorNewItems: "none" })).toEqual(
+      recordState("sonarr", { ...series, monitorNewItems: "all" }),
+    );
+    expect(state.monitorNewItems).toBeUndefined();
+    const artist = { id: 1, monitorNewItems: "all", metadataProfileId: 1 };
+    expect(recordState("lidarr", artist)).toMatchObject({
+      monitorNewItems: "all",
+      metadataProfileId: 1,
+    });
+    expect(recordState("lidarr", { ...artist, monitorNewItems: "none" })).not.toEqual(
+      recordState("lidarr", artist),
+    );
   });
 });
 

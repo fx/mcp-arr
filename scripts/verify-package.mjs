@@ -54,6 +54,7 @@ const allowedFiles = [
   "dist/adapters/jobs.js",
   "dist/adapters/library/changes.js",
   "dist/adapters/library/files.js",
+  "dist/adapters/library/lidarr-writes.js",
   "dist/adapters/library/lidarr.js",
   "dist/adapters/library/model.js",
   "dist/adapters/library/paging.js",

@@ -1,8 +1,8 @@
 import { type MediaApplication, mediaApplicationIds } from "../applications.js";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../http/client.js";
 import type { MetadataFailure } from "../http/errors.js";
-import type { MonitorSelection } from "../tools/schemas/library.js";
-import type { AddMediaRequest } from "./library/changes.js";
+import type { MonitorSelection, NewItemMonitorSelection } from "../tools/schemas/library.js";
+import type { AddMediaRequest, UpstreamResource } from "./library/changes.js";
 import type {
   CommandWorkflow,
   DeletionChoices,
@@ -10,6 +10,7 @@ import type {
   RenameTarget,
 } from "./library/files.js";
 import * as lidarr from "./library/lidarr.js";
+import * as lidarrWrites from "./library/lidarr-writes.js";
 import type {
   CalendarEvent,
   LookupResult,
@@ -86,6 +87,15 @@ export interface MediaFileProfile {
   readonly route: string;
   /** The field that names the file in a rename proposal or an import row. */
   readonly field: "episodeFileId" | "movieFileId" | "trackFileId";
+  /**
+   * The record a file hangs off for a bulk file operation, and the field the
+   * file names it by: a Sonarr series, a Radarr movie, or a Lidarr album. A
+   * selection spanning two of them is refused as a cross-parent combination.
+   */
+  readonly parent: {
+    readonly kind: MediaRecordKind;
+    readonly field: "seriesId" | "movieId" | "albumId";
+  };
 }
 
 /** How the application matches a title of one record kind in its metadata source. */
@@ -103,6 +113,23 @@ export interface MediaLookupProfile {
   readonly metadataIdField: "tvdbId" | "tmdbId" | "foreignArtistId" | "foreignAlbumId";
   /** The reader that answers a term with this lookup's candidates alone. */
   readonly read: MediaLibraryReaders["lookup"];
+}
+
+/**
+ * How the monitoring of a level below the title is set: one request naming
+ * every selected record of that level, rather than one record write each.
+ */
+export interface MediaChildMonitoringProfile {
+  readonly kind: MediaRecordKind;
+  /** The route the one request is sent to. */
+  readonly route: string;
+  readonly body: (ids: readonly number[], monitored: boolean) => UpstreamBody;
+  /** Re-reads the named records, so each one's outcome is what it now holds. */
+  readonly readBack: (
+    client: UpstreamClient,
+    application: MediaApplication,
+    ids: readonly number[],
+  ) => Promise<readonly UpstreamResource[]>;
 }
 
 /**
@@ -250,8 +277,42 @@ export interface MediaApplicationProfile {
    * rule the caller did not ask for.
    */
   readonly monitorSelections: readonly MonitorSelection[];
+  /**
+   * Whether a title monitors what its metadata source reports for it later,
+   * and how; empty where the application offers no such choice, so naming one
+   * is refused.
+   */
+  readonly newItemMonitorSelections: readonly NewItemMonitorSelection[];
+  /** Whether a title carries a metadata profile, which an edit may change. */
+  readonly metadataProfiles: boolean;
+  /**
+   * Whether a root folder is matched and sent by its path even where it also
+   * carries a display name. Lidarr's root folders are named for display, and
+   * a record points at the path.
+   */
+  readonly rootFoldersByPath: boolean;
   /** The `addOptions` an add payload carries. Search-on-add is never defaulted. */
   readonly addOptions: (request: AddMediaRequest) => UpstreamBody;
+  /** How the monitoring of a level below the title is set, where it is set in bulk. */
+  readonly childMonitoring: MediaChildMonitoringProfile | undefined;
+  /**
+   * Whether an added title keeps the actions its add asked for on its own
+   * record until the application has applied them, after its first scan.
+   *
+   * Lidarr does, as `addOptions`, and applying them overwrites the monitoring
+   * of the title's albums: a monitoring change or a record write made in
+   * between is undone or re-armed after it reported success. So those writes
+   * read the title first and are refused while the options are still there.
+   */
+  readonly pendingAddOptions: boolean;
+  /** Whether writing a title's record queues the application's move job, whatever changed. */
+  readonly recordWriteQueuesMove: boolean;
+  /**
+   * Whether deleting a record deletes its files before the application
+   * answers, or only after, on a background task whose failure is only logged.
+   * Only the first lets a successful deletion confirm the files are gone.
+   */
+  readonly recordFileDeletion: "before_answer" | "after_answer";
   /**
    * The query a record deletion is sent with. Both choices are always sent,
    * including when false, so the instance's own default never decides one.
@@ -259,7 +320,7 @@ export interface MediaApplicationProfile {
   readonly deletionQuery: (choices: DeletionChoices) => UpstreamQuery;
   /** The query a rename preview is read with. */
   readonly renameQuery: (target: RenameTarget) => UpstreamQuery;
-  /** A bulk file command's payload: one parent record and the files under it. */
+  /** A bulk file command's payload: one title record and the files under it. */
   readonly bulkFileBody: (parentId: number, fileIds: readonly number[]) => UpstreamBody;
   /** The move command's payload, for one record. */
   readonly moveBody: (request: MoveRequest) => UpstreamBody;
@@ -314,7 +375,12 @@ const sonarrProfile = {
   recordRoutes: { series: series.route, season: series.route, episode: episode.route },
   record: series,
   children: [episode],
-  file: { kind: "episode_file", route: sonarr.sonarrRoutes.episodeFile, field: "episodeFileId" },
+  file: {
+    kind: "episode_file",
+    route: sonarr.sonarrRoutes.episodeFile,
+    field: "episodeFileId",
+    parent: { kind: series.kind, field: series.field },
+  },
   lookups: [seriesLookup],
   title: {},
   activity: {
@@ -334,11 +400,18 @@ const sonarrProfile = {
   },
   commands: { rename_files: "RenameFiles", move_record: "MoveSeries" },
   monitorSelections: ["none", "all", "future", "missing", "existing"],
+  newItemMonitorSelections: [],
+  metadataProfiles: false,
+  rootFoldersByPath: false,
   addOptions: (request) => ({
     monitor: request.monitor,
     searchForMissingEpisodes: request.searchOnAdd,
     searchForCutoffUnmetEpisodes: false,
   }),
+  childMonitoring: undefined,
+  pendingAddOptions: false,
+  recordWriteQueuesMove: false,
+  recordFileDeletion: "before_answer",
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportListExclusion: choices.addImportListExclusion,
@@ -368,7 +441,12 @@ const radarrProfile = {
   recordRoutes: { movie: movie.route, collection: radarr.radarrRoutes.collection },
   record: movie,
   children: [],
-  file: { kind: "movie_file", route: radarr.radarrRoutes.movieFile, field: "movieFileId" },
+  file: {
+    kind: "movie_file",
+    route: radarr.radarrRoutes.movieFile,
+    field: "movieFileId",
+    parent: { kind: movie.kind, field: movie.field },
+  },
   lookups: [movieLookup],
   title: { ownFile: { resource: "movieFile" } },
   activity: {
@@ -388,10 +466,17 @@ const radarrProfile = {
   },
   commands: { rename_files: "RenameFiles", move_record: "MoveMovie" },
   monitorSelections: ["none", "all"],
+  newItemMonitorSelections: [],
+  metadataProfiles: false,
+  rootFoldersByPath: false,
   addOptions: (request) => ({
     monitor: request.monitor !== "none" ? "movieOnly" : "none",
     searchForMovie: request.searchOnAdd,
   }),
+  childMonitoring: undefined,
+  pendingAddOptions: false,
+  recordWriteQueuesMove: false,
+  recordFileDeletion: "before_answer",
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportExclusion: choices.addImportListExclusion,
@@ -448,19 +533,24 @@ const albumLookup: MediaLookupProfile = {
 };
 
 /**
- * Lidarr 3.1.6.5079, read-only.
+ * Lidarr 3.1.6.5079.
  *
- * Every member that builds a write, starts a command, or chooses a monitor
- * selection states that it is not served rather than borrowing another
- * application's shape: the changes that extend those operations to Lidarr
- * replace each such entry.
+ * An add and a manual import, the writes this profile still has no builder
+ * for, state that they are not served rather than borrowing another
+ * application's shape, and it names no monitor selection, which only an add
+ * chooses: the changes that extend those writes to Lidarr replace each entry.
  */
 const lidarrProfile = {
   application: "lidarr",
   recordRoutes: { artist: artist.route, album: album.route, track: track.route },
   record: artist,
   children: [album, track],
-  file: { kind: "track_file", route: lidarr.lidarrRoutes.trackFile, field: "trackFileId" },
+  file: {
+    kind: "track_file",
+    route: lidarr.lidarrRoutes.trackFile,
+    field: "trackFileId",
+    parent: { kind: album.kind, field: "albumId" },
+  },
   lookups: [artistLookup, albumLookup],
   title: {},
   activity: {
@@ -479,13 +569,36 @@ const lidarrProfile = {
     calendar: (client, window, request) => lidarr.listCalendar(client, window, request),
     lookup: (client, window, request) => lidarr.lookupMusic(client, window, request),
   },
-  commands: null,
+  commands: { rename_files: "RenameFiles", move_record: "MoveArtist" },
   monitorSelections: [],
+  newItemMonitorSelections: ["all", "none", "new"],
+  metadataProfiles: true,
+  rootFoldersByPath: true,
   addOptions: () => notServed("lidarr", "adding a title"),
-  deletionQuery: () => notServed("lidarr", "deleting a title"),
-  renameQuery: () => notServed("lidarr", "renaming files"),
-  bulkFileBody: () => notServed("lidarr", "a bulk file command"),
-  moveBody: () => notServed("lidarr", "moving a title"),
+  childMonitoring: {
+    kind: album.kind,
+    route: lidarrWrites.lidarrWriteRoutes.albumMonitor,
+    body: (ids, monitored) => ({ albumIds: [...ids], monitored }),
+    readBack: (client, application, ids) => lidarrWrites.readAlbums(client, application, ids),
+  },
+  pendingAddOptions: true,
+  // `ArtistController.UpdateArtist` pushes a `MoveArtistCommand` on every
+  // update, carrying the request's `moveFiles`, which this server never sets.
+  recordWriteQueuesMove: true,
+  // `DeleteArtist` and `DeleteAlbum` publish an event and answer;
+  // `MediaFileDeletionService` deletes the files in its asynchronous handlers.
+  recordFileDeletion: "after_answer",
+  deletionQuery: (choices) => ({
+    deleteFiles: choices.deleteFiles,
+    addImportListExclusion: choices.addImportListExclusion,
+  }),
+  renameQuery: (target) => ({ artistId: target.id, albumId: target.childId }),
+  bulkFileBody: (parentId, fileIds) => ({ artistId: parentId, files: [...fileIds] }),
+  moveBody: (request) => ({
+    sourcePath: request.sourcePath,
+    destinationPath: request.destinationPath,
+    artistId: request.recordId,
+  }),
   importRowRecord: () => notServed("lidarr", "a manual import"),
   // Lidarr 3.1.6.5079's `SkyHookProxy` raises every metadata-service failure as
   // a `SkyHookException`, a client exception of status 503 that the API's

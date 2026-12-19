@@ -14,10 +14,12 @@ import {
 /**
  * Which operations serve Lidarr, as their written-out support lists state.
  *
- * Lidarr is served for reads only. Every operation that writes to an instance,
- * starts or cancels a job, searches, grabs, resolves a queue row, or imports
- * leaves it off its list, so a caller naming Lidarr for one is refused as an
- * unsupported capability before anything is read.
+ * Lidarr is served for reads, and for the writes to existing library records
+ * its profile has builders for. Every operation that adds a record, edits a
+ * file's metadata, searches, grabs, resolves a queue row, changes activity,
+ * imports, or reads or cancels a job leaves it off its list, so a caller naming
+ * Lidarr for one is refused as an unsupported capability before anything is
+ * read.
  */
 
 let statusFixtures: ReadonlyMap<ApplicationId, VersionedFixture<Record<string, unknown>>>;
@@ -30,15 +32,27 @@ const served = operationDefinitions.filter((operation) =>
   operation.applications.includes("lidarr"),
 );
 
+/** The writes Lidarr is served by. */
+const servedWrites = [
+  "library.change.set_monitoring",
+  "library.change.edit_media",
+  "library.change.delete_media",
+  "library.change.delete_file",
+  "library.change.rename",
+  "library.change.move_media",
+];
+
 describe("the operations Lidarr is served by", () => {
-  it("are reads, every one of them", () => {
+  it("are reads, apart from the record writes the changes name", () => {
     expect(served.length).toBeGreaterThan(0);
     for (const operation of served) {
-      expect(operation.sideEffect, operation.id).toBe("read");
+      if (!servedWrites.includes(operation.id)) {
+        expect(operation.sideEffect, operation.id).toBe("read");
+      }
     }
   });
 
-  it("are exactly the library, activity, and configuration reads the change names", () => {
+  it("are exactly the library, activity, configuration, and record-write operations the changes name", () => {
     expect(served.map((operation) => operation.id)).toEqual([
       "library.query.artists",
       "library.query.albums",
@@ -70,19 +84,26 @@ describe("the operations Lidarr is served by", () => {
       "config.observe.root_folders",
       "config.observe.remote_path_mappings",
       "config.observe.import_list_exclusions",
+      ...servedWrites,
     ]);
   });
 
-  it("leave out every operation that writes, starts, or cancels anything, and the job reads", () => {
+  it("leave out every other operation that writes, starts, or cancels anything, and the job reads", () => {
     const refused = operationDefinitions.filter(
       (operation) => !operation.applications.includes("lidarr"),
     );
     for (const operation of operationDefinitions) {
-      if (operation.sideEffect !== "read") {
+      if (operation.sideEffect !== "read" && !servedWrites.includes(operation.id)) {
         expect(refused, operation.id).toContain(operation);
       }
     }
-    for (const id of ["job.get", "job.cancel", "import.inspect.queue_item"]) {
+    for (const id of [
+      "library.change.add_media",
+      "library.change.update_file_metadata",
+      "job.get",
+      "job.cancel",
+      "import.inspect.queue_item",
+    ]) {
       expect(
         refused.map((operation) => operation.id),
         id,
@@ -92,7 +113,7 @@ describe("the operations Lidarr is served by", () => {
 });
 
 describe("arr_capabilities for a configured Lidarr", () => {
-  it("reports it available at its recorded version, with the reads it serves", async () => {
+  it("reports it available at its recorded version, with the operations it serves", async () => {
     const context = createTestToolContext({
       environment: lidarrEnvironment,
       fetch: async (url) => {
@@ -107,16 +128,30 @@ describe("arr_capabilities for a configured Lidarr", () => {
     const report = outcome?.data;
     expect(report?.state).toBe("available");
     expect(report?.version).toBe("3.1.6.5079");
-    expect(report?.supportedOperations.every((operation) => operation.sideEffect === "read")).toBe(
-      true,
-    );
+    expect(
+      report?.supportedOperations
+        .filter((operation) => operation.sideEffect !== "read")
+        .map((operation) => operation.variant),
+    ).toEqual([
+      "set_monitoring",
+      "edit_media",
+      "delete_media",
+      "delete_file",
+      "rename",
+      "move_media",
+    ]);
     expect(report?.supportedOperations.map((operation) => operation.variant)).toContain(
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no mutation, search, grab, queue resolution, import, or job tool.
+    // no search, grab, queue resolution, import, or job tool.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
-      new Set(["arr_library_query", "arr_activity_query", "arr_config_observe"]),
+      new Set([
+        "arr_library_query",
+        "arr_activity_query",
+        "arr_config_observe",
+        "arr_library_change",
+      ]),
     );
   });
 });

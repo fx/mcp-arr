@@ -133,6 +133,8 @@ export interface AddMediaRequest {
 export interface RecordChanges {
   readonly monitored?: boolean | undefined;
   readonly qualityProfileId?: number | undefined;
+  readonly metadataProfileId?: number | undefined;
+  readonly monitorNewItems?: string | undefined;
   readonly rootFolderPath?: string | undefined;
   readonly seriesType?: string | undefined;
   readonly minimumAvailability?: string | undefined;
@@ -236,9 +238,15 @@ export async function readConfigurationRecords(
     application,
     route,
   );
+  // A root folder named by its path has no other name: one reporting no
+  // path is reported with none, and nothing will send its display name as a
+  // destination on disk.
+  const byPath = kind === "root_folder" && mediaApplicationProfiles[application].rootFoldersByPath;
   return records.map((record) => ({
     id: record.id,
-    name: text(record.name) ?? text(record.label) ?? text(record.path),
+    name: byPath
+      ? text(record.path)
+      : (text(record.name) ?? text(record.label) ?? text(record.path)),
   }));
 }
 
@@ -591,6 +599,12 @@ export function rewriteResource(
   if (changes.qualityProfileId !== undefined) {
     set("qualityProfileId", changes.qualityProfileId);
   }
+  if (changes.metadataProfileId !== undefined) {
+    set("metadataProfileId", changes.metadataProfileId);
+  }
+  if (changes.monitorNewItems !== undefined) {
+    set("monitorNewItems", changes.monitorNewItems);
+  }
   if (changes.seriesType !== undefined) {
     set("seriesType", changes.seriesType);
   }
@@ -633,9 +647,11 @@ export function rewriteResource(
  * resource did. The parts are named in a fixed order authored here.
  */
 export function recordState(
+  application: MediaApplication,
   resource: UpstreamResource,
   seasonNumber?: number,
 ): Readonly<Record<string, unknown>> {
+  const profile = mediaApplicationProfiles[application];
   if (seasonNumber !== undefined) {
     const member = seasonMembers(resource)
       .map((season) => seasonMemberSchema.safeParse(season))
@@ -652,6 +668,11 @@ export function recordState(
     id: resource.id,
     monitored: resource.monitored,
     qualityProfileId: resource.qualityProfileId,
+    // Only where this tool models them: a Sonarr series carries new-item
+    // monitoring too, which no change here can set or disclose.
+    metadataProfileId: profile.metadataProfiles ? resource.metadataProfileId : undefined,
+    monitorNewItems:
+      profile.newItemMonitorSelections.length > 0 ? resource.monitorNewItems : undefined,
     path: resource.path,
     rootFolderPath: resource.rootFolderPath,
     seriesType: resource.seriesType,
@@ -664,4 +685,24 @@ export function recordState(
 export function currentTagIds(resource: UpstreamResource): readonly number[] {
   const tags = resource.tags;
   return Array.isArray(tags) ? tags.filter((tag): tag is number => typeof tag === "number") : [];
+}
+
+/**
+ * Whether a record still carries the add options its add asked for, which an
+ * application that keeps them there clears once it has applied them. Lidarr's
+ * serializer omits a null member, so an absent and a null value both mean the
+ * actions have run.
+ */
+export function hasPendingAddOptions(resource: UpstreamResource): boolean {
+  return resource.addOptions !== undefined && resource.addOptions !== null;
+}
+
+/**
+ * A record with any add options it carries taken off, so a write never sends
+ * them back: an artist record written with the options it was read with would
+ * re-arm the actions that clearing them marked done.
+ */
+export function withoutAddOptions(resource: UpstreamResource): UpstreamResource {
+  const { addOptions: _addOptions, ...rest } = resource;
+  return rest as UpstreamResource;
 }

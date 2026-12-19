@@ -380,13 +380,21 @@ export const mediaOperationApplications: readonly MediaApplication[] = ["sonarr"
 
 /**
  * The media applications the reads below that name `mediaReads` serve: the two
- * above, and Lidarr, which is served for reads only. Written out for the same
- * reason, so extending a read to an application never extends a write.
+ * above, and Lidarr. Written out for the same reason, so extending a read to an
+ * application never extends a write.
  */
 export const mediaReadApplications: readonly MediaApplication[] = ["sonarr", "radarr", "lidarr"];
 
 /** Every application, for the reads every one of them answers. */
 const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
+
+/**
+ * The media applications the library writes below that name `libraryWrites`
+ * serve: Sonarr, Radarr, and Lidarr. Written out for the same reason, so a
+ * library write extended to Lidarr is one named here, and one that is not — an
+ * add, a file-metadata edit — still refuses it.
+ */
+const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
 
 const media = mediaOperationApplications;
 const mediaReads = mediaReadApplications;
@@ -940,7 +948,7 @@ const definitions = [
     "library.change.set_monitoring",
     "arr_library_change",
     "set_monitoring",
-    media,
+    libraryWrites,
     "mutate",
     libraryChange,
   ),
@@ -948,7 +956,7 @@ const definitions = [
     "library.change.edit_media",
     "arr_library_change",
     "edit_media",
-    media,
+    libraryWrites,
     "mutate",
     libraryChange,
   ),
@@ -956,7 +964,7 @@ const definitions = [
     "library.change.delete_media",
     "arr_library_change",
     "delete_media",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),
@@ -972,7 +980,7 @@ const definitions = [
     "library.change.delete_file",
     "arr_library_change",
     "delete_file",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),
@@ -980,7 +988,7 @@ const definitions = [
     "library.change.rename",
     "arr_library_change",
     "rename",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),
@@ -988,7 +996,7 @@ const definitions = [
     "library.change.move_media",
     "arr_library_change",
     "move_media",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),
