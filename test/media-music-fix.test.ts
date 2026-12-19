@@ -166,6 +166,15 @@ describe("media_fix for an album", () => {
     }
   });
 
+  it("withholds the configured key from the titles it publishes", async () => {
+    instance.patchAlbum(albumId, { title: `Example Album ${instance.apiKey}` });
+    const result = await fix();
+
+    expect(outcomes(result)).toEqual([{ action: "replaced" }]);
+    expect(result.title).toBeDefined();
+    expect(JSON.stringify(result)).not.toContain(instance.apiKey);
+  });
+
   it("settles a replacement whose answer was lost only from a complete read of the whole queue", async () => {
     // The deletion never took the download out; Lidarr refiled it under
     // another artist, so the album's own artist no longer lists it.
