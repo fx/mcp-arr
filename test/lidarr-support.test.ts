@@ -57,6 +57,7 @@ const servedWrites = [
   "release.grab",
   ...queueWrites,
   "import.execute",
+  "library.change.add_media",
   "library.change.set_monitoring",
   "library.change.edit_media",
   "job.cancel",
@@ -117,6 +118,7 @@ describe("the operations Lidarr is served by", () => {
       "release.grab",
       ...queueWrites,
       "import.execute",
+      "library.change.add_media",
       "library.change.set_monitoring",
       "library.change.edit_media",
       "job.cancel",
@@ -133,7 +135,6 @@ describe("the operations Lidarr is served by", () => {
       }
     }
     for (const id of [
-      "library.change.add_media",
       "library.change.delete_media",
       "library.change.update_file_metadata",
       "library.change.delete_file",
@@ -182,13 +183,14 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "arr_import_execute",
       "arr_library_change",
       "arr_library_change",
+      "arr_library_change",
       "arr_job_cancel",
     ]);
     expect(report?.supportedOperations.map((operation) => operation.variant)).toContain(
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no add, deletion, rename, move, file write, or activity change.
+    // no deletion, rename, move, file write, or activity change.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",
