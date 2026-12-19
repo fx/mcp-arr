@@ -199,6 +199,12 @@ export interface UnpublishedAddInput {
 /** A validated `media_add` input of any declared kind. */
 export type DeclaredAddInput = AddInput | UnpublishedAddInput;
 
+/**
+ * A `media_search_again` input of any declared kind: one not yet published
+ * names its kind and id alone, as an add does.
+ */
+export type DeclaredSearchAgainInput = SearchAgainInput | UnpublishedAddInput;
+
 /** The monitoring an add sends: of the title's records, and of what its source reports later. */
 export interface AddMonitoring {
   readonly monitor: MonitorSelection;
@@ -243,7 +249,7 @@ export interface KindProfile<TId extends TitleId = TitleId> {
   /** Absent for a kind whose downloads and calendar entries carry no label. */
   readonly label?: KindLabel | undefined;
   /** How a validated `media_search_again` input of this kind narrows its title. */
-  scope(request: SearchAgainInput): UnitScope;
+  scope(request: DeclaredSearchAgainInput): UnitScope;
   /** How a one-line summary names the scope a result repeats; empty for a whole title. */
   describeScope(fields: ScopeFields): string;
   /** The upstream monitoring a validated `media_add` input of this kind sends. */

@@ -41,11 +41,10 @@ import {
   ownRows,
   ownsDownloads,
   type QueueScope,
-  type TitleKind,
 } from "./kinds.js";
 import { type Resolution, resolutionOf } from "./resolution.js";
 import type { DownloadState, ReportedDownload } from "./schemas.js";
-import type { NumberedPart, UnitParts } from "./units.js";
+import type { NumberedPart, TitleId, UnitParts } from "./units.js";
 
 export { episodesLabel } from "./units.js";
 
@@ -1064,12 +1063,12 @@ function resolutionOfDownload(download: Download): Resolution | undefined {
 }
 
 /** One download as `media_status` reports it. */
-export function reportDownload(
-  title: { readonly kind: TitleKind; readonly id: number; readonly title?: string | undefined },
+export function reportDownload<TKind extends DeclaredKind, TId extends TitleId>(
+  title: { readonly kind: TKind; readonly id: TId; readonly title?: string | undefined },
   download: Download,
   judgement: Judgement,
   episodes: string | undefined,
-): ReportedDownload {
+): Omit<ReportedDownload, "kind" | "id"> & { readonly kind: TKind; readonly id: TId } {
   const resolution = resolutionOfDownload(download);
   const progress = judgement.state === "downloading" ? progressOf(download.rows[0]) : undefined;
   return {
