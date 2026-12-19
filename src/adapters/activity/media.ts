@@ -138,6 +138,23 @@ const queueRecordSchema = z.object({
 
 type QueueUpstream = z.infer<typeof queueRecordSchema>;
 
+/**
+ * What a whole-queue read establishes for every row: which row it is and which
+ * download it belongs to, and nothing else, so a row the resolution does not act on cannot stop the read with a
+ * malformed field. Only an application that acts on whole downloads — Lidarr,
+ * whose rows name an artist and an album — reads its queue this way.
+ */
+const queueIdentitySchema = queueRecordSchema.pick({ id: true, downloadId: true });
+
+/** The record and album a row is filed under, read only for a row acted on. */
+const queueAssociationSchema = queueRecordSchema.pick({ artistId: true, albumId: true });
+
+/** What a row the resolution acts on is also read for: its associations and its state. */
+const queueRowSchema = queueIdentitySchema.extend({
+  ...queueAssociationSchema.shape,
+  ...queueRecordSchema.pick({ status: true, trackedDownloadState: true }).shape,
+});
+
 const queueStatusSchema = z.object({
   totalCount: z.number().int(),
   count: z.number().int(),
@@ -495,6 +512,107 @@ async function findOnQueuePage(
   );
   const record = envelope.records.find((candidate) => candidate.id === request.queueItemId);
   return record === undefined ? undefined : mapQueueItem(profile, record, request.detail);
+}
+
+/**
+ * What one read of the whole queue established.
+ *
+ * `incomplete` is its own answer rather than a smaller one: a read that cannot
+ * show it holds every row — a queue longer than the scan bound, or an answer
+ * whose total is missing or disagrees with the rows it carries — has not seen
+ * every row of any download, and a row it does not hold is not shown absent.
+ */
+export type QueueSnapshot =
+  | { readonly status: "complete"; readonly rows: readonly QueueSnapshotRow[] }
+  | { readonly status: "incomplete" };
+
+/** One row of a whole-queue read. */
+export interface QueueSnapshotRow {
+  readonly queueItemId: number;
+  /** The salted digest of the download the row belongs to, where it names one. */
+  readonly downloadIdentity?: string | undefined;
+  /**
+   * The record the row is filed under, where it names one, read and checked
+   * only now, for a row the resolution acts on: a malformed one refuses this
+   * row, not the read.
+   */
+  readonly mediaId: () => number | undefined;
+  /**
+   * The row mapped whole, its state read and checked only now, for a row the
+   * resolution acts on: a malformed state refuses this row, not the read.
+   */
+  readonly item: () => QueueItem;
+}
+
+/**
+ * The whole queue of an application that acts on whole downloads, read once.
+ *
+ * One download can carry rows for several albums and several artists — a
+ * compilation, a split release — and the queue route offers no download
+ * filter, so the whole queue is read, rows of unknown artists included. A
+ * focused `queue/details` read is scoped to one artist and would miss the
+ * rest, so it never establishes a download's extent; an unscoped one answers
+ * unbounded, so it is never sent.
+ *
+ * The queue is read in one request, as one page the size of the scan bound.
+ * Lidarr 3.1.6.5079's `QueueController.GetQueue` builds each answer — its rows
+ * and its total — from one read of the queue it holds in memory, so one page
+ * is one consistent queue. Pages read one after another are not: the queue is
+ * re-read for each, and a row can move from a page not yet read onto one
+ * already read. The read is complete only when its total is a count the page
+ * could hold and the page holds exactly that many rows.
+ */
+export async function readQueueSnapshot(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  scanLimit = defaultScanLimit,
+): Promise<QueueSnapshot> {
+  const scope = profile.downloadScope;
+  const body = await client.get(mediaRoutes.queue, {
+    ...(scope.kind === "download" ? scope.include : profile.queueInclude),
+    page: 1,
+    pageSize: scanLimit,
+    sortKey: "timeleft",
+    sortDirection: "ascending",
+  });
+  const envelope = parseActivity(
+    pagedEnvelope(z.unknown()),
+    body,
+    profile.application,
+    mediaRoutes.queue,
+  );
+  const total = count(envelope.totalRecords);
+  if (
+    total === undefined ||
+    !Number.isInteger(total) ||
+    total < 0 ||
+    total > scanLimit ||
+    envelope.records.length !== total
+  ) {
+    return { status: "incomplete" };
+  }
+  const route = mediaRoutes.queue;
+  return {
+    status: "complete",
+    rows: envelope.records.map((record): QueueSnapshotRow => {
+      const identity = parseActivity(queueIdentitySchema, record, profile.application, route);
+      return {
+        queueItemId: identity.id,
+        downloadIdentity: downloadIdentity(identity.downloadId),
+        mediaId: () =>
+          mediaIdOf(
+            profile,
+            parseActivity(queueAssociationSchema, record, profile.application, route),
+          ),
+        item: () =>
+          mapQueueItem(
+            profile,
+            parseActivity(queueRowSchema, record, profile.application, route),
+            "summary",
+          ),
+      };
+    }),
+  };
 }
 
 /** Every queue row filed under one series or movie, in the order upstream listed them. */
