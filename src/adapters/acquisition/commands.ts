@@ -8,6 +8,7 @@ import {
 } from "../../state/jobs.js";
 import { safeText } from "../activity/parse.js";
 import { recordRoutes } from "../library/changes.js";
+import { isMediaApplication } from "../library/model.js";
 import {
   flag,
   parseUpstream,
@@ -16,6 +17,7 @@ import {
   upstreamId,
   upstreamText,
 } from "../library/parse.js";
+import { mediaApplicationProfiles } from "../media-application.js";
 import { safeReason } from "./parse.js";
 import type { SearchStartRequest, SearchStartTarget } from "./requests.js";
 
@@ -37,8 +39,8 @@ export const searchCommandRoutes = { command: "command" } as const;
  * The upstream command each target compiles to, per application.
  *
  * This table is the allowlist. `missing` and `cutoff_unmet` are the two targets
- * both applications model, and they compile to different names on each, which
- * is the whole reason the table is keyed by both.
+ * every media application models, and they compile to a different name on
+ * each, which is the whole reason the table is keyed by application.
  */
 const commandNames: Readonly<
   Record<SearchStartTarget, Readonly<Partial<Record<ApplicationId, string>>>>
@@ -47,8 +49,18 @@ const commandNames: Readonly<
   sonarr_season: { sonarr: "SeasonSearch" },
   sonarr_series: { sonarr: "SeriesSearch" },
   radarr_movie: { radarr: "MoviesSearch" },
-  missing: { sonarr: "MissingEpisodeSearch", radarr: "MissingMoviesSearch" },
-  cutoff_unmet: { sonarr: "CutoffUnmetEpisodeSearch", radarr: "CutoffUnmetMoviesSearch" },
+  lidarr_album: { lidarr: "AlbumSearch" },
+  lidarr_artist: { lidarr: "ArtistSearch" },
+  missing: {
+    sonarr: "MissingEpisodeSearch",
+    radarr: "MissingMoviesSearch",
+    lidarr: "MissingAlbumSearch",
+  },
+  cutoff_unmet: {
+    sonarr: "CutoffUnmetEpisodeSearch",
+    radarr: "CutoffUnmetMoviesSearch",
+    lidarr: "CutoffUnmetAlbumSearch",
+  },
 };
 
 /** The command one target would send to one application, if it may send one. */
@@ -86,7 +98,11 @@ function monitoredFilter(monitoredOnly: boolean): UpstreamBody {
  * published schema without a payload here fails to compile rather than being
  * sent as a bare command name that would search something else.
  */
-function commandBody(name: string, request: SearchStartRequest): UpstreamBody {
+function commandBody(
+  application: ApplicationId,
+  name: string,
+  request: SearchStartRequest,
+): UpstreamBody {
   switch (request.target) {
     case "sonarr_episode":
       return { name, episodeIds: [...request.episodeIds] };
@@ -96,10 +112,25 @@ function commandBody(name: string, request: SearchStartRequest): UpstreamBody {
       return { name, seriesId: request.seriesId };
     case "radarr_movie":
       return { name, movieIds: [...request.movieIds] };
+    case "lidarr_album":
+      return { name, albumIds: [...request.albumIds] };
+    case "lidarr_artist":
+      return { name, artistId: request.artistId };
     case "missing":
     case "cutoff_unmet":
-      return { name, ...monitoredFilter(request.monitoredOnly) };
+      // An application whose command searches monitored media only reads no
+      // filter, and the tool layer has already refused asking it for more.
+      return wantedSearchOf(application) === "monitored_only"
+        ? { name }
+        : { name, ...monitoredFilter(request.monitoredOnly) };
   }
+}
+
+/** What one application's wanted-list searches can be asked to cover. */
+export function wantedSearchOf(application: ApplicationId): "filterable" | "monitored_only" {
+  return isMediaApplication(application)
+    ? mediaApplicationProfiles[application].wantedSearch
+    : "filterable";
 }
 
 /**
@@ -131,6 +162,9 @@ function commandMessage(value: string | null | undefined): string | undefined {
   return safeReason(safeText(value));
 }
 
+/** The record kinds an automatic search can name. */
+type SearchedKind = "series" | "episode" | "movie" | "album" | "artist";
+
 /** The half of a searched record whose change or disappearance matters. */
 const searchedRecordSchema = z.object({
   id: upstreamId,
@@ -161,7 +195,7 @@ function recordState(kind: string, record: z.infer<typeof searchedRecordSchema>)
 async function readRecord(
   client: UpstreamClient,
   application: ApplicationId,
-  kind: "series" | "episode" | "movie",
+  kind: SearchedKind,
   id: number,
 ): Promise<string> {
   const route = `${recordRoutes[kind]}/${id}`;
@@ -177,7 +211,7 @@ async function readRecord(
 /** The records one request names, and the kind each of them is. */
 function searchedRecords(
   request: SearchStartRequest,
-): readonly { readonly kind: "series" | "episode" | "movie"; readonly id: number }[] {
+): readonly { readonly kind: SearchedKind; readonly id: number }[] {
   switch (request.target) {
     case "sonarr_episode":
       return request.episodeIds.map((id) => ({ kind: "episode" as const, id }));
@@ -186,6 +220,10 @@ function searchedRecords(
       return [{ kind: "series", id: request.seriesId }];
     case "radarr_movie":
       return request.movieIds.map((id) => ({ kind: "movie" as const, id }));
+    case "lidarr_album":
+      return request.albumIds.map((id) => ({ kind: "album" as const, id }));
+    case "lidarr_artist":
+      return [{ kind: "artist", id: request.artistId }];
     case "missing":
     case "cutoff_unmet":
       // A wanted-list search names no record. Its scope is the whole library,
@@ -349,7 +387,7 @@ export async function startSearchCommand(
 ): Promise<StartedCommand> {
   const route = searchCommandRoutes.command;
   const accepted = readAcceptedCommand(
-    await client.post(route, commandBody(name, request)),
+    await client.post(route, commandBody(application, name, request)),
     application,
     route,
   );

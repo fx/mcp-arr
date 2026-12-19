@@ -245,6 +245,8 @@ export const sampleBranchInputs: Readonly<Record<ToolName, readonly Record<strin
     { target: "sonarr_episode", episode: sampleReferences.media },
     { target: "sonarr_season", series: sampleReferences.media, seasonNumber: 2 },
     { target: "radarr_movie", movie: sampleReferences.media },
+    { target: "lidarr_album", album: sampleReferences.media },
+    { target: "lidarr_artist", artist: sampleReferences.media },
     { target: "prowlarr_aggregate", term: "example" },
   ],
   arr_import_inspect: [
@@ -263,6 +265,8 @@ export const sampleBranchInputs: Readonly<Record<ToolName, readonly Record<strin
     { target: "sonarr_season", mode: "plan", series: sampleReferences.media, seasonNumber: 2 },
     { target: "sonarr_series", mode: "plan", series: sampleReferences.media },
     { target: "radarr_movie", mode: "plan", movies: [sampleReferences.media] },
+    { target: "lidarr_album", mode: "plan", albums: [sampleReferences.media] },
+    { target: "lidarr_artist", mode: "plan", artist: sampleReferences.media },
     // A wanted-list search names the one application it runs on: the mutation
     // envelope carries one job and one receipt, so the published schema
     // requires the application rather than defaulting to both.

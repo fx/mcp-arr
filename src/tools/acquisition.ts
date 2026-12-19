@@ -3,6 +3,7 @@ import {
   readSearchTargets,
   searchCommandName,
   startSearchCommand,
+  wantedSearchOf,
 } from "../adapters/acquisition/commands.js";
 import {
   type ReleaseGrabRequest,
@@ -191,6 +192,10 @@ function mediaContextKey(request: ReleaseSearchRequest): string {
       return mediaRefKey(seasonRef("sonarr", request.seriesId, request.seasonNumber));
     case "radarr_movie":
       return mediaRefKey(mediaRef("radarr", "movie", request.movieId));
+    case "lidarr_album":
+      return mediaRefKey(mediaRef("lidarr", "album", request.albumId));
+    case "lidarr_artist":
+      return mediaRefKey(mediaRef("lidarr", "artist", request.artistId));
     case "prowlarr_aggregate":
       return `prowlarr:term:${queryDigest([request.term])}`;
   }
@@ -278,6 +283,17 @@ function publishRelease(release: ReleaseCandidate, reference: string): Published
           movieTitles: list(release.radarr.movieTitles),
           year: release.radarr.year,
           edition: release.radarr.edition,
+        },
+      };
+    case "lidarr":
+      return {
+        ...base,
+        application: "lidarr",
+        lidarr: {
+          searched: release.lidarr.searched,
+          artistName: release.lidarr.artistName,
+          albumTitle: release.lidarr.albumTitle,
+          discography: release.lidarr.discography,
         },
       };
     case "prowlarr":
@@ -389,6 +405,18 @@ function buildSearchRequest(
       return movieId.ok
         ? { ok: true, value: { ...base, target: "radarr_movie", movieId: movieId.value } }
         : movieId;
+    }
+    case "lidarr_album": {
+      const albumId = resolveUpstreamId(invocation, input.album, "album", "album");
+      return albumId.ok
+        ? { ok: true, value: { ...base, target: "lidarr_album", albumId: albumId.value } }
+        : albumId;
+    }
+    case "lidarr_artist": {
+      const artistId = resolveUpstreamId(invocation, input.artist, "artist", "artist");
+      return artistId.ok
+        ? { ok: true, value: { ...base, target: "lidarr_artist", artistId: artistId.value } }
+        : artistId;
     }
     case "prowlarr_aggregate":
       return { ok: true, value: { ...base, target: "prowlarr_aggregate", term: input.term } };
@@ -814,6 +842,30 @@ function buildSearchStart(
           }
         : ids;
     }
+    case "lidarr_album": {
+      const ids = resolveUpstreamIds(invocation, input.albums, "album", "albums");
+      return ids.ok
+        ? {
+            ok: true,
+            value: {
+              request: { target: "lidarr_album", albumIds: ids.value },
+              references: input.albums,
+            },
+          }
+        : ids;
+    }
+    case "lidarr_artist": {
+      const artistId = resolveUpstreamId(invocation, input.artist, "artist", "artist");
+      return artistId.ok
+        ? {
+            ok: true,
+            value: {
+              request: { target: "lidarr_artist", artistId: artistId.value },
+              references: [input.artist],
+            },
+          }
+        : artistId;
+    }
     case "missing":
     case "cutoff_unmet":
       return {
@@ -864,6 +916,24 @@ function readSearchStart(invocation: OperationInvocation): Resolved<SearchStartI
       error: createToolError({
         code: "unsupported_capability",
         message: `${invocation.application}: the ${input.target} automatic search is not available on this application`,
+        application: invocation.application,
+      }),
+    };
+  }
+
+  // An application whose wanted-list commands search monitored media only
+  // cannot be asked to search past it, and sending the command anyway would
+  // run a narrower search than the caller asked for while reporting success.
+  if (
+    (input.target === "missing" || input.target === "cutoff_unmet") &&
+    !input.monitoredOnly &&
+    wantedSearchOf(invocation.application) === "monitored_only"
+  ) {
+    return {
+      ok: false,
+      error: createToolError({
+        code: "unsupported_capability",
+        message: `${invocation.application}: the ${input.target} search covers monitored media only on this application; ask for monitoredOnly: true`,
         application: invocation.application,
       }),
     };
@@ -930,6 +1000,8 @@ function scopeKeys(request: SearchStartRequest): readonly string[] {
     case "sonarr_episode":
     case "sonarr_series":
     case "radarr_movie":
+    case "lidarr_album":
+    case "lidarr_artist":
       return [];
   }
 }
@@ -945,18 +1017,39 @@ function scopeKeys(request: SearchStartRequest): readonly string[] {
  * claimed to be. A search for named records states how many.
  */
 function searchStartEffect(application: ApplicationId, intent: SearchStartIntent): Effect {
-  const request = intent.selection.request;
-  const scope =
-    request.target === "missing" || request.target === "cutoff_unmet"
-      ? request.monitoredOnly
-        ? "every monitored wanted item"
-        : "the application's own default wanted scope"
-      : `${intent.selection.references.length} selected item(s)`;
   return {
     application,
     severity: "consequential",
-    summary: `run ${intent.command} for ${scope}, which may grab and download releases`,
+    summary: `run ${intent.command} for ${searchScope(intent)}, which may grab and download releases`,
   };
+}
+
+/**
+ * What one search covers, including whether that is unmonitored media too.
+ *
+ * Lidarr's two targeted searches differ in exactly that, and in the direction
+ * a caller would not guess: an album search searches every album it names,
+ * monitored or not, while an artist search covers only the artist's monitored
+ * albums.
+ */
+function searchScope(intent: SearchStartIntent): string {
+  const request = intent.selection.request;
+  switch (request.target) {
+    case "missing":
+    case "cutoff_unmet":
+      return request.monitoredOnly
+        ? "every monitored wanted item"
+        : "the application's own default wanted scope";
+    case "lidarr_album":
+      return `${intent.selection.references.length} selected album(s), whether or not each is monitored`;
+    case "lidarr_artist":
+      return "the selected artist's monitored albums only";
+    case "sonarr_episode":
+    case "sonarr_season":
+    case "sonarr_series":
+    case "radarr_movie":
+      return `${intent.selection.references.length} selected item(s)`;
+  }
 }
 
 /**

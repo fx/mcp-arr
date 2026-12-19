@@ -166,6 +166,7 @@ export const jobReferenceSchema = referenceSchema("job");
 export const referenceProperties = [
   "add",
   "album",
+  "albums",
   "artist",
   "candidate",
   "candidates",

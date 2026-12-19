@@ -110,9 +110,9 @@ Additionally:
 
 ## Tasks
 
-- [ ] Search, grab, and automatic search
-  - [ ] Capture `release` once with `--query artistId=` and `indexerflag`, cover the `albumId` variant by request assertion, add the `lidarr_album` and `lidarr_artist` release-search variants and grab support, and add the `lidarr_album` and `lidarr_artist` search-start targets and Lidarr's `missing` and `cutoff_unmet`, refusing `monitoredOnly: false`
-  - [ ] Test search normalization over the fixtures, the never-RSS rule, grab, each command body, disclosures, and the mutation matrix
+- [x] Search, grab, and automatic search
+  - [x] Capture `release` once with `--query artistId=` and `indexerflag`, cover the `albumId` variant by request assertion, add the `lidarr_album` and `lidarr_artist` release-search variants and grab support, and add the `lidarr_album` and `lidarr_artist` search-start targets and Lidarr's `missing` and `cutoff_unmet`, refusing `monitoredOnly: false`
+  - [x] Test search normalization over the fixtures, the never-RSS rule, grab, each command body, disclosures, and the mutation matrix
 - [ ] Queue, history, and blocklist changes
   - [ ] Extend queue resolution, `mark_history_failed`, and `remove_blocklist_record` to Lidarr with the four explicit flags, the complete-download scope walk with its bound refusal, and the multi-album, multi-artist disclosure, tested against a loopback stub through the mutation matrix
 - [ ] Guarded manual import
