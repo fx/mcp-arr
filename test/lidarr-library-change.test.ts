@@ -932,8 +932,9 @@ describe("what a Lidarr monitoring change or edit rests on", () => {
   });
 });
 
-/** One apply's hold on its claims: the keys it held, and when. */
+/** One apply's hold on its claims: the keys it held, as it named them and sorted, and when. */
 interface Hold {
+  readonly requested: readonly string[];
   readonly keys: readonly string[];
   readonly started: number;
   ended?: number;
@@ -952,7 +953,7 @@ function recordingContext(): { context: ToolContext; holds: Hold[] } {
     runAll(keys, action) {
       return state.titleLocks.runAll(keys, async () => {
         tick += 1;
-        const hold: Hold = { keys: [...keys].sort(), started: tick };
+        const hold: Hold = { requested: [...keys], keys: [...keys].sort(), started: tick };
         holds.push(hold);
         try {
           return await action();
@@ -977,6 +978,17 @@ function recordingContext(): { context: ToolContext; holds: Hold[] } {
 
 function pause(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Waits for `condition`, failing the test if it does not hold within a second. */
+async function until(condition: () => boolean): Promise<void> {
+  for (let tries = 0; tries < 200; tries += 1) {
+    if (condition()) {
+      return;
+    }
+    await pause(5);
+  }
+  throw new Error("The awaited request never reached the instance");
 }
 
 describe("one writer per artist", () => {
@@ -1116,9 +1128,7 @@ describe("one writer per artist", () => {
 
     lidarr.delayWrites(40);
     const writing = edit({ monitorNewItems: "none" });
-    while (sent("PUT", `artist/${recordedArtist}`).length < 2) {
-      await pause(2);
-    }
+    await until(() => sent("PUT", `artist/${recordedArtist}`).length === 2);
     // Started while the write is held back, the removal reads only once it landed.
     const seen = await context.state.titleLocks.run(
       removal,
@@ -1126,6 +1136,74 @@ describe("one writer per artist", () => {
     );
     expect((await writing).status).toBe("ok");
     expect(seen).toBe("none");
+  });
+
+  it("answers two overlapping applies of one plan from one receipt, writing once", async () => {
+    const artist = await artistRecord();
+    const planned = await change({
+      intent: "edit_media",
+      mode: "plan",
+      items: [artist.reference],
+      changes: { monitorNewItems: "none" },
+    });
+    expect(planned.status).toBe("ok");
+    const apply = { mode: "apply", plan: planned.mutation?.plan };
+    lidarr.delayWrites(40);
+    const before = lidarr.requests.length;
+
+    // Both find no receipt before either writes; the one that waits for the
+    // claim finds the other's once it holds it, rather than a stale plan.
+    const results = await Promise.all([change(apply), change(apply)]);
+
+    expect(results.map((result) => result.status)).toEqual(["ok", "ok"]);
+    expect(writesSince(before)).toHaveLength(1);
+    expect(results[1]?.mutation?.receipt).toEqual(results[0]?.mutation?.receipt);
+    expect(results[0]?.mutation?.receipt?.state).toBe("succeeded");
+    const replayed = results.filter((result) =>
+      outcome(result).warnings.includes(
+        "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+      ),
+    );
+    expect(replayed).toHaveLength(1);
+  });
+
+  it("finds a selection's claims four items at a time, in item order whichever answers first", async () => {
+    const ids = [17, 18, 19, 20, 21, 22];
+    const artists: Published[] = [];
+    for (const id of ids) {
+      artists.push(await artistRecord(String(id)));
+    }
+    const recording = recordingContext();
+    // Every artist read is held back until the test answers it, the first
+    // batch in reverse order.
+    const held: (() => void)[] = [];
+    let holding = true;
+    lidarr.onRequest((request) =>
+      holding && request.method === "GET" && /^artist\/\d+$/u.test(request.route)
+        ? new Promise<void>((resolve) => held.push(resolve))
+        : undefined,
+    );
+
+    const writing = change(
+      {
+        intent: "set_monitoring",
+        mode: "apply",
+        items: artists.map((artist) => artist.reference),
+        monitored: false,
+      },
+      recording.context,
+    );
+    await until(() => held.length === 4);
+    await pause(30);
+    expect(held).toHaveLength(4);
+    holding = false;
+    for (const answer of held.reverse()) {
+      answer();
+      await pause(5);
+    }
+
+    expect((await writing).status).toBe("ok");
+    expect(recording.holds.map((hold) => hold.requested)).toEqual([ids.map(claimOf)]);
   });
 
   it("holds no claim once a write is refused, fails upstream, or names an artist it cannot key", async () => {

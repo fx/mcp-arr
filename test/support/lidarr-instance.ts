@@ -46,6 +46,8 @@ export interface LidarrFailure {
   readonly delayMs?: number;
 }
 
+type RequestHook = (request: LidarrRequest) => unknown;
+
 export interface LidarrInstance {
   readonly url: string;
   readonly apiKey: string;
@@ -79,9 +81,10 @@ export interface LidarrInstance {
   delayWrites(ms: number): void;
   /**
    * Runs `hook` on each request as it arrives, before it is answered, so a test
-   * can change the library between two reads; `undefined` removes it.
+   * can change the library between two reads; `undefined` removes it. A read
+   * whose hook returns a promise is answered once that promise settles.
    */
-  onRequest(hook: ((request: LidarrRequest) => void) | undefined): void;
+  onRequest(hook: RequestHook | undefined): void;
   close(): Promise<void>;
 }
 
@@ -138,7 +141,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let monitoredOnly: readonly number[] | undefined;
   let loseAnswers = false;
   let writeDelay = 0;
-  let requestHook: ((request: LidarrRequest) => void) | undefined;
+  let requestHook: RequestHook | undefined;
   // Well clear of every identifier the recorded fixtures use, so a started
   // command is always distinguishable from one that was already there.
   let nextCommandId = 95_001;
@@ -343,7 +346,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       (body) => {
         const arrived = { method, route, query: queryOf(url), body };
         requests.push(arrived);
-        requestHook?.(arrived);
+        const held = requestHook?.(arrived);
         if (request.headers["x-api-key"] !== apiKey) {
           send(response, 401, { message: "unauthorized" });
           return;
@@ -363,6 +366,10 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           return;
         }
         if (method === "GET") {
+          if (held instanceof Promise) {
+            void held.then(() => handleRead(response, route, url));
+            return;
+          }
           handleRead(response, route, url);
           return;
         }

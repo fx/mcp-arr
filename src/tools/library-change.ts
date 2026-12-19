@@ -2188,7 +2188,8 @@ export const libraryChangePreconditions: PreconditionReader = async (invocation)
  * precondition read under them, which reports the titles it decided on. Every
  * read here is therefore advisory: each record is read once, and one that
  * cannot be read claims nothing, leaving the read under the claims to decide
- * and to report the failure.
+ * and to report the failure. Items are looked up a few at a time, and their
+ * keys are returned in item order, whichever read answers first.
  */
 export const libraryChangeClaims: ClaimReader = async (invocation) => {
   const application = mediaApplicationOf(invocation);
@@ -2216,15 +2217,14 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     return answer;
   };
 
-  const keys: string[] = [];
-  for (const reference of intent.value.items) {
+  const claimOf = async (reference: string): Promise<string | undefined> => {
     const identity = resolveMediaIdentity(invocation, reference, "items");
     if (!identity.ok || !isRecordKind(identity.value.kind)) {
-      continue;
+      return undefined;
     }
     const kind = identity.value.kind;
     if (recordApplications[kind] !== application.value) {
-      continue;
+      return undefined;
     }
     const record = await read(kind, identity.value.id);
     const titleId = record === undefined ? undefined : titleIdOf(record, profile);
@@ -2234,13 +2234,22 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
         : titleId === undefined
           ? undefined
           : await read(profile.record.kind, titleId);
-    const key = title === undefined ? undefined : titleClaim(profile, title);
-    if (key !== undefined) {
-      keys.push(key);
-    }
+    return title === undefined ? undefined : titleClaim(profile, title);
+  };
+
+  // Every read above settles rather than rejects, so a batch never abandons
+  // a read still in flight.
+  const keys: string[] = [];
+  const items = intent.value.items;
+  for (let index = 0; index < items.length; index += claimConcurrency) {
+    const found = await Promise.all(items.slice(index, index + claimConcurrency).map(claimOf));
+    keys.push(...found.filter((key) => key !== undefined));
   }
   return keys;
 };
+
+/** How many items' claims are looked up at once. */
+const claimConcurrency = 4;
 
 function itemOutcome(
   reference: string,
