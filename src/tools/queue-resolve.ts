@@ -195,14 +195,25 @@ function itemObservations(items: readonly ItemValidation[]): readonly ReadSetObs
 /**
  * What each download a selected row belongs to covers, for the read set.
  *
- * The rows by queue id, album, and artist, sorted, so an apply whose fresh walk
- * finds any row added to or gone from the download — or moved to another album
- * or artist — is refused as a stale plan.
+ * The download's salted digest, and its rows by queue id, album, and artist,
+ * sorted, so an apply whose fresh walk finds any row added to or gone from the
+ * download — or moved to another album or artist — is refused as a stale plan,
+ * and so is one whose row now belongs to another download, though every row it
+ * reads names what the plan's did. The digest is only ever compared, inside
+ * the fingerprint the read set is kept as.
  */
 function downloadObservations(items: readonly ItemValidation[]): readonly ReadSetObservation[] {
   return items.flatMap((item) =>
     item.status === "ok" && item.download !== undefined
-      ? [{ key: `download:${item.reference}`, value: downloadExtent(item.download) }]
+      ? [
+          {
+            key: `download:${item.reference}`,
+            value: {
+              download: item.download[0]?.origin?.downloadIdentity ?? null,
+              rows: downloadExtent(item.download),
+            },
+          },
+        ]
       : [],
   );
 }
@@ -270,9 +281,10 @@ function downloadEffects(
  * acts on whole downloads.
  *
  * One walk of the paged queue answers every selected row at once. A row whose
- * download cannot be identified, or a walk the scan bound cut short, cannot
- * establish what a delete acts on: the first refuses that row and the second
- * the whole plan, as a conflict that proves no effect.
+ * download cannot be identified, or a walk the scan bound cut short or the
+ * queue changed under, cannot establish what a delete acts on: the first
+ * refuses that row and the others the whole plan, as a conflict that proves no
+ * effect.
  */
 async function withDownloads(
   invocation: OperationInvocation,
@@ -300,12 +312,14 @@ async function withDownloads(
   } catch (error) {
     return { blocked: toolErrorForThrown(error, application) };
   }
-  if (walked.status === "cut_short") {
+  if (walked.status !== "complete") {
     return {
       blocked: toolError(
         "conflict",
         application,
-        "the download's full extent could not be read within this server's queue scan bound, so what resolving it acts on is not established; nothing was sent",
+        walked.status === "cut_short"
+          ? "the download's full extent could not be read within this server's queue scan bound, so what resolving it acts on is not established; nothing was sent"
+          : "the queue changed while it was read, so the download's full extent and what resolving it acts on are not established; nothing was sent",
       ),
     };
   }

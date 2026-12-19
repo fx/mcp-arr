@@ -1,7 +1,4 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { describeApplication } from "../src/applications.js";
-import type { FetchLike } from "../src/http/client.js";
-import { createWorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -12,22 +9,17 @@ import {
   startFixtureInstance,
 } from "./support/instance-server.js";
 import { fixtureBody } from "./support/library.js";
-import {
-  createTestToolContext,
-  jsonResponse,
-  lidarrEnvironment,
-  loadStatusFixtures,
-} from "./support/tool-context.js";
+import { createTestToolContext } from "./support/tool-context.js";
 
 /**
  * Lidarr queue resolution through the `arr` tools.
  *
  * A Lidarr queue row is one album of a download, and deleting it acts on the
  * whole download. The recorded instance holds no download of several albums,
- * so those cases run
- * against a stub answering inline rows shaped like the recorded ones; the
- * single-album cases run against the loopback stand-in over the recorded
- * fixtures. Every write is asserted on the stub that received it.
+ * so those cases run against the loopback stand-in answering inline rows
+ * shaped like the recorded ones; the single-album cases run against it over
+ * the recorded fixtures. Every write is asserted on the stand-in that received
+ * it.
  */
 
 const activity = findToolDefinition("arr_activity_query") as ToolDefinition;
@@ -162,7 +154,7 @@ describe("Lidarr queue resolution against the recorded queue", () => {
         includeAlbum: "true",
         page: "1",
         pageSize: "500",
-        sortKey: "timeleft",
+        sortKey: "added",
         sortDirection: "ascending",
       },
     ]);
@@ -198,94 +190,70 @@ describe("Lidarr queue resolution against the recorded queue", () => {
 /* Downloads no recorded instance holds                                        */
 /* -------------------------------------------------------------------------- */
 
-interface StubOptions {
-  /** The queue rows the paged route answers, in order. */
-  rows: () => readonly Record<string, unknown>[];
-  /** What the paged queue reports as its total, where it differs from the rows. */
-  total?: number;
+type Row = Record<string, unknown>;
+
+/** The queue transitions an instance received, as `queue/{id}` with their flags. */
+function deletes(lidarr: FixtureInstance) {
+  return lidarr.queueResolutions.map((resolution) => ({
+    route: `queue/${String(resolution.queueItemId)}`,
+    method: resolution.method,
+    query: resolution.flags,
+  }));
 }
 
-interface Stub {
-  readonly context: ToolContext;
-  readonly deleted: { readonly route: string; readonly query: Record<string, string> }[];
-  readonly sent: string[];
-  readonly reads: { readonly route: string; readonly query: URLSearchParams }[];
+/** Every queue transition that reached the instance, refused or performed. */
+function queueWrites(lidarr: FixtureInstance): readonly string[] {
+  return lidarr.requests.filter((route) => /^queue\/(grab\/)?\d+$/u.test(route));
+}
+
+/** The pages a paged `queue` read asked for since some point, with their size. */
+function queuePages(lidarr: FixtureInstance, since: number) {
+  return lidarr.searches
+    .slice(since)
+    .filter((search) => search.route === "queue")
+    .map((search) => [search.query.get("page"), search.query.get("pageSize")]);
 }
 
 describe("Lidarr downloads of several albums", () => {
-  let queueRecord: Record<string, unknown>;
-  let statuses: Awaited<ReturnType<typeof loadStatusFixtures>>;
+  let queueRecord: Row;
 
   beforeAll(async () => {
-    const queue = await fixtureBody<{ records: Record<string, unknown>[] }>("lidarr", "queue");
+    const queue = await fixtureBody<{ records: Row[] }>("lidarr", "queue");
     const row = queue.records.find((record) => record.status === "warning");
     if (row === undefined) {
       throw new Error("Expected a recorded queue row");
     }
     queueRecord = row;
-    statuses = await loadStatusFixtures();
   });
 
   /** One row of a download, shaped like the recorded one. */
-  function row(id: number, artistId: number, albumId: number, downloadId: string) {
+  function row(id: number, artistId: number, albumId: number, downloadId: string): Row {
     return { ...queueRecord, id, artistId, albumId, downloadId };
   }
 
-  function stub(options: StubOptions): Stub {
-    const deleted: Stub["deleted"] = [];
-    const sent: string[] = [];
-    const reads: Stub["reads"] = [];
-    const prefix = `${describeApplication("lidarr").apiBasePath}/`;
-    const fetch: FetchLike = (input, init) => {
-      const url = new URL(input);
-      const route = url.pathname.slice(url.pathname.indexOf(prefix) + prefix.length);
-      const query = url.searchParams;
-      if (init.method === "DELETE") {
-        deleted.push({ route, query: Object.fromEntries(query) });
-        return Promise.resolve(new Response(null, { status: 200 }));
-      }
-      if (init.method === "POST" || init.method === "PUT") {
-        sent.push(`${init.method} ${route}`);
-        return Promise.resolve(jsonResponse({}));
-      }
-      reads.push({ route, query });
-      const rows = options.rows();
-      switch (route) {
-        case "system/status":
-          return Promise.resolve(jsonResponse(statuses.get("lidarr")?.body));
-        case "queue": {
-          const page = Number(query.get("page"));
-          const size = Number(query.get("pageSize"));
-          return Promise.resolve(
-            jsonResponse({
-              page,
-              pageSize: size,
-              totalRecords: options.total ?? rows.length,
-              records: rows.slice((page - 1) * size, page * size),
-            }),
-          );
-        }
-        case "queue/details": {
-          // Scoped to one artist, as the real route is: it never answers the
-          // other artists' rows of the same download.
-          const artist = query.get("artistId");
-          return Promise.resolve(
-            jsonResponse(rows.filter((record) => String(record.artistId) === artist)),
-          );
-        }
-        default:
-          return Promise.resolve(jsonResponse({ message: "not found" }, 404));
-      }
-    };
+  /** Rows of other downloads, enough to push a walk past its first page. */
+  function filler(length: number): Row[] {
+    return Array.from({ length }, (_, index) =>
+      row(10_000 + index, 30, 118, `example-download-${String(100 + index)}`),
+    );
+  }
+
+  /**
+   * The loopback stand-in answering these rows for its queue, with the page a
+   * paged read asked for, and a context pointed at it.
+   */
+  async function stub(
+    rows: (page: number | undefined) => readonly Row[],
+    queueTotal?: number,
+  ): Promise<{ context: ToolContext; lidarr: FixtureInstance }> {
+    const lidarr = await startFixtureInstance("lidarr", {
+      queueRows: rows,
+      ...(queueTotal === undefined ? {} : { queueTotal }),
+    });
+    started.push(lidarr);
     return {
-      context: createTestToolContext({
-        environment: lidarrEnvironment,
-        fetch,
-        state: createWorkflowState(),
-      }),
-      deleted,
-      sent,
-      reads,
+      lidarr,
+      context: createTestToolContext({ environment: instanceEnvironment([lidarr]) }),
     };
   }
 
@@ -295,7 +263,7 @@ describe("Lidarr downloads of several albums", () => {
       row(502, 9, 41, "example-download-9"),
       row(503, 9, 42, "example-download-10"),
     ];
-    const { context, deleted, reads } = stub({ rows: () => rows });
+    const { context, lidarr } = await stub(() => rows);
     const reference = await queueReference(context, 501);
 
     const planned = await call(queueResolve, context, {
@@ -314,9 +282,9 @@ describe("Lidarr downloads of several albums", () => {
     // The row's own state was read scoped to its artist; its download's extent
     // was not taken from that read, which answered one row of the two.
     expect(
-      reads
-        .filter((read) => read.route === "queue/details")
-        .map((read) => read.query.get("artistId")),
+      lidarr.searches
+        .filter((search) => search.route === "queue/details")
+        .map((search) => search.query.get("artistId")),
     ).toEqual(["7"]);
 
     const applied = await call(queueResolve, context, {
@@ -324,9 +292,10 @@ describe("Lidarr downloads of several albums", () => {
       plan: planned.mutation?.plan,
     });
     expect(onlyOutcome(applied).status).toBe("ok");
-    expect(deleted).toEqual([
+    expect(deletes(lidarr)).toEqual([
       {
         route: "queue/501",
+        method: "DELETE",
         query: {
           removeFromClient: "true",
           blocklist: "true",
@@ -353,12 +322,13 @@ describe("Lidarr downloads of several albums", () => {
       extra,
       [removeFromClient, blocklist, skipRedownload, changeCategory],
     ] of cases) {
-      const { context, deleted } = stub({ rows: () => [row(501, 7, 32, "example-download-9")] });
+      const { context, lidarr } = await stub(() => [row(501, 7, 32, "example-download-9")]);
       const reference = await queueReference(context, 501);
       await call(queueResolve, context, { intent, mode: "apply", items: [reference], ...extra });
-      expect(deleted, intent).toEqual([
+      expect(deletes(lidarr), intent).toEqual([
         {
           route: "queue/501",
+          method: "DELETE",
           query: { removeFromClient, blocklist, skipRedownload, changeCategory },
         },
       ]);
@@ -371,7 +341,7 @@ describe("Lidarr downloads of several albums", () => {
       status: "completed",
       trackedDownloadState: "importFailed",
     };
-    const { context, deleted, sent } = stub({ rows: () => [finished] });
+    const { context, lidarr } = await stub(() => [finished]);
     const reference = await queueReference(context, 501);
 
     const applied = await call(queueResolve, context, {
@@ -380,13 +350,12 @@ describe("Lidarr downloads of several albums", () => {
       items: [reference],
     });
     expect(onlyOutcome(applied).error?.code).toBe("unsupported_capability");
-    expect(deleted).toEqual([]);
-    expect(sent).toEqual([]);
+    expect(queueWrites(lidarr)).toEqual([]);
   });
 
   it("sends one delete for two selected rows of one download, and reports both", async () => {
     const rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
-    const { context, deleted } = stub({ rows: () => rows });
+    const { context, lidarr } = await stub(() => rows);
     const first = await queueReference(context, 501);
     const second = await queueReference(context, 502);
 
@@ -413,19 +382,19 @@ describe("Lidarr downloads of several albums", () => {
       [second, "ok"],
     ]);
     expect(items[1]?.warnings.join(" ")).toContain("nothing was sent for this item");
-    expect(deleted.map((entry) => entry.route)).toEqual(["queue/501"]);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
   });
 
   it("refuses a recorded plan as stale once the download gains or loses a row, sending nothing", async () => {
     const own = row(501, 7, 32, "example-download-9");
     const other = row(502, 9, 41, "example-download-9");
-    const changes: readonly (readonly [Record<string, unknown>[], Record<string, unknown>[]])[] = [
+    const changes: readonly (readonly [Row[], Row[]])[] = [
       [[own], [own, other]],
       [[own, other], [own]],
     ];
     for (const [before, after] of changes) {
       let rows = before;
-      const { context, deleted } = stub({ rows: () => rows });
+      const { context, lidarr } = await stub(() => rows);
       const reference = await queueReference(context, 501);
 
       const planned = await call(queueResolve, context, {
@@ -439,22 +408,41 @@ describe("Lidarr downloads of several albums", () => {
         plan: planned.mutation?.plan,
       });
       expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
-      expect(deleted).toEqual([]);
+      expect(queueWrites(lidarr)).toEqual([]);
     }
   });
 
+  it("refuses a recorded plan as stale once the row is moved to another download, sending nothing", async () => {
+    // The same queue id, album, and artist, now carried by another download:
+    // the extent by row is unchanged, and only the download it belongs to says
+    // the delete would act on something else.
+    let rows = [row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    const planned = await call(queueResolve, context, {
+      intent: "remove_from_client_and_delete_data",
+      mode: "plan",
+      items: [reference],
+    });
+    rows = [row(501, 7, 32, "example-download-11")];
+    const applied = await call(queueResolve, context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+    expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
+    expect(queueWrites(lidarr)).toEqual([]);
+  });
+
   it("finds the download's rows on every page of the walk", async () => {
-    const filler = Array.from({ length: 600 }, (_, index) =>
-      row(10_000 + index, 30, 118, `example-download-${String(100 + index)}`),
-    );
     const rows = [
       row(501, 7, 32, "example-download-9"),
-      ...filler,
+      ...filler(600),
       row(502, 9, 41, "example-download-9"),
     ];
-    const { context, reads } = stub({ rows: () => rows });
+    const { context, lidarr } = await stub(() => rows);
     const reference = await queueReference(context, 501);
-    const before = reads.length;
+    const before = lidarr.searches.length;
 
     const planned = await call(queueResolve, context, {
       intent: "ignore_tracking",
@@ -464,23 +452,63 @@ describe("Lidarr downloads of several albums", () => {
     expect(summaries(planned)).toContain(
       "act on the whole download this queue item belongs to, which covers 2 queue row(s): album 32 of artist 7, album 41 of artist 9",
     );
-    expect(
-      reads
-        .slice(before)
-        .filter((read) => read.route === "queue")
-        .map((read) => [read.query.get("page"), read.query.get("pageSize")]),
-    ).toEqual([
+    expect(queuePages(lidarr, before)).toEqual([
       ["1", "500"],
       ["2", "500"],
     ]);
   });
 
+  /**
+   * Queues that change under a walk, each answered page by page: the walk can
+   * only report rows it read from one queue, so each is refused rather than
+   * disclosed from rows that never stood together.
+   */
+  const unsettled: readonly (readonly [string, (page: number | undefined) => Row[], number?])[] = [
+    [
+      "a row shifts onto a page already read",
+      (page) => {
+        const own = row(501, 7, 32, "example-download-9");
+        const other = row(502, 9, 41, "example-download-9");
+        // By the second page the download's other row has sorted to the
+        // front, so the page the walk reads next never shows it.
+        return page === 2 ? [other, own, ...filler(600)] : [own, ...filler(600), other];
+      },
+    ],
+    [
+      "a page comes back short while rows remain",
+      () => [row(501, 7, 32, "example-download-9"), ...filler(600)],
+      602,
+    ],
+    [
+      "the total changes between pages",
+      (page) => [
+        row(501, 7, 32, "example-download-9"),
+        ...filler(600),
+        ...(page === 2 ? [row(502, 9, 41, "example-download-9")] : []),
+      ],
+    ],
+  ];
+
+  for (const [name, rows, total] of unsettled) {
+    it(`refuses as a conflict, sending nothing, when ${name}`, async () => {
+      const { context, lidarr } = await stub(rows, total);
+      const reference = await queueReference(context, 501);
+
+      const planned = await call(queueResolve, context, {
+        intent: "ignore_tracking",
+        mode: "plan",
+        items: [reference],
+      });
+      const error = onlyOutcome(planned).error;
+      expect(error?.code).toBe("conflict");
+      expect(error?.message).toContain("changed while it was read");
+      expect(queueWrites(lidarr)).toEqual([]);
+    });
+  }
+
   it("refuses as a conflict, sending nothing, when the walk reaches its bound first", async () => {
-    const filler = Array.from({ length: 5_000 }, (_, index) =>
-      row(10_000 + index, 30, 118, `example-download-${String(100 + index)}`),
-    );
-    const rows = [...filler, row(501, 7, 32, "example-download-9")];
-    const { context, deleted } = stub({ rows: () => rows });
+    const rows = [...filler(5_000), row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
     const reference = await queueReference(context, 10_000);
 
     for (const mode of ["plan", "apply"] as const) {
@@ -493,7 +521,7 @@ describe("Lidarr downloads of several albums", () => {
       expect(error?.code, mode).toBe("conflict");
       expect(error?.message).toContain("full extent could not be read");
     }
-    expect(deleted).toEqual([]);
+    expect(queueWrites(lidarr)).toEqual([]);
   });
 
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
@@ -504,7 +532,7 @@ describe("Lidarr downloads of several albums", () => {
         statusMessages: [{ title: "x", messages: [`see https://tracker.invalid/?key=${secret}`] }],
       },
     ];
-    const { context } = stub({ rows: () => rows });
+    const { context } = await stub(() => rows);
     const reference = await queueReference(context, 501);
 
     const planned = await call(queueResolve, context, {

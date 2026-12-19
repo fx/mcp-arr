@@ -506,10 +506,12 @@ const downloadWalkPageSize = defaultScanLimit / 10;
 /**
  * What walking the queue for the downloads of some rows established.
  *
- * `cut_short` is its own answer rather than a smaller one: a walk that reached
- * the scan bound before the queue ended has not seen every row of any download,
- * and a plan disclosing the rows it did see would understate what a delete
- * acts on.
+ * Neither refusal is a smaller answer. `cut_short` is a queue longer than the
+ * scan bound, whose every row the walk cannot read. `unsettled` is a queue
+ * that changed while it was read — a page that disagreed with the others about
+ * the total, repeated a row, or ended before the total was reached — so the
+ * rows the walk holds never stood in the queue together. A plan disclosing
+ * either set would understate what a delete acts on.
  */
 export type DownloadRows =
   | {
@@ -521,7 +523,8 @@ export type DownloadRows =
        */
       readonly rows: ReadonlyMap<number, readonly QueueItem[]>;
     }
-  | { readonly status: "cut_short" };
+  | { readonly status: "cut_short" }
+  | { readonly status: "unsettled" };
 
 /**
  * Every queue row of the download each of some rows belongs to, whatever
@@ -530,11 +533,18 @@ export type DownloadRows =
  * One download can carry rows for several albums and several artists — a
  * compilation, a split release — and the queue route offers no download
  * filter, so the paged `queue` is walked page by page, rows of unknown artists
- * included, under the scan bound. Each selected row is found on the walk
- * itself and its download's rows are matched on the salted digest the walk
- * read for it, so the extent comes from one consistent read. A focused
- * `queue/details` read is scoped to one artist and would miss the rest, so it
- * never establishes a download's extent.
+ * included, under the scan bound. A focused `queue/details` read is scoped to
+ * one artist and would miss the rest, so it never establishes a download's
+ * extent.
+ *
+ * The walk is complete only when its pages read one queue: every page reports
+ * the same total, no row appears twice, and the distinct rows read reach that
+ * total before any page comes back short. Lidarr 3.1.6.5079 sorts and pages
+ * its whole queue in memory on every request, so a row can move between pages
+ * as the queue changes; and a page past the end answers the last page again.
+ * The walk is ordered by when each download was grabbed, which a download
+ * keeps while it runs, rather than by time left, which changes as it runs —
+ * no order Lidarr offers is fixed, so the checks above are what decide.
  */
 export async function readDownloadRows(
   client: UpstreamClient,
@@ -544,14 +554,15 @@ export async function readDownloadRows(
 ): Promise<DownloadRows> {
   const byDownload = new Map<string, QueueItem[]>();
   const selected = new Map<number, string>();
+  const read = new Set<number>();
   const pageSize = Math.min(downloadWalkPageSize, scanLimit);
-  let seen = 0;
-  for (let page = 1; seen < scanLimit; page += 1) {
+  let total: number | undefined;
+  for (let page = 1; page <= Math.ceil(scanLimit / pageSize); page += 1) {
     const body = await client.get(mediaRoutes.queue, {
       ...profile.queueInclude,
       page,
       pageSize,
-      sortKey: "timeleft",
+      sortKey: "added",
       sortDirection: "ascending",
     });
     const envelope = parseActivity(
@@ -560,7 +571,19 @@ export async function readDownloadRows(
       profile.application,
       mediaRoutes.queue,
     );
+    const reported = count(envelope.totalRecords);
+    if (reported === undefined || (total !== undefined && reported !== total)) {
+      return { status: "unsettled" };
+    }
+    total = reported;
+    if (total > scanLimit) {
+      return { status: "cut_short" };
+    }
     for (const record of envelope.records) {
+      if (read.has(record.id)) {
+        return { status: "unsettled" };
+      }
+      read.add(record.id);
       const identity = downloadIdentity(record.downloadId);
       if (identity === undefined) {
         continue;
@@ -572,9 +595,10 @@ export async function readDownloadRows(
       rows.push(mapQueueItem(profile, record, "summary"));
       byDownload.set(identity, rows);
     }
-    seen += envelope.records.length;
-    const total = count(envelope.totalRecords);
-    if (envelope.records.length < pageSize || (total !== undefined && seen >= total)) {
+    if (read.size > total) {
+      return { status: "unsettled" };
+    }
+    if (read.size === total) {
       return {
         status: "complete",
         rows: new Map(
@@ -584,6 +608,9 @@ export async function readDownloadRows(
           ]),
         ),
       };
+    }
+    if (envelope.records.length < pageSize) {
+      return { status: "unsettled" };
     }
   }
   return { status: "cut_short" };
