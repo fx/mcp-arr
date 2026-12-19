@@ -192,10 +192,22 @@ function rowVerdict(item: QueueItem): RowVerdict {
   if (status === "download_client_unavailable") {
     return { state: "stuck", cause: "unavailable" };
   }
-  // An import that failed goes to a person even where the download reads as
-  // failed too: replacing it would blocklist a release that downloaded.
-  if (trackedState === "import_failed") {
-    return { state: "stuck", cause: "import_failed" };
+  const needsPerson: StuckCause | undefined =
+    trackedState === "import_failed"
+      ? "import_failed"
+      : trackedState === "import_blocked" || (trackedState === "import_pending" && troubled)
+        ? "import_blocked"
+        : undefined;
+  // Where acting on the row acts on its whole download, an import a person
+  // has to see to goes to them even where the download reads as failed too:
+  // replacing it would blocklist a release that downloaded. Elsewhere the
+  // table reads as it always has.
+  if (
+    needsPerson !== undefined &&
+    isMediaApplication(item.application) &&
+    profileFor(item.application).downloadScope.kind === "download"
+  ) {
+    return { state: "stuck", cause: needsPerson };
   }
   if (status === "failed" || (trackedState !== undefined && failedStates.has(trackedState))) {
     return { state: "stuck", cause: "failed" };
@@ -599,6 +611,16 @@ export async function judgeDownload(
   ) {
     return { state: "stuck", remedy: "none", reason: downloadReasons.importByHand };
   }
+  // Where acting on an entry acts on its whole download, the entries it acts
+  // through are claimed with it — consulted only, by a caller that acts on
+  // nothing — and held while its outcome is pending, so an entry that comes
+  // back under another download identifier is not acted on a second time.
+  if (
+    profileFor(application).downloadScope.kind === "download" &&
+    !guard.reserve(download.rows.map(queueEntryKey))
+  ) {
+    return { state: "stuck", remedy: "none", reason: downloadReasons.alreadyFixing };
+  }
   const extent = await extentProblem(adapter, application, mediaId, download);
   if (extent !== undefined) {
     return { state: "stuck", remedy: "none", reason: extent };
@@ -703,7 +725,7 @@ async function extentProblem(
  * download's own, so an entry that comes back under another download
  * identifier is still the entry an earlier action holds.
  */
-export function queueEntryKey(row: QueueItem): string {
+function queueEntryKey(row: QueueItem): string {
   return `${row.application}\u0000entry:${row.context.queueItemId}`;
 }
 
@@ -718,6 +740,20 @@ export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScop
     return scoped(title);
   }
   return ownsDownloads(kind) ? ownRows(title) : undefined;
+}
+
+/**
+ * Whether a claim whose outcome is unknown is released for want of evidence,
+ * its hold bound having passed. Where acting on one entry acts on its whole
+ * download it never is: only a complete read of the whole queue without the
+ * download releases it, and until then doubt keeps it, as the claim map's
+ * bound caps.
+ */
+function holdExpired(context: MediaContext, claimed: PendingOutcome): boolean {
+  const application = claimed.application;
+  const whole =
+    isMediaApplication(application) && profileFor(application).downloadScope.kind === "download";
+  return !whole && context.clock.now() - claimed.attemptedAt >= uncertainHoldMs;
 }
 
 /** One read of the whole queue, shared by every check that asks for it. */
@@ -825,7 +861,7 @@ async function uncertainImportSettled(
   snapshot: QueueSnapshotRead,
 ): Promise<boolean> {
   const age = context.clock.now() - claimed.attemptedAt;
-  if (age >= uncertainHoldMs) {
+  if (holdExpired(context, claimed)) {
     return true;
   }
   const application = claimed.application;
@@ -876,7 +912,7 @@ async function uncertainReplacementSettled(
   claimed: PendingOutcome,
   snapshot: QueueSnapshotRead,
 ): Promise<boolean> {
-  if (context.clock.now() - claimed.attemptedAt >= uncertainHoldMs) {
+  if (holdExpired(context, claimed)) {
     return true;
   }
   const application = claimed.application;

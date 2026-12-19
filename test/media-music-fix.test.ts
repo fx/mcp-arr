@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
-import { downloadReasons } from "../src/tools/media/downloads.js";
+import { downloadReasons, uncertainHoldMs } from "../src/tools/media/downloads.js";
 import { notInLibraryError } from "../src/tools/media/errors.js";
 import { type DeclaredFixResult, fixReasons, fixTitle } from "../src/tools/media/fix.js";
 import {
@@ -291,12 +291,41 @@ describe("media_fix for an album", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("leaves a failed import to a person even where the download reads as failed too", async () => {
-    staged.queue = [{ ...queueRow(501, { state: "importFailed" }), status: "failed" }];
-    const result = await fix();
+  it.each([
+    ["has failed", { trackedDownloadState: "importFailed" }, "importFailed"],
+    ["is blocked", { trackedDownloadState: "importBlocked" }, "importByHand"],
+    [
+      "is pending with a warning",
+      { trackedDownloadState: "importPending", trackedDownloadStatus: "warning" },
+      "importByHand",
+    ],
+  ] as const)(
+    "leaves a download whose import %s to a person even where it reads as failed too",
+    async (_case, fields, reason) => {
+      staged.queue = [{ ...queueRow(501), ...fields, status: "failed" }];
+      const result = await fix();
 
-    expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.importFailed }]);
-    expect(writes()).toEqual([]);
+      expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["while the download is still listed", undefined],
+    ["while the whole queue cannot be read", () => 5_000],
+  ])("keeps a lost replacement's claim past the hold bound %s", async (_case, total) => {
+    staged.onDelete = () => undefined;
+    instance.loseWriteAnswers(true);
+    await fix();
+    instance.loseWriteAnswers(false);
+
+    staged.total = total;
+    clock.advance(uncertainHoldMs + 1);
+    const again = await fix();
+
+    expect(claims.pending()).toHaveLength(1);
+    expect(outcomes(again)).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(writes()).toEqual(["DELETE queue/501"]);
   });
 
   it("replaces nothing when its tracked status moves between two values it does not recognize", async () => {
@@ -367,6 +396,22 @@ describe("media_fix for an album", () => {
 });
 
 describe("media_fix for an artist", () => {
+  it("is refused before any queue read, a pending album replacement included", async () => {
+    staged.onDelete = () => undefined;
+    instance.loseWriteAnswers(true);
+    await fix("album");
+    instance.loseWriteAnswers(false);
+    const before = instance.requests.length;
+
+    const result = await fix("artist");
+
+    expect(result.errors.map((error) => error.code)).toEqual(["unsupported_capability"]);
+    expect(
+      instance.requests.slice(before).some((request) => request.route.startsWith("queue")),
+    ).toBe(false);
+    expect(claims.pending()).toHaveLength(1);
+  });
+
   it("is not served yet, and reads no queue", async () => {
     const result = await fix("artist");
 

@@ -15,7 +15,6 @@ import {
   judgeDownload,
   libraryFileProblem,
   pendingAction,
-  queueEntryKey,
   queueScopeOf,
   refreshPending,
 } from "./downloads.js";
@@ -231,13 +230,6 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
       // may sit beyond it, so nothing is concluded about it.
       return none(fresh.truncated ? downloadReasons.queueIncomplete : fixReasons.noLongerStuck);
     }
-    // The queue entries it acts through are claimed with it and held while
-    // its outcome is pending, so an entry that comes back under another
-    // download identifier is not acted on a second time.
-    if (!claims.tryClaimTargets(key, current.rows.map(queueEntryKey))) {
-      claims.release(key);
-      return none(fixReasons.alreadyFixing);
-    }
     // An import claims every movie or episode it is for, with the download's
     // own claim, before the library is asked whether they have a file.
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
@@ -332,16 +324,21 @@ export async function fixTitle(
     return { ...named, warnings: [], errors: [notInLibraryError(kind)] };
   }
   const adapter = resolved.adapter;
+  // Only a title of a kind the queue files its rows under has rows there;
+  // any other kind's identifier would name some other title's download. A
+  // kind whose downloads are not served yet says so from its declaration,
+  // before anything else is read or settled.
+  let queue: QueueScope | undefined;
+  try {
+    queue = queueScopeOf(kind, record);
+  } catch (error) {
+    return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
+  }
   await refreshPending(context, adapter);
 
-  // Only a title of a kind the queue files its rows under has rows there;
-  // any other kind's identifier would name some other title's download.
-  // A kind whose downloads are not served yet says so from its declaration.
-  let queue: QueueScope | undefined;
   let downloads: Download[] = [];
   let truncated = false;
   try {
-    queue = queueScopeOf(kind, record);
     if (queue !== undefined) {
       const rows = await readQueueForMedia(
         adapter.client,

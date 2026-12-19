@@ -157,6 +157,19 @@ const tableRows: readonly {
     reason: downloadReasons.unavailable,
   },
   {
+    // Where acting on a row acts on it alone, a failed download is replaced
+    // whatever its import says, as it always was.
+    name: "a failed download whose import is blocked",
+    fields: {
+      status: "failed",
+      trackedDownloadState: "importBlocked",
+      trackedDownloadStatus: "warning",
+    },
+    state: "stuck",
+    remedy: "replace",
+    reason: downloadReasons.failed,
+  },
+  {
     name: "a download in a state nobody named",
     fields: { status: "somethingNew", trackedDownloadState: "downloading" },
     state: "stuck",
