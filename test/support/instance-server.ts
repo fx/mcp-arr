@@ -262,11 +262,12 @@ export interface FixtureInstanceOptions {
    */
   readonly loseQueueAnswers?: boolean;
   /**
-   * Answers the paged `history` from these records instead of the recorded
-   * page, for a state no recorded instance holds — a download whose grabs name
-   * several albums. Either way, a read naming a download is filtered by it, by
-   * the event type, and by the artists it names, as Lidarr's is, and reports
-   * the count it matched, or {@link historyTotal}'s.
+   * Answers the paged `history` from these records, taken as the instance's
+   * whole history — a state no recorded instance is known to hold, since the
+   * recorded page is part of a longer history. A read is filtered by the
+   * download, the event type, and the artists it names, as Lidarr's is, and
+   * reports the count it matched, or {@link historyTotal}'s. Without them the
+   * recorded page answers every read unfiltered, its total the recorded one.
    */
   readonly historyRows?: (query: URLSearchParams) => readonly Record<string, unknown>[];
   /** What a download-filtered `history` read reports as its total, as {@link queueTotal}. */
@@ -519,12 +520,7 @@ export async function startFixtureInstance(
 
   /** One read of the history, filtered by download and event type as Lidarr's paged route is. */
   const historyPage = (query: URLSearchParams): unknown => {
-    const recorded = bodies.get("history");
-    const records =
-      options.historyRows?.(query) ??
-      (isRecord(recorded) && Array.isArray(recorded.records)
-        ? (recorded.records as Record<string, unknown>[])
-        : []);
+    const records = options.historyRows?.(query) ?? [];
     const download = query.get("downloadId");
     const events = query.getAll("eventType").map((type) => historyEvents[type]);
     const artists = query.getAll("artistIds");
@@ -1024,10 +1020,7 @@ export async function startFixtureInstance(
       send(response, 200, inlineQueue(options.queueRows, route, url.searchParams));
       return;
     }
-    if (
-      route === "history" &&
-      (options.historyRows !== undefined || url.searchParams.has("downloadId"))
-    ) {
+    if (route === "history" && options.historyRows !== undefined) {
       send(response, 200, historyPage(url.searchParams));
       return;
     }

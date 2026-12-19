@@ -369,6 +369,25 @@ describe("Lidarr downloads of several albums", () => {
     }
   });
 
+  it("points a download of several rows routed to manual import at the inspection, not at Lidarr", async () => {
+    const { context, lidarr } = await stub(() => [
+      row(501, 7, 32, "example-download-9"),
+      row(502, 9, 41, "example-download-9"),
+    ]);
+    const reference = await queueReference(context, 501);
+
+    const applied = await call(queueResolve, context, {
+      intent: "route_to_manual_import",
+      mode: "apply",
+      items: [reference],
+    });
+    const error = onlyOutcome(applied).items?.[0]?.error;
+    expect(error?.code).toBe("conflict");
+    expect(error?.message).toContain("arr_import_inspect");
+    expect(error?.message).not.toContain("in Lidarr directly");
+    expect(queueWrites(lidarr)).toEqual([]);
+  });
+
   it("routes a download to manual import, sending nothing", async () => {
     const finished = {
       ...row(501, 7, 32, "example-download-9"),

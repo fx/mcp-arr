@@ -94,8 +94,24 @@ async function recordedHistory(): Promise<readonly Record<string, unknown>[]> {
 }
 
 describe("marking a Lidarr grab failed", () => {
-  it("reads the download's grabs in one bounded request, discloses its one album, and fails it", async () => {
+  it("does not take the recorded history page, 10 of 19 records, as a download's whole history", async () => {
     const { lidarr, context } = await lidarrContext();
+    const reference = await referenceOf(context, "history", grab);
+
+    const result = await call(activityChange, context, {
+      intent: "mark_history_failed",
+      mode: "apply",
+      records: [reference],
+    });
+    expect(onlyOutcome(result).items?.[0]?.error?.message).toContain("could not be read whole");
+    expect(lidarr.failedHistory).toEqual([]);
+  });
+
+  it("reads the download's grabs in one bounded request, discloses its one album, and fails it", async () => {
+    // The recorded page taken as the instance's whole history, so a download's
+    // reads answer complete: an unobserved state.
+    const records = await recordedHistory();
+    const { lidarr, context } = await lidarrContext({ historyRows: () => records });
     const reference = await referenceOf(context, "history", grab);
     const before = lidarr.searches.length;
 
@@ -178,6 +194,72 @@ describe("marking a Lidarr grab failed", () => {
     expect(item?.error?.code).toBe("conflict");
     expect(item?.error?.message).toContain("names another album or artist");
     expect(lidarr.failedHistory).toEqual([]);
+  });
+
+  it("refuses a direct apply once the grab is re-filed under another album, sending nothing", async () => {
+    const records = await recordedHistory();
+    let rows = records;
+    const { lidarr, context } = await lidarrContext({ historyRows: () => rows });
+    const reference = await referenceOf(context, "history", grab);
+    // Re-filed under another album of the same artist in every read since the
+    // reference was minted: an unobserved state.
+    rows = records.map((record) => (record.id === grab ? { ...record, albumId: 64 } : record));
+
+    const result = await call(activityChange, context, {
+      intent: "mark_history_failed",
+      mode: "apply",
+      records: [reference],
+    });
+    expect(onlyOutcome(result).items?.[0]?.error?.code).toBe("stale_reference");
+    expect(lidarr.failedHistory).toEqual([]);
+  });
+
+  it("refuses a plan once the grab's download id gains a trailing space", async () => {
+    const records = await recordedHistory();
+    let rows = records;
+    const { lidarr, context } = await lidarrContext({ historyRows: () => rows });
+    const reference = await referenceOf(context, "history", grab);
+    const planned = await call(activityChange, context, {
+      intent: "mark_history_failed",
+      mode: "plan",
+      records: [reference],
+    });
+    // The same download id written with a trailing space: an unobserved state.
+    rows = records.map((record) =>
+      record.id === grab ? { ...record, downloadId: `${download} ` } : record,
+    );
+
+    const applied = await call(activityChange, context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+    expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
+    expect(lidarr.failedHistory).toEqual([]);
+  });
+
+  it("fails a grab naming no download for its own album alone, and leaves its lost answer unknown", async () => {
+    const records = await recordedHistory();
+    // The grab recorded with no download id: an unobserved state.
+    const rows = records.map((record) => {
+      if (record.id !== grab) {
+        return record;
+      }
+      const { downloadId: _dropped, ...rest } = record;
+      return rest;
+    });
+    const { lidarr, context } = await lidarrContext({
+      historyRows: () => rows,
+      loseHistoryAnswers: true,
+    });
+    const reference = await referenceOf(context, "history", grab);
+    const args = { intent: "mark_history_failed", records: [reference] };
+
+    const planned = await call(activityChange, context, { ...args, mode: "plan" });
+    expect(summaries(planned).join("\n")).not.toMatch(/whole download|this download covers/u);
+    const applied = await call(activityChange, context, { ...args, mode: "apply" });
+    expect(lidarr.failedHistory).toEqual([grab]);
+    expect(applied.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(lidarr.searches.filter((search) => search.query.has("downloadId"))).toEqual([]);
   });
 
   it("leaves a lost answer unknown when the download's failure predates it, wherever its page", async () => {

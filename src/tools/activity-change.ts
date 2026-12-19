@@ -23,6 +23,7 @@ import {
 } from "../adapters/activity/changes.js";
 import { profileFor } from "../adapters/activity/media.js";
 import type { BlocklistRecord, HistoryRecord } from "../adapters/activity/model.js";
+import { verbatimDownloadIdentity } from "../adapters/activity/parse.js";
 import type { MediaApplication } from "../adapters/library/model.js";
 import { isMediaApplication } from "../adapters/library/model.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
@@ -327,6 +328,21 @@ async function readHistoryPreconditions(
     }
     let download: WholeDownload | undefined;
     if (scope.kind === "download" && lookup.status === "found") {
+      // Failing it acts on the album and artist it is filed under now, so a
+      // grab re-filed since the reference was minted is refused before both
+      // reads below could agree on the new one.
+      const now = grabOf(record.record);
+      if (now.albumId !== resolved.value.albumId || now.mediaId !== resolved.value.mediaId) {
+        items.push({
+          status: "error",
+          reference,
+          error: stale(
+            application,
+            "that history record now names another album or artist than its reference does",
+          ),
+        });
+        continue;
+      }
       const extent = await readDownload(
         invocation,
         profile,
@@ -389,7 +405,11 @@ async function readHistoryPreconditions(
               {
                 key: `grabs:${item.reference}`,
                 value: {
-                  download: item.record.downloadIdentity ?? null,
+                  // The id as Lidarr wrote it, so a change only in its spacing is a change.
+                  download:
+                    item.download.downloadId === undefined
+                      ? null
+                      : verbatimDownloadIdentity(item.download.downloadId),
                   grabs: [
                     [
                       item.download.grab.historyRecordId,
@@ -501,7 +521,8 @@ function withDownloadEffects(
 ): MutationEffects {
   const application = policy.application;
   const added = items.flatMap((item): Effect[] => {
-    if (item.status !== "ok" || item.download === undefined) {
+    // A grab naming no download fails its own album alone.
+    if (item.status !== "ok" || item.download?.downloadId === undefined) {
       return [];
     }
     const { albumId, mediaId } = item.download.grab;
