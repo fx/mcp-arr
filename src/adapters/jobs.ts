@@ -12,13 +12,13 @@ import type { UpstreamFailure } from "./registry.js";
 /**
  * Reading back the one upstream command a job stands for.
  *
- * All three applications answer a single command on the same relative route —
+ * Every application answers a single command on the same relative route —
  * `command/{id}` under whichever API version the adapter's client is already
- * bound to, which is `v3` on Sonarr and Radarr and `v1` on Prowlarr — so this
- * module needs no per-application table. What comes back is read by the same
- * {@link readAcceptedCommand} that reads a command this server just started, so
- * a job observed at its start and a job observed on a later read are normalized
- * by one piece of code rather than two that could disagree.
+ * bound to, which is `v3` on Sonarr and Radarr and `v1` on Lidarr and Prowlarr —
+ * so this module needs no per-application table. What comes back is read by the
+ * same {@link readAcceptedCommand} that reads a command this server just
+ * started, so a job observed at its start and a job observed on a later read
+ * are normalized by one piece of code rather than two that could disagree.
  */
 
 /**
@@ -105,7 +105,7 @@ export async function readCommandRecord(
       throw error;
     }
     switch (error.kind) {
-      // Every one of the three applications answers an unknown or aged-out
+      // Every one of the applications answers an unknown or aged-out
       // command identifier with 404, which is the command record expiring
       // rather than anything going wrong.
       case "not-found":

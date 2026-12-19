@@ -396,6 +396,13 @@ const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
  */
 const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
 
+/**
+ * The applications whose jobs the job tools follow and cancel. Lidarr is one
+ * because its renames and moves run as commands, and a job is read back from
+ * its own application's `command/{id}` whichever application minted it.
+ */
+const jobApplications = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
+
 const media = mediaOperationApplications;
 const mediaReads = mediaReadApplications;
 const sonarr = ["sonarr"] as const;
@@ -780,7 +787,7 @@ const definitions = [
   ),
 
   // arr_job_get
-  define("job.get", "arr_job_get", undefined, every, "read", {
+  define("job.get", "arr_job_get", undefined, jobApplications, "read", {
     upstream: "local_first",
     handler: jobGetHandler,
   }),
@@ -1002,7 +1009,7 @@ const definitions = [
   ),
 
   // arr_job_cancel
-  define("job.cancel", "arr_job_cancel", undefined, every, "mutate", {
+  define("job.cancel", "arr_job_cancel", undefined, jobApplications, "mutate", {
     upstream: "local_first",
     handler: jobCancelHandler,
     readPreconditions: jobCancelPreconditions,
