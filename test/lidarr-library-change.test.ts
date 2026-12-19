@@ -424,7 +424,9 @@ describe("Lidarr monitoring", () => {
     }
   });
 
-  it("records a request a re-read shows changed nothing as retryable, and a repeat sends it again", async () => {
+  it("leaves an answered request a re-read shows changed nothing unknown, and a repeat sends nothing", async () => {
+    // Another client may have restored the state before the re-read, so the
+    // re-read proves nothing about what the answered request did.
     const artist = await artistRecord();
     const one = await albumRecord(albumOne, artist.reference);
     const two = await albumRecord(albumTwo, artist.reference);
@@ -438,12 +440,45 @@ describe("Lidarr monitoring", () => {
 
     const first = await change(args);
     expect(first.applications[0]?.items?.map((item) => item.status)).toEqual(["error", "error"]);
-    expect(first.mutation?.receipt?.state).toBe("failed");
+    expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
 
     lidarr.monitorOnly(undefined);
     const second = await change(args);
-    expect(second.status).toBe("ok");
-    expect(sent("PUT", "album/monitor")).toHaveLength(2);
+    expect(second.mutation?.receipt?.reference).toBe(first.mutation?.receipt?.reference);
+    expect(sent("PUT", "album/monitor")).toHaveLength(1);
+  });
+
+  it("confirms only the albums it asked about, whatever else the re-read returns", async () => {
+    const artist = await artistRecord();
+    const one = await albumRecord(albumOne, artist.reference);
+    const two = await albumRecord(albumTwo, artist.reference);
+    const other = lidarr.albums().find((album) => album.id !== albumOne && album.id !== albumTwo);
+    if (other === undefined) {
+      throw new Error("Expected a third recorded album");
+    }
+    lidarr.monitorOnly([]);
+    // A re-read answering with an album it was not asked about, already in the
+    // requested state, beside the two unchanged: an unobserved state.
+    lidarr.fail({
+      method: "GET",
+      route: "album",
+      status: 200,
+      body: [
+        ...lidarr.albums().filter((album) => album.id === albumOne || album.id === albumTwo),
+        { ...other, monitored: false },
+      ],
+      times: 1,
+    });
+
+    const result = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [one.reference, two.reference],
+      monitored: false,
+    });
+
+    expect(result.applications[0]?.items?.map((item) => item.status)).toEqual(["error", "error"]);
+    expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
   });
 
   it("reports an album already in the requested state on its own, whatever the request's outcome", async () => {
@@ -649,6 +684,28 @@ describe("Lidarr deletions", () => {
       });
       expect(errorCode(result), mode).toBe("invalid_input");
       expect(outcome(result).error?.message, mode).toContain("name one or the other");
+    }
+    expect(writesSince(before)).toEqual([]);
+  });
+
+  it("refuses a selection naming an artist and an album whose artist cannot be read, sending nothing", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const before = lidarr.requests.length;
+
+    // An album record naming no artist, or an artist id that is not one: an
+    // unobserved state.
+    for (const artistId of [undefined, "seventeen", 0]) {
+      lidarr.patchAlbum(albumOne, { artistId });
+      const result = await change({
+        intent: "delete_media",
+        mode: "apply",
+        items: [album.reference, artist.reference],
+        deleteFiles: false,
+        addImportListExclusion: true,
+      });
+      expect(result.status, String(artistId)).toBe("error");
+      expect(result.applications[0]?.items, String(artistId)).toBeUndefined();
     }
     expect(writesSince(before)).toEqual([]);
   });

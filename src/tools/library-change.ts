@@ -1092,9 +1092,13 @@ async function readItems(
       payload: bulk.body(ids, monitored),
       changed: ids.length > 0,
       confirm: async (client) => {
+        // Only the records it asked about: a row the answer adds unasked says
+        // nothing about what this request did.
         const reread = await bulk.readBack(client, application, ids);
         return new Set(
-          reread.filter((record) => monitoredFlag(record) === monitored).map((record) => record.id),
+          reread
+            .filter((record) => ids.includes(record.id) && monitoredFlag(record) === monitored)
+            .map((record) => record.id),
         );
       },
     });
@@ -1399,6 +1403,7 @@ async function readDeletePreconditions(
   // under one, to refuse a selection naming both.
   const selectedTitles = new Set<number>();
   const childTitles = new Set<number>();
+  let unfiledChild = false;
 
   for (const reference of intent.items) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -1430,7 +1435,9 @@ async function readDeletePreconditions(
       selectedTitles.add(identity.value.id);
     } else if (levelOf(profile, checked.value) !== undefined) {
       const titleId = titleIdOf(resource, profile);
-      if (titleId !== undefined) {
+      if (titleId === undefined) {
+        unfiledChild = true;
+      } else {
         childTitles.add(titleId);
       }
     }
@@ -1459,6 +1466,17 @@ async function readDeletePreconditions(
   // record under it, and that record's own deletion — with whatever exclusion
   // it asked for — would then fail. It is refused whole, nothing sent, for the
   // caller to name one or the other.
+  // A record whose title cannot be read could be under any of them, so it is
+  // never taken as unrelated: the selection is refused as unreadable.
+  if (unfiledChild) {
+    return blocked(
+      createToolError({
+        code: "unexpected_response",
+        message: `${application}: a record this selection names does not say which ${profile.record.kind} it is under, so whether the selection also names that ${profile.record.kind} cannot be checked, and nothing was sent`,
+        application,
+      }),
+    );
+  }
   if ([...childTitles].some((id) => selectedTitles.has(id))) {
     return blocked(
       invalid(
@@ -2216,13 +2234,6 @@ interface AppliedItems {
    * timed out produces exactly that, and the request was sent.
    */
   readonly dispatched: number;
-  /**
-   * Whether every write dispatched was one a re-read established had no
-   * effect at all: a request naming several records, none of which the
-   * application changed. That proves the call changed nothing as surely as
-   * sending nothing would, so it may be retried.
-   */
-  readonly noEffect?: boolean | undefined;
 }
 
 /**
@@ -2242,7 +2253,6 @@ async function applyItems(
   let unresolved: ToolError | undefined;
   let dispatched = 0;
   const confirmed = new Map<string, ReadonlySet<number>>();
-  let confirmedNoEffect = 0;
 
   for (const write of context.writes) {
     if (!write.changed) {
@@ -2263,10 +2273,14 @@ async function applyItems(
       try {
         const reread = await write.confirm(invocation.adapter.client);
         confirmed.set(write.path, reread);
-        // The request names only records it changes, so a re-read finding
-        // none of them changed found that it did nothing.
+        // A re-read finding none of the records changed does not prove the
+        // answered request did nothing: another client may have put them back
+        // before it ran. So the receipt stays open rather than retryable.
         if (reread.size === 0) {
-          confirmedNoEffect += 1;
+          unresolved ??= conflict(
+            invocation,
+            "the application answered the change, but a re-read shows none of it in effect, so what it did is not known",
+          );
         }
       } catch (error) {
         // The write was answered, so whatever the re-read failed with, what it
@@ -2306,12 +2320,7 @@ async function applyItems(
     );
   });
 
-  return {
-    outcomes,
-    unresolved,
-    dispatched,
-    noEffect: dispatched > 0 && confirmedNoEffect === dispatched && unresolved === undefined,
-  };
+  return { outcomes, unresolved, dispatched };
 }
 
 /**
@@ -2367,16 +2376,8 @@ async function applyRequests(
  * true of a single resource whose write timed out, and recording that as
  * unattempted would turn "we may have written and do not know" into "we
  * definitely did not", which is the one direction a receipt must never round in.
- *
- * The one exception is a call whose every dispatched write a re-read showed
- * to have changed nothing: it is recorded as having had no effect, so a repeat
- * retries it rather than replaying failures, with the first item failure as
- * the reason.
  */
 function unattemptedFailure(applied: AppliedItems): ToolError | undefined {
-  if (applied.noEffect === true) {
-    return applied.outcomes.find((item) => item.status === "error")?.error;
-  }
   return applied.dispatched === 0 &&
     applied.outcomes.length > 0 &&
     applied.outcomes.every((item) => item.status === "error")
