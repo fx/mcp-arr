@@ -119,7 +119,7 @@ Additionally:
   - [ ] Treat `additionalFile` rows as context only in inspection, reprocess, execution, and the equality comparison, with the partial-album test
   - [ ] Capture `manualimport` once, from a download id or else an artist folder as the Testing Requirements state, cover the other variant by request assertion, and extend inspection with one group per album, each candidate's release shown, the mixed-release mark, the single-release corrective reprocess that clears it, the refusal of any reprocess still carrying two releases, and the track-correction refusal
   - [ ] Extend execution with whole-album selection across inspections, the one-source-context refusal, the mixed-release refusal, the pre-send reprocess of each complete album group, the track-id and release equality guard, the explicit `replaceExistingFiles: false`, and the four disclosures, tested through the mutation matrix
-  - [ ] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
+  - [x] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
   - [x] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0040](./0040-lidarr-library-mutations.md) has not already, with their tests — supplied by 0040, which landed first
 - [x] Amend [Acquisition and Import](../specs/acquisition-and-import/) and [Activity Management](../specs/activity-management/) with their Lidarr requirements and changelog rows
 
