@@ -284,6 +284,7 @@ export async function albumImportPreconditions(
     downloadIdentity: retained.downloadIdentity,
     sizeBytes: retained.sizeBytes,
     inspected: retained.selected,
+    revision: retained.revision,
     patch: {
       mediaId: retained.mediaId,
       albumId,

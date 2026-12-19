@@ -1,4 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import {
+  type AlbumGroupRequest,
+  type AlbumMemberRequest,
+  submitAlbumImport,
+} from "../src/adapters/import/albums.js";
 import { importFileFields, maxAlbumGroupMembers } from "../src/adapters/import/candidates.js";
 import { submitManualImport } from "../src/adapters/import/execute.js";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
@@ -960,6 +965,34 @@ describe("Lidarr album reprocessing", () => {
     expect(target.reprocessed).toHaveLength(1);
   });
 
+  it("refuses, sending nothing, a reprocess once the album is no longer the group it was", async () => {
+    // A scan now cut short by the limit, and one holding a new file of the album.
+    for (const grow of [
+      (files: Row[]) =>
+        files.push(
+          ...Array.from({ length: defaultScanLimit }, (_, index) =>
+            row(index + 10, { album: 10_000 + index }),
+          ),
+        ),
+      (files: Row[]) => files.push(row(3)),
+    ]) {
+      const files = [row(1), row(2)];
+      const target = stub(byDownload({ "example-download-1": files }));
+      const [candidate] = (await inspectDownload(target, 501)).candidates;
+      grow(files);
+
+      const outcome = onlyOutcome(
+        await call(inspect, target.context, {
+          source: "candidate_reprocess",
+          candidate: candidate?.reference,
+          mapping: { releaseGroup: "EXAMPLEGRP1" },
+        }),
+      );
+      expect(["conflict", "stale_reference"]).toContain(outcome.error?.code);
+      expect(target.reprocessed).toEqual([]);
+    }
+  });
+
   it("refuses, sending nothing, a reprocess that would still name two releases for the album", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2, { release: 106 })] }));
     const [candidate] = (await inspectDownload(target, 501)).candidates;
@@ -1154,6 +1187,61 @@ describe("a Lidarr manual import", () => {
       ),
     ).rejects.toThrow("lidarr: a file-by-file manual import is not available");
     expect(target.requests).toEqual([]);
+  });
+});
+
+describe("the Lidarr album sender", () => {
+  const member = (overrides: Partial<AlbumMemberRequest> = {}): AlbumMemberRequest => ({
+    origin: { sourceKind: "tracked_download", queueItemId: 501 },
+    identity: "0123456789abcdef",
+    downloadIdentity: "fedcba9876543210",
+    sizeBytes: 1_000,
+    ...overrides,
+    patch: { mediaId: 17, albumId: 64, releaseId: 105, trackIds: [1071], ...overrides.patch },
+  });
+
+  it("refuses an unsound selection before any request", async () => {
+    const other = { identity: "1123456789abcdef" };
+    const cases: Readonly<Record<string, readonly AlbumGroupRequest[]>> = {
+      "no groups": [],
+      "an empty group": [{ albumId: 64, members: [] }],
+      "an album named twice": [
+        { albumId: 64, members: [member()] },
+        { albumId: 64, members: [member(other)] },
+      ],
+      "a file named twice": [{ albumId: 64, members: [member(), member()] }],
+      "another album": [
+        { albumId: 64, members: [member(), member({ ...other, patch: { albumId: 65 } as never })] },
+      ],
+      "another artist": [
+        { albumId: 64, members: [member(), member({ ...other, patch: { mediaId: 30 } as never })] },
+      ],
+      "another release": [
+        {
+          albumId: 64,
+          members: [member(), member({ ...other, patch: { releaseId: 106 } as never })],
+        },
+      ],
+      "another download": [
+        {
+          albumId: 64,
+          members: [member(), member({ ...other, downloadIdentity: "aaaaaaaaaaaaaaaa" })],
+        },
+      ],
+      "a tracked file of no download": [
+        { albumId: 64, members: [member({ downloadIdentity: undefined })] },
+      ],
+    };
+    for (const [label, groups] of Object.entries(cases)) {
+      const target = stub(byDownload({}));
+      const client = target.context.registry.adapter("lidarr")?.client;
+      if (client === undefined) {
+        throw new Error("Expected a Lidarr adapter");
+      }
+      const submission = await submitAlbumImport(client, "lidarr", groups, "auto");
+      expect(submission.status, label).toBe("unattempted");
+      expect(target.requests, label).toEqual([]);
+    }
   });
 });
 
@@ -1556,6 +1644,36 @@ describe("Lidarr album import", () => {
       const outcome = onlyOutcome(await importAll(target, references(scanned)));
       expect(outcome.error?.code, JSON.stringify(drift)).toBe("stale_reference");
       expect(writesSince(target, before)).toEqual([]);
+    }
+  });
+
+  it("refuses, sending nothing, when a file's quality revision has drifted, corrected or not", async () => {
+    for (const revision of [
+      { version: 2, real: 0, isRepack: false },
+      { version: 1, real: 0, isRepack: true },
+    ]) {
+      for (const corrected of [false, true]) {
+        const files = [row(1), row(2)];
+        const target = stub(byDownload({ "example-download-1": files }));
+        const scanned = await inspectDownload(target, 501);
+        const selection = corrected
+          ? inspection(
+              await call(inspect, target.context, {
+                source: "candidate_reprocess",
+                candidate: scanned.candidates[0]?.reference,
+                mapping: { quality: "MP3-320" },
+              }),
+            )
+          : scanned;
+        files[0] = { ...row(1), quality: { quality: { id: 6, name: "FLAC" }, revision } };
+        const before = target.requests.length;
+
+        const outcome = onlyOutcome(await importAll(target, references(selection)));
+        expect(outcome.error?.code, `${JSON.stringify(revision)} ${String(corrected)}`).toBe(
+          "stale_reference",
+        );
+        expect(writesSince(target, before)).toEqual([]);
+      }
     }
   });
 

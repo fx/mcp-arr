@@ -40,6 +40,7 @@ import {
   isRecordIdentifier,
   isRetainedLabel,
   isSeasonNumber,
+  type QualityRevision,
 } from "./model.js";
 
 /**
@@ -675,6 +676,7 @@ export function mapCandidate(
         profile.importUnit !== "album" || context.sourceKind !== "tracked_download"
           ? undefined
           : downloadIdentity(context.downloadId),
+      revision: profile.importUnit === "album" ? revisionOf(record) : undefined,
       fileIdentity: identity,
       sizeBytes,
       existingFileId,
@@ -726,6 +728,16 @@ function albumMapping(
     releaseId: recordId(count(record.albumReleaseId)),
     trackIds: trackIds.length === 0 ? undefined : trackIds,
   };
+}
+
+/** The revision of the quality a row reports, every member of it named. */
+function revisionOf(record: UpstreamCandidate): QualityRevision | undefined {
+  const revision = record.quality?.revision;
+  return present({
+    version: count(revision?.version),
+    real: count(typeof revision?.real === "number" ? revision.real : undefined),
+    isRepack: flag(revision?.isRepack),
+  });
 }
 
 /** Whether a row is one the application added only as context for its group. */

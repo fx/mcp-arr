@@ -253,7 +253,7 @@ Those same paths are what the five collection queries take as an optional `proje
 - `arr_release_grab` — grabs releases a previous search returned, by reference only.
 - `arr_queue_resolve` — applies a typed queue transition, each compiling to one exact upstream flag combination.
 - `arr_activity_change` — marks a history record failed or removes a blocklist record.
-- `arr_import_execute` — imports validated manual-import candidates with an explicit import mode. A Lidarr import names every candidate of one album, of at most 50 files, from one source and under one artist and one release; it is re-validated as a whole album immediately before it is sent, and never asks Lidarr to replace an album's existing files.
+- `arr_import_execute` — imports validated manual-import candidates with an explicit import mode. A Lidarr import names every candidate of one album, from one source and under one artist and one release, and is re-validated as a whole album immediately before it is sent. It sends `replaceExistingFiles` as false, so the album's other files are kept, but a track the import maps that already has a file has that file replaced, along with every track that file backs; the plan names each one. An album of more than 50 candidate files, or of more than 25 releases, cannot be imported through this tool; import it in Lidarr directly.
 - `arr_library_change` — adds media from a lookup result, sets monitoring, edits typed metadata, deletes records, updates or deletes media files, renames, or moves.
 
 Every mutation tool accepts `mode: "plan"` and `mode: "apply"`. Prowlarr has no media library, so no `arr_library_query` view is offered for it.

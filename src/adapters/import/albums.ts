@@ -24,6 +24,7 @@ import {
   mapAlbumCandidates,
   mapCandidate,
   maxAlbumGroupMembers,
+  type RecoverRowsResult,
   recoverCandidateRows,
   summarizeAlbumGroups,
   type UpstreamCandidate,
@@ -34,6 +35,7 @@ import type {
   ImportAlbumGroup,
   ImportCandidate,
   ImportContextRow,
+  QualityRevision,
   SelectedMapping,
 } from "./model.js";
 
@@ -61,13 +63,52 @@ export type AlbumReprocessResult =
 
 function refused(
   application: MediaApplication,
-  code: "stale_reference" | "invalid_input",
+  code: "stale_reference" | "invalid_input" | "conflict",
   message: string,
 ): AlbumReprocessResult {
   return {
     status: code === "stale_reference" ? "absent" : "refused",
     error: createToolError({ code, message: `${application}: ${message}`, application }),
   };
+}
+
+/**
+ * Why a fresh scan no longer shows the albums of the named files whole, as
+ * the scan maps them and as a correction names them: it was cut short by the
+ * scan limit, it names a file of one without a path, or it holds a file of one
+ * the request does not name.
+ */
+function albumChanged(
+  found: Extract<RecoverRowsResult, { readonly status: "ok" }>,
+  named: ReadonlySet<string>,
+  identities: Iterable<string>,
+  targets: readonly (number | undefined)[],
+): { readonly code: "conflict" | "stale_reference"; readonly message: string } | undefined {
+  if (found.cut) {
+    return {
+      code: "conflict",
+      message:
+        "this download or folder holds more files than one scan reads, so an album of it cannot be shown whole; import it from the application itself",
+    };
+  }
+  const albums = new Set([...[...identities].map((id) => found.candidates.get(id)), ...targets]);
+  if ([...albums].some((album) => found.pathless.has(album))) {
+    return {
+      code: "conflict",
+      message:
+        "the application names a file of this album without a path, so the album cannot be shown whole; import it from the application itself",
+    };
+  }
+  for (const [identity, album] of found.candidates) {
+    if (albums.has(album) && !named.has(identity)) {
+      return {
+        code: "stale_reference",
+        message:
+          "a file of this album that the request does not name is now there; inspect it again",
+      };
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -115,6 +156,10 @@ export async function reprocessAlbumGroup(
       "stale_reference",
       "this album's queue row names another download than the one it was inspected from; inspect it again",
     );
+  }
+  const changed = albumChanged(found, new Set(identities), identities, [patch.albumId]);
+  if (changed !== undefined) {
+    return refused(application, changed.code, changed.message);
   }
   // In the order the re-scan lists them, which is the instance's own.
   const members = [...found.rows.values()];
@@ -193,6 +238,8 @@ export interface AlbumMemberRequest {
    * the patch corrects neither, the scan's must still say the same.
    */
   readonly inspected?: SelectedMapping | undefined;
+  /** The revision of the quality the file was inspected with, corrected or not. */
+  readonly revision?: QualityRevision | undefined;
   /**
    * The digest of the element a validation already built for this file, where
    * one did: the element sent now must be that element, so what a plan was
@@ -369,36 +416,16 @@ export async function validateAlbumImport(
     if (found.status !== "ok") {
       return { status: "refused", error: found.error };
     }
-    if (found.cut) {
-      return refusal(
-        application,
-        "conflict",
-        "this download or folder holds more files than one scan reads, so an album of it cannot be shown whole; import it from the application itself",
-      );
-    }
-    // The albums of this origin's selected files, both as the scan maps them
-    // and as the command will name them after any correction.
-    const albums = new Set<number | undefined>([
-      ...[...entry.identities].map((identity) => found.candidates.get(identity)),
-      ...groups
+    const changed = albumChanged(
+      found,
+      named,
+      entry.identities,
+      groups
         .filter((group) => group.members.some((member) => originKey(member.origin) === key))
         .map((group) => group.albumId),
-    ]);
-    if ([...albums].some((album) => found.pathless.has(album))) {
-      return refusal(
-        application,
-        "conflict",
-        "the application names a file of this album without a path, so the album cannot be shown whole; import it from the application itself",
-      );
-    }
-    for (const [identity, album] of found.candidates) {
-      if (albums.has(album) && !named.has(identity)) {
-        return refusal(
-          application,
-          "stale_reference",
-          "a file of this album that the selection does not name is now there; inspect it again",
-        );
-      }
+    );
+    if (changed !== undefined) {
+      return refusal(application, changed.code, changed.message);
     }
     for (const identity of entry.identities) {
       const match = found.rows.get(identity);
@@ -443,6 +470,7 @@ export async function validateAlbumImport(
       // the file that was.
       const drifted =
         count(found.row.size) !== member.sizeBytes ||
+        JSON.stringify(fresh?.revision ?? null) !== JSON.stringify(member.revision ?? null) ||
         (member.patch.quality === undefined &&
           fresh?.selected?.quality !== member.inspected?.quality) ||
         (member.patch.releaseGroup === undefined &&
@@ -528,6 +556,9 @@ export async function validateAlbumImport(
  * file named twice. Every caller of the sender is held to it.
  */
 function groupGuard(groups: readonly AlbumGroupRequest[]): string | undefined {
+  if (groups.length === 0) {
+    return "an import names no album";
+  }
   const files = groups.flatMap((group) => group.members.map((member) => member.identity));
   if (new Set(groups.map((group) => group.albumId)).size !== groups.length) {
     return "an album is named as more than one group";
