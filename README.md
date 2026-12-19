@@ -251,7 +251,7 @@ Those same paths are what the five collection queries take as an optional `proje
 - `arr_job_get` and `arr_job_cancel` — read and cancel jobs this server projected.
 - `arr_search_start` — starts a supported automatic search and returns a job reference. Lidarr's missing and cutoff-unmet searches cover monitored albums only, so `monitoredOnly: false` is refused for Lidarr.
 - `arr_release_grab` — grabs releases a previous search returned, by reference only.
-- `arr_queue_resolve` — applies a typed queue transition, each compiling to one exact upstream flag combination. A Lidarr queue row is one album of a download, and resolving it acts on the whole download, so a Lidarr plan lists every album and artist that download covers.
+- `arr_queue_resolve` — applies a typed queue transition, each compiling to one exact upstream flag combination. A Lidarr queue row is one album of a download, and resolving it acts on the whole download, so only a download of one row is resolved; one spanning several albums or artists is refused, to be resolved in Lidarr directly.
 - `arr_activity_change` — marks a history record failed or removes a blocklist record.
 - `arr_import_execute` — imports validated manual-import candidates with an explicit import mode.
 - `arr_library_change` — adds media from a lookup result, sets monitoring, edits typed metadata, deletes records, updates or deletes media files, renames, or moves.

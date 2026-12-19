@@ -468,32 +468,6 @@ export async function startFixtureInstance(
     return { ...body, records: kept, totalRecords: kept.length };
   };
 
-  /**
-   * The other rows of the download a Lidarr queue row belongs to, which one
-   * request for that row resolves with it: Lidarr removes or stops tracking the
-   * whole download. A pending release names no download and is resolved alone,
-   * as every Sonarr and Radarr row is.
-   */
-  const sameDownload = (id: number): number[] => {
-    if (application !== "lidarr") {
-      return [];
-    }
-    const body = bodies.get("queue");
-    const rows =
-      options.queueRows === undefined
-        ? isRecord(body) && Array.isArray(body.records)
-          ? body.records.filter(isRecord)
-          : []
-        : options.queueRows("queue");
-    const download = rows.find((record) => record.id === id)?.downloadId;
-    if (typeof download !== "string" || download === "") {
-      return [];
-    }
-    return rows.flatMap((record) =>
-      record.id !== id && record.downloadId === download ? [Number(record.id)] : [],
-    );
-  };
-
   /** The total an inline queue read reports, or none, as a test asked. */
   const totalOf = (total: number | null | undefined, count: number) =>
     total === null ? {} : { totalRecords: total ?? count };
@@ -768,7 +742,7 @@ export async function startFixtureInstance(
         request.socket.destroy();
         return;
       }
-      resolvedQueue.push(id, ...sameDownload(id));
+      resolvedQueue.push(id);
       queueResolutions.push({
         queueItemId: id,
         method: queueItem !== null ? "DELETE" : "POST",
