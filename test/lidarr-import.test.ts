@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { maxAlbumGroupMembers } from "../src/adapters/import/candidates.js";
+import { importFileFields, maxAlbumGroupMembers } from "../src/adapters/import/candidates.js";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { describeApplication } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
@@ -788,6 +788,64 @@ describe("Lidarr album reprocessing", () => {
     expect(target.reprocessed).toEqual([]);
   });
 
+  it("refuses, sending nothing, a group whose files name no artist or no album", async () => {
+    for (const unmapped of [{ artist: null }, { album: null }]) {
+      const target = stub(
+        byDownload({
+          "example-download-1": [
+            { ...row(1), ...unmapped },
+            { ...row(2), ...unmapped },
+          ],
+        }),
+      );
+      const [candidate] = (await inspectDownload(target, 501)).candidates;
+      const before = target.requests.length;
+
+      const outcome = onlyOutcome(
+        await call(inspect, target.context, {
+          source: "candidate_reprocess",
+          candidate: candidate?.reference,
+          mapping: { releaseGroup: "EXAMPLEGRP1" },
+        }),
+      );
+      expect(outcome.error?.code, JSON.stringify(unmapped)).toBe("invalid_input");
+      expect(target.reprocessed).toEqual([]);
+      expect(sentSince(target, before).every((request) => request.startsWith("GET"))).toBe(true);
+    }
+  });
+
+  it("sends every flag on a row whose artist the caller corrects", async () => {
+    const target = stub(
+      byDownload({
+        "example-download-1": [
+          { ...row(1), artist: null },
+          { ...row(2), artist: null },
+        ],
+      }),
+    );
+    const [candidate] = (await inspectDownload(target, 501)).candidates;
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+
+    inspection(
+      await call(inspect, target.context, {
+        source: "candidate_reprocess",
+        candidate: candidate?.reference,
+        mapping: { media: artist },
+      }),
+    );
+    expect(target.reprocessed[0]).toHaveLength(2);
+    for (const element of target.reprocessed[0] ?? []) {
+      expect(element).toMatchObject({
+        artistId,
+        albumId,
+        albumReleaseId: 105,
+        replaceExistingFiles: false,
+        disableReleaseSwitching: false,
+        additionalFile: false,
+      });
+    }
+  });
+
   it("refuses, sending nothing, an album group too large to reprocess as one", async () => {
     const files = Array.from({ length: maxAlbumGroupMembers + 1 }, (_, index) => row(index + 1));
     const target = stub(byDownload({ "example-download-1": files }));
@@ -827,6 +885,32 @@ describe("Lidarr album reprocessing", () => {
     expect(result.albums?.[0]).toMatchObject({
       members: 3,
       context: [{ tracks: ["1071"] }, { tracks: ["1072"] }],
+    });
+  });
+});
+
+describe("a Lidarr manual-import row", () => {
+  it("carries every flag at its non-destructive value, whatever its mapping names", () => {
+    const context = { application: "lidarr", sourceKind: "tracked_download" } as const;
+    const path = "/media/example/example-1.flac";
+    const flags = {
+      replaceExistingFiles: false,
+      disableReleaseSwitching: false,
+      additionalFile: false,
+    };
+    // Mapped to nothing at all: no artist, no album, no release, no tracks.
+    const unmapped = importFileFields(
+      context,
+      { ...row(1), artist: null, album: null, albumReleaseId: null, tracks: null } as never,
+      path,
+      {},
+    );
+    expect(unmapped).toMatchObject(flags);
+    expect(unmapped).not.toHaveProperty("artistId");
+    expect(importFileFields(context, row(1) as never, path, {})).toMatchObject({
+      ...flags,
+      artistId,
+      albumId,
     });
   });
 });

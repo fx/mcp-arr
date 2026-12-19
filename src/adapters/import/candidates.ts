@@ -1447,6 +1447,8 @@ export function importFileFields(
   const movedAlbum = patch.albumId !== undefined && patch.albumId !== scanned.albumId;
 
   return {
+    // The flags every row carries, before and whatever the mapping names.
+    ...mediaApplicationProfiles[context.application].importRowFlags,
     path,
     ...(mediaId === undefined
       ? {}

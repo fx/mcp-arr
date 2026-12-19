@@ -2,7 +2,7 @@ import type { UpstreamClient } from "../../http/client.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import type { MediaApplication } from "../library/model.js";
 import { parseUpstream } from "../library/parse.js";
-import { mediaApplicationProfiles } from "../media-application.js";
+import { levelOf, mediaApplicationProfiles } from "../media-application.js";
 import { UnservedOperationError } from "../unserved.js";
 import {
   type CandidateOrigin,
@@ -99,6 +99,25 @@ export async function reprocessAlbumGroup(
   const elements = members.map((member) =>
     importFileFields(found.context, member.row, member.path, patch),
   );
+  // A row names the album group it is judged in by its artist and its album,
+  // so one that names neither after the correction belongs to no group and
+  // is not sent: the caller corrects the artist or the album first.
+  const profile = mediaApplicationProfiles[application];
+  const albumField = levelOf(profile, "album")?.field;
+  if (
+    elements.some(
+      (element) =>
+        element[profile.record.field] === undefined ||
+        albumField === undefined ||
+        element[albumField] === undefined,
+    )
+  ) {
+    return refused(
+      application,
+      "invalid_input",
+      `a file of this album is mapped to no ${profile.record.kind} or no album; correct the ${profile.record.kind} and the album it belongs to`,
+    );
+  }
   const releases = new Set(elements.map((element) => JSON.stringify(element.albumReleaseId)));
   if (releases.size > 1) {
     return refused(
