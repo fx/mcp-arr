@@ -5,7 +5,7 @@
 Extend the `arr` toolset's acquisition, queue, and import tools to Lidarr: interactive release search by album and by artist and grab through release references; automatic album, artist, missing, and cutoff-unmet searches as jobs; queue resolution with all four delete flags sent explicitly; history and blocklist changes; and guarded manual import that treats an album, not a file, as the unit. Lidarr's import is the most dangerous upstream workflow this server has met: its scan echoes a default that deletes every existing file of the album, its validation endpoint ignores the track mapping it is sent, its import command re-validates nothing, and an import can switch which release of an album the library tracks and rewrite the files' tags. This change makes the replace flag explicitly false everywhere, proves the command imports exactly the tracks validation returned, and discloses every effect the application does not ask about. [Acquisition and Import](../specs/acquisition-and-import/) and [Activity Management](../specs/activity-management/) own the behavior.
 
 **Spec:** [Acquisition and Import](../specs/acquisition-and-import/)
-**Status:** draft
+**Status:** complete
 **Depends On:** 0036, 0039
 
 ## Motivation
