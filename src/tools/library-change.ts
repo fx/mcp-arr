@@ -42,6 +42,7 @@ import {
   type RenameProposal,
   readFileResource,
   readLanguageOptions,
+  readParentFiles,
   readQualityOptions,
   readRenameProposals,
   recordDeletionQuery,
@@ -1282,7 +1283,7 @@ async function readItemPreconditions(
                 ]
               : []),
           ],
-    effects: describeEffects(application, intent, read.items),
+    effects: describeEffects(application, intent, read.items, metadataProfileId),
   };
 
   return {
@@ -1307,6 +1308,7 @@ function describeEffects(
   application: MediaApplication,
   intent: Extract<LibraryChangeIntent, { intent: "set_monitoring" | "edit_media" }>,
   items: readonly ItemValidation[],
+  metadataProfileId?: number,
 ): readonly Effect[] {
   const scope = describeCount(items);
   const profile = mediaApplicationProfiles[application];
@@ -1343,6 +1345,24 @@ function describeEffects(
   }
   if (changes.metadataProfile !== undefined) {
     effects.push(effect(application, `change the metadata profile of ${scope}`));
+    // A title whose metadata profile changes is refreshed against its metadata
+    // source under the new profile, which decides the records below it the
+    // library holds: Lidarr's `ArtistEditedService` queues `RefreshArtist`.
+    const refreshed = items.filter(
+      (item) =>
+        item.status === "ok" &&
+        item.kind === profile.record.kind &&
+        item.resource.metadataProfileId !== metadataProfileId,
+    ).length;
+    const level = profile.children[0]?.kind;
+    if (profile.metadataProfiles && refreshed > 0 && level !== undefined) {
+      effects.push(
+        effect(
+          application,
+          `refresh ${refreshed} ${profile.record.kind} record(s) whose metadata profile changes, which can change which ${level}s the library holds`,
+        ),
+      );
+    }
   }
   if (changes.monitorNewItems !== undefined) {
     effects.push(
@@ -1466,6 +1486,27 @@ async function readDeletePreconditions(
       }
     }
 
+    // A record files are grouped under has no folder of its own to observe, so
+    // where the profile observes deletion paths, the files it would take are
+    // observed instead, each where it is written to be: one moved since the
+    // plan must not be deleted from where it now is.
+    let files: readonly (readonly unknown[])[] | undefined;
+    if (
+      choices.deleteFiles &&
+      profile.deletionObservesPath &&
+      checked.value === profile.file.parent.kind
+    ) {
+      try {
+        files = (
+          await readParentFiles(invocation.adapter.client, application, identity.value.id)
+        ).map((file) => [file.id, file.path ?? null]);
+      } catch (error) {
+        const failure = toolErrorForThrown(error, application);
+        items.push({ reference, error: failure, observation: unreadable(failure) });
+        continue;
+      }
+    }
+
     // Two references naming the same record ask for one deletion, not two: the
     // second request would find nothing and report a failure for a record this
     // call had just removed itself.
@@ -1476,10 +1517,11 @@ async function readDeletePreconditions(
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),
       });
     }
+    const state = recordDeletionState(resource, choices, application);
     items.push({
       reference,
       requestPath: resourcePath,
-      observation: recordDeletionState(resource, choices, application),
+      observation: files === undefined ? state : { ...state, files },
       ...(unconfirmedFiles ? { appliedWarnings: [unconfirmedFileDeletion] } : {}),
     });
     selectedKinds.add(checked.value);

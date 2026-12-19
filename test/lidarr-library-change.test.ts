@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import type { ToolResult } from "../src/tools/results.js";
+import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
   type LidarrInstance,
   type LidarrRequest,
   lidarrInstanceEnvironment,
   startLidarrInstance,
 } from "./support/lidarr-instance.js";
-import { createTestToolContext } from "./support/tool-context.js";
+import { createTestToolContext, fixtureRoot } from "./support/tool-context.js";
 
 /**
  * `arr_library_change` writing to the records of a Lidarr that holds a library
@@ -569,6 +570,8 @@ describe("Lidarr edits", () => {
         expect.stringContaining("metadata profile"),
         expect.stringContaining("new-item monitoring"),
         expect.stringContaining("queue the application's move job"),
+        // `ArtistEditedService` queues a refresh when the metadata profile changes.
+        "refresh 1 artist record(s) whose metadata profile changes, which can change which albums the library holds",
       ]),
     );
 
@@ -1187,5 +1190,63 @@ describe("the Lidarr deletion matrix", () => {
     const timedOut = await change(args);
     expect(outcome(timedOut).error).toMatchObject({ code: "timeout", recoverable: true });
     expect(lidarr.writes).toEqual([]);
+  });
+});
+
+describe("Lidarr paths kept as written", () => {
+  it("re-points an artist at a root folder whose path ends in a space, keeping both paths verbatim", async () => {
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "rootfolder")))
+      .body as Record<string, unknown>[];
+    const spaced = `${String(recorded[0]?.path)} `;
+    // A root folder, and an artist folder, whose names end in a space: an
+    // unobserved state.
+    lidarr.replaceConfiguration(
+      "rootfolder",
+      recorded.map((folder, index) => (index === 0 ? { ...folder, path: spaced } : folder)),
+    );
+    const held = heldArtist();
+    held.rootFolderPath = spaced;
+    held.path = "/media/example/elsewhere/example-3 ";
+    const artist = await artistRecord();
+    if (artist.rootFolder === undefined) {
+      throw new Error("Expected the artist's root folder reference");
+    }
+
+    const applied = await change({
+      intent: "edit_media",
+      mode: "apply",
+      items: [artist.reference],
+      changes: { rootFolder: artist.rootFolder.reference },
+    });
+
+    expect(applied.status).toBe("ok");
+    expect(bodyOf(sent("PUT", `artist/${recordedArtist}`)[0])).toMatchObject({
+      rootFolderPath: spaced,
+      path: `${spaced}/example-3 `,
+    });
+  });
+
+  it("refuses at apply an album deletion with its files once one of its files has moved", async () => {
+    const album = await albumRecord(albumOne);
+    const planned = await change({
+      intent: "delete_media",
+      mode: "plan",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: true,
+    });
+    expect(planned.status).toBe("ok");
+    const file = lidarr.trackFiles().find((record) => record.albumId === albumOne);
+    if (file === undefined) {
+      throw new Error("Expected a recorded track file of the album");
+    }
+    // The file recorded at another path after planning: an unobserved state.
+    file.path = `${String(file.path)}.moved`;
+    const before = lidarr.requests.length;
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+
+    expect(errorCode(applied)).toBe("stale_plan");
+    expect(writesSince(before)).toEqual([]);
   });
 });

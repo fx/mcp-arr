@@ -25,6 +25,7 @@ import {
   text,
   upstreamId,
   upstreamText,
+  verbatim,
 } from "./parse.js";
 
 /**
@@ -240,12 +241,12 @@ export async function readConfigurationRecords(
   );
   // A root folder named by its path has no other name: one reporting no
   // path is reported with none, and nothing will send its display name as a
-  // destination on disk.
+  // destination on disk. The path is kept as written, trailing space and all.
   const byPath = kind === "root_folder" && mediaApplicationProfiles[application].rootFoldersByPath;
   return records.map((record) => ({
     id: record.id,
     name: byPath
-      ? text(record.path)
+      ? verbatim(record.path)
       : (text(record.name) ?? text(record.label) ?? text(record.path)),
   }));
 }
@@ -620,7 +621,11 @@ export function rewriteResource(
     rewritten.tags = wanted;
   }
   if (changes.rootFolderPath !== undefined) {
-    const currentPath = text(typeof resource.path === "string" ? resource.path : undefined);
+    // Where root folders are named by their paths, the record's own folder is
+    // kept as written too, so the folder it keeps under the new root is its own.
+    const currentPath = mediaApplicationProfiles[recordApplications[options.kind]].rootFoldersByPath
+      ? verbatim(resource.path)
+      : text(typeof resource.path === "string" ? resource.path : undefined);
     if (currentPath === undefined) {
       return {
         status: "blocked",

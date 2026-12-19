@@ -33,6 +33,14 @@ export const upstreamNumber = z.number().nullish();
 
 export const upstreamFlag = z.boolean().nullish();
 
+/**
+ * An upstream string exactly as written, or `undefined` where it is blank: for
+ * a path, where a trailing space is a different name on disk.
+ */
+export function verbatim(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
 /** Normalizes an upstream string, treating blank and whitespace-only as absent. */
 export function text(value: string | null | undefined): string | undefined {
   if (typeof value !== "string") {

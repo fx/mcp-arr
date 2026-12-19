@@ -154,6 +154,23 @@ describe("library mutation reads", () => {
     await expect(
       readConfigurationRecords(pathless.client, "lidarr", "root_folder"),
     ).resolves.toEqual([{ id: 1, name: undefined }]);
+    // Verbatim on Lidarr, where the path is the name: a trailing space is a
+    // different folder. Sonarr and Radarr keep trimming the names they show.
+    const spaced = [{ id: 1, name: "Example display name ", path: "/media/example/music " }];
+    await expect(
+      readConfigurationRecords(
+        libraryHarness("lidarr", () => jsonResponse(spaced)).client,
+        "lidarr",
+        "root_folder",
+      ),
+    ).resolves.toEqual([{ id: 1, name: "/media/example/music " }]);
+    await expect(
+      readConfigurationRecords(
+        libraryHarness("sonarr", () => jsonResponse(spaced)).client,
+        "sonarr",
+        "root_folder",
+      ),
+    ).resolves.toEqual([{ id: 1, name: "Example display name" }]);
     // A profile is named by its name everywhere.
     await expect(
       readConfigurationRecords(lidarr.client, "lidarr", "quality_profile"),

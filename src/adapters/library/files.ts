@@ -111,6 +111,21 @@ export async function readFileResource(
 }
 
 /**
+ * The files the library holds under one record of the level files are grouped
+ * by — a Lidarr album's track files — read bounded by naming that record.
+ */
+export async function readParentFiles(
+  client: UpstreamClient,
+  application: MediaApplication,
+  parentId: number,
+): Promise<readonly FileResource[]> {
+  const profile = mediaApplicationProfiles[application];
+  const route = profile.file.route;
+  const body = await client.get(route, { [profile.file.parent.field]: parentId });
+  return parseUpstream(z.array(fileResourceSchema), body, application, route);
+}
+
+/**
  * The library record one file belongs to, as the instance itself reports it.
  *
  * It is read from the file rather than carried on the reference, so a file that
