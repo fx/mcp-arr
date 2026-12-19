@@ -257,6 +257,16 @@ describe("deletion paths, observed only where the profile says so", () => {
       path: "/media/example/a.flac",
     });
   });
+
+  it("observes a Lidarr file's path exactly as written, trailing space and all", () => {
+    // A trailing space is a different file name on disk, so it must stale a
+    // plan made against the name without one.
+    const planned = { id: 3, albumId: 63, path: "/media/example/song.flac" };
+    const applied = { ...planned, path: "/media/example/song.flac " };
+    expect(fileState("track_file", applied, "identity")).not.toEqual(
+      fileState("track_file", planned, "identity"),
+    );
+  });
 });
 
 describe("rename and move commands", () => {

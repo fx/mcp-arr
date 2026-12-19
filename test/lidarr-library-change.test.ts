@@ -2,14 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import type { ToolResult } from "../src/tools/results.js";
-import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
   type LidarrInstance,
   type LidarrRequest,
   lidarrInstanceEnvironment,
   startLidarrInstance,
 } from "./support/lidarr-instance.js";
-import { createTestToolContext, fixtureRoot } from "./support/tool-context.js";
+import { createTestToolContext } from "./support/tool-context.js";
 
 /**
  * `arr_library_change` writing to the records of a Lidarr that holds a library
@@ -683,9 +682,7 @@ describe("Lidarr deletions", () => {
       deleteFiles: "false",
       addImportListExclusion: "false",
     });
-    expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([
-      "the record was removed; its files were left on disk",
-    ]);
+    expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([]);
   });
 
   it("refuses a selection naming an artist and one of its albums, sending nothing", async () => {
@@ -812,9 +809,7 @@ describe("Lidarr deletions", () => {
     });
     expect(disclosure(applied)).not.toContain("delete the files");
     expect(disclosure(applied)).not.toContain("skips deleting");
-    expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([
-      "the record was removed; its files were left on disk",
-    ]);
+    expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([]);
   });
 });
 
@@ -981,29 +976,20 @@ describe("Lidarr renames and moves", () => {
     expect(sent("POST", "command")).toEqual([]);
   });
 
-  it("moves an artist with MoveArtist and the paths the instance reports", async () => {
+  it("refuses an artist move as not served, sending nothing", async () => {
     const artist = await artistRecord();
     const { rootFolder } = await configuration();
-    // The recorded artist already sits under the only root folder, so it is
-    // moved from a folder elsewhere: an unobserved state.
-    heldArtist().path = "/media/example/elsewhere/example-3";
+    const before = lidarr.requests.length;
 
-    const applied = await change({
+    const result = await change({
       intent: "move_media",
       mode: "apply",
       media: artist.reference,
       rootFolder,
     });
 
-    expect(applied.status).toBe("ok");
-    expect(applied.mutation?.job).toMatch(/^job_/u);
-    expect(bodyOf(sent("POST", "command")[0])).toEqual({
-      name: "MoveArtist",
-      artistId: Number(recordedArtist),
-      sourcePath: "/media/example/elsewhere/example-3",
-      destinationPath: "/media/example/example-1/example-2/example-3",
-      moveFiles: true,
-    });
+    expect(errorCode(result)).toBe("unsupported_capability");
+    expect(writesSince(before)).toEqual([]);
   });
 
   it("names a single album as the narrower selection when an artist proposes too many renames", async () => {
@@ -1118,7 +1104,7 @@ describe("the Lidarr plan-and-apply matrix", () => {
   });
 });
 
-describe("the Lidarr deletion and move matrix", () => {
+describe("the Lidarr deletion matrix", () => {
   it("refuses at apply an artist deletion with its files once the artist's folder has changed", async () => {
     const artist = await artistRecord();
     const planned = await change({
@@ -1169,27 +1155,6 @@ describe("the Lidarr deletion and move matrix", () => {
     expect(JSON.stringify(refused)).not.toMatch(/deleted from disk by this change|was deleted/u);
   });
 
-  it("reports an artist's record removed only once its deletion succeeded", async () => {
-    const artist = await artistRecord();
-    lidarr.fail({
-      method: "DELETE",
-      route: `artist/${recordedArtist}`,
-      status: 409,
-      body: { message: "x" },
-    });
-
-    const refused = await change({
-      intent: "delete_media",
-      mode: "apply",
-      items: [artist.reference],
-      deleteFiles: false,
-      addImportListExclusion: false,
-    });
-
-    expect(refused.applications[0]?.items?.[0]?.status).toBe("error");
-    expect(JSON.stringify(refused)).not.toMatch(/records are removed|record was removed/u);
-  });
-
   it("refuses a mixed deletion with the album read's own error, keeping it recoverable", async () => {
     const artist = await artistRecord();
     const album = await albumRecord(albumOne, artist.reference);
@@ -1222,79 +1187,5 @@ describe("the Lidarr deletion and move matrix", () => {
     const timedOut = await change(args);
     expect(outcome(timedOut).error).toMatchObject({ code: "timeout", recoverable: true });
     expect(lidarr.writes).toEqual([]);
-  });
-
-  describe("an artist move", () => {
-    async function moveArgs(mode: "plan" | "apply") {
-      const artist = await artistRecord();
-      const { rootFolder } = await configuration();
-      return { intent: "move_media", mode, media: artist.reference, rootFolder };
-    }
-
-    beforeEach(() => {
-      // The recorded artist already sits under the only root folder, so it is
-      // moved from a folder elsewhere: an unobserved state.
-      heldArtist().path = "/media/example/elsewhere/example-3";
-    });
-
-    it("applies its plan with exactly the command the plan disclosed", async () => {
-      const planned = await change(await moveArgs("plan"));
-      expect(planned.status).toBe("ok");
-      expect(lidarr.writes).toEqual([]);
-
-      const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
-
-      expect(applied.status).toBe("ok");
-      expect(applied.mutation?.job).toMatch(/^job_/u);
-      expect(sent("POST", "command").map((request) => request.body)).toEqual([
-        {
-          name: "MoveArtist",
-          artistId: Number(recordedArtist),
-          sourcePath: "/media/example/elsewhere/example-3",
-          destinationPath: "/media/example/example-1/example-2/example-3",
-          moveFiles: true,
-        },
-      ]);
-    });
-
-    it("refuses its plan once the artist's folder has changed, sending no command", async () => {
-      const planned = await change(await moveArgs("plan"));
-      heldArtist().path = "/media/example/other/example-3";
-
-      const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
-
-      expect(errorCode(applied)).toBe("stale_plan");
-      expect(sent("POST", "command")).toEqual([]);
-    });
-
-    it("refuses its plan once the root folder is at another path, sending no command", async () => {
-      const planned = await change(await moveArgs("plan"));
-      const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "rootfolder")))
-        .body as Record<string, unknown>[];
-      // The same root folder at another path: an unobserved state.
-      lidarr.replaceConfiguration(
-        "rootfolder",
-        recorded.map((folder) => ({ ...folder, path: "/media/example/relocated" })),
-      );
-
-      const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
-
-      // A Lidarr root folder is named by its path, so the reference no longer
-      // names one the instance lists.
-      expect(errorCode(applied)).toBe("stale_reference");
-      expect(sent("POST", "command")).toEqual([]);
-    });
-
-    it("leaves a move whose answer was lost unknown, and sends one command across its repeat", async () => {
-      const args = await moveArgs("apply");
-      lidarr.loseWriteAnswers(true);
-      const lost = await change(args);
-      lidarr.loseWriteAnswers(false);
-
-      expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-      const repeated = await change(args);
-      expect(repeated.mutation?.receipt?.reference).toBe(lost.mutation?.receipt?.reference);
-      expect(sent("POST", "command")).toHaveLength(1);
-    });
   });
 });

@@ -168,7 +168,8 @@ export function fileState(
   const observesPath = mediaApplicationProfiles[fileApplications[kind]].deletionObservesPath;
   return depends === "identity"
     ? observesPath
-      ? { ...identity, path: text(resource.path) }
+      ? // As written: a trailing space is a different name on disk.
+        { ...identity, path: resource.path ?? undefined }
       : identity
     : {
         ...identity,

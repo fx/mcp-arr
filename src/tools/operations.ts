@@ -391,7 +391,7 @@ const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
  * The media applications the library writes below that name `libraryWrites`
  * serve: Sonarr, Radarr, and Lidarr. Written out for the same reason, so a
  * library write extended to Lidarr is one named here, and one that is not — an
- * add, a file-metadata edit — still refuses it.
+ * add, a file-metadata edit, a move — still refuses it.
  */
 const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
 
@@ -1054,7 +1054,7 @@ const definitions = [
     "library.change.move_media",
     "arr_library_change",
     "move_media",
-    libraryWrites,
+    media,
     "destructive",
     libraryChange,
   ),

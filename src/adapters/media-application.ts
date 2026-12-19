@@ -593,8 +593,8 @@ const albumLookup: MediaLookupProfile = {
 /**
  * Lidarr 3.1.6.5079.
  *
- * An add and a manual import, the writes this profile still has no builder
- * for, state that they are not served rather than borrowing another
+ * An add, a move, and a manual import, the writes this profile still has no
+ * builder for, state that they are not served rather than borrowing another
  * application's shape, and it names no monitor selection, which only an add
  * chooses: the changes that extend those writes to Lidarr replace each entry.
  */
@@ -656,15 +656,9 @@ const lidarrProfile = {
   }),
   renameQuery: (target) => ({ artistId: target.id, albumId: target.childId }),
   bulkFileBody: (parentId, fileIds) => ({ artistId: parentId, files: [...fileIds] }),
-  // `MoveArtistService` transfers the folder only when the command's
-  // `MoveFiles` is set; without it, it moves nothing and still re-points the
-  // track files at the destination.
-  moveBody: (request) => ({
-    sourcePath: request.sourcePath,
-    destinationPath: request.destinationPath,
-    artistId: request.recordId,
-    moveFiles: true,
-  }),
+  // A move is not served: `MoveArtistService` moves the folder and re-points
+  // the track files but never saves the artist's own new path.
+  moveBody: () => notServed("lidarr", "moving a title"),
   importUnit: "album",
   importRowRecord: () => notServed("lidarr", "a manual import"),
   // `replaceExistingFiles` defaults to true on Lidarr's scan, which both

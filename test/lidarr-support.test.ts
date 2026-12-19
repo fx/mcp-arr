@@ -18,7 +18,7 @@ import {
  * folder among them — for release searches, grabs, and automatic searches, for
  * the writes to existing library records its profile has builders for, and for
  * the job tools that follow and cancel the commands it runs. Every operation
- * that adds a record, edits a file's metadata, resolves a queue row, changes
+ * that adds or moves a record, edits a file's metadata, resolves a queue row, changes
  * activity, reprocesses an import candidate, or imports leaves it off its
  * list, so a caller naming Lidarr for one is refused as an unsupported
  * capability before anything is read.
@@ -48,7 +48,6 @@ const servedWrites = [
   "library.change.delete_media",
   "library.change.delete_file",
   "library.change.rename",
-  "library.change.move_media",
   "job.cancel",
 ];
 
@@ -109,7 +108,6 @@ describe("the operations Lidarr is served by", () => {
       "library.change.delete_media",
       "library.change.delete_file",
       "library.change.rename",
-      "library.change.move_media",
       "job.cancel",
     ]);
   });
@@ -127,6 +125,7 @@ describe("the operations Lidarr is served by", () => {
     for (const id of [
       "library.change.add_media",
       "library.change.update_file_metadata",
+      "library.change.move_media",
       "import.inspect.candidate_reprocess",
     ]) {
       expect(
@@ -165,7 +164,6 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "arr_search_start",
       "arr_search_start",
       "arr_release_grab",
-      "arr_library_change",
       "arr_library_change",
       "arr_library_change",
       "arr_library_change",

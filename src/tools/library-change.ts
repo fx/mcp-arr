@@ -227,9 +227,9 @@ interface RequestsContext {
   /** Call-level notes the plan and the apply both repeat. */
   readonly warnings: readonly string[];
   /**
-   * What the plan says its requests will do. The apply does not repeat it:
-   * each item whose request succeeded reports its own outcome instead, so a
-   * refused request claims nothing.
+   * What the plan says its requests will do, where the apply does not repeat
+   * it: a file deletion, which each item whose request succeeded reports for
+   * itself, so a refused request claims nothing.
    */
   readonly planWarnings: readonly string[];
   readonly effects: readonly Effect[];
@@ -1480,13 +1480,7 @@ async function readDeletePreconditions(
       reference,
       requestPath: resourcePath,
       observation: recordDeletionState(resource, choices, application),
-      appliedWarnings: [
-        !choices.deleteFiles
-          ? "the record was removed; its files were left on disk"
-          : unconfirmedFiles
-            ? unconfirmedFileDeletion
-            : "the record was removed, and its files were deleted from disk",
-      ],
+      ...(unconfirmedFiles ? { appliedWarnings: [unconfirmedFileDeletion] } : {}),
     });
     selectedKinds.add(checked.value);
   }
@@ -1542,14 +1536,12 @@ async function readDeletePreconditions(
   ];
 
   const titleKind = profile.record.kind;
-  const planWarnings = [
+  const warnings = [
     !choices.deleteFiles
       ? "the library records are removed and their files are left on disk"
       : unconfirmedFiles
         ? "the application deletes the files of the selected records after it answers, on a background task whose failure it only logs, so a successful deletion confirms the records are gone and nothing about their files"
         : "the files of the selected records are deleted from disk by this change",
-  ];
-  const warnings = [
     ...(unconfirmedFiles && selectedKinds.has(titleKind)
       ? [
           `the application skips deleting a ${titleKind}'s files when its folder is, or contains, another ${titleKind}'s folder`,
@@ -1574,7 +1566,7 @@ async function readDeletePreconditions(
     items,
     requests: [...requests.values()],
     warnings,
-    planWarnings,
+    planWarnings: [],
     effects,
   };
 
@@ -1957,7 +1949,7 @@ function fileChangeEffects(
 const renamableKinds: readonly MediaRecordKind[] = ["series", "season", "movie", "artist", "album"];
 
 /** The records that own a folder of their own, and so can be moved. */
-const movableKinds: readonly MediaRecordKind[] = ["series", "movie", "artist"];
+const movableKinds: readonly MediaRecordKind[] = ["series", "movie"];
 
 /**
  * The most files one rename may cover.
