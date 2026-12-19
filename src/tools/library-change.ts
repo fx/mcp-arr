@@ -178,8 +178,15 @@ interface ItemsContext {
   readonly intent: "set_monitoring" | "edit_media";
   readonly items: readonly ItemValidation[];
   readonly writes: readonly ResourceWrite[];
-  /** Call-level notes the plan and the apply both repeat, such as a root move. */
+  /** Call-level notes the plan and the apply both repeat. */
   readonly warnings: readonly string[];
+  /**
+   * What the plan says its writes will do, such as a root move. The apply does
+   * not repeat it: each changed item whose write succeeded reports
+   * {@link appliedItemWarnings} instead, so a failed write claims nothing.
+   */
+  readonly planWarnings: readonly string[];
+  readonly appliedItemWarnings: readonly string[];
   readonly effects: readonly Effect[];
 }
 
@@ -224,7 +231,14 @@ interface RequestsContext {
   readonly intent: "delete_media" | "delete_file" | "update_file_metadata";
   readonly items: readonly SelectedItem[];
   readonly requests: readonly PendingRequest[];
+  /** Call-level notes the plan and the apply both repeat. */
   readonly warnings: readonly string[];
+  /**
+   * What the plan says its requests will do. The apply does not repeat it:
+   * each item whose request succeeded reports its own outcome instead, so a
+   * refused request claims nothing.
+   */
+  readonly planWarnings: readonly string[];
   readonly effects: readonly Effect[];
 }
 
@@ -1251,6 +1265,7 @@ async function readItemPreconditions(
   };
 
   const read = await readItems(invocation, application, intent.intent, intent.items, itemChanges);
+  const files = `${profile.file.kind.replaceAll("_", " ")}s`;
   const refusal = read.guard.refusal();
   if (refusal !== undefined) {
     return blocked(refusal);
@@ -1261,7 +1276,8 @@ async function readItemPreconditions(
     intent: intent.intent,
     items: read.items,
     writes: read.writes,
-    warnings:
+    warnings: [],
+    planWarnings:
       rootFolder === undefined
         ? []
         : [
@@ -1271,7 +1287,18 @@ async function readItemPreconditions(
             // file records it finds under the old folder at the new one.
             ...(profile.recordWriteQueuesMove
               ? [
-                  `the application's queued move job leaves the files where they are, but records the ${profile.file.kind.replaceAll("_", " ")}s of the re-pointed ${profile.record.kind} record(s) under the new folder, if the old folder exists`,
+                  `the application's queued move job leaves the files where they are, but records the ${files} of the re-pointed ${profile.record.kind} record(s) under the new folder, if the old folder exists`,
+                ]
+              : []),
+          ],
+    appliedItemWarnings:
+      rootFolder === undefined
+        ? []
+        : [
+            "this record was re-pointed under the new root folder; no file was moved on disk",
+            ...(profile.recordWriteQueuesMove
+              ? [
+                  `the application's queued move job leaves its files where they are, but records its ${files} under the new folder, if the old folder exists`,
                 ]
               : []),
           ],
@@ -1413,7 +1440,7 @@ async function readDeletePreconditions(
   // A record below a title whose own record names no title, and one whose read
   // established neither its title nor that it is gone.
   let unfiledChild = false;
-  let unreadChild = false;
+  let unreadChild: ToolError | undefined;
 
   for (const reference of intent.items) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -1442,11 +1469,11 @@ async function readDeletePreconditions(
         identity.value.id,
       );
     } catch (error) {
+      const failure = toolErrorForThrown(error, application);
       // A 404 establishes that the record is gone, and so under no title.
       if (child && !(isUpstreamError(error) && error.kind === "not-found")) {
-        unreadChild = true;
+        unreadChild ??= failure;
       }
-      const failure = toolErrorForThrown(error, application);
       items.push({ reference, error: failure, observation: unreadable(failure) });
       continue;
     }
@@ -1473,16 +1500,26 @@ async function readDeletePreconditions(
       reference,
       requestPath: resourcePath,
       observation: recordDeletionState(resource, choices),
-      ...(unconfirmedFiles ? { appliedWarnings: [unconfirmedFileDeletion] } : {}),
+      appliedWarnings: [
+        !choices.deleteFiles
+          ? "the record was removed; its files were left on disk"
+          : unconfirmedFiles
+            ? unconfirmedFileDeletion
+            : "the record was removed, and its files were deleted from disk",
+      ],
     });
     selectedKinds.add(checked.value);
   }
 
   // A record whose title cannot be established could be under any title, so it
-  // is never taken as unrelated. One whose record names none would be sent, so
-  // it refuses any selection; one whose read failed sends nothing itself, and
-  // refuses only a selection that also names a title its deletion could reach.
-  if (unfiledChild || (unreadChild && selectedTitles.size > 0)) {
+  // is never taken as unrelated. One whose read failed sends nothing itself,
+  // and refuses a selection that also names a title its deletion could reach,
+  // with the read's own failure, so whether retrying can help is kept. One
+  // whose record names none would be sent, so it refuses any selection.
+  if (unreadChild !== undefined && selectedTitles.size > 0) {
+    return blocked(unreadChild);
+  }
+  if (unfiledChild) {
     return blocked(
       createToolError({
         code: "unexpected_response",
@@ -1525,12 +1562,14 @@ async function readDeletePreconditions(
   ];
 
   const titleKind = profile.record.kind;
-  const warnings = [
+  const planWarnings = [
     !choices.deleteFiles
       ? "the library records are removed and their files are left on disk"
       : unconfirmedFiles
         ? "the application deletes the files of the selected records after it answers, on a background task whose failure it only logs, so a successful deletion confirms the records are gone and nothing about their files"
         : "the files of the selected records are deleted from disk by this change",
+  ];
+  const warnings = [
     ...(unconfirmedFiles && selectedKinds.has(titleKind)
       ? [
           `the application skips deleting a ${titleKind}'s files when its folder is, or contains, another ${titleKind}'s folder`,
@@ -1555,6 +1594,7 @@ async function readDeletePreconditions(
     items,
     requests: [...requests.values()],
     warnings,
+    planWarnings,
     effects,
   };
 
@@ -1862,7 +1902,7 @@ async function readFilePreconditions(
           send: (client) => deleteFileResource(client, file.kind, file.id),
         });
       }
-      return { ...item, requestPath: path };
+      return { ...item, requestPath: path, appliedWarnings: ["the file was deleted from disk"] };
     }
 
     const rewrite = rewriteFileResource(file.resource, resolved.changes);
@@ -1892,7 +1932,8 @@ async function readFilePreconditions(
     intent: intent.intent,
     items,
     requests: [...requests.values()],
-    warnings:
+    warnings: [],
+    planWarnings:
       intent.intent === "delete_file"
         ? ["the selected files are deleted from disk by this change"]
         : [],
@@ -2340,7 +2381,7 @@ async function applyItems(
       item.reference,
       undefined,
       item.changed
-        ? []
+        ? context.appliedItemWarnings
         : ["this record already matched the requested state; nothing was sent for it"],
     );
   });
@@ -2475,6 +2516,7 @@ function planForItems(context: ItemsContext): {
     // would overstate what the plan is going to do.
     predictedEffects: changing === 0 ? [] : context.effects,
     warnings: [
+      ...context.planWarnings,
       ...context.warnings,
       ...(changing === 0 ? ["every selected record already matches the requested state"] : []),
       ...(failing === 0
@@ -2501,6 +2543,7 @@ function planForRequests(context: RequestsContext): {
     requestedEffects: context.effects,
     predictedEffects: context.requests.length === 0 ? [] : context.effects,
     warnings: [
+      ...context.planWarnings,
       ...context.warnings,
       ...(context.requests.length === 0 ? ["nothing in this selection needs to be sent"] : []),
       ...(failing === 0

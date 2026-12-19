@@ -1118,8 +1118,10 @@ describe("arr_library_change edit_media", () => {
     });
 
     expect(applied.status).toBe("ok");
-    expect(outcomeFor(applied, "sonarr").warnings).toEqual([
-      expect.stringContaining("no file is moved on disk"),
+    // Said of the record whose write succeeded, not of the call.
+    expect(outcomeFor(applied, "sonarr").warnings).toEqual([]);
+    expect(outcomeFor(applied, "sonarr").items?.[0]?.warnings).toEqual([
+      expect.stringContaining("no file was moved on disk"),
     ]);
     expect(writes("sonarr")[0]?.body).toMatchObject({
       rootFolderPath: "/media/example/archive",

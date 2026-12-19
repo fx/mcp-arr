@@ -87,6 +87,7 @@ const fileResourceSchema = z.looseObject({
   artistId: optionalUpstreamId,
   albumId: optionalUpstreamId,
   seasonNumber: optionalUpstreamId,
+  path: upstreamText,
   relativePath: upstreamText,
   releaseGroup: upstreamText,
   quality: qualityWrapperSchema.nullish(),
@@ -141,7 +142,10 @@ export function deleteFileResource(
  * re-plan reflexively rather than to read why.
  */
 export type FileDependency =
-  /** A deletion: the file is still that file, under the parent it was grouped by. */
+  /**
+   * A deletion: the file is still that file, under the parent it was grouped
+   * by, at the path whose data the deletion removes.
+   */
   | "identity"
   /** A metadata edit: every field it may rewrite, because it compares them. */
   | "metadata";
@@ -162,7 +166,7 @@ export function fileState(
     parent: fileParentId(kind, resource),
   };
   return depends === "identity"
-    ? identity
+    ? { ...identity, path: text(resource.path) }
     : {
         ...identity,
         seasonNumber: count(resource.seasonNumber),
@@ -361,15 +365,16 @@ const fileCountFields: readonly string[] = mediaApplications.map(
  * The state a deletion's read set is built from.
  *
  * Which record is removed is settled by the reference, not by this: what is
- * observed is that the record is still there to remove. A title, a path, or a
- * profile is deliberately not observed — none of them is disclosed by a
- * deletion plan, and all of them move on a live instance for reasons that have
- * nothing to do with the deletion.
+ * observed is that the record is still there to remove. A title or a profile
+ * is deliberately not observed — neither is disclosed by a deletion plan, and
+ * both move on a live instance for reasons that have nothing to do with the
+ * deletion.
  *
- * How much data goes with it is observed only when the caller asked for the
- * files too. Then it is the scope of what the plan disclosed destroying, and a
- * record that grew files since must not be taken silently; when the files stay
- * on disk, the same numbers are just an instance doing its job.
+ * Where the data is, and how much goes with it, is observed only when the
+ * caller asked for the files too. Then it is the scope of what the plan
+ * disclosed destroying: a record re-pointed at another folder, or that grew
+ * files since, must not have that folder's files taken silently. When the
+ * files stay on disk, the same values are just an instance doing its job.
  */
 export function recordDeletionState(
   resource: UpstreamResource,
@@ -386,6 +391,7 @@ export function recordDeletionState(
       : undefined;
   return {
     id: resource.id,
+    path: resource.path,
     hasFile: resource.hasFile,
     // A field the record does not carry never replaces a null one it does, so
     // an application added to the list leaves what a record of the others

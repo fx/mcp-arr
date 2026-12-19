@@ -42,6 +42,8 @@ export interface LidarrFailure {
   readonly body: unknown;
   /** Answers this many requests with the failure, then lets the route answer again. */
   readonly times?: number;
+  /** Holds the answer back this long first, so a client's own deadline can pass. */
+  readonly delayMs?: number;
 }
 
 export interface LidarrInstance {
@@ -366,7 +368,8 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         );
         if (installed !== undefined) {
           installed.remaining -= 1;
-          send(response, installed.failure.status, installed.failure.body);
+          const { delayMs = 0, status, body: answer } = installed.failure;
+          setTimeout(() => send(response, status, answer), delayMs);
           return;
         }
         if (method === "GET") {

@@ -107,9 +107,17 @@ describe("media file reads and rewrites", () => {
     expect(fileState("episode_file", { ...file, customFormatScore: 99 }, "metadata")).toEqual(
       state,
     );
-    // A deletion depends on the file still being that file under the parent it
-    // was grouped by, so a corrected release group must not expire its plan.
-    expect(fileState("episode_file", file, "identity")).toEqual({ id: 2001, parent: 12 });
+    // A deletion depends on the file still being that file, under the parent it
+    // was grouped by, at the path whose data it removes, so a corrected release
+    // group must not expire its plan and a file recorded elsewhere must.
+    expect(fileState("episode_file", file, "identity")).toEqual({
+      id: 2001,
+      parent: 12,
+      path: file.path,
+    });
+    expect(fileState("episode_file", { ...file, path: "/elsewhere" }, "identity")).not.toEqual(
+      fileState("episode_file", file, "identity"),
+    );
     expect(fileState("episode_file", { ...file, releaseGroup: "OTHERGRP" }, "identity")).toEqual(
       fileState("episode_file", file, "identity"),
     );
@@ -214,6 +222,7 @@ describe("deletion", () => {
     // grew files since must not be taken silently.
     expect(recordDeletionState(resource, { ...keepingFiles, deleteFiles: true })).toEqual({
       id: 14,
+      path: "/media/example/series/Example Retired Series",
       hasFile: undefined,
       fileCount: 2,
       sizeOnDisk: 1024,
