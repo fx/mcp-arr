@@ -898,6 +898,42 @@ describe("Lidarr album reprocessing", () => {
     expect(target.reprocessed).toEqual([]);
   });
 
+  it("holds a candidate mapped to no album to the download it was inspected from", async () => {
+    const queue = queueRows.map((entry) => ({ ...entry }));
+    const files = [
+      { ...row(1), album: null, albumReleaseId: null },
+      { ...row(2), album: null, albumReleaseId: null },
+    ];
+    const target = stub(
+      byDownload({ "example-download-1": files, "example-download-3": files }),
+      undefined,
+      { queue },
+    );
+    const [candidate] = (await inspectDownload(target, 501)).candidates;
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const other = await libraryReference(target.context, { view: "albums", artist }, 65);
+    const correct = async () =>
+      onlyOutcome(
+        await call(inspect, target.context, {
+          source: "candidate_reprocess",
+          candidate: candidate?.reference,
+          mapping: { album: other },
+        }),
+      );
+
+    // From the download it was inspected from, the correction goes through.
+    expect((await correct()).status).toBe("ok");
+    expect(target.reprocessed).toHaveLength(1);
+
+    // Once its queue row names another download, nothing is sent.
+    const first = queue.find((entry) => entry.id === 501);
+    if (first !== undefined) {
+      first.downloadId = "example-download-3";
+    }
+    expect((await correct()).error?.code).toBe("stale_reference");
+    expect(target.reprocessed).toHaveLength(1);
+  });
+
   it("refuses, sending nothing, a reprocess that would still name two releases for the album", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2, { release: 106 })] }));
     const [candidate] = (await inspectDownload(target, 501)).candidates;
