@@ -3,6 +3,7 @@ import {
   type AlbumGroupRequest,
   type AlbumMemberRequest,
   heldKey,
+  maxAlbumReleases,
   readHeldTracks,
   submitAlbumImport,
   validateAlbumImport,
@@ -310,19 +311,23 @@ export async function albumImportPreconditions(
 
   // Every track backed by a file the import replaces: the held tracks it
   // carries, and every other track their files back.
-  const reading = await readHeldTracks(
+  const read = await readHeldTracks(
     invocation.adapter.client,
     application,
     albumId,
     first.retained.releaseId,
+    selected.flatMap((member) => member.retained.trackIds),
   );
-  if (reading === undefined) {
+  if (read.status !== "ok") {
     return fail(
       invocation,
       "conflict",
-      "this application did not say plainly which tracks of this album hold a file, so there is no evidence which files the import replaces",
+      read.status === "too_many_releases"
+        ? `this album has too many releases (more than ${String(maxAlbumReleases)}) to establish which files the import replaces; import it from the application itself`
+        : "this application did not say plainly which tracks of this album hold a file, so there is no evidence which files the import replaces",
     );
   }
+  const reading = read.reading;
   const held = [...reading.held];
   const carried = new Set(selected.flatMap((member) => member.retained.trackIds));
   const files = new Set(held.filter(([track]) => carried.has(track)).map(([, file]) => file));

@@ -501,8 +501,14 @@ export async function validateAlbumImport(
     }
     const [named] = group.members;
     if (group.held !== undefined && named !== undefined) {
-      const held = await readHeldTracks(client, application, group.albumId, named.patch.releaseId);
-      if (held === undefined || heldKey(held) !== group.held) {
+      const held = await readHeldTracks(
+        client,
+        application,
+        group.albumId,
+        named.patch.releaseId,
+        group.members.flatMap((member) => member.patch.trackIds),
+      );
+      if (held.status !== "ok" || heldKey(held.reading) !== group.held) {
         return refusal(
           application,
           "stale_reference",
@@ -614,39 +620,49 @@ const albumReleasesSchema = z.object({
   releases: z.array(z.object({ id: upstreamId, monitored: z.unknown() })).nullish(),
 });
 
+/** The most releases of one album whose track files an import reads. */
+export const maxAlbumReleases = 25;
+
 /** Which tracks of an album hold a file, around an import naming one release. */
 export interface HeldTracks {
   /** The release the album has selected now, which the import may switch from. */
   readonly selected: number;
-  /** Each held track of the named release, and of the selected one, with its file. */
+  /** Each held track of every release the album lists, with its file. */
   readonly held: ReadonlyMap<number, number>;
   /** The held tracks of the selected release, where the import names another. */
   readonly switched: readonly number[];
 }
 
+/** What reading an album's held tracks established, or why it could not. */
+export type HeldTracksReading =
+  | { readonly status: "ok"; readonly reading: HeldTracks }
+  | { readonly status: "unknown" | "too_many_releases" };
+
 /**
  * The tracks of one album the library already holds a file for, each with the
- * file backing it, by the library's own track records: those of the release
- * the import names, and of the release the album has selected where that is
- * another, since the import switches the album from one to the other.
+ * file backing it, on every release the album lists.
  *
  * A track read by its album is only ever one of the selected release's —
  * Lidarr 3.1.6.5079's `TrackRepository.GetTracksByAlbum` joins the monitored
  * release — so each release is read by its own id, which `TrackController`
- * answers through `GetTracksByRelease`. An import replaces the file of any
- * track it maps a file to that already has one — `replaceExistingFiles: false`
- * keeps only the album's other files — and with it every other track that
- * file backs. An album with a release that does not say plainly whether it is
- * selected, or that does not name exactly one selected release, a
- * track that does not say plainly whether it has a file, or a held one that
- * names no file, leaves the answer unknown.
+ * answers through `GetTracksByRelease`, monitored or not. Every release is
+ * read because an import replaces the file of any track it maps a file to
+ * that already has one — `replaceExistingFiles: false` keeps only the album's
+ * other files — and with it every track that file backs, and a release switch
+ * leaves the old release's tracks linked to their files. An album of more
+ * than {@link maxAlbumReleases} releases is not read. An album with a release
+ * that does not say plainly whether it is selected, or that does not name
+ * exactly one selected release, a track that does not say plainly whether it
+ * has a file, a held one that names no file, or a track the import maps that
+ * its release does not list, leaves the answer unknown.
  */
 export async function readHeldTracks(
   client: UpstreamClient,
   application: MediaApplication,
   albumId: number,
   releaseId: number,
-): Promise<HeldTracks | undefined> {
+  mapped: readonly number[],
+): Promise<HeldTracksReading> {
   const profile = mediaApplicationProfiles[application];
   const album = levelOf(profile, "album");
   const track = levelOf(profile, "track");
@@ -654,45 +670,53 @@ export async function readHeldTracks(
     throw new UnservedOperationError(application, "reading an album's tracks");
   }
   const route = `${album.route}/${String(albumId)}`;
-  const releases = parseUpstream(
-    albumReleasesSchema,
-    await client.get(route),
-    application,
-    route,
-  ).releases;
+  const listed =
+    parseUpstream(albumReleasesSchema, await client.get(route), application, route).releases ?? [];
+  if (listed.length > maxAlbumReleases) {
+    return { status: "too_many_releases" };
+  }
   // Every release must say whether it is selected before one can be called
   // the only one that is.
-  const listed = releases ?? [];
   const selected = listed.filter((release) => release.monitored === true);
   const [current] = selected;
   if (
     current === undefined ||
     selected.length !== 1 ||
-    listed.some((release) => typeof release.monitored !== "boolean")
+    listed.some((release) => typeof release.monitored !== "boolean") ||
+    !listed.some((release) => release.id === releaseId)
   ) {
-    return undefined;
+    return { status: "unknown" };
   }
   const held = new Map<number, number>();
   const switched: number[] = [];
-  for (const release of new Set([releaseId, current.id])) {
+  for (const release of listed) {
     const tracks = parseUpstream(
       z.array(heldTrackSchema),
-      await client.get(track.route, { albumReleaseId: release }),
+      await client.get(track.route, { albumReleaseId: release.id }),
       application,
       track.route,
     );
+    if (
+      release.id === releaseId &&
+      !mapped.every((id) => tracks.some((entry) => entry.id === id))
+    ) {
+      return { status: "unknown" };
+    }
     for (const entry of tracks) {
       const file = count(entry.trackFileId);
       if (typeof entry.hasFile !== "boolean" || (entry.hasFile && (file ?? 0) <= 0)) {
-        return undefined;
+        return { status: "unknown" };
       }
       if (entry.hasFile && file !== undefined) {
         held.set(entry.id, file);
-        if (release !== releaseId) {
+        if (release.id === current.id && release.id !== releaseId) {
           switched.push(entry.id);
         }
       }
     }
   }
-  return { selected: current.id, held, switched: switched.sort((a, b) => a - b) };
+  return {
+    status: "ok",
+    reading: { selected: current.id, held, switched: switched.sort((a, b) => a - b) },
+  };
 }

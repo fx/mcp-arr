@@ -130,11 +130,15 @@ interface StubOptions {
   readonly selectedRelease?: number;
   /** Each release's `monitored`, where not whether it is the selected one. */
   readonly monitored?: Readonly<Record<number, unknown>>;
+  /** The releases the album lists, where not 105 and 106. */
+  readonly releases?: readonly number[];
+  /** Tracks a release's track read leaves out. */
+  readonly unlisted?: readonly number[];
 }
 
-/** The tracks of each release of the album: 105's are 1071 on, 106's 1171 on. */
+/** The tracks of each release of the album: 105's are 1071 on, 106's 1171 on, and so on. */
 function releaseTracks(release: number): readonly number[] {
-  return Array.from({ length: 10 }, (_, index) => (release === 106 ? 1171 : 1071) + index);
+  return Array.from({ length: 10 }, (_, index) => 1071 + (release - 105) * 100 + index);
 }
 
 /**
@@ -241,7 +245,7 @@ function stub(
       case `album/${String(albumId)}`:
         return jsonResponse({
           id: albumId,
-          releases: [105, 106].map((id) => ({
+          releases: (options.releases ?? [105, 106]).map((id) => ({
             id,
             monitored:
               options.monitored === undefined
@@ -251,8 +255,9 @@ function stub(
         });
       case "track":
         return jsonResponse(
-          releaseTracks(Number(query.get("albumReleaseId") ?? options.selectedRelease ?? 105)).map(
-            (id) => {
+          releaseTracks(Number(query.get("albumReleaseId") ?? options.selectedRelease ?? 105))
+            .filter((id) => !(options.unlisted ?? []).includes(id))
+            .map((id) => {
               const held = (options.held ?? []).includes(id);
               return {
                 id,
@@ -260,8 +265,7 @@ function stub(
                 hasFile: options.hasFile === undefined ? held : options.hasFile(id),
                 trackFileId: held ? (options.trackFiles?.[id] ?? 5_000 + id) : 0,
               };
-            },
-          ),
+            }),
         );
       case "diskspace":
         return jsonResponse([
@@ -1818,6 +1822,64 @@ describe("Lidarr album import", () => {
     expect(replaced).toContain("track(s) 1071, 1171 of album");
     // Track 1's file is replaced, so it is not also said to stay.
     expect(switched).toContain("back track(s) 1072;");
+  });
+
+  it("refuses, sending nothing, an import of a track its release's track read leaves out", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      unlisted: [1072],
+    });
+    const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
+
+    expect(onlyOutcome(await importAll(target, references(scanned))).error?.code).toBe("conflict");
+    expect(writesSince(target, before)).toEqual(["POST manualimport"]);
+    expect(target.commands).toEqual([]);
+  });
+
+  it("refuses, sending no command, when a mapped track leaves its release's read before the command", async () => {
+    const unlisted: number[] = [];
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      unlisted,
+      answer: () => {
+        if (target.reprocessed.length === 2) {
+          unlisted.push(1072);
+        }
+        return undefined;
+      },
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    expect(onlyOutcome(await importAll(target, references(scanned))).error?.code).toBe(
+      "stale_reference",
+    );
+    expect(target.commands).toEqual([]);
+  });
+
+  it("discloses a track of any release the album lists that a replaced file backs", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      releases: [105, 106, 107],
+      held: [1071, 1271],
+      trackFiles: { 1071: 8_000, 1271: 8_000 },
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const planned = await importAll(target, references(scanned), "plan");
+    const summaries = (planned.mutation?.requestedEffects ?? []).map((effect) => effect.summary);
+    expect(summaries.join("\n")).toContain("track(s) 1071, 1271 of album");
+    expect(target.requests).toContain("GET track?albumReleaseId=107");
+  });
+
+  it("refuses, sending nothing, an album of more releases than its shared files can be read for", async () => {
+    const releases = Array.from({ length: 26 }, (_, index) => 105 + index);
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      releases,
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("conflict");
+    expect(outcome.error?.message).toContain("too many releases");
+    expect(target.commands).toEqual([]);
   });
 
   it("refuses, sending no command, when the named release's tracks change before the command", async () => {
