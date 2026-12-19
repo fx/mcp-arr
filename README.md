@@ -178,7 +178,7 @@ The report is bounded by default: what an instance can do is listed, and what it
 
 One unreachable instance never fails the whole report, and an unconfigured application is reported without needing placeholder credentials.
 
-Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads, import inspection and reprocessing of a download or an artist's folder among them, its release search, grab, and automatic searches, its queue resolution apart from routing a download to manual import, its guarded album import, monitoring and edits of the library records it already holds, and its job tools; no tool yet adds to, deletes from, renames in, or moves within its library, and the `media` toolset does not serve it.
+Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both API v3), Lidarr 3.1.6.5079 (API v1), and Prowlarr 2.5.2.5491 (API v1). Newer releases are accepted. Lidarr is served by the `arr` toolset's reads, import inspection and reprocessing of a download or an artist's folder among them, its release search, grab, and automatic searches, its queue resolution, its history and blocklist changes, its guarded album import, monitoring and edits of the library records it already holds, and its job tools; no tool yet adds to, deletes from, renames in, or moves within its library, and the `media` toolset does not serve it.
 
 ## Media tools
 
@@ -252,7 +252,7 @@ Those same paths are what the five collection queries take as an optional `proje
 - `arr_search_start` — starts a supported automatic search and returns a job reference. Lidarr's missing and cutoff-unmet searches cover monitored albums only, so `monitoredOnly: false` is refused for Lidarr.
 - `arr_release_grab` — grabs releases a previous search returned, by reference only.
 - `arr_queue_resolve` — applies a typed queue transition, each compiling to one exact upstream flag combination. A Lidarr queue row is one album of a download, and resolving it acts on the whole download, so one call resolves one Lidarr download, and only a download of one row; one spanning several albums or artists is refused, to be resolved in Lidarr directly.
-- `arr_activity_change` — marks a history record failed or removes a blocklist record.
+- `arr_activity_change` — marks a history record failed or removes a blocklist record. Marking a Lidarr grab failed acts on its whole download, so one call marks one Lidarr record, and only a grab that is its download's one grab; a download whose grabs name several albums is refused, to be marked failed in Lidarr directly.
 - `arr_import_execute` — imports validated manual-import candidates with an explicit import mode. A Lidarr import names every candidate of one album, from one source and under one artist and one release, and is re-validated as a whole album immediately before it is sent. It sends `replaceExistingFiles` as false, so the album's other files are kept, but a track the import maps that already has a file has that file replaced, along with every track that file backs; the plan names each one. An album of more than 50 candidate files, or of more than 25 releases, cannot be imported through this tool; import it in Lidarr directly.
 - `arr_library_change` — adds media from a lookup result, sets monitoring, edits typed metadata, deletes records, updates or deletes media files, renames, or moves.
 

@@ -1,9 +1,10 @@
 import { z } from "zod";
-import type { UpstreamClient } from "../../http/client.js";
+import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
 import type { Effect } from "../../tools/results.js";
 import { maxPageSize } from "../../tools/schemas/common.js";
 import type { MediaApplication } from "../library/model.js";
-import { count, flag, pagedEnvelope, upstreamFlag } from "../library/parse.js";
+import { defaultScanLimit } from "../library/paging.js";
+import { count, flag, pagedEnvelope, text, upstreamFlag } from "../library/parse.js";
 import { recordHistoryRoute } from "../media-application.js";
 import {
   type BlocklistUpstream,
@@ -18,7 +19,7 @@ import { parseActivity } from "./parse.js";
 import { type HistoryUpstream, historyRecordSchema, sharedRoutes } from "./shared.js";
 
 /**
- * The Sonarr and Radarr history and blocklist write adapters.
+ * The Sonarr, Radarr, and Lidarr history and blocklist write adapters.
  *
  * Two mutations live here and nothing else. Marking a grab failed is deliberately
  * not the same operation as resolving an active queue item: it acts on what the
@@ -112,6 +113,7 @@ async function scanForPage<TRecord extends PagedRecord>(
   route: string,
   schema: z.ZodType<TRecord>,
   recordId: number,
+  filter: UpstreamQuery = {},
 ): Promise<
   | { readonly status: "found"; readonly record: TRecord; readonly page: readonly TRecord[] }
   | { readonly status: "absent" }
@@ -120,6 +122,7 @@ async function scanForPage<TRecord extends PagedRecord>(
   let seen = 0;
   for (let page = 1; page <= maxRecordScanPages; page += 1) {
     const body = await client.get(route, {
+      ...filter,
       page,
       pageSize: maxPageSize,
       sortKey: "date",
@@ -156,6 +159,12 @@ export type HistoryRecordLookup =
       readonly status: "found";
       readonly record: HistoryRecord;
       readonly priorFailureIds: readonly number[];
+      /**
+       * The download-client identifier the record carries, for the one request
+       * that reads the download's grabs and for nothing else: it is never
+       * mapped, published, or kept beyond the read that uses it.
+       */
+      readonly downloadId?: string | undefined;
     }
   | { readonly status: "absent" }
   | { readonly status: "beyond_scan" };
@@ -185,13 +194,19 @@ export async function readHistoryRecord(
   request: HistoryRecordLookupRequest,
 ): Promise<HistoryRecordLookup> {
   const application = profile.application;
-  if (request.mediaId === undefined) {
+  const history = profile.history;
+  // An application whose history is read on the paged route alone is walked
+  // there, narrowed to the record the reference retained.
+  if (request.mediaId === undefined || history.paged) {
     const found = await scanForPage(
       client,
       application,
       sharedRoutes.history,
       historyRecordSchema,
       request.historyRecordId,
+      request.mediaId === undefined || !history.paged
+        ? {}
+        : { [history.parameter]: request.mediaId },
     );
     return found.status === "found"
       ? foundHistory(profile, found.record, found.page)
@@ -221,6 +236,74 @@ function foundHistory(
     status: "found",
     record,
     priorFailureIds: failureIdsFor(profile, alongside, record.downloadIdentity),
+    downloadId: text(match.downloadId),
+  };
+}
+
+/** One grab a download's history names: the record, and the album and artist it is of. */
+export interface DownloadGrab {
+  readonly historyRecordId: number;
+  readonly mediaId?: number | undefined;
+  readonly albumId?: number | undefined;
+}
+
+/**
+ * What reading a download's grabs established. `incomplete` is a read that
+ * cannot show it holds every grab, and so cannot say what failing it acts on.
+ */
+export type DownloadGrabs =
+  | { readonly status: "complete"; readonly grabs: readonly DownloadGrab[] }
+  | { readonly status: "incomplete" };
+
+/**
+ * Every grab of one download, read in one request.
+ *
+ * Lidarr 3.1.6.5079's `FailedDownloadService.MarkAsFailed` fails every album
+ * any grab of the record's download names, gathered by
+ * `EntityHistoryRepository.FindByDownloadId`. The paged `history` route,
+ * filtered by `downloadId` and the grabbed event type, answers from the same
+ * join; read as one page the size of the scan bound, it is complete only when
+ * its total is a count the page could hold and the page holds exactly that
+ * many. Pages read one after another are not one history, and are never read.
+ * The identifier is the one the record just re-read carried, used for this
+ * request and dropped.
+ */
+export async function readDownloadGrabs(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  downloadId: string,
+  grabbedEventType: number,
+  scanLimit = defaultScanLimit,
+): Promise<DownloadGrabs> {
+  const route = sharedRoutes.history;
+  const body = await client.get(route, {
+    downloadId,
+    eventType: grabbedEventType,
+    page: 1,
+    pageSize: scanLimit,
+    sortKey: "date",
+    sortDirection: "descending",
+  });
+  const envelope = parseActivity(
+    pagedEnvelope(historyRecordSchema),
+    body,
+    profile.application,
+    route,
+  );
+  const total = count(envelope.totalRecords);
+  if (total === undefined || total > scanLimit || envelope.records.length !== total) {
+    return { status: "incomplete" };
+  }
+  return {
+    status: "complete",
+    grabs: envelope.records.map((record) => {
+      const mapped = mapMediaHistoryRecord(profile, record, "summary");
+      return {
+        historyRecordId: mapped.context.historyRecordId,
+        mediaId: mapped.context.mediaId,
+        albumId: mapped.album === undefined ? undefined : Number(mapped.album.id),
+      };
+    }),
   };
 }
 
@@ -300,10 +383,12 @@ export async function reconcileHistoryFailure(
   }
 
   const mediaId = record.context.mediaId;
-  const scoped = mediaId === undefined ? undefined : recordHistoryRoute(profile);
+  const history = profile.history;
+  const scoped = mediaId === undefined || history.paged ? undefined : recordHistoryRoute(profile);
   const body =
     scoped === undefined
       ? await client.get(sharedRoutes.history, {
+          ...(mediaId === undefined || !history.paged ? {} : { [history.parameter]: mediaId }),
           page: 1,
           pageSize: maxPageSize,
           sortKey: "date",

@@ -369,7 +369,7 @@ describe("Lidarr downloads of several albums", () => {
     }
   });
 
-  it("refuses to route a download to manual import, which Lidarr is not served for yet", async () => {
+  it("routes a download to manual import, sending nothing", async () => {
     const finished = {
       ...row(501, 7, 32, "example-download-9"),
       status: "completed",
@@ -383,7 +383,8 @@ describe("Lidarr downloads of several albums", () => {
       mode: "apply",
       items: [reference],
     });
-    expect(onlyOutcome(applied).error?.code).toBe("unsupported_capability");
+    expect(onlyOutcome(applied).status).toBe("ok");
+    expect(onlyOutcome(applied).items?.[0]?.warnings.join(" ")).toContain("arr_import_inspect");
     expect(queueWrites(lidarr)).toEqual([]);
   });
 

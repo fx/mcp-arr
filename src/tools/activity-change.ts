@@ -2,6 +2,7 @@ import {
   blocklistRecordState,
   blocklistRemovalEffects,
   checkHistoryFailure,
+  type DownloadGrab,
   type FailureHandlingPolicy,
   failurePolicyState,
   type HistoryRecordLookup,
@@ -12,6 +13,7 @@ import {
   type Reconciliation,
   type RecordLookup,
   readBlocklistRecord,
+  readDownloadGrabs,
   readFailureHandlingPolicy,
   readHistoryRecord,
   reconcileBlocklistRemoval,
@@ -63,6 +65,12 @@ interface ValidatedHistoryItem {
    * call applied.
    */
   readonly priorFailureIds: readonly number[];
+  /**
+   * The one grab of the download this record belongs to, where the
+   * application fails a whole download: what the plan discloses and
+   * fingerprints as the extent of the failure.
+   */
+  readonly download?: DownloadGrab | undefined;
 }
 
 interface ValidatedBlocklistItem {
@@ -252,6 +260,18 @@ async function readHistoryPreconditions(
   const profile = profileFor(application);
   const selection = distinctReferences(intent.records);
   const items: ItemValidation<ValidatedHistoryItem>[] = [];
+  const scope = profile.downloadScope;
+  // Where failing a grab fails its whole download, one call fails one: several
+  // would each need their own extent, claim, and reconciliation beside the
+  // others', so the selection is refused whole.
+  if (scope.kind === "download" && selection.references.length > 1) {
+    return blocked(
+      invalid(
+        invocation,
+        "this selection names more than one history record; mark one Lidarr history record per call",
+      ),
+    );
+  }
 
   for (const reference of selection.references) {
     const resolved = resolveHistoryReference(invocation.state.references, reference, application);
@@ -282,11 +302,27 @@ async function readHistoryPreconditions(
       items.push({ status: "error", reference, error: conflict(invocation, usable.reason) });
       continue;
     }
+    let download: DownloadGrab | undefined;
+    if (scope.kind === "download" && lookup.status === "found") {
+      const extent = await readDownload(
+        invocation,
+        profile,
+        record.record,
+        lookup.downloadId,
+        scope.grabbedEventType,
+      );
+      if (!extent.ok) {
+        items.push({ status: "error", reference, error: extent.error });
+        continue;
+      }
+      download = extent.grab;
+    }
     items.push({
       status: "ok",
       reference,
       record: record.record,
       priorFailureIds: lookup.status === "found" ? lookup.priorFailureIds : [],
+      download,
     });
   }
 
@@ -315,7 +351,7 @@ async function readHistoryPreconditions(
     effects:
       usable.length === 0
         ? { requested: [], predicted: [], warnings: [] }
-        : historyFailureEffects(usable, policy),
+        : withDownloadEffects(historyFailureEffects(usable, policy), items, policy),
   };
 
   return {
@@ -324,8 +360,130 @@ async function readHistoryPreconditions(
     warnings: [...selection.warnings, ...warnings, ...context.effects.warnings],
     observations: [
       ...itemObservations(items, historyRecordState),
+      ...items.flatMap((item) =>
+        item.status === "ok" && item.download !== undefined
+          ? [
+              {
+                key: `grabs:${item.reference}`,
+                value: {
+                  download: item.record.downloadIdentity ?? null,
+                  grabs: [
+                    [
+                      item.download.historyRecordId,
+                      item.download.albumId ?? null,
+                      item.download.mediaId ?? null,
+                    ],
+                  ],
+                },
+              },
+            ]
+          : [],
+      ),
       ...(usable.length === 0 ? [] : [policyObservation(policy)]),
     ],
+  };
+}
+
+/**
+ * The grab a history record's whole download comes to, where the application
+ * fails a whole download.
+ *
+ * Lidarr fails every album any grab of the record's download names. A record
+ * carrying no download identifier is failed for its own album alone. A
+ * download read whole is failed here only when its one grab is this record:
+ * a download whose grabs name several albums or records is refused, with
+ * nothing sent, and failing it is deferred to a later change. A read that
+ * cannot show it holds every grab refuses the record too.
+ */
+async function readDownload(
+  invocation: OperationInvocation,
+  profile: ReturnType<typeof profileFor>,
+  record: HistoryRecord,
+  downloadId: string | undefined,
+  grabbedEventType: number,
+): Promise<
+  | { readonly ok: true; readonly grab: DownloadGrab }
+  | { readonly ok: false; readonly error: ToolError }
+> {
+  const own: DownloadGrab = {
+    historyRecordId: record.context.historyRecordId,
+    mediaId: record.context.mediaId,
+    albumId: record.album === undefined ? undefined : Number(record.album.id),
+  };
+  if (downloadId === undefined) {
+    return { ok: true, grab: own };
+  }
+  let read: Awaited<ReturnType<typeof readDownloadGrabs>>;
+  try {
+    read = await readDownloadGrabs(
+      invocation.adapter.client,
+      profile,
+      downloadId,
+      grabbedEventType,
+    );
+  } catch (error) {
+    return { ok: false, error: toolErrorForThrown(error, invocation.application) };
+  }
+  if (read.status === "incomplete") {
+    return {
+      ok: false,
+      error: conflict(
+        invocation,
+        "the grabs of this record's download could not be read whole within this server's history scan bound, so what failing it acts on is not established; nothing was sent",
+      ),
+    };
+  }
+  const [only, ...rest] = read.grabs;
+  if (only?.historyRecordId !== own.historyRecordId || rest.length > 0) {
+    return {
+      ok: false,
+      error: conflict(
+        invocation,
+        `this record's download names ${read.grabs.length} grab(s), not this one alone, so failing it acts on more than this grab; mark it failed in Lidarr directly`,
+      ),
+    };
+  }
+  return { ok: true, grab: only };
+}
+
+/**
+ * What failing each record's whole download acts on, added to its own effects:
+ * the album and artist of its one grab, and, where a replacement search may
+ * follow, that it may search that artist.
+ */
+function withDownloadEffects(
+  effects: MutationEffects,
+  items: readonly ItemValidation<ValidatedHistoryItem>[],
+  policy: FailureHandlingPolicy,
+): MutationEffects {
+  const application = policy.application;
+  const added = items.flatMap((item): Effect[] => {
+    if (item.status !== "ok" || item.download === undefined) {
+      return [];
+    }
+    const { albumId, mediaId } = item.download;
+    const artist = mediaId === undefined ? "no artist" : `artist ${mediaId}`;
+    const album = albumId === undefined ? "no album" : `album ${albumId}`;
+    const extent: Effect = {
+      application,
+      severity: "consequential",
+      summary: `act on the whole download this grab belongs to, which names 1 grab: ${album} of ${artist}`,
+    };
+    return policy.replacementSearch === false
+      ? [extent]
+      : [
+          extent,
+          {
+            application,
+            severity: "consequential",
+            summary: `a replacement search that follows may search each artist this download covers: ${artist}`,
+          },
+        ];
+  });
+  return {
+    requested: [...effects.requested, ...added],
+    predicted: [...effects.predicted, ...added],
+    warnings: effects.warnings,
   };
 }
 
