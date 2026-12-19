@@ -15,6 +15,7 @@ import {
   judgeDownload,
   libraryFileProblem,
   pendingAction,
+  queueEntryKey,
   queueScopeOf,
   refreshPending,
 } from "./downloads.js";
@@ -229,6 +230,13 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
       // Gone from a read that stopped at its bound is not gone: the download
       // may sit beyond it, so nothing is concluded about it.
       return none(fresh.truncated ? downloadReasons.queueIncomplete : fixReasons.noLongerStuck);
+    }
+    // The queue entries it acts through are claimed with it and held while
+    // its outcome is pending, so an entry that comes back under another
+    // download identifier is not acted on a second time.
+    if (!claims.tryClaimTargets(key, current.rows.map(queueEntryKey))) {
+      claims.release(key);
+      return none(fixReasons.alreadyFixing);
     }
     // An import claims every movie or episode it is for, with the download's
     // own claim, before the library is asked whether they have a file.

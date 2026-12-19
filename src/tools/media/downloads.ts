@@ -192,11 +192,13 @@ function rowVerdict(item: QueueItem): RowVerdict {
   if (status === "download_client_unavailable") {
     return { state: "stuck", cause: "unavailable" };
   }
-  if (status === "failed" || (trackedState !== undefined && failedStates.has(trackedState))) {
-    return { state: "stuck", cause: "failed" };
-  }
+  // An import that failed goes to a person even where the download reads as
+  // failed too: replacing it would blocklist a release that downloaded.
   if (trackedState === "import_failed") {
     return { state: "stuck", cause: "import_failed" };
+  }
+  if (status === "failed" || (trackedState !== undefined && failedStates.has(trackedState))) {
+    return { state: "stuck", cause: "failed" };
   }
   if (trackedState === "import_blocked" || (trackedState === "import_pending" && troubled)) {
     return { state: "stuck", cause: "import_blocked" };
@@ -682,12 +684,27 @@ async function extentProblem(
   } catch {
     return downloadReasons.extentUnread;
   }
-  const { status, trackedState, trackedStatus } = row.evidence;
-  return current.evidence.status === status &&
-    current.evidence.trackedState === trackedState &&
-    current.evidence.trackedStatus === trackedStatus
+  // A value neither read recognized stands for whatever upstream wrote, so
+  // two of them equal says nothing about whether it changed.
+  const judged = row.evidence;
+  const now = current.evidence;
+  const compared = [
+    [judged.status, now.status],
+    [judged.trackedState, now.trackedState],
+    [judged.trackedStatus, now.trackedStatus],
+  ] as const;
+  return compared.every(([was, is]) => was === is && was !== "unknown")
     ? undefined
     : downloadReasons.stateChanged;
+}
+
+/**
+ * The claim of one queue entry a download acts through, held beside the
+ * download's own, so an entry that comes back under another download
+ * identifier is still the entry an earlier action holds.
+ */
+export function queueEntryKey(row: QueueItem): string {
+  return `${row.application}\u0000entry:${row.context.queueItemId}`;
 }
 
 /**

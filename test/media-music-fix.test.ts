@@ -216,10 +216,11 @@ describe("media_fix for an album", () => {
     expect(claims.pending()).toHaveLength(1);
 
     // The entry the replacement was sent for is still in a complete read of
-    // the whole queue, under no download identifier: the claim is kept.
+    // the whole queue, under no download identifier: the claim is kept, and
+    // the entry is still the one that claim holds.
     const again = await fix();
     expect(claims.pending()).toHaveLength(1);
-    expect(outcomes(again)).toEqual([{ action: "none", reason: downloadReasons.extentUnread }]);
+    expect(outcomes(again)).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
     expect(writes()).toEqual(["DELETE queue/501"]);
   });
 
@@ -288,6 +289,38 @@ describe("media_fix for an album", () => {
 
     expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.extentUnread }]);
     expect(writes()).toEqual([]);
+  });
+
+  it("leaves a failed import to a person even where the download reads as failed too", async () => {
+    staged.queue = [{ ...queueRow(501, { state: "importFailed" }), status: "failed" }];
+    const result = await fix();
+
+    expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.importFailed }]);
+    expect(writes()).toEqual([]);
+  });
+
+  it("replaces nothing when its tracked status moves between two values it does not recognize", async () => {
+    staged.queue = [{ ...queueRow(501), trackedDownloadStatus: "exampleStatusOne" }];
+    staged.snapshot = () =>
+      staged.queue.map((row) => ({ ...row, trackedDownloadStatus: "exampleStatusTwo" }));
+    const result = await fix();
+
+    expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.stateChanged }]);
+    expect(writes()).toEqual([]);
+  });
+
+  it("acts no second time on a queue entry that comes back under another download", async () => {
+    staged.onDelete = (row) => {
+      row.downloadId = "example-download-7";
+    };
+    instance.loseWriteAnswers(true);
+    await fix();
+    instance.loseWriteAnswers(false);
+
+    const again = await fix();
+    expect(outcomes(again)).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(writes()).toEqual(["DELETE queue/501"]);
+    expect(claims.pending()).toHaveLength(1);
   });
 
   it("reports a failed import as needing a person", async () => {
