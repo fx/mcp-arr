@@ -555,8 +555,12 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     add: { as: "title", record },
     removal: { as: "delete" },
     settings: kindSettings.artist,
-    // An album is what falls due; an artist never is.
-    recordOf: () => undefined,
+    // An artist falls due on its albums' release dates: an album's entry is
+    // filed under the artist it names, at the release date it is anchored to.
+    recordOf: (media) =>
+      served(media) && media.lidarr.kind === "album" && media.lidarr.artistId > 0
+        ? media.lidarr.artistId
+        : undefined,
     dueDates: (event) => [event.start],
     singular: "artist",
     plural: "artists",

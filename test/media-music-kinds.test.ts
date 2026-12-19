@@ -198,7 +198,7 @@ describe("the artist kind", () => {
     expect(row === undefined ? undefined : artist.units.ofRow(row)).toBe(66);
   });
 
-  it("is never due itself, its albums are", async () => {
+  it("is due on its albums' release dates, each entry filed under its artist", async () => {
     const body = await fixtureBody("lidarr", "calendar");
     const { client } = libraryHarness("lidarr", () => jsonResponse(body));
     const outcome = await runLibraryQuery("lidarr", client, {
@@ -212,12 +212,15 @@ describe("the artist kind", () => {
       throw new Error("the recorded calendar was not read");
     }
     const events = outcome.data.items;
-    expect(events.map((event) => artist.recordOf(event.media))).toEqual([undefined, undefined]);
+    // An album's release is its artist's due date as well as its own.
+    expect(events.map((event) => artist.recordOf(event.media))).toEqual([5, 12]);
     expect(events.map((event) => musicKindProfiles.album.recordOf(event.media))).toEqual([23, 47]);
-    expect(events.map((event) => musicKindProfiles.album.dueDates(event))).toEqual([
-      ["2247-05-12T00:00:00Z"],
-      ["2247-11-10T00:00:00Z"],
-    ]);
+    for (const declared of [artist, musicKindProfiles.album]) {
+      expect(events.map((event) => declared.dueDates(event))).toEqual([
+        ["2247-05-12T00:00:00Z"],
+        ["2247-11-10T00:00:00Z"],
+      ]);
+    }
   });
 
   it("is added as a title of its own, following every album, and deleted to remove it", () => {
