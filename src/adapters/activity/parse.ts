@@ -362,12 +362,17 @@ export const downloadIdentityLength = 16;
  */
 export function downloadIdentity(value: string | null | undefined): string | undefined {
   const raw = text(value);
-  if (raw === undefined) {
-    return undefined;
-  }
+  return raw === undefined ? undefined : verbatimDownloadIdentity(raw);
+}
+
+/**
+ * The same digest of the identifier exactly as written, untrimmed, for a
+ * fingerprint that has to change when only its spacing does.
+ */
+export function verbatimDownloadIdentity(value: string): string {
   return createHash("sha256")
     .update(identitySalt)
-    .update(raw)
+    .update(value)
     .digest("hex")
     .slice(0, downloadIdentityLength);
 }
