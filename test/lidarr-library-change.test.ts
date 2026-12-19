@@ -1042,10 +1042,44 @@ describe("Lidarr renames and moves", () => {
     expect(disclosure(planned)).toContain("[withheld: contained a configured credential]");
   });
 
-  it("scrubs a URL from a disclosed name, and withholds a proposed path that carries one", async () => {
+  it("withholds a disclosed name or proposed path carrying a URL or credentials, however hidden", async () => {
+    const [file] = lidarr.trackFiles().filter((held) => held.albumId === albumOne);
+    // Instance-written text carrying a URL or credentials, some of it behind a
+    // zero-width space: unobserved states.
+    for (const carrying of [
+      "https://user:password@example.invalid",
+      "https:\u200b//files.example.invalid/01.flac?token=secret",
+      "user\u200b:password@files.example.invalid/01.flac",
+    ]) {
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
+      const artist = await artistRecord();
+      heldArtist().artistName = carrying;
+      lidarr.proposeRenames([
+        {
+          artistId: file?.artistId,
+          albumId: file?.albumId,
+          trackNumbers: [1],
+          trackFileId: file?.id,
+          existingPath: file?.path,
+          newPath: carrying,
+        },
+      ]);
+
+      const planned = await change({ intent: "rename", mode: "plan", media: artist.reference });
+      const serialized = JSON.stringify(planned);
+      expect(serialized, carrying).not.toContain("password");
+      expect(serialized, carrying).not.toContain("secret");
+      // A plain path is quoted as the instance wrote it.
+      expect(disclosure(planned), carrying).toContain(String(file?.path));
+    }
+  });
+
+  it("quotes a name carrying a separator as the instance wrote it", async () => {
     const artist = await artistRecord();
-    // Instance-written text carrying URL credentials: an unobserved state.
-    heldArtist().artistName = "https://user:password@example.invalid";
+    // An artist named with a slash: an unobserved state.
+    heldArtist().artistName = "AC/DC";
     const [file] = lidarr.trackFiles().filter((held) => held.albumId === albumOne);
     lidarr.proposeRenames([
       {
@@ -1054,17 +1088,12 @@ describe("Lidarr renames and moves", () => {
         trackNumbers: [1],
         trackFileId: file?.id,
         existingPath: file?.path,
-        newPath: "smb://user:secret@files.example.invalid/01.flac",
+        newPath: `${String(file?.path)}.renamed`,
       },
     ]);
 
     const planned = await change({ intent: "rename", mode: "plan", media: artist.reference });
-    expect(planned.status).toBe("ok");
-    const serialized = JSON.stringify(planned);
-    expect(serialized).not.toContain("password");
-    expect(serialized).not.toContain("secret");
-    // A plain path is quoted as the instance wrote it.
-    expect(disclosure(planned)).toContain(String(file?.path));
+    expect(summaries(planned).join("\n")).toContain("“AC/DC”");
   });
 
   it("refuses a rename whose artist cannot be claimed, in plan and apply, starting nothing", async () => {

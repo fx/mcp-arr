@@ -1,4 +1,3 @@
-import { maxTitleLength, safeUpstreamText } from "../adapters/activity/parse.js";
 import {
   type AddMediaRequest,
   addMediaPayload,
@@ -82,7 +81,7 @@ import {
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError } from "../http/errors.js";
-import { type ConfiguredKeyCheck, publishableText } from "../http/secrets.js";
+import { type ConfiguredKeyCheck, normalizeHidden, withheldMarker } from "../http/secrets.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { titleLockKey } from "../state/title-locks.js";
 import {
@@ -2616,21 +2615,28 @@ function describeProposals(
 ): readonly string[] {
   return proposals.map((proposal) => {
     const from =
-      shownPath(proposal.existingPath, withhold) ?? "a path this instance did not report";
-    const to = shownPath(proposal.newPath, withhold) ?? "a path this instance did not report";
+      shownUpstream(proposal.existingPath, withhold) ?? "a path this instance did not report";
+    const to = shownUpstream(proposal.newPath, withhold) ?? "a path this instance did not report";
     return `rename ${from} to ${to}`;
   });
 }
 
 /**
- * A proposed path as a disclosure quotes it: as the instance wrote it, so the
- * plan names exactly the file it renames, unless it carries a URL, credential
- * syntax, or a configured key, which no path on disk needs.
+ * A name or path a rename discloses: exactly as the instance wrote it, so the
+ * plan names exactly the record and files it acts on — a name with a slash
+ * included — unless it carries a URL, a user and password, or a configured
+ * key, read with its hidden characters removed. Then it is withheld whole.
  */
-function shownPath(value: string | undefined, withhold: ConfiguredKeyCheck): string | undefined {
-  return value !== undefined && urlOrCredential.test(value)
-    ? "[withheld: a path carrying a URL or a credential]"
-    : publishableText(value, withhold, (text) => text);
+function shownUpstream(
+  value: string | undefined,
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  return urlOrCredential.test(normalizeHidden(value)) || withhold(value)
+    ? withheldMarker(withhold)
+    : value;
 }
 
 /** A URL scheme, or a user and password before an `@`. */
@@ -2707,11 +2713,8 @@ async function readRenamePreconditions(
   }
 
   const title =
-    safeUpstreamText(
-      recordTitle(resource),
-      invocation.adapter.client.carriesConfiguredKey,
-      maxTitleLength,
-    ) ?? "the selected record";
+    shownUpstream(recordTitle(resource), invocation.adapter.client.carriesConfiguredKey) ??
+    "the selected record";
   const scope = `${proposals.length} file(s)`;
   const context: CommandContext = {
     kind: contextKind,

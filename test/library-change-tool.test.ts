@@ -2006,6 +2006,23 @@ describe("arr_library_change rename", () => {
     expect(startedCommands("sonarr")).toEqual([]);
   });
 
+  it("withholds a proposed path carrying a URL and quotes a plain one as written", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const [first, ...rest] = instances.body("sonarr", "rename") as Record<string, unknown>[];
+    // A proposal whose new path carries a URL: an unobserved state.
+    instances.replace("sonarr", "rename", [
+      { ...first, newPath: "https://files.example.invalid/01.mkv?token=secret" },
+      ...rest,
+    ]);
+
+    const planned = await change({ intent: "rename", mode: "plan", media: series.reference });
+
+    const said = outcomeFor(planned, "sonarr").warnings.join("\n");
+    expect(said).not.toContain("secret");
+    expect(said).toContain("[withheld");
+    expect(said).toContain(String(first?.existingPath));
+  });
+
   it("starts nothing for a record the instance proposes no rename for", async () => {
     const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
 

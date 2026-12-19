@@ -115,6 +115,7 @@ Additionally:
   - A call whose every item was refused with no effect settles `failed`, so the same call is retried rather than answered from its receipt.
   - A record or file named twice in one selection is counted once.
   - Sonarr's record deletion with `deleteFiles` is disclosed as requested and unconfirmed, because `SeriesService.DeleteSeries` answers before `MediaFileDeletionService` deletes the files in an asynchronous handler.
+  - A rename withholds a disclosed name or proposed path that carries a URL, credentials, or a configured key.
 
 ## Tasks
 
