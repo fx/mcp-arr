@@ -2022,7 +2022,15 @@ async function readRenamePreconditions(
     status: "ok",
     validated: context,
     observations: [
-      { key: `media:${intent.media}`, value: recordPathState(resource, "record") },
+      {
+        key: `media:${intent.media}`,
+        // A record below the title is renamed by a command addressed to its
+        // title, so the title it is filed under is part of what the plan rests
+        // on: one filed under another since would be renamed by another's.
+        value: child
+          ? { ...recordPathState(resource, "record"), [profile.record.field]: titleId }
+          : recordPathState(resource, "record"),
+      },
       {
         key: `rename:${intent.media}`,
         // Every proposal is fingerprinted, in the order the instance returned

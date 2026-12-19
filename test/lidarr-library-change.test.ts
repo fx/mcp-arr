@@ -795,6 +795,73 @@ describe("Lidarr renames and moves", () => {
     ]);
   });
 
+  /**
+   * A preview proposing a rename for every file of the recorded artist, across
+   * both its albums, each proposal under the artist and album its file is
+   * filed under: the instance held none, so these are built from recorded
+   * track files, an unobserved state.
+   */
+  function proposeEveryFile(): readonly Record<string, unknown>[] {
+    const files = lidarr.trackFiles().filter((file) => String(file.artistId) === recordedArtist);
+    const proposals = files.map((file) => ({
+      artistId: file.artistId,
+      albumId: file.albumId,
+      trackNumbers: [1],
+      trackFileId: file.id,
+      existingPath: file.path,
+      newPath: `${String(file.path)}.renamed`,
+    }));
+    lidarr.proposeRenames(proposals);
+    return proposals;
+  }
+
+  it("previews and renames exactly one album's files of an artist whose files span two", async () => {
+    const album = await albumRecord(albumOne);
+    const proposals = proposeEveryFile();
+    const albumFiles = proposals
+      .filter((proposal) => proposal.albumId === albumOne)
+      .map((proposal) => proposal.trackFileId);
+    expect(new Set(proposals.map((proposal) => proposal.albumId))).toEqual(
+      new Set([albumOne, albumTwo]),
+    );
+    expect(albumFiles.length).toBeGreaterThan(0);
+    expect(albumFiles.length).toBeLessThan(proposals.length);
+
+    const planned = await change({ intent: "rename", mode: "plan", media: album.reference });
+    expect(planned.status).toBe("ok");
+    const disclosed = outcome(planned).warnings.filter((warning) => warning.startsWith("rename "));
+    expect(disclosed).toHaveLength(albumFiles.length);
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(applied.status).toBe("ok");
+    expect(bodyOf(sent("POST", "command")[0])).toEqual({
+      name: "RenameFiles",
+      artistId: Number(recordedArtist),
+      files: albumFiles,
+    });
+  });
+
+  it("refuses an album rename planned under one artist once the album is filed under another", async () => {
+    const album = await albumRecord(albumOne);
+    const proposals = proposeEveryFile();
+    // The same proposals offered again under another recorded artist, so the
+    // album moved there previews exactly what the plan disclosed.
+    lidarr.proposeRenames([
+      ...proposals,
+      ...proposals
+        .filter((proposal) => proposal.albumId === albumOne)
+        .map((proposal) => ({ ...proposal, artistId: 1 })),
+    ]);
+    const planned = await change({ intent: "rename", mode: "plan", media: album.reference });
+    expect(planned.status).toBe("ok");
+    lidarr.patchAlbum(albumOne, { artistId: 1 });
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+
+    expect(errorCode(applied)).toBe("stale_plan");
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
   it("moves an artist with MoveArtist and the paths the instance reports", async () => {
     const artist = await artistRecord();
     const { rootFolder } = await configuration();
