@@ -1,3 +1,6 @@
+/** A title's id, as its metadata source gives it: an integer, or a MusicBrainz id. */
+export type TitleId = number | string;
+
 /**
  * The units a title is counted and searched by.
  *

@@ -1,7 +1,11 @@
 import { z } from "zod";
 import type { SearchStartRequest } from "../../adapters/acquisition/requests.js";
 import type { QueueItem } from "../../adapters/activity/model.js";
-import { lookupApplications, recordApplications } from "../../adapters/library/changes.js";
+import {
+  lookupApplications,
+  lookupProfiles,
+  recordApplications,
+} from "../../adapters/library/changes.js";
 import type {
   CalendarEvent,
   LookupResult,
@@ -11,30 +15,40 @@ import type {
   MediaRecordKind,
 } from "../../adapters/library/model.js";
 import {
+  albumTitle,
   type LibraryTitle,
+  metadataIdOf,
+  readAlbumTitles,
   readEpisodeFileResolutions,
   readEpisodeStates,
+  readRecordTitleByExternalId,
   readRecordTitleById,
 } from "../../adapters/library/titles.js";
 import {
   episodesOf,
   isTitleRecordKind,
+  levelOf,
   type MediaApplicationProfile,
   mediaApplicationProfiles,
   type TitleRecordKind,
+  titleRecordOf,
 } from "../../adapters/media-application.js";
+import { UnservedOperationError } from "../../adapters/unserved.js";
 import { mediaApplicationIds } from "../../applications.js";
 import {
+  type DeclaredKind,
   kindSettings,
   type MediaDefaultSetting,
+  type MusicKind,
+  musicKinds,
   type TitleKind,
   titleKinds,
 } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
-import type { MonitorSelection } from "../schemas/library.js";
+import type { MonitorSelection, NewItemMonitorSelection } from "../schemas/library.js";
 import { profileResolution, type QualityAxis } from "./resolution.js";
 import type { AddInput, SearchAgainInput } from "./schemas.js";
-import { episodesLabel, type NumberedPart, passed, type TitleUnit } from "./units.js";
+import { episodesLabel, type NumberedPart, passed, type TitleId, type TitleUnit } from "./units.js";
 
 export { type TitleKind, titleKinds } from "../../config/media-kinds.js";
 
@@ -59,16 +73,40 @@ export { type TitleKind, titleKinds } from "../../config/media-kinds.js";
 /** A TMDB id for a movie, a TVDB id for a series. */
 export const titleIdSchema = z.number().int().min(1);
 
+/**
+ * A MusicBrainz id for an artist or an album: a UUID, in the lower case every
+ * match of it uses.
+ */
+export const musicBrainzIdSchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u)
+  .describe("MusicBrainz id");
+
 /** How a title of a kind is identified by its metadata source. */
-export interface KindIdentity {
-  /** The published leaf the id is validated with. */
-  readonly schema: z.ZodNumber;
+export interface KindIdentity<TId extends TitleId = TitleId> {
+  /** The leaf the id is validated with. */
+  readonly schema: z.ZodType<TId>;
   /**
-   * The metadata identifier a lookup result carries, as reported. The lookup
-   * route and the term that asks for one identifier are the lookup's own, in the
-   * application's profile.
+   * The metadata identifier a lookup result carries, in the form every match
+   * of it uses. The lookup route and the term that asks for one identifier are
+   * the lookup's own, in the application's profile.
    */
-  of(result: LookupResult): number | undefined;
+  of(result: LookupResult): TId | undefined;
+  /** How a result names a lookup result, as upstream text: an album names its artist too. */
+  titleOf(result: LookupResult): string;
+}
+
+/** How a kind's titles are read from the library, and which of them it holds. */
+export interface KindLibrary<TId extends TitleId = TitleId> {
+  /** The record a title of this kind is filed as, held or not, by its metadata identifier. */
+  read(client: UpstreamClient, id: TId): Promise<LibraryTitle | undefined>;
+  /**
+   * Whether a record is in the library: a movie, a series, or an artist when
+   * the application holds it, and an album when it holds it monitored.
+   */
+  held(title: LibraryTitle): boolean;
+  /** Of the records some lookup results already are, by library identifier, those it holds. */
+  heldOf(client: UpstreamClient, ids: readonly number[]): Promise<ReadonlySet<number>>;
 }
 
 /** What a title of a kind is counted, searched, and claimed by. */
@@ -125,13 +163,39 @@ export interface UnitScope {
   includes(unit: TitleUnit): boolean;
 }
 
-export interface KindProfile {
+/** The monitoring an add sends: of the title's records, and of what its source reports later. */
+export interface AddMonitoring {
+  readonly monitor: MonitorSelection;
+  /** Absent where the application offers no such choice. */
+  readonly monitorNewItems?: NewItemMonitorSelection | undefined;
+}
+
+/**
+ * How a new title of a kind is created: as a title record of its own, or as
+ * the record its application adds on its own below a title record, which is
+ * created with it where the library does not hold it.
+ */
+export type KindAddShape =
+  | { readonly as: "title"; readonly record: TitleRecordKind }
+  | { readonly as: "child"; readonly record: MediaRecordKind; readonly parent: TitleRecordKind };
+
+/**
+ * How a title of a kind leaves the library: its record is deleted, or, for a
+ * record its application would re-create, it stops being monitored.
+ */
+export type KindRemoval = { readonly as: "delete" } | { readonly as: "unmonitor" };
+
+export interface KindProfile<TId extends TitleId = TitleId> {
   readonly application: MediaApplication;
   /** The lookup that answers for this kind's metadata identifier. */
   readonly lookup: MediaLookupKind;
-  /** The library record a title of this kind becomes: a title record, never one nested in it. */
-  readonly record: TitleRecordKind;
-  readonly identity: KindIdentity;
+  /**
+   * The library record a title of this kind becomes: a title record, or the
+   * record its application adds on its own below one.
+   */
+  readonly record: MediaRecordKind;
+  readonly identity: KindIdentity<TId>;
+  readonly library: KindLibrary<TId>;
   readonly units: KindUnits;
   /** Absent for a kind whose downloads and calendar entries carry no label. */
   readonly label?: KindLabel | undefined;
@@ -140,9 +204,11 @@ export interface KindProfile {
   /** How a one-line summary names the scope a result repeats; empty for a whole title. */
   describeScope(fields: ScopeFields): string;
   /** The upstream monitoring a validated `media_add` input of this kind sends. */
-  addOptions(request: AddInput): { readonly monitor: MonitorSelection };
-  /** The axis a quality profile is chosen on for this kind. */
-  readonly qualityAxis: QualityAxis;
+  addOptions(request: AddInput): AddMonitoring;
+  readonly add: KindAddShape;
+  readonly removal: KindRemoval;
+  /** The axis a quality profile is chosen on for this kind; absent for a kind with none. */
+  readonly qualityAxis?: QualityAxis | undefined;
   /** The deployment-default settings a new title of this kind is added with. */
   readonly settings: readonly MediaDefaultSetting[];
   /** The library record a calendar entry belongs to, by its library identifier. */
@@ -171,7 +237,7 @@ type ServedBy<TApplication extends MediaApplication> = <
 ) => value is Served<TValue, TApplication>;
 
 /** Whether a validated input is one of the kind's own forms, narrowing it to them. */
-type OwnForm<TKind extends TitleKind> = <TValue extends { readonly kind: TitleKind }>(
+type OwnForm<TKind extends DeclaredKind> = <TValue extends { readonly kind: TitleKind }>(
   value: TValue,
 ) => value is Extract<TValue, { readonly kind: TKind }>;
 
@@ -179,13 +245,13 @@ type OwnForm<TKind extends TitleKind> = <TValue extends { readonly kind: TitleKi
  * What a kind's description is written with: its application's guard and
  * profile, and the guard that reads a validated input as one of its own forms.
  */
-interface KindContext<TKind extends TitleKind, TApplication extends MediaApplication> {
+interface KindContext<TKind extends DeclaredKind, TApplication extends MediaApplication> {
   readonly served: ServedBy<TApplication>;
   readonly own: OwnForm<TKind>;
   readonly profile: MediaApplicationProfile;
 }
 
-type KindDescription = Omit<KindProfile, "application" | "units"> & {
+type KindDescription<TProfile extends KindProfile> = Omit<TProfile, "application" | "units"> & {
   readonly units: Omit<KindUnits, "claimKey">;
 };
 
@@ -200,11 +266,15 @@ type KindDescription = Omit<KindProfile, "application" | "units"> & {
  * itself. The claim key is derived from the application and the unit's record
  * kind, so it is written once for every kind.
  */
-function declareKind<TKind extends TitleKind, TApplication extends MediaApplication>(
+function declareKind<
+  TProfile extends KindProfile,
+  TKind extends DeclaredKind,
+  TApplication extends MediaApplication,
+>(
   kind: TKind,
   application: TApplication,
-  describe: (context: KindContext<TKind, TApplication>) => KindDescription,
-): KindProfile {
+  describe: (context: KindContext<TKind, TApplication>) => KindDescription<TProfile>,
+): TProfile {
   const served = <TValue extends { readonly application: MediaApplication }>(
     value: TValue,
   ): value is Served<TValue, TApplication> => value.application === application;
@@ -217,10 +287,36 @@ function declareKind<TKind extends TitleKind, TApplication extends MediaApplicat
     application,
     units: {
       ...description.units,
-      claimKey: (unitId) => `${application}\u0000${description.units.kind}:${unitId}`,
+      claimKey: (unitId: number) => `${application}\u0000${description.units.kind}:${unitId}`,
     },
+  } as unknown as TProfile;
+}
+
+/**
+ * A published kind: identified by an integer, filed as a title record of its
+ * own, and with a quality axis. The music kinds are none of these, and are
+ * declared apart until they are published.
+ */
+export type PublishedKindProfile = KindProfile<number> & {
+  readonly record: TitleRecordKind;
+  readonly qualityAxis: QualityAxis;
+};
+
+/**
+ * The library of a kind whose titles are title records: read from the whole
+ * list on the record's own route, and held whenever the application holds the
+ * record.
+ */
+function titleRecordLibrary<TId extends TitleId>(record: TitleRecordKind): KindLibrary<TId> {
+  return {
+    read: (client, id) => readRecordTitleByExternalId(client, record, id),
+    held: () => true,
+    heldOf: async (_client, ids) => new Set(ids),
   };
 }
+
+/** The title a lookup result is, as it names itself. */
+const ownTitle = (result: LookupResult) => result.title;
 
 /** The application's episodes, which a kind counted by episode cannot be served without. */
 function requireEpisodes(profile: MediaApplicationProfile): MediaRecordKind {
@@ -245,13 +341,15 @@ function movieUnit(title: LibraryTitle): TitleUnit {
 /** A movie is a library record of its own, and is its own one unit. */
 const movieRecord = "movie";
 
-const movie = declareKind("movie", "radarr", ({ served }) => ({
+const movie: PublishedKindProfile = declareKind("movie", "radarr", ({ served }) => ({
   lookup: "movie_lookup",
   record: movieRecord,
   identity: {
     schema: titleIdSchema,
     of: (result) => (served(result) ? result.radarr.tmdbId : undefined),
+    titleOf: ownTitle,
   },
+  library: titleRecordLibrary(movieRecord),
   units: {
     kind: movieRecord,
     read: async (_client, title) => [movieUnit(title)],
@@ -268,6 +366,8 @@ const movie = declareKind("movie", "radarr", ({ served }) => ({
   scope: () => ({ fields: {}, narrowed: false, named: false, includes: () => true }),
   describeScope: () => "",
   addOptions: () => ({ monitor: "all" }),
+  add: { as: "title", record: movieRecord },
+  removal: { as: "delete" },
   qualityAxis: profileResolution,
   settings: kindSettings.movie,
   // An entry is filed under a movie only when it names one; any other record
@@ -295,7 +395,7 @@ const movie = declareKind("movie", "radarr", ({ served }) => ({
   pluralSentence: "Movies",
 }));
 
-const series = declareKind("series", "sonarr", ({ served, own, profile }) => {
+const series: PublishedKindProfile = declareKind("series", "sonarr", ({ served, own, profile }) => {
   /** A calendar entry's own episode, where it is one. */
   const episodeOf = (media: MediaItem) =>
     served(media) && media.sonarr.kind === "episode" ? media.sonarr : undefined;
@@ -305,7 +405,9 @@ const series = declareKind("series", "sonarr", ({ served, own, profile }) => {
     identity: {
       schema: titleIdSchema,
       of: (result) => (served(result) ? result.sonarr.tvdbId : undefined),
+      titleOf: ownTitle,
     },
+    library: titleRecordLibrary("series"),
     units: {
       kind: requireEpisodes(profile),
       read: async (client, title) =>
@@ -358,6 +460,8 @@ const series = declareKind("series", "sonarr", ({ served, own, profile }) => {
         : ` season ${season}${episode === undefined ? "" : ` episode ${episode}`}`,
     // The form defaults the choice to every episode, so it is always stated.
     addOptions: (request) => ({ monitor: own(request) ? request.episodes : "all" }),
+    add: { as: "title", record: "series" },
+    removal: { as: "delete" },
     qualityAxis: profileResolution,
     settings: kindSettings.series,
     recordOf: (media) => episodeOf(media)?.seriesId,
@@ -370,12 +474,169 @@ const series = declareKind("series", "sonarr", ({ served, own, profile }) => {
 });
 
 /**
- * One profile per declared kind.
- *
- * Typed as a record over the declared kinds, so declaring a further kind fails
- * to compile here until it is described.
+ * One album as a unit: it has its file when every track of its selected
+ * release has one, and is monitored only when it and its artist both are.
  */
-export const kindProfiles: Readonly<Record<TitleKind, KindProfile>> = { movie, series };
+function albumUnit(album: LibraryTitle, artistMonitored: boolean | undefined): TitleUnit {
+  return {
+    id: album.id,
+    hasFile: album.hasFile,
+    monitored: album.monitored === true && artistMonitored === true,
+    released: (now) => album.releaseDates.some((date) => passed(date, now)),
+    dates: album.releaseDates,
+  };
+}
+
+/** The album a queue row or a calendar entry is for, where it names one. */
+function albumOf(ref: { readonly id: string } | undefined): number | undefined {
+  const id = ref === undefined ? Number.NaN : Number(ref.id);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/** A MusicBrainz id a lookup result carries, in the form every match of it uses. */
+function musicBrainzIdOf(value: string | undefined): string | undefined {
+  const id = metadataIdOf(value);
+  return typeof id === "string" ? id : undefined;
+}
+
+/**
+ * What the music kinds share: the album is the unit both count and search by,
+ * since it is what the application monitors, lists as wanted, searches for,
+ * and queues; neither has a label or a quality axis. Which files an import
+ * fills is read by the change that serves fixing a music download.
+ */
+function musicUnits(application: MediaApplication): Omit<KindUnits, "claimKey" | "read"> {
+  return {
+    kind: "album",
+    fileStates: () => {
+      throw new UnservedOperationError(application, "reading a music title's track files");
+    },
+    fileResolutions: async () => [],
+    ofRow: (row) => albumOf(row.album),
+    ofImport: (_mediaId, trackIds) => trackIds,
+    search: (unitIds) => ({ target: "lidarr_album", albumIds: [...unitIds] }),
+  };
+}
+
+/** A music kind narrows its title by nothing: an artist or an album is searched whole. */
+const wholeTitle = (): UnitScope => ({
+  fields: {},
+  narrowed: false,
+  named: false,
+  includes: () => true,
+});
+
+const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, profile }) => {
+  const record = titleRecordOf[profile.application];
+  return {
+    lookup: "artist_lookup",
+    record,
+    identity: {
+      schema: musicBrainzIdSchema,
+      of: (result) =>
+        served(result) && result.lidarr.kind === "artist"
+          ? musicBrainzIdOf(result.lidarr.musicBrainzId)
+          : undefined,
+      titleOf: ownTitle,
+    },
+    library: titleRecordLibrary(record),
+    units: {
+      ...musicUnits(profile.application),
+      read: async (client, title) =>
+        (await readAlbumTitles(client, { artistId: title.id })).map((album) =>
+          albumUnit(album, title.monitored),
+        ),
+    },
+    scope: wholeTitle,
+    describeScope: () => "",
+    // Every album, and every album its source reports later; the choice of
+    // only future albums is published with the kind.
+    addOptions: () => ({ monitor: "all", monitorNewItems: "all" }),
+    add: { as: "title", record },
+    removal: { as: "delete" },
+    settings: kindSettings.artist,
+    // An album is what falls due; an artist never is.
+    recordOf: () => undefined,
+    dueDates: (event) => [event.start],
+    singular: "artist",
+    plural: "artists",
+    pluralSentence: "Artists",
+  };
+});
+
+const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, profile }) => ({
+  lookup: "album_lookup",
+  record: "album",
+  identity: {
+    schema: musicBrainzIdSchema,
+    of: (result) =>
+      served(result) && result.lidarr.kind === "album"
+        ? musicBrainzIdOf(result.lidarr.musicBrainzId)
+        : undefined,
+    // Named with its artist, so two albums of one name can be told apart.
+    titleOf: (result) =>
+      served(result) && result.lidarr.kind === "album"
+        ? (albumTitle(result.lidarr.artistName, result.title) ?? result.title)
+        : result.title,
+  },
+  library: {
+    read: async (client, id) => (await readAlbumTitles(client, { foreignAlbumId: id }))[0],
+    // The application keeps an unmonitored record of every album its
+    // metadata profile admits for an artist it holds, so holding a record is
+    // not having the album; being after it is.
+    held: (title) => title.monitored === true,
+    heldOf: async (client, ids) =>
+      new Set(
+        (await readAlbumTitles(client, { albumIds: ids }))
+          .filter((title) => title.monitored === true)
+          .map((title) => title.id),
+      ),
+  },
+  units: {
+    ...musicUnits(profile.application),
+    read: async (_client, title) => [albumUnit(title, title.parent?.monitored)],
+  },
+  scope: wholeTitle,
+  describeScope: () => "",
+  // The album alone, never the rest of its artist's discography.
+  addOptions: () => ({ monitor: "all", monitorNewItems: "none" }),
+  add: { as: "child", record: "album", parent: titleRecordOf[profile.application] },
+  // Never a deletion of the album, which the application would re-create at
+  // its artist's next refresh.
+  removal: { as: "unmonitor" },
+  settings: kindSettings.album,
+  recordOf: (media) =>
+    served(media) && media.ref.kind === "album" ? albumOf(media.ref) : undefined,
+  // An album has one date, its release date, which its entry is anchored to.
+  dueDates: (event) => [event.start],
+  singular: "album",
+  plural: "albums",
+  pluralSentence: "Albums",
+}));
+
+/**
+ * One profile per published kind.
+ *
+ * Typed as a record over the published kinds, so publishing a further kind
+ * fails to compile here until it is described.
+ */
+export const kindProfiles: Readonly<Record<TitleKind, PublishedKindProfile>> = { movie, series };
+
+/**
+ * One profile per music kind, described and not yet published: no tool reads
+ * this table, and every check below holds it to the same rules as the
+ * published one.
+ */
+export const musicKindProfiles: Readonly<Record<MusicKind, KindProfile<string>>> = {
+  artist,
+  album,
+};
+
+/** Every declared kind's profile, published or not, for the checks that hold each to its rules. */
+const declaredKindProfiles: Readonly<Record<DeclaredKind, KindProfile>> = {
+  ...kindProfiles,
+  ...musicKindProfiles,
+};
 
 /**
  * The kind each application's downloads are reported as.
@@ -442,18 +703,39 @@ if (misplaced.length > 0) {
 }
 
 /**
- * The kinds whose record is not a title record, or whose record or lookup
- * another application owns, which would read or create the wrong records or
- * read one application's records through another's routes. Empty unless a
- * declaration is wrong; the module refuses to load when it is not.
+ * Whether a kind is created and leaves the library as its record allows: a
+ * title record of its own is added as one and deleted, and a record below one
+ * is added below its application's title record, as a level the application
+ * describes, and is unmonitored rather than deleted, since the application
+ * would create it again.
+ */
+function shapedAsItsRecord({ application, record, add, removal }: KindProfile): boolean {
+  if (add.as === "title") {
+    return isTitleRecordKind(record) && add.record === record && removal.as === "delete";
+  }
+  return (
+    add.record === record &&
+    add.parent === titleRecordOf[application] &&
+    levelOf(mediaApplicationProfiles[application], record) !== undefined &&
+    removal.as === "unmonitor"
+  );
+}
+
+/**
+ * The kinds, published or not, whose record and add do not agree, whose
+ * lookup answers for another record, or whose record or lookup another
+ * application owns, which would read or create the wrong records or read one
+ * application's records through another's routes. Empty unless a declaration
+ * is wrong; the module refuses to load when it is not.
  */
 export function kindsServedElsewhere(
-  profiles: Readonly<Record<TitleKind, KindProfile>> = kindProfiles,
-): readonly TitleKind[] {
-  return titleKinds.filter((kind) => {
+  profiles: Readonly<Record<DeclaredKind, KindProfile>> = declaredKindProfiles,
+): readonly DeclaredKind[] {
+  return [...titleKinds, ...musicKinds].filter((kind) => {
     const { application, record, lookup } = profiles[kind];
     return (
-      !isTitleRecordKind(record) ||
+      !shapedAsItsRecord(profiles[kind]) ||
+      lookupProfiles[lookup].record !== record ||
       recordApplications[record] !== application ||
       lookupApplications[lookup] !== application
     );

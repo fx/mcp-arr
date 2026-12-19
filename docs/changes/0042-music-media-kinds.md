@@ -159,8 +159,9 @@ That is about 0.8–1.2 KB, a listing of about 12.7–13.1 KB. The cap rises to 
 ## Tasks
 
 - [ ] Declare the music kinds and widen identity
-  - [ ] Add `artist` and `album` to `src/config/media-kinds.ts` with their settings, and test the six derived variables and the metadata-profile rule
-  - [ ] Declare both kinds in `kindRoutes`, set `downloadKindFor.lidarr` to `album`, widen the declaration members whose types need it, and unit-test each member over the Lidarr fixtures
+  - [x] Describe `artist` and `album` before publishing them: widen the declaration member types to a MusicBrainz id, a library membership rule, child-add and unmonitor-removal shapes, and an optional quality axis, and declare both kinds' lookup, identity matched in one lower-case form, membership, album units, search, due dates, and defaults, unit-tested over the Lidarr fixtures
+  - [ ] Add `artist` and `album` to `src/config/media-kinds.ts` with their settings, the metadata profile among them, and test the six derived variables and the metadata-profile rule
+  - [ ] Publish both kinds' declarations and set `downloadKindFor.lidarr` to `album`
   - [ ] Widen the published `id` and the `kind` enumerations, add `albums`, refuse `resolution` for the music kinds, generalize the descriptions, and measure and record the listing with every byte attributed
 - [ ] Find and add
   - [ ] Serve `media_find` for both kinds by name and by MusicBrainz id — the id form tested by asserting the `lidarr:<id>` request it sends over the same captured lookup bodies, since [0039](./0039-lidarr-library-and-activity-reads.md) records one fixture per route — with the composed album title, and `media_add` for both, with the safe album add, the existing-artist album add over two successive adds of one artist's albums and the settled-artist guard refusing the second while the first's add options are pending, and the per-artist claim serializing concurrent adds and removals of one artist, and the monitored-album path for an album Lidarr holds unmonitored, tested against fixtures and a loopback stub
