@@ -328,6 +328,12 @@ export interface MediaApplicationProfile {
    */
   readonly deletionObservesPath: boolean;
   /**
+   * Whether a rename preview's paths are disclosed and fingerprinted exactly as
+   * written, a trailing space included. Lidarr's are; Sonarr's and Radarr's keep
+   * the trimmed paths they always had.
+   */
+  readonly renamePathsAsWritten: boolean;
+  /**
    * The query a record deletion is sent with. Both choices are always sent,
    * including when false, so the instance's own default never decides one.
    */
@@ -467,6 +473,7 @@ const sonarrProfile = {
   recordWriteQueuesMove: false,
   recordFileDeletion: "before_answer",
   deletionObservesPath: false,
+  renamePathsAsWritten: false,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportListExclusion: choices.addImportListExclusion,
@@ -538,6 +545,7 @@ const radarrProfile = {
   recordWriteQueuesMove: false,
   recordFileDeletion: "before_answer",
   deletionObservesPath: false,
+  renamePathsAsWritten: false,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportExclusion: choices.addImportListExclusion,
@@ -657,6 +665,7 @@ const lidarrProfile = {
   // `MediaFileDeletionService` deletes the files in its asynchronous handlers.
   recordFileDeletion: "after_answer",
   deletionObservesPath: true,
+  renamePathsAsWritten: true,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportListExclusion: choices.addImportListExclusion,

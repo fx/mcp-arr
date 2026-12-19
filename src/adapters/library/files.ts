@@ -523,19 +523,14 @@ export async function readRenameProposals(
     route,
   );
 
+  // As written where the profile says so: a trailing space is a different
+  // name on disk, and the plan discloses and fingerprints exactly these paths.
+  const path = profile.renamePathsAsWritten ? verbatim : text;
   return proposals.flatMap((proposal) => {
     const fileId = count(proposal[profile.file.field]);
     return fileId === undefined || fileId <= 0
       ? []
-      : [
-          {
-            fileId,
-            // As written: a trailing space is a different name on disk, and
-            // the plan discloses and fingerprints exactly these paths.
-            existingPath: verbatim(proposal.existingPath),
-            newPath: verbatim(proposal.newPath),
-          },
-        ];
+      : [{ fileId, existingPath: path(proposal.existingPath), newPath: path(proposal.newPath) }];
   });
 }
 

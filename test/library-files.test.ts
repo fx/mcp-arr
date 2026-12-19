@@ -308,6 +308,33 @@ describe("rename and move commands", () => {
     expect(proposals).toEqual([{ fileId: 2001, existingPath: "e.mkv", newPath: "f.mkv" }]);
   });
 
+  it("trims Sonarr's and Radarr's rename paths as before, and keeps Lidarr's as written", async () => {
+    const padded = { existingPath: " e.mkv ", newPath: "f.mkv  " };
+    for (const [application, field] of [
+      ["sonarr", "episodeFileId"],
+      ["radarr", "movieFileId"],
+    ] as const) {
+      const harness = libraryHarness(application, () =>
+        jsonResponse([{ [field]: 2001, ...padded }]),
+      );
+      const proposals = await readRenameProposals(harness.client, application, {
+        kind: application === "sonarr" ? "series" : "movie",
+        id: 12,
+      });
+      // Exactly what these applications' previews disclosed and fingerprinted before.
+      expect(JSON.stringify(proposals), application).toBe(
+        '[{"fileId":2001,"existingPath":"e.mkv","newPath":"f.mkv"}]',
+      );
+    }
+
+    const lidarr = libraryHarness("lidarr", () => jsonResponse([{ trackFileId: 2001, ...padded }]));
+    const proposals = await readRenameProposals(lidarr.client, "lidarr", {
+      kind: "artist",
+      id: 12,
+    });
+    expect(proposals).toEqual([{ fileId: 2001, ...padded }]);
+  });
+
   it("names one upstream command per workflow and nothing else", () => {
     expect(commandWorkflows).toEqual(["rename_files", "move_record"]);
     expect(upstreamCommandName("sonarr", "move_record")).toBe("MoveSeries");
