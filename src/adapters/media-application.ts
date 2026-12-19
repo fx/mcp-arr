@@ -643,7 +643,14 @@ const lidarrProfile = {
   // carried into a command, deletes every existing file of the album. It is
   // never left to that default.
   importScanQuery: { replaceExistingFiles: false },
-  importCommand: () => notServed("lidarr", "a manual import"),
+  // The command's own replace flag, never left to a default: true would
+  // delete every existing file of each album the command imports.
+  importCommand: (files, importMode) => ({
+    name: manualImportCommandName,
+    importMode,
+    replaceExistingFiles: false,
+    files: [...files],
+  }),
   // Lidarr 3.1.6.5079's `SkyHookProxy` raises every metadata-service failure as
   // a `SkyHookException`, a client exception of status 503 that the API's
   // error pipeline answers with `{ message, description }`. Every message it

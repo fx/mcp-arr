@@ -1,24 +1,43 @@
-import type { UpstreamClient } from "../../http/client.js";
-import { createToolError, type ToolError } from "../../tools/errors.js";
+import { z } from "zod";
+import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
+import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
+import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
+import { downloadIdentity } from "../activity/parse.js";
 import type { MediaApplication } from "../library/model.js";
-import { parseUpstream } from "../library/parse.js";
-import { levelOf, mediaApplicationProfiles } from "../media-application.js";
+import { queryDigest } from "../library/paging.js";
+import { count, optionalUpstreamId, parseUpstream, upstreamId } from "../library/parse.js";
+import {
+  levelOf,
+  manualImportCommandName,
+  mediaApplicationProfiles,
+} from "../media-application.js";
 import { UnservedOperationError } from "../unserved.js";
 import {
   type CandidateOrigin,
   candidateRowsSchema,
   contextRows,
   decidedAlbumRow,
+  type ImportScanContext,
   importFileFields,
   isContextRow,
   manualImportRoute,
   mapAlbumCandidates,
+  mapCandidate,
   maxAlbumGroupMembers,
+  type RecoverRowsResult,
   recoverCandidateRows,
   summarizeAlbumGroups,
+  type UpstreamCandidate,
   type UpstreamMappingPatch,
 } from "./candidates.js";
-import type { ImportAlbumGroup, ImportCandidate, ImportContextRow } from "./model.js";
+import type { ImportMode } from "./execute.js";
+import type {
+  ImportAlbumGroup,
+  ImportCandidate,
+  ImportContextRow,
+  QualityRevision,
+  SelectedMapping,
+} from "./model.js";
 
 /**
  * Reprocessing for an application that judges an import by album.
@@ -44,13 +63,52 @@ export type AlbumReprocessResult =
 
 function refused(
   application: MediaApplication,
-  code: "stale_reference" | "invalid_input",
+  code: "stale_reference" | "invalid_input" | "conflict",
   message: string,
 ): AlbumReprocessResult {
   return {
     status: code === "stale_reference" ? "absent" : "refused",
     error: createToolError({ code, message: `${application}: ${message}`, application }),
   };
+}
+
+/**
+ * Why a fresh scan no longer shows the albums of the named files whole, as
+ * the scan maps them and as a correction names them: it was cut short by the
+ * scan limit, it names a file of one without a path, or it holds a file of one
+ * the request does not name.
+ */
+function albumChanged(
+  found: Extract<RecoverRowsResult, { readonly status: "ok" }>,
+  named: ReadonlySet<string>,
+  identities: Iterable<string>,
+  targets: readonly (number | undefined)[],
+): { readonly code: "conflict" | "stale_reference"; readonly message: string } | undefined {
+  if (found.cut) {
+    return {
+      code: "conflict",
+      message:
+        "this download or folder holds more files than one scan reads, so an album of it cannot be shown whole; import it from the application itself",
+    };
+  }
+  const albums = new Set([...[...identities].map((id) => found.candidates.get(id)), ...targets]);
+  if ([...albums].some((album) => found.pathless.has(album))) {
+    return {
+      code: "conflict",
+      message:
+        "the application names a file of this album without a path, so the album cannot be shown whole; import it from the application itself",
+    };
+  }
+  for (const [identity, album] of found.candidates) {
+    if (albums.has(album) && !named.has(identity)) {
+      return {
+        code: "stale_reference",
+        message:
+          "a file of this album that the request does not name is now there; inspect it again",
+      };
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -71,6 +129,8 @@ export async function reprocessAlbumGroup(
   origin: CandidateOrigin,
   identities: readonly string[],
   patch: UpstreamMappingPatch,
+  /** The digest of the download a tracked group was inspected from. */
+  download?: string | undefined,
 ): Promise<AlbumReprocessResult> {
   if (mediaApplicationProfiles[application].importUnit !== "album") {
     throw new UnservedOperationError(application, "an album reprocess");
@@ -85,6 +145,21 @@ export async function reprocessAlbumGroup(
   const found = await recoverCandidateRows(client, application, origin, new Set(identities));
   if (found.status !== "ok") {
     return found;
+  }
+  // A queue row that names another download now holds files nobody inspected.
+  if (
+    origin.sourceKind === "tracked_download" &&
+    downloadIdentity(found.context.downloadId) !== download
+  ) {
+    return refused(
+      application,
+      "stale_reference",
+      "this album's queue row names another download than the one it was inspected from; inspect it again",
+    );
+  }
+  const changed = albumChanged(found, new Set(identities), identities, [patch.albumId]);
+  if (changed !== undefined) {
+    return refused(application, changed.code, changed.message);
   }
   // In the order the re-scan lists them, which is the instance's own.
   const members = [...found.rows.values()];
@@ -146,5 +221,533 @@ export async function reprocessAlbumGroup(
     candidates,
     context,
     albums: summarizeAlbumGroups(candidates, context),
+  };
+}
+
+/** One candidate of an album an import names, by what its reference retained. */
+export interface AlbumMemberRequest {
+  readonly origin: CandidateOrigin;
+  /** The digest of the file the reference stands for. */
+  readonly identity: string;
+  /** The digest of the download a tracked candidate's scan read, where it read one. */
+  readonly downloadIdentity?: string | undefined;
+  /** The file's size when it was inspected; a file of another size is another file. */
+  readonly sizeBytes?: number | undefined;
+  /**
+   * The quality and release group the file was inspected with, by name. Where
+   * the patch corrects neither, the scan's must still say the same.
+   */
+  readonly inspected?: SelectedMapping | undefined;
+  /** The revision of the quality the file was inspected with, corrected or not. */
+  readonly revision?: QualityRevision | undefined;
+  /**
+   * The digest of the element a validation already built for this file, where
+   * one did: the element sent now must be that element, so what a plan was
+   * checked against is what its apply imports.
+   */
+  readonly element?: string | undefined;
+  /**
+   * The complete mapping the command carries for this file, which the fresh
+   * reprocess is held to.
+   */
+  readonly patch: UpstreamMappingPatch & {
+    readonly mediaId: number;
+    readonly albumId: number;
+    readonly releaseId: number;
+    readonly trackIds: readonly number[];
+  };
+}
+
+/** Every candidate of one album an import names, from one source, under one release. */
+export interface AlbumGroupRequest {
+  readonly albumId: number;
+  readonly members: readonly AlbumMemberRequest[];
+  /**
+   * The album's selected release, and the held tracks of it and of the
+   * release the import names with the files backing them, as a plan read them
+   * to disclose what the import replaces, where one did (see {@link heldKey}):
+   * the library must still hold exactly those when the command is sent.
+   */
+  readonly held?: string | undefined;
+}
+
+/** A held-track reading as one comparable value, ordered by track. */
+export function heldKey(reading: HeldTracks): string {
+  return JSON.stringify([reading.selected, [...reading.held].sort(([a], [b]) => a - b)]);
+}
+
+/** One member of an album import, as its validation found it moments ago. */
+export interface ValidatedAlbumMember {
+  readonly identity: string;
+  /** The element the reprocess was sent, and the command carries, for the file. */
+  readonly element: UpstreamBody;
+  /** {@link elementDigest} of the element. */
+  readonly digest: string;
+}
+
+/**
+ * A digest of every field of a command row, the file's path and download
+ * identifier left out: both are this file's location, which no plan holds,
+ * and both are checked apart — the path by the file's identity and the
+ * download by its own digest.
+ */
+function elementDigest(element: UpstreamBody): string {
+  const { path: _path, downloadId, ...fields } = element;
+  return queryDigest([
+    JSON.stringify(fields),
+    downloadIdentity(typeof downloadId === "string" ? downloadId : undefined),
+  ]);
+}
+
+export type AlbumValidation =
+  | { readonly status: "ok"; readonly members: readonly ValidatedAlbumMember[] }
+  | { readonly status: "refused"; readonly error: ToolError };
+
+function refusal(
+  application: MediaApplication,
+  code: "stale_reference" | "conflict" | "upstream_rejection" | "invalid_input",
+  message: string,
+): AlbumValidation {
+  return {
+    status: "refused",
+    error: createToolError({ code, message: `${application}: ${message}`, application }),
+  };
+}
+
+/** One re-scan per origin answers every member drawn from it. */
+function originKey(origin: CandidateOrigin): string {
+  return JSON.stringify([
+    origin.sourceKind,
+    origin.queueItemId ?? null,
+    origin.scanMediaId ?? null,
+    origin.mediaId ?? null,
+  ]);
+}
+
+/**
+ * One file's element, sent identically in the reprocess that validates it and
+ * in the command that imports it: the assembly every manual-import request
+ * uses, with the indexer flags the scan reported.
+ */
+function albumElement(
+  context: ImportScanContext,
+  row: UpstreamCandidate,
+  path: string,
+  patch: UpstreamMappingPatch,
+): UpstreamBody {
+  const flags = count(typeof row.indexerFlags === "number" ? row.indexerFlags : undefined);
+  return {
+    ...importFileFields(context, row, path, patch),
+    ...(flags === undefined ? {} : { indexerFlags: flags }),
+  };
+}
+
+/**
+ * The track ids an answered row names, in the order it names them; a track
+ * named without an id stays in its place, so it never compares equal to one
+ * the command sends.
+ */
+function answeredTracks(row: UpstreamCandidate): readonly (number | undefined)[] {
+  return (row.tracks ?? []).map((track) => count(track.id));
+}
+
+/**
+ * Whether the reprocess returned, for one row, exactly the mapping the command
+ * names: the same artist, album, and release, and the same tracks element for
+ * element.
+ */
+function mappingMatches(element: UpstreamBody, answered: UpstreamCandidate): boolean {
+  const sent = Array.isArray(element.trackIds) ? element.trackIds : [];
+  const tracks = answeredTracks(answered);
+  return (
+    element.artistId === count(answered.artist?.id) &&
+    element.albumId === count(answered.album?.id) &&
+    element.albumReleaseId === count(answered.albumReleaseId) &&
+    sent.length === tracks.length &&
+    sent.every((id, index) => id === tracks[index])
+  );
+}
+
+/**
+ * Everything an album import is checked against before its command is sent,
+ * sending nothing but the reprocess each album needs.
+ *
+ * Each origin is re-scanned once. A scan that holds more rows than the scan
+ * limit reads cannot show an album whole, and a candidate of a selected file's
+ * album that the selection does not name means the album is no longer the
+ * group that was selected; either refuses. Each member's file must still be
+ * there, from the download it was inspected from. Each album's complete group
+ * is then reprocessed with exactly the elements the command will carry; the
+ * context rows of the answer are set aside, and any rejection, or any row whose
+ * tracks or release differ from what is sent, refuses.
+ */
+export async function validateAlbumImport(
+  client: UpstreamClient,
+  application: MediaApplication,
+  groups: readonly AlbumGroupRequest[],
+): Promise<AlbumValidation> {
+  if (mediaApplicationProfiles[application].importUnit !== "album") {
+    throw new UnservedOperationError(application, "an album manual import");
+  }
+  const guard = groupGuard(groups);
+  if (guard !== undefined) {
+    return refusal(application, "invalid_input", guard);
+  }
+  const members = groups.flatMap((group) => group.members);
+  const named = new Set(members.map((member) => member.identity));
+  const byOrigin = new Map<string, { origin: CandidateOrigin; identities: Set<string> }>();
+  for (const member of members) {
+    const key = originKey(member.origin);
+    const entry = byOrigin.get(key) ?? { origin: member.origin, identities: new Set<string>() };
+    entry.identities.add(member.identity);
+    byOrigin.set(key, entry);
+  }
+
+  const recovered = new Map<
+    string,
+    {
+      context: ImportScanContext;
+      row: UpstreamCandidate;
+      path: string;
+    }
+  >();
+  for (const [key, entry] of byOrigin) {
+    const found = await recoverCandidateRows(client, application, entry.origin, entry.identities);
+    if (found.status !== "ok") {
+      return { status: "refused", error: found.error };
+    }
+    const changed = albumChanged(
+      found,
+      named,
+      entry.identities,
+      groups
+        .filter((group) => group.members.some((member) => originKey(member.origin) === key))
+        .map((group) => group.albumId),
+    );
+    if (changed !== undefined) {
+      return refusal(application, changed.code, changed.message);
+    }
+    for (const identity of entry.identities) {
+      const match = found.rows.get(identity);
+      if (match === undefined) {
+        return refusal(
+          application,
+          "stale_reference",
+          "a file of this album is no longer where it was inspected; inspect it again",
+        );
+      }
+      recovered.set(`${key}|${identity}`, { context: found.context, ...match });
+    }
+  }
+
+  const validated: ValidatedAlbumMember[] = [];
+  for (const group of groups) {
+    const prepared: ValidatedAlbumMember[] = [];
+    for (const member of group.members) {
+      const found = recovered.get(`${originKey(member.origin)}|${member.identity}`);
+      if (found === undefined) {
+        throw new Error("a recovered album member went missing");
+      }
+      // A file refiled under another download since it was inspected comes
+      // from another source than the one its album was checked for.
+      if (downloadIdentity(found.context.downloadId) !== member.downloadIdentity) {
+        return refusal(
+          application,
+          "stale_reference",
+          "a file of this album no longer comes from the download it was inspected from; inspect it again",
+        );
+      }
+      const fresh = mapCandidate(found.context, found.row)?.context;
+      if (fresh?.existingFileId !== undefined) {
+        return refusal(
+          application,
+          "invalid_input",
+          "a file of this album is now one the library holds; change it through the library-file workflow rather than importing it again",
+        );
+      }
+      // The scan's own quality and release group, wherever no correction
+      // replaces them, are what the file was inspected with, or it is not
+      // the file that was.
+      const drifted =
+        count(found.row.size) !== member.sizeBytes ||
+        JSON.stringify(fresh?.revision ?? null) !== JSON.stringify(member.revision ?? null) ||
+        (member.patch.quality === undefined &&
+          fresh?.selected?.quality !== member.inspected?.quality) ||
+        (member.patch.releaseGroup === undefined &&
+          fresh?.selected?.releaseGroup !== member.inspected?.releaseGroup);
+      if (drifted) {
+        return refusal(
+          application,
+          "stale_reference",
+          "a file of this album changed since it was inspected; inspect it again",
+        );
+      }
+      const element = albumElement(found.context, found.row, found.path, member.patch);
+      const digest = elementDigest(element);
+      if (member.element !== undefined && member.element !== digest) {
+        return refusal(
+          application,
+          "conflict",
+          "a file of this album changed since this import was validated; plan it again",
+        );
+      }
+      prepared.push({ identity: member.identity, element, digest });
+    }
+
+    const answered = parseUpstream(
+      candidateRowsSchema,
+      await client.post(
+        manualImportRoute,
+        prepared.map((member) => member.element),
+      ),
+      application,
+      manualImportRoute,
+    ).filter((row) => !isContextRow(row));
+    for (const { element } of prepared) {
+      const row = answered.find((candidate) => candidate.path === element.path);
+      if (row === undefined) {
+        return refusal(
+          application,
+          "stale_reference",
+          "the application did not validate every file of this album; inspect it again",
+        );
+      }
+      if ((row.rejections ?? []).length > 0) {
+        return refusal(
+          application,
+          "upstream_rejection",
+          "this application will not import this album as mapped; inspect it again for its rejections",
+        );
+      }
+      if (!mappingMatches(element, row)) {
+        return refusal(
+          application,
+          "conflict",
+          "the tracks or release the application validated for this album differ from the ones the import would send; inspect it again",
+        );
+      }
+    }
+    const [named] = group.members;
+    if (group.held !== undefined && named !== undefined) {
+      const held = await readHeldTracks(
+        client,
+        application,
+        group.albumId,
+        named.patch.releaseId,
+        group.members.flatMap((member) => member.patch.trackIds),
+      );
+      if (held.status !== "ok" || heldKey(held.reading) !== group.held) {
+        return refusal(
+          application,
+          "stale_reference",
+          "the tracks of this album the library holds a file for changed since this import was validated; plan it again",
+        );
+      }
+    }
+    validated.push(...prepared);
+  }
+  return { status: "ok", members: validated };
+}
+
+/**
+ * Why a submission's groups cannot be one album import: each group one album,
+ * named once, its members each naming that album, one artist, one release,
+ * and one source — a tracked file carrying the download it came from — and no
+ * file named twice. Every caller of the sender is held to it.
+ */
+function groupGuard(groups: readonly AlbumGroupRequest[]): string | undefined {
+  if (groups.length === 0) {
+    return "an import names no album";
+  }
+  const files = groups.flatMap((group) => group.members.map((member) => member.identity));
+  if (new Set(groups.map((group) => group.albumId)).size !== groups.length) {
+    return "an album is named as more than one group";
+  }
+  if (new Set(files).size !== files.length) {
+    return "the same file is named more than once";
+  }
+  for (const group of groups) {
+    const one = (value: (member: AlbumMemberRequest) => unknown) =>
+      new Set(group.members.map((member) => JSON.stringify(value(member) ?? null))).size === 1;
+    const sourced = group.members.every(
+      (member) =>
+        (member.origin.sourceKind === "tracked_download") ===
+        (member.downloadIdentity !== undefined),
+    );
+    if (
+      group.members.length === 0 ||
+      !sourced ||
+      !group.members.every((member) => member.patch.albumId === group.albumId) ||
+      !one((member) => member.patch.mediaId) ||
+      !one((member) => member.patch.releaseId) ||
+      !one((member) => member.downloadIdentity ?? member.origin.sourceKind)
+    ) {
+      return "the files of an album must name that album, one artist, one release, and one source";
+    }
+  }
+  return undefined;
+}
+
+export type AlbumSubmission =
+  | { readonly status: "ok"; readonly command: StartedCommand }
+  /** Refused, or failed before the command was sent: nothing was. */
+  | { readonly status: "unattempted"; readonly error: ToolError };
+
+/**
+ * Submits one `ManualImport` of whole albums, after validating each exactly
+ * as it is sent; any refusal sends nothing. This is the only function that
+ * sends a `ManualImport` to an application that imports by album, and the
+ * command, like every row of it, carries `replaceExistingFiles: false`.
+ */
+export async function submitAlbumImport(
+  client: UpstreamClient,
+  application: MediaApplication,
+  groups: readonly AlbumGroupRequest[],
+  importMode: ImportMode,
+): Promise<AlbumSubmission> {
+  // Whatever stops the validation — a refusal, a timeout, an unreadable
+  // answer — stops it before the command, so nothing was sent.
+  const validated = await validateAlbumImport(client, application, groups).catch(
+    (error: unknown) =>
+      ({
+        status: "refused",
+        error: toolErrorForThrown(error, application, "server_composed"),
+      }) as const,
+  );
+  if (validated.status !== "ok") {
+    return { status: "unattempted", error: validated.error };
+  }
+  const route = "command";
+  const accepted = readAcceptedCommand(
+    await client.post(
+      route,
+      mediaApplicationProfiles[application].importCommand(
+        validated.members.map((member) => member.element),
+        importMode,
+      ),
+    ),
+    application,
+    route,
+  );
+  return {
+    status: "ok",
+    command: {
+      upstreamId: accepted.upstreamId,
+      // The project's own constant, never the instance's echo of it.
+      name: manualImportCommandName,
+      observation: accepted.observation,
+      message: accepted.message,
+    },
+  };
+}
+
+const heldTrackSchema = z.object({
+  id: upstreamId,
+  hasFile: z.unknown(),
+  trackFileId: optionalUpstreamId,
+});
+
+const albumReleasesSchema = z.object({
+  releases: z.array(z.object({ id: upstreamId, monitored: z.unknown() })).nullish(),
+});
+
+/** The most releases of one album whose track files an import reads. */
+export const maxAlbumReleases = 25;
+
+/** Which tracks of an album hold a file, around an import naming one release. */
+export interface HeldTracks {
+  /** The release the album has selected now, which the import may switch from. */
+  readonly selected: number;
+  /** Each held track of every release the album lists, with its file. */
+  readonly held: ReadonlyMap<number, number>;
+  /** The held tracks of the selected release, where the import names another. */
+  readonly switched: readonly number[];
+}
+
+/** What reading an album's held tracks established, or why it could not. */
+export type HeldTracksReading =
+  | { readonly status: "ok"; readonly reading: HeldTracks }
+  | { readonly status: "unknown" | "too_many_releases" };
+
+/**
+ * The tracks of one album the library already holds a file for, each with the
+ * file backing it, on every release the album lists.
+ *
+ * A track read by its album is only ever one of the selected release's —
+ * Lidarr 3.1.6.5079's `TrackRepository.GetTracksByAlbum` joins the monitored
+ * release — so each release is read by its own id, which `TrackController`
+ * answers through `GetTracksByRelease`, monitored or not. Every release is
+ * read because an import replaces the file of any track it maps a file to
+ * that already has one — `replaceExistingFiles: false` keeps only the album's
+ * other files — and with it every track that file backs, and a release switch
+ * leaves the old release's tracks linked to their files. An album of more
+ * than {@link maxAlbumReleases} releases is not read. An album with a release
+ * that does not say plainly whether it is selected, or that does not name
+ * exactly one selected release, a track that does not say plainly whether it
+ * has a file, a held one that names no file, or a track the import maps that
+ * its release does not list, leaves the answer unknown.
+ */
+export async function readHeldTracks(
+  client: UpstreamClient,
+  application: MediaApplication,
+  albumId: number,
+  releaseId: number,
+  mapped: readonly number[],
+): Promise<HeldTracksReading> {
+  const profile = mediaApplicationProfiles[application];
+  const album = levelOf(profile, "album");
+  const track = levelOf(profile, "track");
+  if (album === undefined || track === undefined) {
+    throw new UnservedOperationError(application, "reading an album's tracks");
+  }
+  const route = `${album.route}/${String(albumId)}`;
+  const listed =
+    parseUpstream(albumReleasesSchema, await client.get(route), application, route).releases ?? [];
+  if (listed.length > maxAlbumReleases) {
+    return { status: "too_many_releases" };
+  }
+  // Every release must say whether it is selected before one can be called
+  // the only one that is.
+  const selected = listed.filter((release) => release.monitored === true);
+  const [current] = selected;
+  if (
+    current === undefined ||
+    selected.length !== 1 ||
+    listed.some((release) => typeof release.monitored !== "boolean") ||
+    !listed.some((release) => release.id === releaseId)
+  ) {
+    return { status: "unknown" };
+  }
+  const held = new Map<number, number>();
+  const switched: number[] = [];
+  for (const release of listed) {
+    const tracks = parseUpstream(
+      z.array(heldTrackSchema),
+      await client.get(track.route, { albumReleaseId: release.id }),
+      application,
+      track.route,
+    );
+    if (
+      release.id === releaseId &&
+      !mapped.every((id) => tracks.some((entry) => entry.id === id))
+    ) {
+      return { status: "unknown" };
+    }
+    for (const entry of tracks) {
+      const file = count(entry.trackFileId);
+      if (typeof entry.hasFile !== "boolean" || (entry.hasFile && (file ?? 0) <= 0)) {
+        return { status: "unknown" };
+      }
+      if (entry.hasFile && file !== undefined) {
+        held.set(entry.id, file);
+        if (release.id === current.id && release.id !== releaseId) {
+          switched.push(entry.id);
+        }
+      }
+    }
+  }
+  return {
+    status: "ok",
+    reading: { selected: current.id, held, switched: switched.sort((a, b) => a - b) },
   };
 }

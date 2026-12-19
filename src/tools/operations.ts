@@ -987,7 +987,7 @@ const definitions = [
   // operator's filesystem and, for a tracked download in any mode but `copy`,
   // may consume the source. The handler discloses which of those this
   // particular call reaches; the declaration is about what the operation is.
-  define("import.execute", "arr_import_execute", undefined, media, "destructive", {
+  define("import.execute", "arr_import_execute", undefined, acquisition, "destructive", {
     handler: importExecuteHandler,
     readPreconditions: importExecutePreconditions,
   }),
