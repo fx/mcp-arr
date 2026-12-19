@@ -210,23 +210,11 @@ export interface KindProfile<TId extends TitleId = TitleId> {
   readonly units: KindUnits;
   /**
    * The queue rows of a title of this kind, or `undefined` for a record that
-   * names no title record to read them under. Absent for a kind whose rows are
-   * every row filed under its own record, wherever it owns its application's
-   * downloads.
+   * names no title record to read them under; it throws for a kind whose
+   * downloads are not served yet. Absent for a kind whose rows are every row
+   * filed under its own record, wherever it owns its application's downloads.
    */
   readonly queueScope?: ((title: LibraryTitle) => QueueScope | undefined) | undefined;
-  /**
-   * The title each of these units' downloads is named by, by unit, where it is
-   * not the title itself: an artist's downloads are its albums'. Upstream
-   * text, published only through the tool layer's sanitizer. Absent for a kind
-   * whose downloads are named by the title.
-   */
-  readonly unitTitles?:
-    | ((
-        client: UpstreamClient,
-        unitIds: readonly number[],
-      ) => Promise<ReadonlyMap<number, string | undefined>>)
-    | undefined;
   /** Absent for a kind whose downloads and calendar entries carry no label. */
   readonly label?: KindLabel | undefined;
   /** How a validated `media_search_again` input of this kind narrows its title. */
@@ -583,14 +571,11 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
           albumUnit(album, title.monitored),
         ),
     },
-    queueScope: ownRows,
-    unitTitles: async (client, unitIds) =>
-      new Map(
-        (await readAlbumTitles(client, { albumIds: unitIds })).map((album) => [
-          album.id,
-          album.title,
-        ]),
-      ),
+    // Fixing an artist's downloads — each named by its own album — is served
+    // by the change that serves importing them.
+    queueScope: () => {
+      throw new UnservedOperationError(profile.application, "fixing an artist's downloads");
+    },
     scope: wholeTitle,
     describeScope: () => "",
     // Every album, and every album its source reports later; the choice of

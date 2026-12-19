@@ -31,7 +31,6 @@ import {
   type QueueScope,
   type TitleKind,
 } from "./kinds.js";
-import { publishedText } from "./published-text.js";
 import { type FixedDownload, type FixResult, maxListedEntries } from "./schemas.js";
 import { resolveTitle } from "./titles.js";
 import { partsOf, type TitleId, type UnitParts } from "./units.js";
@@ -160,6 +159,7 @@ async function startImport(
 async function replace(
   scope: FixScope,
   key: string,
+  queueItemId: number | undefined,
   action: { readonly path: string; readonly query: UpstreamQuery },
 ): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
@@ -174,6 +174,7 @@ async function replace(
     context.claims.markPending(key, {
       action: "replace",
       application: declaredKindProfiles[kind].application,
+      queueItemId,
       attemptedAt,
       mediaId,
       episodeIds: [],
@@ -267,7 +268,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
         }
         return none(fixReasons.notReplaceable);
       }
-      return await replace(scope, key, compiled.transition.action);
+      return await replace(scope, key, first?.context.queueItemId, compiled.transition.action);
     }
 
     if (judgement.remedy === "import") {
@@ -308,7 +309,7 @@ export async function fixTitle(
     return { warnings: [], errors: [resolved.error] };
   }
   const named = { kind, id, ...(resolved.title === undefined ? {} : { title: resolved.title }) };
-  const { application, label, library, unitTitles, units } = declaredKindProfiles[kind];
+  const { application, label, library, units } = declaredKindProfiles[kind];
   const record = resolved.record;
   // A record the kind does not count as held — an album its application
   // keeps unmonitored — is not in the library either.
@@ -320,22 +321,25 @@ export async function fixTitle(
 
   // Only a title of a kind the queue files its rows under has rows there;
   // any other kind's identifier would name some other title's download.
-  const queue = queueScopeOf(kind, record);
+  // A kind whose downloads are not served yet says so from its declaration.
+  let queue: QueueScope | undefined;
   let downloads: Download[] = [];
   let truncated = false;
-  if (queue !== undefined) {
-    try {
+  try {
+    queue = queueScopeOf(kind, record);
+    if (queue !== undefined) {
       const rows = await readQueueForMedia(
         adapter.client,
         queue.mediaId,
         profileFor(application),
         "summary",
       );
-      downloads = groupDownloads(rows.items.filter((row) => queue.includes(row)));
+      const scoped = queue;
+      downloads = groupDownloads(rows.items.filter((row) => scoped.includes(row)));
       truncated = rows.truncated;
-    } catch (error) {
-      return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
     }
+  } catch (error) {
+    return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
   }
   const stuck = downloads.filter(
     (download) => classifyDownload(download, undefined).state === "stuck",
@@ -361,32 +365,12 @@ export async function fixTitle(
     includes: (row) => queue?.includes(row) ?? false,
     errors: [],
   };
-  // Each download is named by the title its unit is, where that is not this
-  // one — an artist's downloads are its albums — and by this one otherwise.
-  let titles: ReadonlyMap<number, string | undefined> = new Map();
-  if (unitTitles !== undefined && considered.length > 0) {
-    const ids = considered.flatMap(({ rows }) => {
-      const unit = rows[0] === undefined ? undefined : units.ofRow(rows[0]);
-      return unit === undefined ? [] : [unit];
-    });
-    try {
-      titles = await unitTitles(adapter.client, [...new Set(ids)]);
-    } catch {
-      titles = new Map();
-    }
-  }
-  const titleOf = (download: Download): string | undefined => {
-    const unit = download.rows[0] === undefined ? undefined : units.ofRow(download.rows[0]);
-    const own = unit === undefined ? undefined : titles.get(unit);
-    return (own === undefined ? undefined : publishedText(context, own)) ?? resolved.title;
-  };
   const outcomes: FixedDownload[] = [];
   for (const download of considered) {
     const episodes = downloadLabel(kind, download, parts, warnings);
     const outcome = await fixOne(scope, download);
-    const title = titleOf(download);
     outcomes.push({
-      ...(title === undefined ? {} : { title }),
+      ...(resolved.title === undefined ? {} : { title: resolved.title }),
       ...(episodes === undefined ? {} : { episodes }),
       ...outcome,
     });

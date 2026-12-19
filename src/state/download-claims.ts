@@ -41,6 +41,11 @@ export interface PendingOutcome {
    * has no command, so it is held only when its answer was lost.
    */
   readonly commandId?: string | undefined;
+  /**
+   * The queue entry a replacement was sent for, which a read of the queue
+   * that still holds it under no download identifier still shows present.
+   */
+  readonly queueItemId?: number | undefined;
   /** When the action was sent, by the context's clock. */
   readonly attemptedAt: number;
   /** The library record the download is filed under. */

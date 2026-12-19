@@ -1,6 +1,7 @@
 import {
   type MediaProfile,
   profileFor,
+  type QueueSnapshot,
   readQueueForMedia,
   readQueueSnapshot,
 } from "../../adapters/activity/media.js";
@@ -702,30 +703,38 @@ export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScop
   return ownsDownloads(kind) ? ownRows(title) : undefined;
 }
 
+/** One read of the whole queue, shared by every check that asks for it. */
+type QueueSnapshotRead = (activity: MediaProfile) => Promise<QueueSnapshot>;
+
 /**
  * Whether a download is shown gone from its application's queue. Where acting
  * on one entry acts on the whole download, that takes a read of the whole
  * queue shown complete — the download may have been refiled under another
  * title meanwhile, where the title's own rows would not show it; elsewhere,
  * the title's own rows, read in full. A read that cannot show the whole of
- * what it covers shows nothing gone.
+ * what it covers shows nothing gone. In the whole queue, the entry the action
+ * was sent for counts as the download as well as the download's own
+ * identifier does: an entry that has since lost its identifier is still there.
  */
 async function downloadGone(
   adapter: ApplicationAdapter,
   activity: MediaProfile,
-  mediaId: number,
+  claimed: PendingOutcome,
   key: string,
+  snapshot: QueueSnapshotRead,
 ): Promise<boolean> {
   if (activity.downloadScope.kind === "download") {
-    const snapshot = await readQueueSnapshot(adapter.client, activity);
+    const whole = await snapshot(activity);
     return (
-      snapshot.status === "complete" &&
-      !snapshot.rows.some(
-        (row) => keyOf(activity.application, row.downloadIdentity, row.queueItemId).key === key,
+      whole.status === "complete" &&
+      !whole.rows.some(
+        (row) =>
+          row.queueItemId === claimed.queueItemId ||
+          keyOf(activity.application, row.downloadIdentity, row.queueItemId).key === key,
       )
     );
   }
-  const rows = await readQueueForMedia(adapter.client, mediaId, activity, "summary");
+  const rows = await readQueueForMedia(adapter.client, claimed.mediaId, activity, "summary");
   return !rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key);
 }
 
@@ -796,6 +805,7 @@ async function uncertainImportSettled(
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
+  snapshot: QueueSnapshotRead,
 ): Promise<boolean> {
   const age = context.clock.now() - claimed.attemptedAt;
   if (age >= uncertainHoldMs) {
@@ -808,7 +818,7 @@ async function uncertainImportSettled(
   try {
     // Absence counts only from a read that covered the whole answer: a read
     // the scan bound cut short says nothing about the rows beyond it.
-    if (await downloadGone(adapter, profileFor(application), claimed.mediaId, key)) {
+    if (await downloadGone(adapter, profileFor(application), claimed, key, snapshot)) {
       return true;
     }
     if (await everyTargetHasFile(adapter, application, claimed)) {
@@ -847,6 +857,7 @@ async function uncertainReplacementSettled(
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
+  snapshot: QueueSnapshotRead,
 ): Promise<boolean> {
   if (context.clock.now() - claimed.attemptedAt >= uncertainHoldMs) {
     return true;
@@ -856,7 +867,7 @@ async function uncertainReplacementSettled(
     return false;
   }
   try {
-    return await downloadGone(adapter, profileFor(application), claimed.mediaId, key);
+    return await downloadGone(adapter, profileFor(application), claimed, key, snapshot);
   } catch {
     return false;
   }
@@ -868,12 +879,13 @@ async function pendingSettled(
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
+  snapshot: QueueSnapshotRead,
 ): Promise<boolean> {
   if (claimed.action === "replace") {
-    return uncertainReplacementSettled(context, adapter, key, claimed);
+    return uncertainReplacementSettled(context, adapter, key, claimed, snapshot);
   }
   if (claimed.commandId === undefined) {
-    return uncertainImportSettled(context, adapter, key, claimed);
+    return uncertainImportSettled(context, adapter, key, claimed, snapshot);
   }
   try {
     const refresh = await readCommandRecord(adapter.client, claimed.application, claimed.commandId);
@@ -906,10 +918,17 @@ export async function refreshPending(
   const pending = context.claims
     .pending()
     .filter(([, claimed]) => claimed.application === adapter.application);
+  // Every claim here is one application's, so one read of its whole queue,
+  // taken when first asked for, answers every absence check of this refresh.
+  let whole: Promise<QueueSnapshot> | undefined;
+  const snapshot: QueueSnapshotRead = (activity) => {
+    whole ??= readQueueSnapshot(adapter.client, activity);
+    return whole;
+  };
   for (let index = 0; index < pending.length; index += refreshConcurrency) {
     await Promise.all(
       pending.slice(index, index + refreshConcurrency).map(async ([key, claimed]) => {
-        if (await pendingSettled(context, adapter, key, claimed)) {
+        if (await pendingSettled(context, adapter, key, claimed, snapshot)) {
           context.claims.releasePending(key, claimed);
         }
       }),

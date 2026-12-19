@@ -197,6 +197,47 @@ describe("media_fix for an album", () => {
     expect(writes()).toEqual(["DELETE queue/501"]);
   });
 
+  it("keeps a lost replacement's claim while its queue entry is listed with no download id", async () => {
+    staged.onDelete = (row) => {
+      row.downloadId = null;
+    };
+    instance.loseWriteAnswers(true);
+    await fix();
+    instance.loseWriteAnswers(false);
+    expect(claims.pending()).toHaveLength(1);
+
+    // The entry the replacement was sent for is still in a complete read of
+    // the whole queue, under no download identifier: the claim is kept.
+    const again = await fix();
+    expect(claims.pending()).toHaveLength(1);
+    expect(outcomes(again)).toEqual([{ action: "none", reason: downloadReasons.extentUnread }]);
+    expect(writes()).toEqual(["DELETE queue/501"]);
+  });
+
+  it("reads the whole queue once to settle every lost replacement", async () => {
+    staged.queue = [
+      queueRow(501),
+      queueRow(502, { download: "example-download-2" }),
+      queueRow(503, { download: "example-download-3" }),
+    ];
+    staged.onDelete = () => undefined;
+    instance.loseWriteAnswers(true);
+    await fix();
+    instance.loseWriteAnswers(false);
+    expect(claims.pending()).toHaveLength(3);
+
+    const before = instance.requests.length;
+    const again = await fix();
+    const wholeReads = instance.requests
+      .slice(before)
+      .filter((request) => request.method === "GET" && request.route === "queue");
+    expect(wholeReads).toHaveLength(1);
+    expect(claims.pending()).toHaveLength(3);
+    expect(outcomes(again)).toEqual(
+      Array.from({ length: 3 }, () => ({ action: "none", reason: fixReasons.alreadyFixing })),
+    );
+  });
+
   it.each([
     ["it is now downloading", { trackedDownloadState: "downloading" }],
     ["it now reports another tracked status", { trackedDownloadStatus: "ok" }],
@@ -276,21 +317,12 @@ describe("media_fix for an album", () => {
 });
 
 describe("media_fix for an artist", () => {
-  it("replaces a failed download of one of its albums", async () => {
+  it("is not served yet, and reads no queue", async () => {
     const result = await fix("artist");
 
-    expect(outcomes(result)).toEqual([{ action: "replaced" }]);
-    expect(writes()).toEqual(["DELETE queue/501"]);
-  });
-
-  it("names each download by its album, and the result by the artist", async () => {
-    staged.queue = [queueRow(501, { state: "importBlocked" })];
-    const album = await fix("album");
-    const artist = await fix("artist");
-
-    expect(album.title).toBeDefined();
-    expect(artist.downloads?.map((download) => download.title)).toEqual([album.title]);
-    expect(artist.title).toBeDefined();
-    expect(artist.title).not.toBe(album.title);
+    expect(result.errors.map((error) => error.code)).toEqual(["unsupported_capability"]);
+    expect(result.downloads).toBeUndefined();
+    expect(instance.requests.some((request) => request.route.startsWith("queue"))).toBe(false);
+    expect(writes()).toEqual([]);
   });
 });
