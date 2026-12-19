@@ -322,6 +322,12 @@ export interface MediaApplicationProfile {
    */
   readonly recordFileDeletion: "before_answer" | "after_answer";
   /**
+   * Whether a deletion that takes files observes where they are: the record's
+   * path, and a track file's own. Lidarr's do; Sonarr's and Radarr's plans
+   * keep the fingerprint they always had.
+   */
+  readonly deletionObservesPath: boolean;
+  /**
    * The query a record deletion is sent with. Both choices are always sent,
    * including when false, so the instance's own default never decides one.
    */
@@ -455,6 +461,7 @@ const sonarrProfile = {
   pendingAddOptions: false,
   recordWriteQueuesMove: false,
   recordFileDeletion: "before_answer",
+  deletionObservesPath: false,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportListExclusion: choices.addImportListExclusion,
@@ -524,6 +531,7 @@ const radarrProfile = {
   pendingAddOptions: false,
   recordWriteQueuesMove: false,
   recordFileDeletion: "before_answer",
+  deletionObservesPath: false,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportExclusion: choices.addImportListExclusion,
@@ -641,6 +649,7 @@ const lidarrProfile = {
   // `DeleteArtist` and `DeleteAlbum` publish an event and answer;
   // `MediaFileDeletionService` deletes the files in its asynchronous handlers.
   recordFileDeletion: "after_answer",
+  deletionObservesPath: true,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportListExclusion: choices.addImportListExclusion,

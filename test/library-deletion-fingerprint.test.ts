@@ -50,7 +50,6 @@ describe("record deletion read set", () => {
     const resource: UpstreamResource = { id: 14, statistics: { movieFileCount: null } };
     expect(recordDeletionState(resource, deleting)).toStrictEqual({
       id: 14,
-      path: undefined,
       hasFile: undefined,
       fileCount: null,
       sizeOnDisk: undefined,

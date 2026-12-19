@@ -107,17 +107,9 @@ describe("media file reads and rewrites", () => {
     expect(fileState("episode_file", { ...file, customFormatScore: 99 }, "metadata")).toEqual(
       state,
     );
-    // A deletion depends on the file still being that file, under the parent it
-    // was grouped by, at the path whose data it removes, so a corrected release
-    // group must not expire its plan and a file recorded elsewhere must.
-    expect(fileState("episode_file", file, "identity")).toEqual({
-      id: 2001,
-      parent: 12,
-      path: file.path,
-    });
-    expect(fileState("episode_file", { ...file, path: "/elsewhere" }, "identity")).not.toEqual(
-      fileState("episode_file", file, "identity"),
-    );
+    // A deletion depends on the file still being that file under the parent it
+    // was grouped by, so a corrected release group must not expire its plan.
+    expect(fileState("episode_file", file, "identity")).toEqual({ id: 2001, parent: 12 });
     expect(fileState("episode_file", { ...file, releaseGroup: "OTHERGRP" }, "identity")).toEqual(
       fileState("episode_file", file, "identity"),
     );
@@ -222,10 +214,47 @@ describe("deletion", () => {
     // grew files since must not be taken silently.
     expect(recordDeletionState(resource, { ...keepingFiles, deleteFiles: true })).toEqual({
       id: 14,
-      path: "/media/example/series/Example Retired Series",
       hasFile: undefined,
       fileCount: 2,
       sizeOnDisk: 1024,
+    });
+  });
+});
+
+describe("deletion paths, observed only where the profile says so", () => {
+  const deleting = { deleteFiles: true, addImportListExclusion: false };
+  const record = {
+    id: 14,
+    path: "/media/example/example-1/example-3",
+    statistics: { trackFileCount: 2, sizeOnDisk: 1024 },
+  };
+
+  it("leaves a Sonarr or Radarr deletion's observation exactly as it was", () => {
+    for (const application of ["sonarr", "radarr"] as const) {
+      expect(JSON.stringify(recordDeletionState(record, deleting, application))).toBe(
+        JSON.stringify(recordDeletionState(record, deleting)),
+      );
+      expect(JSON.stringify(recordDeletionState(record, deleting, application))).toBe(
+        '{"id":14,"fileCount":2,"sizeOnDisk":1024}',
+      );
+    }
+    const file = { id: 3, seriesId: 12, path: "/media/example/a.mkv" };
+    expect(fileState("episode_file", file, "identity")).toStrictEqual({ id: 3, parent: 12 });
+  });
+
+  it("observes where a Lidarr deletion's files are, when it deletes them", () => {
+    expect(recordDeletionState(record, deleting, "lidarr")).toMatchObject({
+      path: "/media/example/example-1/example-3",
+      fileCount: 2,
+    });
+    expect(
+      recordDeletionState(record, { ...deleting, deleteFiles: false }, "lidarr"),
+    ).toStrictEqual({ id: 14 });
+    const file = { id: 3, albumId: 63, path: "/media/example/a.flac" };
+    expect(fileState("track_file", file, "identity")).toStrictEqual({
+      id: 3,
+      parent: 63,
+      path: "/media/example/a.flac",
     });
   });
 });

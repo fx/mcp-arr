@@ -144,7 +144,7 @@ export function deleteFileResource(
 export type FileDependency =
   /**
    * A deletion: the file is still that file, under the parent it was grouped
-   * by, at the path whose data the deletion removes.
+   * by, and, where the profile says so, at the path whose data it removes.
    */
   | "identity"
   /** A metadata edit: every field it may rewrite, because it compares them. */
@@ -165,8 +165,11 @@ export function fileState(
     id: resource.id,
     parent: fileParentId(kind, resource),
   };
+  const observesPath = mediaApplicationProfiles[fileApplications[kind]].deletionObservesPath;
   return depends === "identity"
-    ? { ...identity, path: text(resource.path) }
+    ? observesPath
+      ? { ...identity, path: text(resource.path) }
+      : identity
     : {
         ...identity,
         seasonNumber: count(resource.seasonNumber),
@@ -365,20 +368,22 @@ const fileCountFields: readonly string[] = mediaApplications.map(
  * The state a deletion's read set is built from.
  *
  * Which record is removed is settled by the reference, not by this: what is
- * observed is that the record is still there to remove. A title or a profile
- * is deliberately not observed — neither is disclosed by a deletion plan, and
- * both move on a live instance for reasons that have nothing to do with the
- * deletion.
+ * observed is that the record is still there to remove. A title, a path, or a
+ * profile is deliberately not observed — none of them is disclosed by a
+ * deletion plan, and all of them move on a live instance for reasons that have
+ * nothing to do with the deletion.
  *
- * Where the data is, and how much goes with it, is observed only when the
- * caller asked for the files too. Then it is the scope of what the plan
- * disclosed destroying: a record re-pointed at another folder, or that grew
- * files since, must not have that folder's files taken silently. When the
- * files stay on disk, the same values are just an instance doing its job.
+ * How much data goes with it is observed only when the caller asked for the
+ * files too. Then it is the scope of what the plan disclosed destroying, and a
+ * record that grew files since must not be taken silently; when the files stay
+ * on disk, the same numbers are just an instance doing its job. Where the
+ * application's profile says so, the record's path is observed with them, so a
+ * record re-pointed at another folder does not have that folder's files taken.
  */
 export function recordDeletionState(
   resource: UpstreamResource,
   choices: DeletionChoices,
+  application?: MediaApplication,
 ): Readonly<Record<string, unknown>> {
   if (!choices.deleteFiles) {
     return { id: resource.id };
@@ -391,7 +396,6 @@ export function recordDeletionState(
       : undefined;
   return {
     id: resource.id,
-    path: resource.path,
     hasFile: resource.hasFile,
     // A field the record does not carry never replaces a null one it does, so
     // an application added to the list leaves what a record of the others
@@ -402,6 +406,9 @@ export function recordDeletionState(
       undefined,
     ),
     sizeOnDisk: statistics?.sizeOnDisk,
+    ...(application !== undefined && mediaApplicationProfiles[application].deletionObservesPath
+      ? { path: resource.path }
+      : {}),
   };
 }
 

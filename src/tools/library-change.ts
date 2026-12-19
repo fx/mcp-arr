@@ -1479,7 +1479,7 @@ async function readDeletePreconditions(
     items.push({
       reference,
       requestPath: resourcePath,
-      observation: recordDeletionState(resource, choices),
+      observation: recordDeletionState(resource, choices, application),
       appliedWarnings: [
         !choices.deleteFiles
           ? "the record was removed; its files were left on disk"
