@@ -99,10 +99,12 @@ describe("mediaApplicationProfiles", () => {
   it("builds Lidarr's writes with its own fields, and still serves no add or manual import", () => {
     const profile = mediaApplicationProfiles.lidarr;
     expect(profile.bulkFileBody(7, [1, 2])).toEqual({ artistId: 7, files: [1, 2] });
+    // `MoveArtistService` transfers the folder only when `MoveFiles` is set.
     expect(profile.moveBody({ recordId: 7, sourcePath: "/a", destinationPath: "/b" })).toEqual({
       sourcePath: "/a",
       destinationPath: "/b",
       artistId: 7,
+      moveFiles: true,
     });
     // An album narrows the preview of its artist rather than naming a route of its own.
     expect(profile.renameQuery({ kind: "artist", id: 7 })).toEqual({ artistId: 7 });

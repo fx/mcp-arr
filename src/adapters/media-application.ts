@@ -607,10 +607,14 @@ const lidarrProfile = {
   }),
   renameQuery: (target) => ({ artistId: target.id, albumId: target.childId }),
   bulkFileBody: (parentId, fileIds) => ({ artistId: parentId, files: [...fileIds] }),
+  // `MoveArtistService` transfers the folder only when the command's
+  // `MoveFiles` is set; without it, it moves nothing and still re-points the
+  // track files at the destination.
   moveBody: (request) => ({
     sourcePath: request.sourcePath,
     destinationPath: request.destinationPath,
     artistId: request.recordId,
+    moveFiles: true,
   }),
   importRowRecord: () => notServed("lidarr", "a manual import"),
   // Lidarr 3.1.6.5079's `SkyHookProxy` raises every metadata-service failure as

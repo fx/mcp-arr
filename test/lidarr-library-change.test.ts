@@ -607,6 +607,12 @@ describe("Lidarr edits", () => {
     expect(bodyOf(sent("PUT", `artist/${recordedArtist}`)[0])).toMatchObject({
       rootFolderPath: "/media/example/example-1/example-2",
     });
+    // The move job Lidarr queues on the update leaves the files where they are
+    // and records the artist's track files under the new folder.
+    expect(disclosure(applied)).toContain(
+      "the application's queued move job leaves the files where they are, but records the track files of the re-pointed artist record(s) under the new folder",
+    );
+    expect(disclosure(applied)).not.toMatch(/files (are|were) moved/u);
   });
 });
 
@@ -708,6 +714,47 @@ describe("Lidarr deletions", () => {
       expect(result.applications[0]?.items, String(artistId)).toBeUndefined();
     }
     expect(writesSince(before)).toEqual([]);
+  });
+
+  it("refuses a selection naming an artist when a read of one of its records fails, sending nothing", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const before = lidarr.requests.length;
+
+    // The album's read fails, so whether it is under the artist is not known;
+    // and the artist's read fails, so it was never read at all.
+    for (const route of [`album/${albumOne}`, `artist/${recordedArtist}`]) {
+      lidarr.fail({ method: "GET", route, status: 503, body: { message: "x" }, times: 1 });
+      const result = await change({
+        intent: "delete_media",
+        mode: "apply",
+        items: [album.reference, artist.reference],
+        deleteFiles: false,
+        addImportListExclusion: true,
+      });
+      expect(result.status, route).toBe("error");
+      expect(result.applications[0]?.items, route).toBeUndefined();
+    }
+    expect(writesSince(before)).toEqual([]);
+  });
+
+  it("deletes an artist beside an album the instance no longer holds", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    lidarr.fail({ method: "GET", route: `album/${albumOne}`, status: 404, body: {}, times: 1 });
+
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference, artist.reference],
+      deleteFiles: false,
+      addImportListExclusion: true,
+    });
+
+    expect(result.applications[0]?.items?.map((item) => item.status)).toEqual(["error", "ok"]);
+    expect(writesSince(0).map((write) => `${write.method} ${write.route}`)).toEqual([
+      `DELETE artist/${recordedArtist}`,
+    ]);
   });
 
   it("sends an album exclusion and makes no refresh caveat when one is asked for", async () => {
@@ -940,7 +987,32 @@ describe("Lidarr renames and moves", () => {
       artistId: Number(recordedArtist),
       sourcePath: "/media/example/elsewhere/example-3",
       destinationPath: "/media/example/example-1/example-2/example-3",
+      moveFiles: true,
     });
+  });
+
+  it("names a single album as the narrower selection when an artist proposes too many renames", async () => {
+    const artist = await artistRecord();
+    const [file] = lidarr
+      .trackFiles()
+      .filter((record) => String(record.artistId) === recordedArtist);
+    // More proposals than one call may disclose, built from one recorded track
+    // file under made-up file ids: an unobserved state.
+    lidarr.proposeRenames(
+      Array.from({ length: 51 }, (_, index) => ({
+        artistId: file?.artistId,
+        albumId: file?.albumId,
+        trackNumbers: [1],
+        trackFileId: 80_000 + index,
+        existingPath: `${String(file?.path)}.${index}`,
+        newPath: `${String(file?.path)}.${index}.renamed`,
+      })),
+    );
+
+    const result = await change({ intent: "rename", mode: "plan", media: artist.reference });
+
+    expect(errorCode(result)).toBe("invalid_input");
+    expect(outcome(result).error?.message).toContain("select a single album instead");
   });
 });
 

@@ -72,6 +72,7 @@ import {
   modelsSeasons,
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
+import { isUpstreamError } from "../http/errors.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import {
   createToolError,
@@ -1169,6 +1170,7 @@ async function readItemPreconditions(
   application: MediaApplication,
   intent: Extract<LibraryChangeIntent, { intent: "set_monitoring" | "edit_media" }>,
 ): Promise<PreconditionRead> {
+  const profile = mediaApplicationProfiles[application];
   if (intent.intent === "edit_media") {
     const foreign = foreignEditFields(application, intent.changes);
     if (foreign.length > 0) {
@@ -1176,11 +1178,7 @@ async function readItemPreconditions(
         unsupported(invocation, `this application does not model ${foreign.join(" or ")}`),
       );
     }
-    const options = checkTitleOptions(
-      invocation,
-      mediaApplicationProfiles[application],
-      intent.changes,
-    );
+    const options = checkTitleOptions(invocation, profile, intent.changes);
     if (options !== undefined) {
       return blocked(options);
     }
@@ -1268,6 +1266,14 @@ async function readItemPreconditions(
         ? []
         : [
             "the selected records are re-pointed under the new root folder; no file is moved on disk by this change",
+            // The move job such an application queues on the update is sent
+            // without moving files: it leaves them, and still re-points the
+            // file records it finds under the old folder at the new one.
+            ...(profile.recordWriteQueuesMove
+              ? [
+                  `the application's queued move job leaves the files where they are, but records the ${profile.file.kind.replaceAll("_", " ")}s of the re-pointed ${profile.record.kind} record(s) under the new folder, if the old folder exists`,
+                ]
+              : []),
           ],
     effects: describeEffects(application, intent, read.items),
   };
@@ -1400,10 +1406,14 @@ async function readDeletePreconditions(
   const requests = new Map<string, PendingRequest>();
   const selectedKinds = new Set<MediaRecordKind>();
   // The titles selected themselves, and the titles of the records selected
-  // under one, to refuse a selection naming both.
+  // under one, to refuse a selection naming both. A title is counted from its
+  // reference, before it is read, so one whose read fails still counts.
   const selectedTitles = new Set<number>();
   const childTitles = new Set<number>();
+  // A record below a title whose own record names no title, and one whose read
+  // established neither its title nor that it is gone.
   let unfiledChild = false;
+  let unreadChild = false;
 
   for (const reference of intent.items) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -1417,6 +1427,11 @@ async function readDeletePreconditions(
       continue;
     }
 
+    const child = levelOf(profile, checked.value) !== undefined;
+    if (checked.value === profile.record.kind) {
+      selectedTitles.add(identity.value.id);
+    }
+
     const resourcePath = recordResourcePath(checked.value, identity.value.id);
     let resource: UpstreamResource;
     try {
@@ -1427,13 +1442,15 @@ async function readDeletePreconditions(
         identity.value.id,
       );
     } catch (error) {
+      // A 404 establishes that the record is gone, and so under no title.
+      if (child && !(isUpstreamError(error) && error.kind === "not-found")) {
+        unreadChild = true;
+      }
       const failure = toolErrorForThrown(error, application);
       items.push({ reference, error: failure, observation: unreadable(failure) });
       continue;
     }
-    if (checked.value === profile.record.kind) {
-      selectedTitles.add(identity.value.id);
-    } else if (levelOf(profile, checked.value) !== undefined) {
+    if (child) {
       const titleId = titleIdOf(resource, profile);
       if (titleId === undefined) {
         unfiledChild = true;
@@ -1461,22 +1478,24 @@ async function readDeletePreconditions(
     selectedKinds.add(checked.value);
   }
 
+  // A record whose title cannot be established could be under any title, so it
+  // is never taken as unrelated. One whose record names none would be sent, so
+  // it refuses any selection; one whose read failed sends nothing itself, and
+  // refuses only a selection that also names a title its deletion could reach.
+  if (unfiledChild || (unreadChild && selectedTitles.size > 0)) {
+    return blocked(
+      createToolError({
+        code: "unexpected_response",
+        message: `${application}: a record this selection names could not be read as under any ${profile.record.kind}, so whether the selection also names its ${profile.record.kind} cannot be checked, and nothing was sent`,
+        application,
+      }),
+    );
+  }
   // Deleting a title deletes everything under it, so a selection naming both
   // would depend on which request went first: the title's would remove the
   // record under it, and that record's own deletion — with whatever exclusion
   // it asked for — would then fail. It is refused whole, nothing sent, for the
   // caller to name one or the other.
-  // A record whose title cannot be read could be under any of them, so it is
-  // never taken as unrelated: the selection is refused as unreadable.
-  if (unfiledChild) {
-    return blocked(
-      createToolError({
-        code: "unexpected_response",
-        message: `${application}: a record this selection names does not say which ${profile.record.kind} it is under, so whether the selection also names that ${profile.record.kind} cannot be checked, and nothing was sent`,
-        application,
-      }),
-    );
-  }
   if ([...childTitles].some((id) => selectedTitles.has(id))) {
     return blocked(
       invalid(
@@ -1996,13 +2015,19 @@ async function readRenamePreconditions(
     childId: child ? identity.value.id : undefined,
   });
   if (proposals.length > maxRenameProposals) {
+    // A whole title's preview can be narrowed to one of the parts a rename may
+    // select below it: a Sonarr series to a season, a Lidarr artist to an album.
+    const narrower =
+      checked.value !== profile.record.kind
+        ? undefined
+        : modelsSeasons(profile)
+          ? "season"
+          : profile.children.find((level) => renamableKinds.includes(level.kind))?.kind;
     return blocked(
       invalid(
         invocation,
         `this instance proposes ${proposals.length} renames for that selection and one call may disclose at most ${maxRenameProposals}${
-          modelsSeasons(profile) && identity.value.seasonNumber === undefined
-            ? "; select a single season instead"
-            : ""
+          narrower === undefined ? "" : `; select a single ${narrower} instead`
         }`,
       ),
     );
