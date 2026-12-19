@@ -1261,6 +1261,28 @@ describe("Lidarr track files", () => {
 });
 
 describe("Lidarr renames and moves", () => {
+  it("withholds an artist name or a proposed path that carries the configured key", async () => {
+    const artist = await artistRecord();
+    // Instance-written text carrying the configured key: an unobserved state.
+    heldArtist().artistName = `Example ${lidarr.apiKey}`;
+    const [file] = lidarr.trackFiles().filter((held) => held.albumId === albumOne);
+    lidarr.proposeRenames([
+      {
+        artistId: file?.artistId,
+        albumId: file?.albumId,
+        trackNumbers: [1],
+        trackFileId: file?.id,
+        existingPath: file?.path,
+        newPath: `/music/${lidarr.apiKey}/01.flac`,
+      },
+    ]);
+
+    const planned = await change({ intent: "rename", mode: "plan", media: artist.reference });
+    expect(planned.status).toBe("ok");
+    expect(JSON.stringify(planned)).not.toContain(lidarr.apiKey);
+    expect(disclosure(planned)).toContain("[withheld: contained a configured credential]");
+  });
+
   it("names the artist or album a rename acts on, and refuses its plan once that name changes", async () => {
     const artist = await artistRecord();
     const album = await albumRecord(albumOne, artist.reference);

@@ -83,6 +83,7 @@ import {
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError } from "../http/errors.js";
+import { type ConfiguredKeyCheck, publishableText } from "../http/secrets.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { titleLockKey } from "../state/title-locks.js";
 import {
@@ -2674,12 +2675,21 @@ const maxRenameProposals = maxBulkItems;
  * {@link maxRenameProposals} already refused anything that would not fit: what
  * an apply sends is exactly what this listed.
  */
-function describeProposals(proposals: readonly RenameProposal[]): readonly string[] {
+function describeProposals(
+  proposals: readonly RenameProposal[],
+  withhold: ConfiguredKeyCheck,
+): readonly string[] {
   return proposals.map((proposal) => {
-    const from = proposal.existingPath ?? "a path this instance did not report";
-    const to = proposal.newPath ?? "a path this instance did not report";
+    const from =
+      shownText(proposal.existingPath, withhold) ?? "a path this instance did not report";
+    const to = shownText(proposal.newPath, withhold) ?? "a path this instance did not report";
     return `rename ${from} to ${to}`;
   });
+}
+
+/** Instance-written text as a disclosure quotes it: whole, unless it carries a configured key. */
+function shownText(value: string | undefined, withhold: ConfiguredKeyCheck): string | undefined {
+  return publishableText(value, withhold, (text) => text);
 }
 
 /**
@@ -2752,7 +2762,9 @@ async function readRenamePreconditions(
     );
   }
 
-  const title = recordTitle(resource) ?? "the selected record";
+  const title =
+    shownText(recordTitle(resource), invocation.adapter.client.carriesConfiguredKey) ??
+    "the selected record";
   const scope = `${proposals.length} file(s)`;
   const context: CommandContext = {
     kind: contextKind,
@@ -2772,7 +2784,7 @@ async function readRenamePreconditions(
     warnings: [
       ...(proposals.length === 0
         ? ["this instance proposes no rename for the selected record"]
-        : describeProposals(proposals)),
+        : describeProposals(proposals, invocation.adapter.client.carriesConfiguredKey)),
     ],
     effects:
       proposals.length === 0
