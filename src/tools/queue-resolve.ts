@@ -777,6 +777,8 @@ async function applyItems(
   context: QueueResolveContext,
 ): Promise<AppliedItems> {
   const outcomes: ItemOutcome[] = [];
+  // The rows whose outcome this call repeated from a receipt rather than sent.
+  const replayedReferences = new Set<string>();
   let unresolved: ToolError | undefined;
   let dispatched = 0;
 
@@ -786,7 +788,7 @@ async function applyItems(
       continue;
     }
     if (item.sameDownloadAs !== undefined) {
-      outcomes.push(sharedOutcome(item, outcomes));
+      outcomes.push(sharedOutcome(item, outcomes, replayedReferences));
       continue;
     }
 
@@ -803,6 +805,7 @@ async function applyItems(
         if (replayed.unresolved !== undefined && unresolved === undefined) {
           unresolved = replayed.unresolved;
         }
+        replayedReferences.add(item.reference);
         outcomes.push(replayed.outcome);
         continue;
       }
@@ -844,11 +847,28 @@ async function applyItems(
 /**
  * The outcome of a row resolved by an earlier row's request for the same
  * download: that row's outcome, stated as such. Nothing was sent for it.
+ *
+ * Only a request this call sent is shared. Where the earlier row's outcome was
+ * replayed from a receipt, no request was sent for the download now queued —
+ * which may be the same download queued again under the same ids — so the row
+ * is refused rather than reported resolved by something that happened before.
  */
 function sharedOutcome(
   item: { readonly status: "ok" } & ValidatedItem,
   outcomes: readonly ItemOutcome[],
+  replayed: ReadonlySet<string>,
 ): ItemOutcome {
+  if (item.sameDownloadAs !== undefined && replayed.has(item.sameDownloadAs)) {
+    return itemOutcome(
+      item.reference,
+      toolError(
+        "conflict",
+        item.observed.application,
+        `no request was sent in this call for the download this queue item belongs to: ${item.sameDownloadAs} was answered from an earlier receipt, and the download may have been queued again since; take fresh queue references and resolve it again`,
+      ),
+      [],
+    );
+  }
   const shared = outcomes.find((outcome) => outcome.reference === item.sameDownloadAs);
   const note = `this queue item belongs to the same download as ${String(item.sameDownloadAs)}, whose one request resolves the whole download; nothing was sent for this item, and it reports that request's outcome`;
   return shared === undefined

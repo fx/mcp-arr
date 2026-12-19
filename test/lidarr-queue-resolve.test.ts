@@ -272,10 +272,10 @@ describe("Lidarr downloads of several albums", () => {
     rows: NonNullable<FixtureInstanceOptions["queueRows"]>,
     options: Omit<FixtureInstanceOptions, "queueRows"> = {},
     operations?: readonly OperationDefinition[],
+    state: WorkflowState = createWorkflowState(),
   ): Promise<{ context: ToolContext; lidarr: FixtureInstance; state: WorkflowState }> {
     const lidarr = await startFixtureInstance("lidarr", { ...options, queueRows: rows });
     started.push(lidarr);
-    const state = createWorkflowState();
     return {
       lidarr,
       state,
@@ -1030,6 +1030,39 @@ describe("Lidarr downloads of several albums", () => {
     });
     expect(onlyOutcome(planned).items?.map((item) => item.status)).toEqual(["ok", "ok", "ok"]);
     expect(queuePages(lidarr, before)).toEqual([["1", "5000"]]);
+  });
+
+  it("shares no replayed success with another row of a download queued again", async () => {
+    // Lidarr derives a row's queue id from the client, the download id, and
+    // the album, so the download queued again comes back under the same ids.
+    // Each queue is a fresh instance sharing this server's state, as one
+    // instance would after the first rows were gone.
+    const state = createWorkflowState();
+    const rows = () => [
+      row(501, 7, 32, "example-download-9"),
+      row(502, 9, 41, "example-download-9"),
+    ];
+    const first = await stub(rows, {}, undefined, state);
+    const oldA = await queueReference(first.context, 501);
+    await call(queueResolve, first.context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [oldA],
+    });
+
+    const again = await stub(rows, {}, undefined, state);
+    const freshB = await queueReference(again.context, 502);
+    const applied = await call(queueResolve, again.context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [oldA, freshB],
+    });
+    const items = onlyOutcome(applied).items ?? [];
+    expect(items[0]?.warnings.join(" ")).toContain("already applied");
+    expect(items[1]?.status).toBe("error");
+    expect(items[1]?.error?.code).toBe("conflict");
+    expect(items[1]?.error?.message).toContain("fresh queue references");
+    expect(queueWrites(again.lidarr)).toEqual([]);
   });
 
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
