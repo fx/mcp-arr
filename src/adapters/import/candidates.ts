@@ -365,6 +365,7 @@ function scanQuery(context: ImportScanContext): UpstreamQuery {
       : {}),
     ...(context.seasonNumber === undefined ? {} : { seasonNumber: context.seasonNumber }),
     filterExistingFiles: false,
+    ...mediaApplicationProfiles[context.application].importScanQuery,
   };
 }
 
@@ -1083,7 +1084,7 @@ export function importFileFields(
     path,
     ...(mediaId === undefined
       ? {}
-      : mediaApplicationProfiles[context.application].importRowRecord(mediaId)),
+      : mediaApplicationProfiles[context.application].importRowRecord({ mediaId })),
     ...(episodeIds.length === 0 ? {} : { episodeIds: [...episodeIds] }),
     ...(quality === undefined || quality === null ? {} : { quality }),
     ...(languages === undefined || languages === null ? {} : { languages: [...languages] }),

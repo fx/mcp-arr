@@ -12,11 +12,12 @@ import {
   isImportable,
   validateForImport,
 } from "../../adapters/import/corrections.js";
-import { type ImportFileRequest, manualImportCommandName } from "../../adapters/import/execute.js";
+import type { ImportFileRequest } from "../../adapters/import/execute.js";
 import type { ImportCandidate } from "../../adapters/import/model.js";
 import { commandGoneWarning, readCommandRecord } from "../../adapters/jobs.js";
 import { isMediaApplication, type MediaApplication } from "../../adapters/library/model.js";
 import { defaultScanLimit } from "../../adapters/library/paging.js";
+import { manualImportCommandName } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { PendingAction, PendingOutcome } from "../../state/download-claims.js";
 import type { UpstreamCommandObservation } from "../../state/jobs.js";
