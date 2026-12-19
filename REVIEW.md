@@ -39,6 +39,12 @@ The configuration adapter draws the line at values, not at names of credentials.
 
 What is deliberately withheld is different and is enforced elsewhere: a secret's **value** never leaves, and the names of **withheld** fields are reported only as `WithheldFields.count`. Asking for a secret field's name to be redacted, counted, or restricted to a static list is a false positive — it would make the diff disagree with an observation of the same record, and it closes nothing, since any caller that can plan a reconciliation can already call `arr_config_observe`.
 
+## A Configured Key Is an Operator's Token, Not Text This Server Writes
+
+The configured API keys `carriesSecret` in `src/http/secrets.ts` withholds are tokens an operator copies from each instance — a 32-character hexadecimal key in every supported application. Withholding exists so that a key an instance echoes, or a caller can make appear, never reaches published text.
+
+A finding that needs a configured key to equal or contain text this server composes itself — `withheldTextMarker` or its fallback, a fixed prefix such as `mapped: `, a sanitizer's replacement marker, or any other fixed message fragment — is a false positive: no operator configures such a key, and guarding against one only grows the matcher. A key an instance or a caller could make appear in published text remains in scope.
+
 ## Planning Builds the Same Request an Apply Sends
 
 `runConfigurationReconciliation` runs one sequence for both modes: it compiles the desired state, reads the record, builds the complete upstream resource, and then either returns the plan or sends it. Planning a credential change therefore requires the credential, and the writer assigns it into a payload the plan mode discards.
