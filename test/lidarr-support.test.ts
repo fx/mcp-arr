@@ -15,9 +15,9 @@ import {
  * Which operations serve Lidarr, as their written-out support lists state.
  *
  * Lidarr is served for reads — import inspection of a download or an artist's
- * folder among them — and for the job tools that follow and cancel the
- * commands its renames and moves start. Every operation that writes to an
- * instance, starts a job, searches, grabs, resolves a queue row, reprocesses an
+ * folder among them — for the job tools that follow and cancel the commands it
+ * runs, and for release searches, grabs, and automatic searches. Every
+ * operation that writes to the library, resolves a queue row, reprocesses an
  * import candidate, or imports leaves it off its list, so a caller naming
  * Lidarr for one is refused as an unsupported capability before anything is
  * read.
@@ -33,11 +33,20 @@ const served = operationDefinitions.filter((operation) =>
   operation.applications.includes("lidarr"),
 );
 
-/** The one operation Lidarr is served by that is not a read. */
-const servedWrites = ["job.cancel"];
+/** The operations Lidarr is served by that are not reads, each named by the change that extends it. */
+const servedWrites = [
+  "release.search.lidarr_album",
+  "release.search.lidarr_artist",
+  "search.start.lidarr_album",
+  "search.start.lidarr_artist",
+  "search.start.missing",
+  "search.start.cutoff_unmet",
+  "release.grab",
+  "job.cancel",
+];
 
 describe("the operations Lidarr is served by", () => {
-  it("are reads, apart from the job cancellation", () => {
+  it("are reads, apart from the searches, the grab, and the job cancellation", () => {
     expect(served.length).toBeGreaterThan(0);
     for (const operation of served) {
       if (!servedWrites.includes(operation.id)) {
@@ -46,7 +55,7 @@ describe("the operations Lidarr is served by", () => {
     }
   });
 
-  it("are exactly the library, activity, import, configuration, and job operations the changes name", () => {
+  it("are exactly the reads, import inspections, searches, grab, and job operations the changes name", () => {
     expect(served.map((operation) => operation.id)).toEqual([
       "library.query.artists",
       "library.query.albums",
@@ -64,6 +73,8 @@ describe("the operations Lidarr is served by", () => {
       "activity.query.health",
       "activity.query.commands",
       "activity.query.disk_space",
+      "release.search.lidarr_album",
+      "release.search.lidarr_artist",
       "import.inspect.queue_item",
       "import.inspect.library_context",
       "config.observe.indexers",
@@ -81,11 +92,16 @@ describe("the operations Lidarr is served by", () => {
       "config.observe.remote_path_mappings",
       "config.observe.import_list_exclusions",
       "job.get",
+      "search.start.lidarr_album",
+      "search.start.lidarr_artist",
+      "search.start.missing",
+      "search.start.cutoff_unmet",
+      "release.grab",
       "job.cancel",
     ]);
   });
 
-  it("leave out every operation that writes to an instance or starts anything", () => {
+  it("leave out every other operation that writes to an instance or starts anything", () => {
     const refused = operationDefinitions.filter(
       (operation) => !operation.applications.includes("lidarr"),
     );
@@ -124,18 +140,30 @@ describe("arr_capabilities for a configured Lidarr", () => {
       report?.supportedOperations
         .filter((operation) => operation.sideEffect !== "read")
         .map((operation) => operation.tool),
-    ).toEqual(["arr_job_cancel"]);
+    ).toEqual([
+      "arr_release_search",
+      "arr_release_search",
+      "arr_search_start",
+      "arr_search_start",
+      "arr_search_start",
+      "arr_search_start",
+      "arr_release_grab",
+      "arr_job_cancel",
+    ]);
     expect(report?.supportedOperations.map((operation) => operation.variant)).toContain(
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no library change, search, grab, queue resolution, reprocess, or import.
+    // no library change, queue resolution, reprocess, or import.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",
         "arr_activity_query",
         "arr_import_inspect",
         "arr_config_observe",
+        "arr_release_search",
+        "arr_search_start",
+        "arr_release_grab",
         "arr_job_get",
         "arr_job_cancel",
       ]),

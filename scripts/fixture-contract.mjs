@@ -202,6 +202,8 @@ const recordedVersions = {
         "rootfolder",
         "remotepathmapping",
         "importlistexclusion",
+        "release",
+        "indexerflag",
         "manualimport",
       ],
     },
