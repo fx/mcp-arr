@@ -3317,3 +3317,128 @@ describe("the Lidarr add plan-and-apply matrix", () => {
     expect(serialized).not.toContain("127.0.0.1");
   });
 });
+
+describe("Lidarr deletions resting on a read that fails or a row the server cannot read", () => {
+  /** One recorded track file of each of the recorded artist's two albums. */
+  async function filesOfTwoAlbums() {
+    const files = (await view({
+      view: "track_files",
+      artist: (await artistRecord()).reference,
+    })) as readonly (Published & { lidarr?: { albumId?: number } })[];
+    const byAlbum = new Map<string, Published>();
+    for (const file of files) {
+      byAlbum.set(String(file.lidarr?.albumId), file);
+    }
+    const [first, second] = [...byAlbum.values()];
+    const held = lidarr.trackFiles().find((file) => String(file.id) === first?.id);
+    if (first === undefined || second === undefined || held === undefined) {
+      throw new Error("Expected track files of two albums");
+    }
+    return { first, second, held };
+  }
+
+  it("fails an album deletion with its files whose files cannot be read, sending nothing and planning nothing as empty", async () => {
+    const album = await albumRecord(albumOne);
+    const args = {
+      intent: "delete_media",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    };
+    // The album's track files unreadable once: an unobserved state.
+    lidarr.fail({ method: "GET", route: "trackfile", status: 503, body: {}, times: 1 });
+
+    const planned = await change({ ...args, mode: "plan" });
+    expect(planned.applications[0]?.items?.[0]?.status).toBe("error");
+    expect(summaries(planned)).toContain("remove 0 record(s) from the library");
+
+    // Read again, the files are there, so the plan rested on no empty file set.
+    const stale = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(errorCode(stale)).toBe("stale_plan");
+
+    lidarr.fail({ method: "GET", route: "trackfile", status: 503, body: {}, times: 1 });
+    const applied = await change({ ...args, mode: "apply" });
+    expect(applied.applications[0]?.items?.[0]?.status).toBe("error");
+    expect(sent("DELETE", `album/${albumOne}`)).toEqual([]);
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it("refuses a track-file deletion whose artist cannot be claimed, sending nothing and holding no claim", async () => {
+    const files = await view({ view: "track_files", artist: (await artistRecord()).reference });
+    const file = files[0] as (Published & { lidarr?: { albumId?: number } }) | undefined;
+    const albumId = Number(file?.lidarr?.albumId);
+    const cases: readonly [string, () => () => void][] = [
+      [
+        "album read fails",
+        () => {
+          lidarr.fail({ method: "GET", route: `album/${albumId}`, status: 503, body: {} });
+          return () => undefined;
+        },
+      ],
+      [
+        "album names no artist",
+        () => {
+          const artistId = lidarr.albums().find((record) => record.id === albumId)?.artistId;
+          lidarr.patchAlbum(albumId, { artistId: 0 });
+          return () => lidarr.patchAlbum(albumId, { artistId });
+        },
+      ],
+      [
+        "artist names no MusicBrainz id",
+        () => {
+          const artist = heldArtist();
+          const id = artist.foreignArtistId;
+          artist.foreignArtistId = undefined;
+          return () => {
+            artist.foreignArtistId = id;
+          };
+        },
+      ],
+    ];
+    for (const [label, arrange] of cases) {
+      // Each an unobserved state built from the recorded records.
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
+      const fresh = await view({ view: "track_files", artist: (await artistRecord()).reference });
+      const restore = arrange();
+
+      const result = await change({
+        intent: "delete_file",
+        mode: "apply",
+        files: [fresh[0]?.reference],
+      });
+
+      expect(result.status, label).toBe("error");
+      expect(sent("DELETE", /^trackfile/u), label).toEqual([]);
+      expect(context.state.titleLocks.size, label).toBe(0);
+      restore();
+    }
+  });
+
+  it("answers a repeat of an album deletion with its files from the receipt, the files still unconfirmed", async () => {
+    const album = await albumRecord(albumOne);
+    const args = {
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: true,
+    };
+
+    const applied = await change(args);
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    const item = applied.applications[0]?.items?.[0];
+    expect(item?.warnings).toContain(
+      "the record was removed; deletion of its files was requested and is unconfirmed",
+    );
+    expect(JSON.stringify(applied)).not.toMatch(/files (were|are) deleted/u);
+
+    const before = lidarr.requests.length;
+    const repeated = await change(args);
+    expect(repeated.mutation?.receipt?.reference).toBe(applied.mutation?.receipt?.reference);
+    expect(repeated.applications[0]?.items?.[0]).toEqual(item);
+    expect(writesSince(before)).toEqual([]);
+    expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
+  });
+});
