@@ -23,6 +23,7 @@ import {
   readEpisodeStates,
   readRecordTitleByExternalId,
   readRecordTitleById,
+  readTrackStates,
 } from "../../adapters/library/titles.js";
 import {
   episodesOf,
@@ -33,7 +34,6 @@ import {
   type TitleRecordKind,
   titleRecordOf,
 } from "../../adapters/media-application.js";
-import { UnservedOperationError } from "../../adapters/unserved.js";
 import { mediaApplicationIds } from "../../applications.js";
 import {
   type DeclaredKind,
@@ -50,7 +50,7 @@ import { profileResolution, type QualityAxis } from "./resolution.js";
 import type { AddInput, SearchAgainInput } from "./schemas.js";
 import { episodesLabel, type NumberedPart, passed, type TitleId, type TitleUnit } from "./units.js";
 
-export { type TitleKind, titleKinds } from "../../config/media-kinds.js";
+export { type DeclaredKind, type TitleKind, titleKinds } from "../../config/media-kinds.js";
 
 /**
  * The kinds of title the `media` toolset talks about, and everything the kind
@@ -117,12 +117,14 @@ export interface KindUnits {
   read(client: UpstreamClient, title: LibraryTitle): Promise<readonly TitleUnit[]>;
   /**
    * Whether the library has a file for each unit of the record with this
-   * library identifier, read from the records themselves; absent where the
-   * record does not say.
+   * library identifier — or, for a kind that imports by track, for each of
+   * these tracks — read from the records themselves; absent where the record
+   * does not say.
    */
   fileStates(
     client: UpstreamClient,
     mediaId: number,
+    unitIds: readonly number[],
   ): Promise<ReadonlyMap<number, boolean | undefined>>;
   /** The vertical resolution of every file the title holds, where the file names one. */
   fileResolutions(client: UpstreamClient, title: LibraryTitle): Promise<readonly number[]>;
@@ -163,6 +165,17 @@ export interface UnitScope {
   includes(unit: TitleUnit): boolean;
 }
 
+/**
+ * The queue rows of a title: those its application files under one title
+ * record, and of them the title's own.
+ */
+export interface QueueScope {
+  /** The title record the queue files the rows under. */
+  readonly mediaId: number;
+  /** Whether a row filed under that record is this title's. */
+  includes(row: QueueItem): boolean;
+}
+
 /** The monitoring an add sends: of the title's records, and of what its source reports later. */
 export interface AddMonitoring {
   readonly monitor: MonitorSelection;
@@ -197,6 +210,13 @@ export interface KindProfile<TId extends TitleId = TitleId> {
   readonly identity: KindIdentity<TId>;
   readonly library: KindLibrary<TId>;
   readonly units: KindUnits;
+  /**
+   * The queue rows of a title of this kind, or `undefined` for a record that
+   * names no title record to read them under. Absent for a kind whose rows are
+   * every row filed under its own record, wherever it owns its application's
+   * downloads.
+   */
+  readonly queueScope?: ((title: LibraryTitle) => QueueScope | undefined) | undefined;
   /** Absent for a kind whose downloads and calendar entries carry no label. */
   readonly label?: KindLabel | undefined;
   /** How a validated `media_search_again` input of this kind narrows its title. */
@@ -502,21 +522,25 @@ function musicBrainzIdOf(value: string | undefined): string | undefined {
 /**
  * What the music kinds share: the album is the unit both count and search by,
  * since it is what the application monitors, lists as wanted, searches for,
- * and queues; neither has a label or a quality axis. Which files an import
- * fills is read by the change that serves fixing a music download.
+ * and queues; neither has a label or a quality axis. An import fills tracks,
+ * so whether the library has their files is read from those tracks.
  */
-function musicUnits(application: MediaApplication): Omit<KindUnits, "claimKey" | "read"> {
+function musicUnits(): Omit<KindUnits, "claimKey" | "read"> {
   return {
     kind: "album",
-    fileStates: () => {
-      throw new UnservedOperationError(application, "reading a music title's track files");
-    },
+    fileStates: (client, _mediaId, trackIds) => readTrackStates(client, trackIds),
     fileResolutions: async () => [],
     ofRow: (row) => albumOf(row.album),
     ofImport: (_mediaId, trackIds) => trackIds,
     search: (unitIds) => ({ target: "lidarr_album", albumIds: [...unitIds] }),
   };
 }
+
+/** Every queue row filed under a title's own record. */
+export const ownRows = (title: LibraryTitle): QueueScope => ({
+  mediaId: title.id,
+  includes: () => true,
+});
 
 /** A music kind narrows its title by nothing: an artist or an album is searched whole. */
 const wholeTitle = (): UnitScope => ({
@@ -541,12 +565,13 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     },
     library: titleRecordLibrary(record),
     units: {
-      ...musicUnits(profile.application),
+      ...musicUnits(),
       read: async (client, title) =>
         (await readAlbumTitles(client, { artistId: title.id })).map((album) =>
           albumUnit(album, title.monitored),
         ),
     },
+    queueScope: ownRows,
     scope: wholeTitle,
     describeScope: () => "",
     // Every album, and every album its source reports later; the choice of
@@ -597,9 +622,14 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
       ),
   },
   units: {
-    ...musicUnits(profile.application),
+    ...musicUnits(),
     read: async (_client, title) => [albumUnit(title, title.parent?.monitored)],
   },
+  // The queue files an album's rows under its artist.
+  queueScope: (title) =>
+    title.parent === undefined
+      ? undefined
+      : { mediaId: title.parent.id, includes: (row) => albumOf(row.album) === title.id },
   scope: wholeTitle,
   describeScope: () => "",
   // The album alone, never the rest of its artist's discography.
@@ -627,8 +657,8 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
 export const kindProfiles: Readonly<Record<TitleKind, PublishedKindProfile>> = { movie, series };
 
 /**
- * One profile per music kind, described and not yet published: no tool reads
- * this table, and every check below holds it to the same rules as the
+ * One profile per music kind, described and not yet published: no published
+ * input reaches it, and every check below holds it to the same rules as the
  * published one.
  */
 export const musicKindProfiles: Readonly<Record<MusicKind, KindProfile<string>>> = {
@@ -636,8 +666,12 @@ export const musicKindProfiles: Readonly<Record<MusicKind, KindProfile<string>>>
   album,
 };
 
-/** Every declared kind's profile, published or not, for the checks that hold each to its rules. */
-const declaredKindProfiles: Readonly<Record<DeclaredKind, KindProfile>> = {
+/**
+ * Every declared kind's profile, published or not: what the checks hold each
+ * to its rules, and what the internals that already serve an unpublished kind
+ * read it from.
+ */
+export const declaredKindProfiles: Readonly<Record<DeclaredKind, KindProfile>> = {
   ...kindProfiles,
   ...musicKindProfiles,
 };
@@ -678,10 +712,10 @@ export function downloadKindOf(application: MediaApplication): TitleKind {
  * and the same number would name someone else's download or import.
  */
 export function ownsDownloads(
-  kind: TitleKind,
+  kind: DeclaredKind,
   table: Readonly<Record<MediaApplication, TitleKind | null>> = downloadKindFor,
 ): boolean {
-  return table[kindProfiles[kind].application] === kind;
+  return table[declaredKindProfiles[kind].application] === kind;
 }
 
 /**

@@ -3,7 +3,7 @@ import type { ApplicationAdapter } from "../../adapters/registry.js";
 import { toolErrorCodeForUpstreamKind } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError } from "./errors.js";
-import { kindProfiles, type TitleKind } from "./kinds.js";
+import { type DeclaredKind, declaredKindProfiles, kindProfiles, type TitleKind } from "./kinds.js";
 
 export type KindAdapter =
   | {
@@ -23,8 +23,8 @@ export type KindAdapter =
  * else is read from it, so a failure names the kind's own state rather than
  * whichever route happened to answer first.
  */
-export async function kindAdapter(context: MediaContext, kind: TitleKind): Promise<KindAdapter> {
-  const served = await applicationAdapter(context, kindProfiles[kind].application);
+export async function kindAdapter(context: MediaContext, kind: DeclaredKind): Promise<KindAdapter> {
+  const served = await applicationAdapter(context, declaredKindProfiles[kind].application);
   return served.ok ? served : { ok: false, error: served.error(kind) };
 }
 
@@ -37,7 +37,7 @@ export async function applicationAdapter(
   application: MediaApplication,
 ): Promise<
   | Extract<KindAdapter, { readonly ok: true }>
-  | { readonly ok: false; error(kind: TitleKind): MediaError }
+  | { readonly ok: false; error(kind: DeclaredKind): MediaError }
 > {
   const adapter = context.registry.adapter(application);
   if (adapter === undefined) {

@@ -16,7 +16,7 @@ export type TitleKind = (typeof titleKinds)[number];
 
 /**
  * The music kinds, described in full but not yet published: no input names
- * them, no variable configures them, and no tool reaches their descriptions
+ * them and no variable configures them, so no published tool reaches them
  * until a later change adds them to {@link titleKinds}.
  */
 export const musicKinds = ["artist", "album"] as const;

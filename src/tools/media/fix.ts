@@ -1,11 +1,13 @@
 import { profileFor, readQueueForMedia } from "../../adapters/activity/media.js";
 import { compileQueueTransition } from "../../adapters/activity/transitions.js";
-import { type ImportFileRequest, submitManualImport } from "../../adapters/import/execute.js";
+import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/albums.js";
+import { submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
+  type ConfirmedImport,
   classifyDownload,
   type Download,
   downloadLabel,
@@ -15,6 +17,7 @@ import {
   judgeDownload,
   libraryFileProblem,
   pendingAction,
+  queueScopeOf,
   refreshPending,
 } from "./downloads.js";
 import {
@@ -24,10 +27,15 @@ import {
   mediaErrorForCode,
   notInLibraryError,
 } from "./errors.js";
-import { kindProfiles, ownsDownloads, type TitleKind } from "./kinds.js";
+import {
+  type DeclaredKind,
+  declaredKindProfiles,
+  type QueueScope,
+  type TitleKind,
+} from "./kinds.js";
 import { type FixedDownload, type FixResult, maxListedEntries } from "./schemas.js";
 import { resolveTitle } from "./titles.js";
-import { partsOf, type UnitParts } from "./units.js";
+import { partsOf, type TitleId, type UnitParts } from "./units.js";
 
 /** The one sentence each outcome of a fix that did nothing is explained with. */
 export const fixReasons = {
@@ -50,17 +58,22 @@ const truncatedQueueWarning =
   "this title has more queue entries than could be read, so remaining counts only those read";
 
 export interface FixRequest {
-  readonly kind: TitleKind;
-  readonly id: number;
+  readonly kind: DeclaredKind;
+  readonly id: TitleId;
 }
 
-interface FixScope {
+/** A result for a kind that may not be published yet, naming it as the call did. */
+export type DeclaredFixResult = Omit<FixResult, "kind" | "id"> & {
+  readonly kind?: DeclaredKind | undefined;
+  readonly id?: TitleId | undefined;
+};
+
+/** The title's queue rows, and what acting on them needs. */
+interface FixScope extends QueueScope {
   readonly context: MediaContext;
   readonly adapter: ApplicationAdapter;
   readonly version: string;
-  readonly kind: TitleKind;
-  /** The library record's own identifier. */
-  readonly mediaId: number;
+  readonly kind: DeclaredKind;
   readonly errors: MediaError[];
 }
 
@@ -87,29 +100,42 @@ function none(reason: string): Outcome {
 async function startImport(
   scope: FixScope,
   key: string,
-  files: readonly ImportFileRequest[],
+  { files, album }: ConfirmedImport,
 ): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
-  const { application, units } = kindProfiles[kind];
-  const episodeIds = [...new Set(files.flatMap((file) => file.approved?.episodeIds ?? []))];
+  const { application, units } = declaredKindProfiles[kind];
+  const episodeIds = [
+    ...new Set(
+      album === undefined
+        ? files.flatMap((file) => file.approved?.episodeIds ?? [])
+        : album.members.flatMap((member) => member.patch.trackIds),
+    ),
+  ];
   const attemptedAt = context.clock.now();
   let sent = false;
   let gained: string | undefined;
-  let submission: Awaited<ReturnType<typeof submitManualImport>>;
+  let submission: Awaited<ReturnType<typeof submitManualImport>> | AlbumSubmission;
   try {
-    submission = await submitManualImport(adapter.client, application, files, "auto", {
-      confirm: async () => {
-        gained = await libraryFileProblem(
-          adapter,
-          kind,
-          mediaId,
-          units.ofImport(mediaId, episodeIds),
-        );
-        sent = gained === undefined;
-        return sent;
-      },
-    });
+    if (album === undefined) {
+      submission = await submitManualImport(adapter.client, application, files, "auto", {
+        confirm: async () => {
+          gained = await libraryFileProblem(
+            adapter,
+            kind,
+            mediaId,
+            units.ofImport(mediaId, episodeIds),
+          );
+          sent = gained === undefined;
+          return sent;
+        },
+      });
+    } else {
+      // The album sender answers every refusal of its own validation — the
+      // held tracks read again among it — and throws only from the command.
+      sent = true;
+      submission = await submitAlbumImport(adapter.client, application, [album], "auto");
+    }
   } catch (error) {
     const failure = mediaErrorFor(kind, error);
     if (!sent || toolErrorProvesNoEffect(failure.code)) {
@@ -161,7 +187,7 @@ async function replace(
     }
     context.claims.markPending(key, {
       action: "replace",
-      application: kindProfiles[kind].application,
+      application: declaredKindProfiles[kind].application,
       attemptedAt,
       mediaId,
       episodeIds: [],
@@ -201,7 +227,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     return none(fixReasons.tooManyFixes);
   }
 
-  const application = kindProfiles[kind].application;
+  const application = declaredKindProfiles[kind].application;
   try {
     const fresh = await readQueueForMedia(
       adapter.client,
@@ -209,7 +235,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
       profileFor(application),
       "summary",
     );
-    const downloads = groupDownloads(fresh.items);
+    const downloads = groupDownloads(fresh.items.filter((row) => scope.includes(row)));
     const current = downloads.find((candidate) => candidate.key === key);
     if (current === undefined) {
       claims.release(key);
@@ -259,7 +285,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     }
 
     if (judgement.remedy === "import") {
-      return await startImport(scope, key, judgement.files);
+      return await startImport(scope, key, judgement);
     }
 
     claims.release(key);
@@ -281,7 +307,15 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
  * to a download comes from the reading {@link fixOne} takes once it holds the
  * claim.
  */
-export async function fixTitle(context: MediaContext, request: FixRequest): Promise<FixResult> {
+export function fixTitle(
+  context: MediaContext,
+  request: { readonly kind: TitleKind; readonly id: number },
+): Promise<FixResult>;
+export function fixTitle(context: MediaContext, request: FixRequest): Promise<DeclaredFixResult>;
+export async function fixTitle(
+  context: MediaContext,
+  request: FixRequest,
+): Promise<DeclaredFixResult> {
   const { kind, id } = request;
   const resolved = await resolveTitle(context, kind, id);
   if (!resolved.ok) {
@@ -293,22 +327,23 @@ export async function fixTitle(context: MediaContext, request: FixRequest): Prom
     return { ...named, warnings: [], errors: [notInLibraryError(kind)] };
   }
   const adapter = resolved.adapter;
-  const { application, label, units } = kindProfiles[kind];
+  const { application, label, units } = declaredKindProfiles[kind];
   await refreshPending(context, adapter);
 
-  // Only a title of the kind the queue files its rows under has rows there;
+  // Only a title of a kind the queue files its rows under has rows there;
   // any other kind's identifier would name some other title's download.
+  const queue = queueScopeOf(kind, record);
   let downloads: Download[] = [];
   let truncated = false;
-  if (ownsDownloads(kind)) {
+  if (queue !== undefined) {
     try {
       const rows = await readQueueForMedia(
         adapter.client,
-        record.id,
+        queue.mediaId,
         profileFor(application),
         "summary",
       );
-      downloads = groupDownloads(rows.items);
+      downloads = groupDownloads(rows.items.filter((row) => queue.includes(row)));
       truncated = rows.truncated;
     } catch (error) {
       return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
@@ -334,7 +369,8 @@ export async function fixTitle(context: MediaContext, request: FixRequest): Prom
     adapter,
     version: resolved.version,
     kind,
-    mediaId: record.id,
+    mediaId: queue?.mediaId ?? record.id,
+    includes: (row) => queue?.includes(row) ?? false,
     errors: [],
   };
   const outcomes: FixedDownload[] = [];
