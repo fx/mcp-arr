@@ -298,14 +298,26 @@ async function readFromQueue(
   version: string,
   intent: QueueResolveIntentInput,
 ): Promise<{ items: readonly ItemValidation[] } | { blocked: ToolError }> {
-  // A row selected twice is acted on once, as a selection of it alone would be.
-  const selected = [...new Set(intent.items)].map((reference) => ({
-    reference,
-    resolved: resolveQueueReference(invocation.state.references, reference, application, {
-      requireKind: queueIntentItemKind(intent.intent),
-      property: "items",
-    }),
-  }));
+  // A row selected twice — by one reference repeated, or by two references
+  // separate reads minted for it — is acted on once, as a selection of it
+  // alone would be, and answered under the first reference that named it.
+  const named = new Set<number>();
+  const selected = [...new Set(intent.items)]
+    .map((reference) => ({
+      reference,
+      resolved: resolveQueueReference(invocation.state.references, reference, application, {
+        requireKind: queueIntentItemKind(intent.intent),
+        property: "items",
+      }),
+    }))
+    .filter(({ resolved }) => {
+      if (!resolved.ok) {
+        return true;
+      }
+      const repeated = named.has(resolved.value.queueItemId);
+      named.add(resolved.value.queueItemId);
+      return !repeated;
+    });
 
   let snapshot: QueueSnapshot = { status: "complete", rows: [] };
   if (selected.some((entry) => entry.resolved.ok)) {

@@ -874,6 +874,22 @@ describe("Lidarr downloads of several albums", () => {
     expect(reconciled.status).toBe("succeeded");
   });
 
+  it("acts once on one row named by two references from separate reads", async () => {
+    const rows = [row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 501);
+    expect(second).not.toBe(first);
+
+    const applied = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [first, second],
+    });
+    expect(onlyOutcome(applied).items).toHaveLength(1);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
     const secret = "canary-lidarr-queue-77ab";
     const rows = [
