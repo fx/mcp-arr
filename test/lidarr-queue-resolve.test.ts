@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { withheldTextMarker } from "../src/http/secrets.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
@@ -1114,6 +1115,37 @@ describe("Lidarr downloads of several albums", () => {
     const items = settled.status === "succeeded" ? settled.items : undefined;
     expect(items?.[0]).toEqual(acknowledged);
     expect(items?.[1]?.status).toBe("ok");
+  });
+
+  it("keeps a configured key the queue row quotes out of the view, the plan, and the apply", async () => {
+    let key = "";
+    const rows = () => [
+      {
+        ...row(501, 7, 32, "example-download-9"),
+        statusMessages: [{ title: `stalled ${key}`, messages: [`refused with ${key}`] }],
+        errorMessage: `refused with ${key}`,
+        indexer: `Indexer ${key}`,
+        downloadClient: `Client ${key}`,
+      },
+    ];
+    const { context, lidarr } = await stub(rows);
+    key = lidarr.apiKey;
+
+    const queue = view(await call(activity, context, { view: "queue", applications: ["lidarr"] }));
+    expect(JSON.stringify(queue)).not.toContain(key);
+    const item = queue.view === "queue" ? queue.items[0] : undefined;
+    expect(item?.evidence.errorMessage).toBe(withheldTextMarker);
+
+    const reference = await queueReference(context, 501);
+    for (const mode of ["plan", "apply"] as const) {
+      const result = await call(queueResolve, context, {
+        intent: "ignore_tracking",
+        mode,
+        items: [reference],
+      });
+      expect(onlyOutcome(result).status, mode).toBe("ok");
+      expect(JSON.stringify(result), mode).not.toContain(key);
+    }
   });
 
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {

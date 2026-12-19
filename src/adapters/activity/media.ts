@@ -618,6 +618,7 @@ export async function readQueueSnapshot(
             profile,
             parseActivity(queueRowSchema, record, profile.application, route),
             "summary",
+            client.carriesConfiguredKey,
           ),
       };
     }),
