@@ -28,9 +28,12 @@ import {
  * Reprocessing and importing stay refused for Lidarr: both are later changes.
  *
  * The artist and album references are obtained the way a caller obtains them,
- * from the recorded library reads. The scans are inline rows shaped like a
- * Lidarr 3.1.6.5079 manual-import row, answered by a stub that records every
- * request; nothing here reaches a live instance.
+ * from the recorded library reads. The recorded scan holds one download of one
+ * album, every file of it rejected, and no context row, and is inspected as
+ * recorded. Every other state — partial albums, mixed releases, two albums in
+ * one download, a row naming no artist — is inline rows shaped like the
+ * recorded ones, answered by a stub that records every request; nothing here
+ * reaches a live instance.
  */
 
 const library = findToolDefinition("arr_library_query") as ToolDefinition;
@@ -43,11 +46,13 @@ type Row = Record<string, unknown>;
 let statuses: Awaited<ReturnType<typeof loadStatusFixtures>>;
 let artists: readonly Row[];
 let albums: readonly Row[];
+let recorded: readonly Row[];
 
 beforeAll(async () => {
   statuses = await loadStatusFixtures();
   artists = await fixtureBody<readonly Row[]>("lidarr", "artist");
   albums = await fixtureBody<readonly Row[]>("lidarr", "album");
+  recorded = await fixtureBody<readonly Row[]>("lidarr", "manualimport");
 });
 
 /** The recorded artist and one of its recorded albums. */
@@ -96,6 +101,8 @@ interface Stub {
 const queueRows = [
   { id: 501, artistId, albumId, downloadId: "example-download-1" },
   { id: 502, artistId: undefined, albumId: undefined, downloadId: "example-download-2" },
+  // The download the recorded scan was captured from: one album of artist 7.
+  { id: 503, artistId: 7, albumId: 32, downloadId: "example-download-1" },
 ].map((entry) => ({
   ...entry,
   outputPath: `/media/example/${entry.downloadId}`,
@@ -261,6 +268,41 @@ async function inspectDownload(target: Stub, queueItemId: number, pageSize?: num
 }
 
 describe("Lidarr import inspection", () => {
+  it("inspects the recorded download as one album group, every candidate naming its release", async () => {
+    const target = stub(() => recorded);
+    const result = await inspectDownload(target, 503);
+
+    expect(target.scans[0]).toMatchObject({
+      downloadId: "example-download-1",
+      replaceExistingFiles: "false",
+      filterExistingFiles: "false",
+    });
+    expect(result.candidates).toHaveLength(recorded.length);
+    for (const candidate of result.candidates) {
+      expect(candidate).toMatchObject({
+        media: { kind: "artist", id: "7" },
+        album: { kind: "album", id: "32" },
+        release: "105",
+        decision: { importable: false },
+      });
+    }
+    // A row Lidarr matched to no track names none, rather than an empty list.
+    expect(result.candidates.filter((candidate) => candidate.tracks === undefined)).toHaveLength(
+      recorded.filter((entry) => !Array.isArray(entry.tracks) || entry.tracks.length === 0).length,
+    );
+    expect(result.albums).toEqual([
+      expect.objectContaining({
+        album: expect.objectContaining({ kind: "album", id: "32" }),
+        media: expect.objectContaining({ kind: "artist", id: "7" }),
+        releases: ["105"],
+        mixed: false,
+        members: recorded.length,
+        context: [],
+      }),
+    ]);
+    expect(JSON.stringify(result)).not.toMatch(/\/media\/example|example-download/u);
+  });
+
   it("inspects a download as one album group, never asking for the destructive replace default", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2), row(3)] }));
     const result = await inspectDownload(target, 501);
