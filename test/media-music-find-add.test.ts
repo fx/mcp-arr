@@ -552,3 +552,26 @@ describe("an album held unmonitored under another artist than the lookup names",
     expect(stored?.addOptions).toBeUndefined();
   });
 });
+
+describe("a music find whose membership read fails", () => {
+  it("reports the kind's own error rather than rejecting, whether the read fails or answers malformed", async () => {
+    // The album route, which the membership read uses, failing once or
+    // answering a record it cannot read: unobserved states.
+    for (const failure of [
+      { status: 503, body: {}, code: "unexpected_response" },
+      { status: 200, body: [{ id: "not-an-id" }], code: "unexpected_response" },
+    ]) {
+      lidarr.fail({
+        method: "GET",
+        route: "album",
+        status: failure.status,
+        body: failure.body,
+        times: 1,
+      });
+      const result = await findTitles(context, { text: "Example", kind: "album" });
+
+      expect(result.titles).toEqual([]);
+      expect(result.errors.map((error) => error.code)).toEqual([failure.code]);
+    }
+  });
+});

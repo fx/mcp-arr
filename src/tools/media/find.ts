@@ -4,7 +4,7 @@ import { runLookupQuery } from "../../adapters/library/service.js";
 import { metadataIdOf } from "../../adapters/library/titles.js";
 import { maxPageSize } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
-import { type MediaError, mediaError, mediaErrorForCode } from "./errors.js";
+import { type MediaError, mediaError, mediaErrorFor, mediaErrorForCode } from "./errors.js";
 import { type DeclaredKind, declaredKindProfiles, type TitleKind, titleKinds } from "./kinds.js";
 import { configuredKinds, kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
@@ -121,7 +121,13 @@ async function searchKind(
   const existing = outcome.data.items.flatMap((result) =>
     result.existing === undefined ? [] : [Number(result.existing.id)],
   );
-  const held = await declared.library.heldOf(served.adapter.client, existing);
+  // The membership read fails this kind alone, as its lookup would.
+  let held: ReadonlySet<number>;
+  try {
+    held = await declared.library.heldOf(served.adapter.client, existing);
+  } catch (error) {
+    return { ok: false, error: mediaErrorFor(kind, error) };
+  }
   const titles = outcome.data.items
     .map((result) => foundTitle(context, kind, result, held))
     .filter((title): title is DeclaredFoundTitle => title !== undefined)
