@@ -88,8 +88,13 @@ export const maxCheckedTextLength = 1024 * 1024;
  */
 const deleted = String.raw`(?:\p{Cf}|(?!\s)\p{Cc})`;
 
-/** A run of whitespace as the sanitizer collapses it, with anything it deletes inside. */
-const spaced = String.raw`\s[\s\p{Cf}\p{Cc}]*`;
+/**
+ * A run of whitespace as the sanitizer collapses it: what it reads as
+ * whitespace — never a format character, which it deletes, though JavaScript
+ * counts the byte order mark as whitespace — with anything it deletes before
+ * or inside the run.
+ */
+const spaced = String.raw`${deleted}*[^\S\p{Cf}][\s\p{Cf}\p{Cc}]*`;
 
 function escapePattern(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");

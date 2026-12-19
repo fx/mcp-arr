@@ -8,7 +8,12 @@ import { type ActivityViewData, runActivityQuery } from "../src/adapters/activit
 import { mapCandidate } from "../src/adapters/import/candidates.js";
 import type { ApplicationId } from "../src/applications.js";
 import { createUpstreamClient } from "../src/http/client.js";
-import { carriesSecret, maxCheckedTextLength, withheldTextMarker } from "../src/http/secrets.js";
+import {
+  carriesSecret,
+  maxCheckedTextLength,
+  normalizeHidden,
+  withheldTextMarker,
+} from "../src/http/secrets.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolResult } from "../src/tools/results.js";
 import {
@@ -241,6 +246,42 @@ describe("withholding a message that carries a configured key", () => {
     const over = "ab ".repeat(maxCheckedTextLength).slice(0, maxCheckedTextLength + 1);
     expect(carriesSecret(over, [key])).toBe(true);
     expect(safeUpstreamText(over, withholding(key))).toBe(withheldTextMarker);
+  });
+
+  it("finds a key whose whitespace follows a character the sanitizer deletes", () => {
+    expect(carriesSecret("refused: ab\u200b cd", ["ab cd"])).toBe(true);
+  });
+
+  it("does not take a byte order mark the sanitizer deletes for the space a key holds", () => {
+    expect(carriesSecret("refused: a\ufeffb", ["a b"])).toBe(false);
+  });
+
+  it("agrees with the text as the sanitizer reads it, around every hidden and space character", () => {
+    // The text as the upstream-text sanitizer reads it: what it deletes
+    // deleted, and each whitespace run one space.
+    const read = (value: string) => normalizeHidden(value).replaceAll(/\s+/gu, " ");
+    const hidden = ["\u200b", "\ufeff", "\u061c", "\u00ad", "\u180e", "\u0000", "\u001b", "\u0085"];
+    const spaces = [" ", "\t", "\n", "\r", "\u000b", "\u000c", "\u00a0", "\u2028", "\u3000"];
+    const alphabet = ["a", "b", ...hidden, ...spaces];
+    const keys = ["ab", "a b", "a  b", "a\tb", "a\u200bb", " ab", "ab ", "a b a"];
+    const texts: string[] = [""];
+    for (let length = 1; length <= 4; length += 1) {
+      for (const text of texts.filter((value) => [...value].length === length - 1)) {
+        for (const character of alphabet) {
+          texts.push(text + character);
+        }
+      }
+    }
+    const disagreements: string[] = [];
+    for (const key of keys) {
+      for (const text of texts) {
+        const expected = read(text).includes(read(key));
+        if (carriesSecret(text, [key]) !== expected) {
+          disagreements.push(`${JSON.stringify(key)} in ${JSON.stringify(text)}`);
+        }
+      }
+    }
+    expect(disagreements.slice(0, 10)).toEqual([]);
   });
 
   it("always withholds the client's own key, with no other key configured", () => {
