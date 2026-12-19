@@ -942,15 +942,18 @@ interface Hold {
 
 /**
  * A context on the test's own state — the one its references were minted
- * into — whose title locks record every set of claims an apply holds, and when.
+ * into — whose title locks record every set of claims an apply asks for, and
+ * every one it holds, and when.
  */
-function recordingContext(): { context: ToolContext; holds: Hold[] } {
+function recordingContext(): { context: ToolContext; asked: string[][]; holds: Hold[] } {
   const state = context.state;
+  const asked: string[][] = [];
   const holds: Hold[] = [];
   let tick = 0;
   const titleLocks: TitleLocks = {
     run: state.titleLocks.run,
     runAll(keys, action) {
+      asked.push([...keys]);
       return state.titleLocks.runAll(keys, async () => {
         tick += 1;
         const hold: Hold = { requested: [...keys], keys: [...keys].sort(), started: tick };
@@ -972,6 +975,7 @@ function recordingContext(): { context: ToolContext; holds: Hold[] } {
       environment: lidarrInstanceEnvironment(lidarr),
       state: { ...state, titleLocks },
     }),
+    asked,
     holds,
   };
 }
@@ -1148,23 +1152,48 @@ describe("one writer per artist", () => {
     });
     expect(planned.status).toBe("ok");
     const apply = { mode: "apply", plan: planned.mutation?.plan };
-    lidarr.delayWrites(40);
+    const recording = recordingContext();
+    // The first apply's read under its claim — the second read of the artist,
+    // after the one that found the claim — is held until the test answers it,
+    // so the first has neither begun its receipt nor written.
+    let answer: () => void = () => undefined;
+    let reads = 0;
+    lidarr.onRequest((request) => {
+      if (request.method !== "GET" || request.route !== `artist/${recordedArtist}`) {
+        return undefined;
+      }
+      reads += 1;
+      return reads !== 2
+        ? undefined
+        : new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+    });
     const before = lidarr.requests.length;
 
-    // Both find no receipt before either writes; the one that waits for the
-    // claim finds the other's once it holds it, rather than a stale plan.
-    const results = await Promise.all([change(apply), change(apply)]);
+    const first = change(apply, recording.context);
+    await until(() => reads === 2);
+    // The second finds no receipt and waits for the claim the first holds.
+    const second = change(apply, recording.context);
+    await until(() => recording.asked.length === 2);
+    expect(recording.holds).toHaveLength(1);
+    expect(writesSince(before)).toEqual([]);
+    answer();
+    const results = await Promise.all([first, second]);
 
+    // Under the claim the second finds the first's receipt, rather than a
+    // stale plan.
     expect(results.map((result) => result.status)).toEqual(["ok", "ok"]);
     expect(writesSince(before)).toHaveLength(1);
     expect(results[1]?.mutation?.receipt).toEqual(results[0]?.mutation?.receipt);
     expect(results[0]?.mutation?.receipt?.state).toBe("succeeded");
-    const replayed = results.filter((result) =>
-      outcome(result).warnings.includes(
-        "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+    expect(
+      results.map((result) =>
+        outcome(result).warnings.includes(
+          "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+        ),
       ),
-    );
-    expect(replayed).toHaveLength(1);
+    ).toEqual([false, true]);
   });
 
   it("finds a selection's claims four items at a time, in item order whichever answers first", async () => {
