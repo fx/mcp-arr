@@ -158,11 +158,17 @@ const propertyKeyPattern = /^[a-zA-Z0-9_.-]{1,64}$/u;
  * `arr_import_inspect`'s input — the album, release, and track corrections —
  * for 63,061 bytes, which the ceiling still covers.
  *
+ * Lidarr's writes to existing records raised it again. Re-measured off a
+ * spawned server at 63,283 bytes, up 222 from 63,061, every byte of it in
+ * `arr_library_change`: the metadata-profile pointer and new-album monitoring
+ * published on `edit_media`, each with the sentence saying only Lidarr accepts
+ * it. The ceiling stays at 63,400, now 117 bytes over the measurement.
+ *
  * The margin is sized against what it has to catch. The cheapest way for the
  * bulk to come back is one tool publishing its payload schema again, and the
  * smallest of those is `arr_job_get`'s at 1,483 bytes — so a margin under that
  * cannot hide even the least expensive regression, while still leaving room for
- * a tool description or a few payload fields. The 575 bytes here are well
+ * a tool description or a few payload fields. The 117 bytes here are well
  * inside it.
  *
  * The number moves in both directions, and lowering it is as deliberate as

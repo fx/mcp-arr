@@ -1,8 +1,8 @@
 import { type MediaApplication, mediaApplicationIds } from "../applications.js";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../http/client.js";
 import type { MetadataFailure } from "../http/errors.js";
-import type { MonitorSelection } from "../tools/schemas/library.js";
-import type { AddMediaRequest } from "./library/changes.js";
+import type { MonitorSelection, NewItemMonitorSelection } from "../tools/schemas/library.js";
+import type { AddMediaRequest, UpstreamResource } from "./library/changes.js";
 import type {
   CommandWorkflow,
   DeletionChoices,
@@ -10,6 +10,7 @@ import type {
   RenameTarget,
 } from "./library/files.js";
 import * as lidarr from "./library/lidarr.js";
+import * as lidarrWrites from "./library/lidarr-writes.js";
 import type {
   CalendarEvent,
   LookupResult,
@@ -103,6 +104,23 @@ export interface MediaLookupProfile {
   readonly metadataIdField: "tvdbId" | "tmdbId" | "foreignArtistId" | "foreignAlbumId";
   /** The reader that answers a term with this lookup's candidates alone. */
   readonly read: MediaLibraryReaders["lookup"];
+}
+
+/**
+ * How the monitoring of a level below the title is set: one request naming
+ * every selected record of that level, rather than one record write each.
+ */
+export interface MediaChildMonitoringProfile {
+  readonly kind: MediaRecordKind;
+  /** The route the one request is sent to. */
+  readonly route: string;
+  readonly body: (ids: readonly number[], monitored: boolean) => UpstreamBody;
+  /** Re-reads the named records, so each one's outcome is what it now holds. */
+  readonly readBack: (
+    client: UpstreamClient,
+    application: MediaApplication,
+    ids: readonly number[],
+  ) => Promise<readonly UpstreamResource[]>;
 }
 
 /**
@@ -251,6 +269,20 @@ export interface MediaApplicationProfile {
    */
   readonly monitorSelections: readonly MonitorSelection[];
   /**
+   * Whether a title monitors what its metadata source reports for it later,
+   * and how; empty where the application offers no such choice, so naming one
+   * is refused.
+   */
+  readonly newItemMonitorSelections: readonly NewItemMonitorSelection[];
+  /** Whether a title carries a metadata profile, which an edit may change. */
+  readonly metadataProfiles: boolean;
+  /**
+   * Whether a root folder is matched and sent by its path even where it also
+   * carries a display name. Lidarr's root folders are named for display, and
+   * a record points at the path.
+   */
+  readonly rootFoldersByPath: boolean;
+  /**
    * What the application's missing and cutoff-unmet searches can be asked to
    * cover: Sonarr and Radarr accept a monitored filter and otherwise search at
    * their own default wanted scope, while Lidarr's commands search monitored
@@ -260,6 +292,20 @@ export interface MediaApplicationProfile {
   readonly wantedSearch: "filterable" | "monitored_only";
   /** The `addOptions` an add payload carries. Search-on-add is never defaulted. */
   readonly addOptions: (request: AddMediaRequest) => UpstreamBody;
+  /** How the monitoring of a level below the title is set, where it is set in bulk. */
+  readonly childMonitoring: MediaChildMonitoringProfile | undefined;
+  /**
+   * Whether an added title keeps the actions its add asked for on its own
+   * record until the application has applied them, after its first scan.
+   *
+   * Lidarr does, as `addOptions`, and applying them overwrites the monitoring
+   * of the title's albums: a monitoring change or a record write made in
+   * between is undone or re-armed after it reported success. So those writes
+   * read the title first and are refused while the options are still there.
+   */
+  readonly pendingAddOptions: boolean;
+  /** Whether writing a title's record queues the application's move job, whatever changed. */
+  readonly recordWriteQueuesMove: boolean;
   /**
    * The query a record deletion is sent with. Both choices are always sent,
    * including when false, so the instance's own default never decides one.
@@ -381,12 +427,18 @@ const sonarrProfile = {
   },
   commands: { rename_files: "RenameFiles", move_record: "MoveSeries" },
   monitorSelections: ["none", "all", "future", "missing", "existing"],
+  newItemMonitorSelections: [],
+  metadataProfiles: false,
+  rootFoldersByPath: false,
   wantedSearch: "filterable",
   addOptions: (request) => ({
     monitor: request.monitor,
     searchForMissingEpisodes: request.searchOnAdd,
     searchForCutoffUnmetEpisodes: false,
   }),
+  childMonitoring: undefined,
+  pendingAddOptions: false,
+  recordWriteQueuesMove: false,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportListExclusion: choices.addImportListExclusion,
@@ -440,11 +492,17 @@ const radarrProfile = {
   },
   commands: { rename_files: "RenameFiles", move_record: "MoveMovie" },
   monitorSelections: ["none", "all"],
+  newItemMonitorSelections: [],
+  metadataProfiles: false,
+  rootFoldersByPath: false,
   wantedSearch: "filterable",
   addOptions: (request) => ({
     monitor: request.monitor !== "none" ? "movieOnly" : "none",
     searchForMovie: request.searchOnAdd,
   }),
+  childMonitoring: undefined,
+  pendingAddOptions: false,
+  recordWriteQueuesMove: false,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportExclusion: choices.addImportListExclusion,
@@ -505,10 +563,11 @@ const albumLookup: MediaLookupProfile = {
 };
 
 /**
- * Lidarr 3.1.6.5079, read-only.
+ * Lidarr 3.1.6.5079.
  *
- * Every member that builds a write, starts a command, or chooses a monitor
- * selection states that it is not served rather than borrowing another
+ * Every member that builds a write it does not yet serve — an add, a deletion,
+ * a rename, a move, a manual import — or starts a command, or chooses a monitor
+ * selection, states that it is not served rather than borrowing another
  * application's shape: the changes that extend those operations to Lidarr
  * replace each such entry.
  */
@@ -538,10 +597,23 @@ const lidarrProfile = {
   },
   commands: null,
   monitorSelections: [],
+  newItemMonitorSelections: ["all", "none", "new"],
+  metadataProfiles: true,
+  rootFoldersByPath: true,
   // `AlbumSearchService` filters both commands to monitored albums of monitored
   // artists in Lidarr 3.1.6.5079 and reads no filter from the command body.
   wantedSearch: "monitored_only",
   addOptions: () => notServed("lidarr", "adding a title"),
+  childMonitoring: {
+    kind: album.kind,
+    route: lidarrWrites.lidarrWriteRoutes.albumMonitor,
+    body: (ids, monitored) => ({ albumIds: [...ids], monitored }),
+    readBack: (client, application, ids) => lidarrWrites.readAlbums(client, application, ids),
+  },
+  pendingAddOptions: true,
+  // `ArtistController.UpdateArtist` pushes a `MoveArtistCommand` on every
+  // update, carrying the request's `moveFiles`, which this server never sets.
+  recordWriteQueuesMove: true,
   deletionQuery: () => notServed("lidarr", "deleting a title"),
   renameQuery: () => notServed("lidarr", "renaming files"),
   bulkFileBody: () => notServed("lidarr", "a bulk file command"),

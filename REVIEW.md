@@ -26,6 +26,13 @@ The Activity Management spec's requirement that `ignore_tracking` be "compiled w
 A mutation's read set observes what its plan **disclosed**, which is not the same as what its request **sends**. A plan that names a record in a disclosed effect — "add “X” to the library", "move the files of “X”" — fingerprints that name, so applying the plan cannot act on a record that has since become a different one than the plan described, even though the name is not part of the payload. Reporting such an observation as unrelated to the mutation, on the grounds that the value is not sent upstream, is a false positive.
 
 The converse is a real finding and is worth reporting: a read set that observes something the plan neither disclosed nor depends on makes a valid plan expire for an unrelated reason, and that is a defect.
+
+## Record-Change Plans Fingerprint the Whole Editable Record
+
+A record-change observation — `recordState` in `src/adapters/library/changes.ts`, which `set_monitoring` and `edit_media` fingerprint each selected record with — covers every field this tool can edit on that record, whatever the change itself touches: for Sonarr and Radarr the monitored flag, quality profile, path, root folder, series type, minimum availability, and tags, and for Lidarr also the metadata profile and new-album monitoring. A plan made before any of those fields changed is therefore refused as stale at apply, even when the change does not touch that field. This is deliberate and conservative — a record write sends the whole record back — and it predates Lidarr.
+
+Reporting a monitoring-only plan going stale on an untouched editable field as a defect is a false positive. A field the change sends that is missing from the observation is a real finding.
+
 ## A Secret Field's Name Is Published; Its Value and a Withheld Field's Name Are Not
 
 The configuration adapter draws the line at values, not at names of credentials. `ConfiguredSecret.name` in `src/adapters/configuration/model.ts` carries the upstream field name — including one a Prowlarr Cardigann definition chose — and `serializeProvider` reports those names for every provider, dynamically defined ones included. `SecretDisposition.name` in `src/adapters/configuration/write.ts` does the same for a diff, because saying which credentials a full-resource write preserved is the promise that write has to make.

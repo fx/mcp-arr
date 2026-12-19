@@ -990,6 +990,24 @@ describe("arr_library_change set_monitoring", () => {
     expect(writes("sonarr")).toEqual([]);
   });
 
+  it("does not stale a plan over a series' new-item monitoring, which no change here sets", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
+    const planned = await change({
+      intent: "set_monitoring",
+      mode: "plan",
+      items: [series.reference],
+      monitored: true,
+    });
+
+    // Changed behind the caller's back, on a field Sonarr series carry and
+    // this tool neither models nor discloses for them.
+    instances.patch("sonarr", "series", 14, { monitorNewItems: "all" });
+    const applied = await change({ mode: "apply", plan: planReference(planned) });
+
+    expect(applied.status).toBe("ok");
+    expect(writes("sonarr")).toHaveLength(1);
+  });
+
   it("repeats a partial bulk apply as the partial result it was", async () => {
     const records = await seriesRecords();
     const applied = seriesByTitle(records, "Example Series");
@@ -1930,5 +1948,32 @@ describe("arr_library_change file and path disclosure", () => {
     // The command endpoint can start anything an instance knows how to do, so
     // what this server ever names there is the whole of the guarantee.
     expect(new Set(startedCommands("sonarr"))).toEqual(new Set(["RenameFiles", "MoveSeries"]));
+  });
+});
+
+describe("arr_library_change refuses Lidarr's own choices for Sonarr and Radarr", () => {
+  it("refuses a metadata profile and new-item monitoring on an edit", async () => {
+    for (const application of ["sonarr", "radarr"] as const) {
+      const record =
+        application === "sonarr"
+          ? seriesByTitle(await seriesRecords(), "Example Series")
+          : (await movieRecords())[0];
+      const reference = requireReference(record?.reference, "record");
+      const qualityProfile = requireReference(record?.qualityProfile?.reference, "quality profile");
+      // Any configuration reference will do: the choice is refused before the
+      // reference is resolved.
+      for (const changes of [{ metadataProfile: qualityProfile }, { monitorNewItems: "none" }]) {
+        const result = await change({
+          intent: "edit_media",
+          mode: "apply",
+          items: [reference],
+          changes,
+        });
+        expect(errorCodes(result), `${application} ${JSON.stringify(changes)}`).toEqual([
+          "unsupported_capability",
+        ]);
+      }
+      expect(writes(application), application).toEqual([]);
+    }
   });
 });

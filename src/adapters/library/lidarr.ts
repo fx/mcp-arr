@@ -35,6 +35,7 @@ import {
   upstreamId,
   upstreamNumber,
   upstreamText,
+  verbatim,
 } from "./parse.js";
 import type { DetailLevel, LibraryRequestFor } from "./requests.js";
 
@@ -222,7 +223,9 @@ function artistDetail(artist: Pick<LidarrArtist, "overview" | "genres" | "path">
 }
 
 function mapArtist(artist: LidarrArtist, detail: DetailLevel): MediaItem {
-  const rootFolderPath = text(artist.rootFolderPath);
+  // Kept as written: the root folder is named by its path, so a trailing space
+  // names a different folder.
+  const rootFolderPath = verbatim(artist.rootFolderPath);
   const qualityProfileId = count(artist.qualityProfileId);
   const metadataProfileId = count(artist.metadataProfileId);
   return {

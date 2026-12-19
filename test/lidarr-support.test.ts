@@ -15,11 +15,13 @@ import {
  * Which operations serve Lidarr, as their written-out support lists state.
  *
  * Lidarr is served for reads — import inspection and reprocessing of a download
- * or an artist's folder among them — for the job tools that follow and cancel
- * the commands it runs, and for release searches, grabs, and automatic
- * searches. Every operation that writes to the library, resolves a queue row,
- * or imports leaves it off its list, so a caller naming Lidarr for one is
- * refused as an unsupported capability before anything is read.
+ * or an artist's folder among them — for release searches, grabs, and automatic
+ * searches, for monitoring and editing the library records it already holds,
+ * and for the job tools that follow and cancel the commands it runs. Every
+ * operation that adds, deletes, renames, or moves a record, deletes or edits a
+ * file, resolves a queue row, changes activity, or imports leaves it off its
+ * list, so a caller naming Lidarr for one is refused as an unsupported
+ * capability before anything is read.
  */
 
 let statusFixtures: ReadonlyMap<ApplicationId, VersionedFixture<Record<string, unknown>>>;
@@ -41,11 +43,13 @@ const servedWrites = [
   "search.start.missing",
   "search.start.cutoff_unmet",
   "release.grab",
+  "library.change.set_monitoring",
+  "library.change.edit_media",
   "job.cancel",
 ];
 
 describe("the operations Lidarr is served by", () => {
-  it("are reads, apart from the searches, the grab, and the job cancellation", () => {
+  it("are reads, apart from the searches, the grab, the record writes, and the job cancellation", () => {
     expect(served.length).toBeGreaterThan(0);
     for (const operation of served) {
       if (!servedWrites.includes(operation.id)) {
@@ -54,7 +58,7 @@ describe("the operations Lidarr is served by", () => {
     }
   });
 
-  it("are exactly the reads, import inspections, searches, grab, and job operations the changes name", () => {
+  it("are exactly the reads, import inspections, searches, grab, record writes, and job operations the changes name", () => {
     expect(served.map((operation) => operation.id)).toEqual([
       "library.query.artists",
       "library.query.albums",
@@ -97,6 +101,8 @@ describe("the operations Lidarr is served by", () => {
       "search.start.missing",
       "search.start.cutoff_unmet",
       "release.grab",
+      "library.change.set_monitoring",
+      "library.change.edit_media",
       "job.cancel",
     ]);
   });
@@ -109,6 +115,19 @@ describe("the operations Lidarr is served by", () => {
       if (operation.sideEffect !== "read" && !servedWrites.includes(operation.id)) {
         expect(refused, operation.id).toContain(operation);
       }
+    }
+    for (const id of [
+      "library.change.add_media",
+      "library.change.delete_media",
+      "library.change.update_file_metadata",
+      "library.change.delete_file",
+      "library.change.rename",
+      "library.change.move_media",
+    ]) {
+      expect(
+        refused.map((operation) => operation.id),
+        id,
+      ).toContain(id);
     }
   });
 });
@@ -141,13 +160,15 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "arr_search_start",
       "arr_search_start",
       "arr_release_grab",
+      "arr_library_change",
+      "arr_library_change",
       "arr_job_cancel",
     ]);
     expect(report?.supportedOperations.map((operation) => operation.variant)).toContain(
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no library change, queue resolution, or import.
+    // no add, deletion, rename, move, file write, queue resolution, or import.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",
@@ -158,6 +179,7 @@ describe("arr_capabilities for a configured Lidarr", () => {
         "arr_search_start",
         "arr_release_grab",
         "arr_job_get",
+        "arr_library_change",
         "arr_job_cancel",
       ]),
     );
