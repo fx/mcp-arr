@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.5.0](https://github.com/fx/mcp-arr/compare/v0.4.0...v0.5.0) (2026-12-19)
+
+
+### Features
+
+* **fixtures:** screen music bodies and key vocabulary to applications ([#84](https://github.com/fx/mcp-arr/issues/84)) ([2c65ced](https://github.com/fx/mcp-arr/commit/2c65cedb36c024213db611cc6340b1f9af0eecc0))
+* **jobs:** follow and cancel Lidarr jobs ([#88](https://github.com/fx/mcp-arr/issues/88)) ([86cf3e3](https://github.com/fx/mcp-arr/commit/86cf3e3390be2415356b0792aa0155b1dbcb6bb1))
+* **lidarr:** add Lidarr artists and albums under the per-artist claim ([#100](https://github.com/fx/mcp-arr/issues/100)) ([c214e15](https://github.com/fx/mcp-arr/commit/c214e15e03b3975a19411bacb21fab48f12bb4b1))
+* **lidarr:** import a Lidarr album as one guarded group ([#95](https://github.com/fx/mcp-arr/issues/95)) ([fc1914f](https://github.com/fx/mcp-arr/commit/fc1914f04da063941d5e43c44e26ee3d66310eee))
+* **lidarr:** inspect Lidarr manual imports by album ([#92](https://github.com/fx/mcp-arr/issues/92)) ([b0aaf10](https://github.com/fx/mcp-arr/commit/b0aaf10ebc1455f4f2de36bbecfffdd4bf5d68f1))
+* **lidarr:** mark Lidarr grabs failed, remove blocklist records, and route downloads to import ([#102](https://github.com/fx/mcp-arr/issues/102)) ([e6308a2](https://github.com/fx/mcp-arr/commit/e6308a2fff2c3865ea2dd12c8fc200aeb83902de))
+* **lidarr:** reprocess a Lidarr album group as one ([#93](https://github.com/fx/mcp-arr/issues/93)) ([40174a8](https://github.com/fx/mcp-arr/commit/40174a8b39ba4fb0796caca8728f59aeb74a48c8))
+* **lidarr:** resolve a single-row Lidarr queue download ([#91](https://github.com/fx/mcp-arr/issues/91)) ([0d87a92](https://github.com/fx/mcp-arr/commit/0d87a920ba22f317830ab66d797a073c5e696cef))
+* **lidarr:** search, grab, and start automatic searches on Lidarr ([#90](https://github.com/fx/mcp-arr/issues/90)) ([387fbfe](https://github.com/fx/mcp-arr/commit/387fbfe6a4b09b570d556fa3601be2e897171e0c))
+* **lidarr:** serialize writes to one artist under a per-artist claim ([#97](https://github.com/fx/mcp-arr/issues/97)) ([29d5395](https://github.com/fx/mcp-arr/commit/29d53950c35e9f01b82fd6ba796a90aaa5e2cd71))
+* **lidarr:** serve Lidarr read-only through the arr toolset ([#86](https://github.com/fx/mcp-arr/issues/86)) ([d9aa500](https://github.com/fx/mcp-arr/commit/d9aa500bc5a8db6292962217adce4ad8eb56088c))
+* **lidarr:** serve monitoring and edits of Lidarr records ([#89](https://github.com/fx/mcp-arr/issues/89)) ([fcb606f](https://github.com/fx/mcp-arr/commit/fcb606fc54e805d3eef370f163075a360100ec98))
+* **media:** describe the artist and album kinds before publishing them ([#99](https://github.com/fx/mcp-arr/issues/99)) ([ec2ab8d](https://github.com/fx/mcp-arr/commit/ec2ab8dbf89da17121a8bdaba35d2c778137ad6d))
+* **media:** find and add music before the kinds are published ([#103](https://github.com/fx/mcp-arr/issues/103)) ([05a2943](https://github.com/fx/mcp-arr/commit/05a29439152c4e2ad07ad547dbb9f4f858b63c82))
+* **media:** fix stuck music downloads before the kinds are published ([#101](https://github.com/fx/mcp-arr/issues/101)) ([6d76a85](https://github.com/fx/mcp-arr/commit/6d76a851fc937d4f3704df466779448d656b32ba))
+
+
+### Bug Fixes
+
+* **import:** send a scanned quality back whole ([#94](https://github.com/fx/mcp-arr/issues/94)) ([6f2cfed](https://github.com/fx/mcp-arr/commit/6f2cfed662643498fd1ecf3f6b9017826e8bc19e))
+* **security:** withhold configured API keys from instance-written messages and labels ([#96](https://github.com/fx/mcp-arr/issues/96)) ([8765b21](https://github.com/fx/mcp-arr/commit/8765b21a314f01575034af63ec1326125447e5b7))
+
 ## [0.4.0](https://github.com/fx/mcp-arr/compare/v0.3.0...v0.4.0) (2026-12-09)
 
 
