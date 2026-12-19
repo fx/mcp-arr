@@ -1009,6 +1009,29 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(lidarr)).toEqual([]);
   });
 
+  it("reads the whole queue once for every selected pending release naming no artist", async () => {
+    const rows: Row[] = [501, 502, 503].map((id) => ({
+      ...pending(id, 7, 32),
+      artistId: null,
+      albumId: null,
+    }));
+    const { context, lidarr } = await stub(() => rows);
+    const selected = [
+      await queueReference(context, 501),
+      await queueReference(context, 502),
+      await queueReference(context, 503),
+    ];
+    const before = lidarr.searches.length;
+
+    const planned = await call(queueResolve, context, {
+      intent: "remove_pending",
+      mode: "plan",
+      items: selected,
+    });
+    expect(onlyOutcome(planned).items?.map((item) => item.status)).toEqual(["ok", "ok", "ok"]);
+    expect(queuePages(lidarr, before)).toEqual([["1", "5000"]]);
+  });
+
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
     const secret = "canary-lidarr-queue-77ab";
     const rows = [

@@ -449,6 +449,7 @@ async function readItem(
   version: string,
   intent: QueueResolveIntentInput,
   reference: string,
+  snapshot: () => Promise<QueueSnapshot>,
 ): Promise<ItemValidation> {
   const resolved = resolveQueueReference(invocation.state.references, reference, application, {
     requireKind: queueIntentItemKind(intent.intent),
@@ -465,8 +466,8 @@ async function readItem(
     // it, and a miss in a read that did not hold the whole queue is not the
     // row gone.
     if (profile.downloadScope.kind === "download" && resolved.value.mediaId === undefined) {
-      const snapshot = await readQueueSnapshot(invocation.adapter.client, profile);
-      if (snapshot.status !== "complete") {
+      const read = await snapshot();
+      if (read.status !== "complete") {
         return {
           status: "error",
           reference,
@@ -477,7 +478,7 @@ async function readItem(
           ),
         };
       }
-      current = snapshot.rows.find((row) => row.context.queueItemId === resolved.value.queueItemId);
+      current = read.rows.find((row) => row.context.queueItemId === resolved.value.queueItemId);
     } else {
       current = await readQueueDetails(
         invocation.adapter.client,
@@ -598,10 +599,19 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
     // acted on once here too; Sonarr and Radarr keep the selection as given.
     const references =
       profile.downloadScope.kind === "download" ? [...new Set(intent.items)] : intent.items;
+    const snapshot = queueSnapshotReader(invocation.adapter.client, application);
     const read: ItemValidation[] = [];
     for (const reference of references) {
       read.push(
-        await readItem(invocation, application, profile, capability.version, intent, reference),
+        await readItem(
+          invocation,
+          application,
+          profile,
+          capability.version,
+          intent,
+          reference,
+          snapshot,
+        ),
       );
     }
     scoped = { items: read };
@@ -1271,13 +1281,18 @@ async function readTargetRow(
  * reported present.
  */
 async function readFromSnapshot(
-  snapshot: () => Promise<QueueSnapshot | undefined>,
+  snapshot: () => Promise<QueueSnapshot>,
   target: QueueReconciliationTarget,
 ): Promise<
   { status: "present"; item: QueueItem } | { status: "absent" } | { status: "unreadable" }
 > {
-  const read = await snapshot();
-  if (read?.status !== "complete") {
+  let read: QueueSnapshot;
+  try {
+    read = await snapshot();
+  } catch {
+    return { status: "unreadable" };
+  }
+  if (read.status !== "complete") {
     return { status: "unreadable" };
   }
   const ids = new Set(target.downloadRows ?? [target.queueItemId]);
@@ -1420,7 +1435,7 @@ async function corroborate(
 async function reconcileTarget(
   options: QueueReconciliationOptions,
   target: QueueReconciliationTarget,
-  snapshot: () => Promise<QueueSnapshot | undefined>,
+  snapshot: () => Promise<QueueSnapshot>,
 ): Promise<TargetVerdict> {
   // A row of a whole download is read with the rest of its download, and so
   // is a row of such an application that names no record, which no scoped read
@@ -1555,16 +1570,17 @@ function downloadRowsOf(item: ValidatedItem): readonly number[] | undefined {
 
 /**
  * One read of the whole queue, made the first time it is asked for and shared
- * by every target of one reconciliation; `undefined` where it could not be
- * read at all.
+ * by every row one validation or reconciliation reads from it: a selection of
+ * many rows is one read, not one per row. A read that failed fails each row
+ * that asks for it.
  */
 function queueSnapshotReader(
   client: UpstreamClient,
   application: MediaApplication,
-): () => Promise<QueueSnapshot | undefined> {
-  let read: Promise<QueueSnapshot | undefined> | undefined;
+): () => Promise<QueueSnapshot> {
+  let read: Promise<QueueSnapshot> | undefined;
   return () => {
-    read ??= readQueueSnapshot(client, profileFor(application)).catch(() => undefined);
+    read ??= readQueueSnapshot(client, profileFor(application));
     return read;
   };
 }
