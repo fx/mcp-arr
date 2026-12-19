@@ -83,7 +83,10 @@ function row(
     album: { id: options.album ?? albumId },
     albumReleaseId: options.release ?? 105,
     tracks: [{ id: 1070 + track }],
-    quality: { quality: { id: 6, name: "FLAC" }, revision: { version: 1, isRepack: false } },
+    quality: {
+      quality: { id: 6, name: "FLAC" },
+      revision: { version: 1, real: 0, isRepack: false },
+    },
     downloadId: held ? null : download,
     rejections: [],
     additionalFile: held,
@@ -708,6 +711,8 @@ describe("Lidarr album reprocessing", () => {
         disableReleaseSwitching: false,
         additionalFile: false,
       });
+      // No quality was corrected, so each row's goes back exactly as scanned.
+      expect(element.quality).toEqual(row(1).quality);
     }
     expect(corrected.candidates.map((candidate) => candidate.release)).toEqual(["105", "105"]);
     expect(corrected.albums).toEqual([
