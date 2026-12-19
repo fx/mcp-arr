@@ -104,6 +104,17 @@ export const releaseCandidateSchema = z.discriminatedUnion("application", [
   }),
   z.strictObject({
     ...releaseCandidateShape,
+    application: z.literal("lidarr"),
+    lidarr: z.strictObject({
+      /** The record the search was for; a result names none of its own. */
+      searched: z.enum(["album", "artist"]),
+      artistName: z.string().optional(),
+      albumTitle: z.string().optional(),
+      discography: z.boolean().optional(),
+    }),
+  }),
+  z.strictObject({
+    ...releaseCandidateShape,
     application: z.literal("prowlarr"),
     prowlarr: z.strictObject({
       grabs: z.number().optional(),

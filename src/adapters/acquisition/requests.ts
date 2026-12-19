@@ -15,6 +15,8 @@ export const releaseSearchTargets = [
   "sonarr_episode",
   "sonarr_season",
   "radarr_movie",
+  "lidarr_album",
+  "lidarr_artist",
   "prowlarr_aggregate",
 ] as const;
 
@@ -34,6 +36,8 @@ export const releaseSearchApplications: Readonly<
   sonarr_episode: ["sonarr"],
   sonarr_season: ["sonarr"],
   radarr_movie: ["radarr"],
+  lidarr_album: ["lidarr"],
+  lidarr_artist: ["lidarr"],
   prowlarr_aggregate: ["prowlarr"],
 };
 
@@ -42,10 +46,10 @@ export const releaseSearchApplications: Readonly<
  * application's own recorded minimum.
  *
  * Every target here is served by an endpoint that already exists in Sonarr
- * 4.0.19.2979, Radarr 6.3.0.10514, and Prowlarr 2.5.2.5491, so the map is
- * empty: the recorded application minimums are sufficient, and raising one
- * without a behavior this code knowingly depends on would reject instances that
- * work.
+ * 4.0.19.2979, Radarr 6.3.0.10514, Lidarr 3.1.6.5079, and Prowlarr 2.5.2.5491,
+ * so the map is empty: the recorded application minimums are sufficient, and
+ * raising one without a behavior this code knowingly depends on would reject
+ * instances that work.
  */
 export const releaseSearchMinimumVersions: Readonly<
   Partial<Record<ReleaseSearchTarget, Readonly<Partial<Record<ApplicationId, string>>>>>
@@ -72,6 +76,8 @@ export type ReleaseSearchRequest =
       readonly seasonNumber: number;
     })
   | (ReleaseSearchBase & { readonly target: "radarr_movie"; readonly movieId: number })
+  | (ReleaseSearchBase & { readonly target: "lidarr_album"; readonly albumId: number })
+  | (ReleaseSearchBase & { readonly target: "lidarr_artist"; readonly artistId: number })
   | (ReleaseSearchBase & { readonly target: "prowlarr_aggregate"; readonly term: string });
 
 /**
@@ -88,6 +94,8 @@ export const searchStartTargets = [
   "sonarr_season",
   "sonarr_series",
   "radarr_movie",
+  "lidarr_album",
+  "lidarr_artist",
   "missing",
   "cutoff_unmet",
 ] as const;
@@ -110,8 +118,10 @@ export const searchStartApplications: Readonly<
   sonarr_season: ["sonarr"],
   sonarr_series: ["sonarr"],
   radarr_movie: ["radarr"],
-  missing: ["sonarr", "radarr"],
-  cutoff_unmet: ["sonarr", "radarr"],
+  lidarr_album: ["lidarr"],
+  lidarr_artist: ["lidarr"],
+  missing: ["sonarr", "radarr", "lidarr"],
+  cutoff_unmet: ["sonarr", "radarr", "lidarr"],
 };
 
 /**
@@ -142,6 +152,8 @@ export type SearchStartRequest =
     }
   | { readonly target: "sonarr_series"; readonly seriesId: number }
   | { readonly target: "radarr_movie"; readonly movieIds: readonly number[] }
+  | { readonly target: "lidarr_album"; readonly albumIds: readonly number[] }
+  | { readonly target: "lidarr_artist"; readonly artistId: number }
   | { readonly target: "missing"; readonly monitoredOnly: boolean }
   | { readonly target: "cutoff_unmet"; readonly monitoredOnly: boolean };
 
@@ -169,6 +181,10 @@ export function digestPartsFor(
       return [...shared, request.seriesId, request.seasonNumber];
     case "radarr_movie":
       return [...shared, request.movieId];
+    case "lidarr_album":
+      return [...shared, request.albumId];
+    case "lidarr_artist":
+      return [...shared, request.artistId];
     case "prowlarr_aggregate":
       return [...shared, request.term];
   }

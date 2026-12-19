@@ -15,6 +15,7 @@ import {
   upstreamNumber,
   upstreamText,
 } from "../library/parse.js";
+import { type MediaProtocolWords, protocolOf } from "../media-application.js";
 import type {
   ReleaseCacheIdentity,
   ReleaseCandidateBase,
@@ -366,8 +367,19 @@ export function releaseDecision(record: UpstreamRelease): ReleaseDecision {
   return { approved: releaseApproved(record, rejections), rejections };
 }
 
-function releaseProtocol(value: string | null | undefined): ReleaseProtocol {
-  const name = text(value)?.toLowerCase();
+/**
+ * The release's protocol in the server's words.
+ *
+ * Where the application writes those words itself the word is read as it
+ * stands; where it writes words of its own — Lidarr's protocol class names —
+ * they are mapped through the application's own table first, and a word that
+ * table does not list, such as a plug-in's protocol, is `unknown`.
+ */
+function releaseProtocol(
+  value: string | null | undefined,
+  words: MediaProtocolWords,
+): ReleaseProtocol {
+  const name = protocolOf(words, text(value))?.toLowerCase();
   return name === "torrent" || name === "usenet" ? name : "unknown";
 }
 
@@ -455,6 +467,8 @@ export interface ReleaseBaseOptions {
    */
   readonly decided: boolean;
   readonly categories?: readonly string[] | undefined;
+  /** The application's own protocol words, where it does not write the normalized ones. */
+  readonly protocols?: MediaProtocolWords;
 }
 
 /**
@@ -484,7 +498,7 @@ export function mapReleaseBase(
   return {
     title: record.title,
     indexer: { id: count(record.indexerId), name: scrubLabel(record.indexer, known) },
-    protocol: releaseProtocol(record.protocol),
+    protocol: releaseProtocol(record.protocol, options.protocols),
     quality: releaseQuality(record.quality, known),
     languages: safeLabelList(
       (record.languages ?? []).map((language) => language.name),

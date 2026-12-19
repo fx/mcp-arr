@@ -142,13 +142,20 @@ const propertyKeyPattern = /^[a-zA-Z0-9_.-]{1,64}$/u;
  * enumeration names Lidarr. `metadata_unavailable` added nothing, for the reason
  * above. A delay-profile entry's `delayMinutes`, which Lidarr's per-protocol
  * delay policy is observed through, then added 30 in `arr_config_observe`, for
- * 61,473 bytes. The ceiling is 62,000: that measurement plus 527 bytes.
+ * 61,473 bytes.
+ *
+ * Lidarr's release searches, grab, and automatic searches raised it again.
+ * Re-measured off a spawned server at 62,272 bytes, up 799 from 61,473: 455 in
+ * `arr_release_search` (the album and artist targets and the Lidarr release
+ * fields) and 344 in `arr_search_start` (the album and artist targets, and the
+ * sentence saying Lidarr refuses a wanted-list search past the monitored set).
+ * The ceiling is 63,000: that measurement plus 728 bytes.
  *
  * The margin is sized against what it has to catch. The cheapest way for the
  * bulk to come back is one tool publishing its payload schema again, and the
  * smallest of those is `arr_job_get`'s at 1,483 bytes — so a margin under that
  * cannot hide even the least expensive regression, while still leaving room for
- * a tool description or a few payload fields. The 527 bytes here are well
+ * a tool description or a few payload fields. The 728 bytes here are well
  * inside it.
  *
  * The number moves in both directions, and lowering it is as deliberate as
@@ -156,7 +163,7 @@ const propertyKeyPattern = /^[a-zA-Z0-9_.-]{1,64}$/u;
  * old measurement would keep the shape of a guard while admitting several times
  * the regression it was written to catch.
  */
-const listingByteCeiling = 62_000;
+const listingByteCeiling = 63_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

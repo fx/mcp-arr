@@ -10,7 +10,7 @@ import type { ApplicationId } from "../../applications.js";
  * travels beside a candidate rather than inside it. And every
  * application-specific field lives inside a namespaced property that the
  * `application` discriminant selects, so a consumer can always tell a shared
- * normalized field from a Sonarr-only, Radarr-only, or Prowlarr-only one.
+ * normalized field from one only a single application reports.
  *
  * Optional properties are declared as `?: T | undefined` rather than omitted,
  * following the library model: a mapping reads an upstream field that may
@@ -136,6 +136,23 @@ export interface RadarrReleaseFields {
   readonly edition?: string | undefined;
 }
 
+/**
+ * Lidarr's own release fields.
+ *
+ * A Lidarr result names no library record: it carries only the artist and
+ * album it parsed out of the release name and whether that name reads as a
+ * discography. So which record it was found for is the search's own target,
+ * stated here rather than inferred from the parsed names, and an artist search
+ * — which spans the artist's monitored albums — is told apart from an album
+ * search by it.
+ */
+export interface LidarrReleaseFields {
+  readonly searched: "album" | "artist";
+  readonly artistName?: string | undefined;
+  readonly albumTitle?: string | undefined;
+  readonly discography?: boolean | undefined;
+}
+
 export interface ProwlarrReleaseFields {
   readonly grabs?: number | undefined;
   readonly files?: number | undefined;
@@ -154,6 +171,10 @@ export type ReleaseCandidate =
   | (ReleaseCandidateBase & {
       readonly application: "radarr";
       readonly radarr: RadarrReleaseFields;
+    })
+  | (ReleaseCandidateBase & {
+      readonly application: "lidarr";
+      readonly lidarr: LidarrReleaseFields;
     })
   | (ReleaseCandidateBase & {
       readonly application: "prowlarr";

@@ -389,3 +389,70 @@ describe("arr_search_start over stdio", () => {
     }
   }, 30_000);
 });
+
+describe("Lidarr acquisition over stdio", () => {
+  it("searches an artist, grabs a result, and refuses a search past the monitored set", async () => {
+    const lidarr = await instance("lidarr");
+    const child = spawnBuiltServer(instanceEnvironment([lidarr]), 10_000);
+
+    try {
+      await child.initializeSession(1, LATEST_PROTOCOL_VERSION);
+      const artists = (await child.request(2, "tools/call", {
+        name: "arr_library_query",
+        arguments: { view: "artists" },
+      })) as CallResult;
+      const artist = (
+        artists.result?.structuredContent as {
+          applications?: Array<{ data?: { items?: Array<{ id: string; reference: string }> } }>;
+        }
+      ).applications?.[0]?.data?.items?.find((item) => item.id === "17")?.reference;
+      expect(artist).toMatch(/^med_/u);
+
+      const search = await callTool<ReleaseSearchResult>(child, 3, "arr_release_search", {
+        target: "lidarr_artist",
+        artist,
+      });
+      expect(search.isError).toBe(false);
+      const [release] = search.applications[0]?.data?.releases ?? [];
+      expect(release?.application).toBe("lidarr");
+      expect(
+        lidarr.searches.find((entry) => entry.route === "release")?.query.get("artistId"),
+      ).toBe("17");
+
+      const grab = await callTool<ReleaseGrabResultData>(child, 4, "arr_release_grab", {
+        mode: "apply",
+        releases: [release?.reference],
+      });
+      expect(grab.status).toBe("ok");
+      expect(lidarr.grabs).toEqual([{ route: "release", guid: "example-guid-1", indexerId: 4 }]);
+
+      const refused = (await child.request(5, "tools/call", {
+        name: "arr_search_start",
+        arguments: {
+          target: "cutoff_unmet",
+          mode: "apply",
+          application: "lidarr",
+          monitoredOnly: false,
+        },
+      })) as CallResult;
+      expect(refused.result?.isError).toBe(true);
+      expect(
+        (
+          refused.result?.structuredContent as {
+            applications: Array<{ error?: { code: string } }>;
+          }
+        ).applications[0]?.error?.code,
+      ).toBe("unsupported_capability");
+      expect(lidarr.commands).toEqual([]);
+
+      await child.terminateGracefully();
+      assertCleanProtocolStdout(child.stdout);
+      expect(child.stderr).toBe("");
+      expect(child.stdout).not.toContain(lidarr.apiKey);
+      expect(child.stdout).not.toContain("example-guid-1");
+      expect(child.stdout).not.toContain("DownloadProtocol");
+    } finally {
+      await child.forceCleanup().catch(() => undefined);
+    }
+  }, 30_000);
+});

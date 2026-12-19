@@ -10,6 +10,7 @@ import {
   type PageWindow,
   queryDigest,
 } from "../library/paging.js";
+import * as lidarr from "./lidarr.js";
 import type { ReleaseSearchItem, SearchCompleteness } from "./model.js";
 import * as prowlarr from "./prowlarr.js";
 import * as radarr from "./radarr.js";
@@ -95,6 +96,10 @@ async function runTarget(
       return { page: await sonarr.searchSeason(client, window, request) };
     case "radarr_movie":
       return { page: await radarr.searchMovie(client, window, request) };
+    case "lidarr_album":
+      return { page: await lidarr.searchAlbum(client, window, request) };
+    case "lidarr_artist":
+      return { page: await lidarr.searchArtist(client, window, request) };
     case "prowlarr_aggregate": {
       const page = await prowlarr.searchAggregate(client, window, request, clock);
       return { page, completeness: page.completeness };
