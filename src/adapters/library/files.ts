@@ -17,11 +17,10 @@ import {
   text,
   upstreamId,
   upstreamText,
-  verbatim,
 } from "./parse.js";
 
 /**
- * The Sonarr, Radarr, and Lidarr file and path write adapters.
+ * The Sonarr and Radarr file and path write adapters.
  *
  * These are the operations that touch the filesystem rather than the database,
  * so three rules hold on top of the ones the record adapters already keep.
@@ -60,13 +59,13 @@ const fileRoutes: Readonly<Record<MediaFileKind, string>> = kindFacts(
  * The record a file hangs off.
  *
  * A bulk file operation is grouped by this, because it is the boundary upstream
- * itself organizes files by: the file endpoints are asked about one series,
- * one movie, or one album, and a request that spanned two of them would ask a
- * handler for something it has no single answer to.
+ * itself organizes files by: the rename endpoints are asked about one series or
+ * one movie, and a request that spanned two of them would ask a handler for
+ * something it has no single answer to.
  */
 export const fileParentKinds: Readonly<Record<MediaFileKind, MediaRecordKind>> = kindFacts(
   fileApplications,
-  (profile) => profile.file.parent.kind,
+  (profile) => profile.record.kind,
 );
 
 const qualityWrapperSchema = z.looseObject({
@@ -86,9 +85,7 @@ const fileResourceSchema = z.looseObject({
   seriesId: optionalUpstreamId,
   movieId: optionalUpstreamId,
   artistId: optionalUpstreamId,
-  albumId: optionalUpstreamId,
   seasonNumber: optionalUpstreamId,
-  path: upstreamText,
   relativePath: upstreamText,
   releaseGroup: upstreamText,
   quality: qualityWrapperSchema.nullish(),
@@ -112,21 +109,6 @@ export async function readFileResource(
 }
 
 /**
- * The files the library holds under one record of the level files are grouped
- * by — a Lidarr album's track files — read bounded by naming that record.
- */
-export async function readParentFiles(
-  client: UpstreamClient,
-  application: MediaApplication,
-  parentId: number,
-): Promise<readonly FileResource[]> {
-  const profile = mediaApplicationProfiles[application];
-  const route = profile.file.route;
-  const body = await client.get(route, { [profile.file.parent.field]: parentId });
-  return parseUpstream(z.array(fileResourceSchema), body, application, route);
-}
-
-/**
  * The library record one file belongs to, as the instance itself reports it.
  *
  * It is read from the file rather than carried on the reference, so a file that
@@ -134,7 +116,7 @@ export async function readParentFiles(
  * that names it groups under where it actually is now.
  */
 export function fileParentId(kind: MediaFileKind, resource: FileResource): number | undefined {
-  const parent = mediaApplicationProfiles[fileApplications[kind]].file.parent.field;
+  const parent = mediaApplicationProfiles[fileApplications[kind]].record.field;
   const id = count(resource[parent]);
   return id === undefined || id <= 0 ? undefined : id;
 }
@@ -158,10 +140,7 @@ export function deleteFileResource(
  * re-plan reflexively rather than to read why.
  */
 export type FileDependency =
-  /**
-   * A deletion: the file is still that file, under the parent it was grouped
-   * by, and, where the profile says so, at the path whose data it removes.
-   */
+  /** A deletion: the file is still that file, under the parent it was grouped by. */
   | "identity"
   /** A metadata edit: every field it may rewrite, because it compares them. */
   | "metadata";
@@ -181,12 +160,8 @@ export function fileState(
     id: resource.id,
     parent: fileParentId(kind, resource),
   };
-  const observesPath = mediaApplicationProfiles[fileApplications[kind]].deletionObservesPath;
   return depends === "identity"
-    ? observesPath
-      ? // As written: a trailing space is a different name on disk.
-        { ...identity, path: resource.path ?? undefined }
-      : identity
+    ? identity
     : {
         ...identity,
         seasonNumber: count(resource.seasonNumber),
@@ -393,14 +368,11 @@ const fileCountFields: readonly string[] = mediaApplications.map(
  * How much data goes with it is observed only when the caller asked for the
  * files too. Then it is the scope of what the plan disclosed destroying, and a
  * record that grew files since must not be taken silently; when the files stay
- * on disk, the same numbers are just an instance doing its job. Where the
- * application's profile says so, the record's path is observed with them, so a
- * record re-pointed at another folder does not have that folder's files taken.
+ * on disk, the same numbers are just an instance doing its job.
  */
 export function recordDeletionState(
   resource: UpstreamResource,
   choices: DeletionChoices,
-  application?: MediaApplication,
 ): Readonly<Record<string, unknown>> {
   if (!choices.deleteFiles) {
     return { id: resource.id };
@@ -423,9 +395,6 @@ export function recordDeletionState(
       undefined,
     ),
     sizeOnDisk: statistics?.sizeOnDisk,
-    ...(application !== undefined && mediaApplicationProfiles[application].deletionObservesPath
-      ? { path: resource.path }
-      : {}),
   };
 }
 
@@ -460,28 +429,15 @@ export function recordPathState(
   resource: UpstreamResource,
   depends: PathDependency,
 ): Readonly<Record<string, unknown>> {
-  const disclosed = { id: resource.id, title: recordTitle(resource) };
+  const disclosed = { id: resource.id, title: resource.title };
   return depends === "record" ? disclosed : { ...disclosed, path: resource.path };
 }
 
-/**
- * The name a plan quotes a record by: a series, a movie, or an album is
- * titled, and an artist is named.
- */
-export function recordTitle(resource: UpstreamResource): string | undefined {
-  const title = resource.title ?? resource.artistName;
-  return typeof title === "string" ? title : undefined;
-}
-
-/**
- * The title a rename preview is read for. A season narrows it to one season,
- * and a record below the title — a Lidarr album — to that record.
- */
+/** The record a rename preview is read for. A season narrows it to one season. */
 export interface RenameTarget {
   readonly kind: MediaRecordKind;
   readonly id: number;
   readonly seasonNumber?: number | undefined;
-  readonly childId?: number | undefined;
 }
 
 /** One file the instance proposes to rename, and where it proposes to put it. */
@@ -530,10 +486,8 @@ export async function readRenameProposals(
       : [
           {
             fileId,
-            // As written: a trailing space is a different name on disk, and
-            // the plan discloses and fingerprints exactly these paths.
-            existingPath: verbatim(proposal.existingPath),
-            newPath: verbatim(proposal.newPath),
+            existingPath: text(proposal.existingPath),
+            newPath: text(proposal.newPath),
           },
         ];
   });

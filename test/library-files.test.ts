@@ -221,54 +221,6 @@ describe("deletion", () => {
   });
 });
 
-describe("deletion paths, observed only where the profile says so", () => {
-  const deleting = { deleteFiles: true, addImportListExclusion: false };
-  const record = {
-    id: 14,
-    path: "/media/example/example-1/example-3",
-    statistics: { trackFileCount: 2, sizeOnDisk: 1024 },
-  };
-
-  it("leaves a Sonarr or Radarr deletion's observation exactly as it was", () => {
-    for (const application of ["sonarr", "radarr"] as const) {
-      expect(JSON.stringify(recordDeletionState(record, deleting, application))).toBe(
-        JSON.stringify(recordDeletionState(record, deleting)),
-      );
-      expect(JSON.stringify(recordDeletionState(record, deleting, application))).toBe(
-        '{"id":14,"fileCount":2,"sizeOnDisk":1024}',
-      );
-    }
-    const file = { id: 3, seriesId: 12, path: "/media/example/a.mkv" };
-    expect(fileState("episode_file", file, "identity")).toStrictEqual({ id: 3, parent: 12 });
-  });
-
-  it("observes where a Lidarr deletion's files are, when it deletes them", () => {
-    expect(recordDeletionState(record, deleting, "lidarr")).toMatchObject({
-      path: "/media/example/example-1/example-3",
-      fileCount: 2,
-    });
-    expect(
-      recordDeletionState(record, { ...deleting, deleteFiles: false }, "lidarr"),
-    ).toStrictEqual({ id: 14 });
-    const file = { id: 3, albumId: 63, path: "/media/example/a.flac" };
-    expect(fileState("track_file", file, "identity")).toStrictEqual({
-      id: 3,
-      parent: 63,
-      path: "/media/example/a.flac",
-    });
-  });
-
-  it("observes a Lidarr file's path exactly as written, trailing space and all", () => {
-    // A trailing space is a different file name on disk, so it must stale a
-    // plan made against the name without one.
-    const planned = { id: 3, albumId: 63, path: "/media/example/song.flac" };
-    const applied = { ...planned, path: "/media/example/song.flac " };
-    expect(fileState("track_file", applied, "identity")).not.toEqual(
-      fileState("track_file", planned, "identity"),
-    );
-  });
-});
-
 describe("rename and move commands", () => {
   it("asks each application for its own rename preview", async () => {
     const sonarr = libraryHarness("sonarr", () => jsonResponse(body("sonarr", "rename")));
@@ -314,8 +266,6 @@ describe("rename and move commands", () => {
     expect(upstreamCommandName("radarr", "move_record")).toBe("MoveMovie");
     expect(allowedCommandNames("sonarr")).toEqual(["RenameFiles", "MoveSeries"]);
     expect(allowedCommandNames("radarr")).toEqual(["RenameFiles", "MoveMovie"]);
-    expect(upstreamCommandName("lidarr", "move_record")).toBe("MoveArtist");
-    expect(allowedCommandNames("lidarr")).toEqual(["RenameFiles", "MoveArtist"]);
   });
 
   it("sends and keeps the allowlisted name whatever anything else says", async () => {

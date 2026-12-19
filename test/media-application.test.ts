@@ -105,32 +105,21 @@ describe("mediaApplicationProfiles", () => {
     }
   });
 
-  it("builds Lidarr's writes with its own fields, and still serves no add or move", () => {
+  it("sets Lidarr's album monitoring in one request, and still serves no other record write", () => {
     const profile = mediaApplicationProfiles.lidarr;
-    expect(profile.bulkFileBody(7, [1, 2])).toEqual({ artistId: 7, files: [1, 2] });
-    // A move is not served: the command never saves the artist's new path.
-    expect(() =>
-      profile.moveBody({ recordId: 7, sourcePath: "/a", destinationPath: "/b" }),
-    ).toThrow("lidarr: moving a title is not available");
-    // An album narrows the preview of its artist rather than naming a route of its own.
-    expect(profile.renameQuery({ kind: "artist", id: 7 })).toEqual({ artistId: 7 });
-    expect(profile.renameQuery({ kind: "artist", id: 7, childId: 9 })).toEqual({
-      artistId: 7,
-      albumId: 9,
-    });
-    // Both choices, false included, so the instance's own default decides neither.
-    expect(profile.deletionQuery({ deleteFiles: false, addImportListExclusion: false })).toEqual({
-      deleteFiles: false,
-      addImportListExclusion: false,
-    });
     expect(profile.childMonitoring?.body([3, 4], false)).toEqual({
       albumIds: [3, 4],
       monitored: false,
     });
-    expect(profile.file.parent).toEqual({ kind: "album", field: "albumId" });
-    expect(() => profile.addOptions({ monitor: "all", searchOnAdd: false })).toThrow(
-      "lidarr: adding a title is not available",
-    );
+    for (const unserved of [
+      () => profile.addOptions({ monitor: "all", searchOnAdd: false }),
+      () => profile.deletionQuery({ deleteFiles: false, addImportListExclusion: false }),
+      () => profile.renameQuery({ kind: "artist", id: 7 }),
+      () => profile.bulkFileBody(7, [1, 2]),
+      () => profile.moveBody({ recordId: 7, sourcePath: "/a", destinationPath: "/b" }),
+    ]) {
+      expect(unserved).toThrow("is not available");
+    }
   });
 
   it("imports into Lidarr by album, never scanning with the destructive replace default", () => {
@@ -215,7 +204,7 @@ describe("kindFacts", () => {
         expect(recordRoutes[level.kind]).toBe(level.route);
       }
       expect(fileResourcePath(profile.file.kind, 7)).toBe(`${profile.file.route}/7`);
-      expect(fileParentKinds[profile.file.kind]).toBe(profile.file.parent.kind);
+      expect(fileParentKinds[profile.file.kind]).toBe(profile.record.kind);
     }
   });
 
