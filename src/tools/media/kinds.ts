@@ -177,6 +177,17 @@ export interface UnitScope {
 }
 
 /**
+ * The queue rows of a title: those its application files under one title
+ * record, and of them the title's own.
+ */
+export interface QueueScope {
+  /** The title record the queue files the rows under. */
+  readonly mediaId: number;
+  /** Whether a row filed under that record is this title's. */
+  includes(row: QueueItem): boolean;
+}
+
+/**
  * A `media_add` input of a kind not yet published: its kind and id alone, as
  * the call's own options are published with the kind.
  */
@@ -222,6 +233,13 @@ export interface KindProfile<TId extends TitleId = TitleId> {
   readonly identity: KindIdentity<TId>;
   readonly library: KindLibrary<TId>;
   readonly units: KindUnits;
+  /**
+   * The queue rows of a title of this kind, or `undefined` for a record that
+   * names no title record to read them under; it throws for a kind whose
+   * downloads are not served yet. Absent for a kind whose rows are every row
+   * filed under its own record, wherever it owns its application's downloads.
+   */
+  readonly queueScope?: ((title: LibraryTitle) => QueueScope | undefined) | undefined;
   /** Absent for a kind whose downloads and calendar entries carry no label. */
   readonly label?: KindLabel | undefined;
   /** How a validated `media_search_again` input of this kind narrows its title. */
@@ -539,7 +557,7 @@ function musicBrainzIdOf(value: string | undefined): string | undefined {
  * What the music kinds share: the album is the unit both count and search by,
  * since it is what the application monitors, lists as wanted, searches for,
  * and queues; neither has a label or a quality axis. Which files an import
- * fills is read by the change that serves fixing a music download.
+ * fills is read by the change that serves importing a music download.
  */
 function musicUnits(application: MediaApplication): Omit<KindUnits, "claimKey" | "read"> {
   return {
@@ -553,6 +571,12 @@ function musicUnits(application: MediaApplication): Omit<KindUnits, "claimKey" |
     search: (unitIds) => ({ target: "lidarr_album", albumIds: [...unitIds] }),
   };
 }
+
+/** Every queue row filed under a title's own record. */
+export const ownRows = (title: LibraryTitle): QueueScope => ({
+  mediaId: title.id,
+  includes: () => true,
+});
 
 /**
  * The album library. The application keeps an unmonitored record of every
@@ -633,6 +657,11 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
           albumUnit(album, title.monitored),
         ),
     },
+    // Fixing an artist's downloads — each named by its own album — is served
+    // by the change that serves importing them.
+    queueScope: () => {
+      throw new UnservedOperationError(profile.application, "fixing an artist's downloads");
+    },
     scope: wholeTitle,
     describeScope: () => "",
     // Every album, and every album its source reports later; the choice of
@@ -687,6 +716,11 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
     ...musicUnits(profile.application),
     read: async (_client, title) => [albumUnit(title, title.parent?.monitored)],
   },
+  // The queue files an album's rows under its artist.
+  queueScope: (title) =>
+    title.parent === undefined
+      ? undefined
+      : { mediaId: title.parent.id, includes: (row) => albumOf(row.album) === title.id },
   scope: wholeTitle,
   describeScope: () => "",
   // The album alone, never the rest of its artist's discography.
@@ -718,8 +752,8 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
 export const kindProfiles: Readonly<Record<TitleKind, PublishedKindProfile>> = { movie, series };
 
 /**
- * One profile per music kind, described and not yet published: no tool reads
- * this table, and every check below holds it to the same rules as the
+ * One profile per music kind, described and not yet published: no published
+ * input reaches it, and every check below holds it to the same rules as the
  * published one.
  */
 export const musicKindProfiles: Readonly<Record<MusicKind, KindProfile<string>>> = {
@@ -773,10 +807,10 @@ export function downloadKindOf(application: MediaApplication): TitleKind {
  * and the same number would name someone else's download or import.
  */
 export function ownsDownloads(
-  kind: TitleKind,
+  kind: DeclaredKind,
   table: Readonly<Record<MediaApplication, TitleKind | null>> = downloadKindFor,
 ): boolean {
-  return table[kindProfiles[kind].application] === kind;
+  return table[declaredKindProfiles[kind].application] === kind;
 }
 
 /**

@@ -1,4 +1,10 @@
-import { profileFor, readQueueForMedia } from "../../adapters/activity/media.js";
+import {
+  type MediaProfile,
+  profileFor,
+  type QueueSnapshot,
+  readQueueForMedia,
+  readQueueSnapshot,
+} from "../../adapters/activity/media.js";
 import type { QueueItem } from "../../adapters/activity/model.js";
 import { readCommands } from "../../adapters/activity/shared.js";
 import {
@@ -17,12 +23,26 @@ import type { ImportCandidate } from "../../adapters/import/model.js";
 import { commandGoneWarning, readCommandRecord } from "../../adapters/jobs.js";
 import { isMediaApplication, type MediaApplication } from "../../adapters/library/model.js";
 import { defaultScanLimit } from "../../adapters/library/paging.js";
-import { manualImportCommandName } from "../../adapters/media-application.js";
+import type { LibraryTitle } from "../../adapters/library/titles.js";
+import {
+  manualImportCommandName,
+  mediaApplicationProfiles,
+} from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { PendingAction, PendingOutcome } from "../../state/download-claims.js";
 import type { UpstreamCommandObservation } from "../../state/jobs.js";
 import type { MediaContext } from "./context.js";
-import { downloadKindOf, type KindUnits, kindProfiles, type TitleKind } from "./kinds.js";
+import {
+  type DeclaredKind,
+  declaredKindProfiles,
+  downloadKindOf,
+  type KindUnits,
+  kindProfiles,
+  ownRows,
+  ownsDownloads,
+  type QueueScope,
+  type TitleKind,
+} from "./kinds.js";
 import { type Resolution, resolutionOf } from "./resolution.js";
 import type { DownloadState, ReportedDownload } from "./schemas.js";
 import type { NumberedPart, UnitParts } from "./units.js";
@@ -52,22 +72,38 @@ export interface Download {
   readonly identified: boolean;
   /** Never empty. The first row is the one an action is sent through. */
   readonly rows: readonly QueueItem[];
+  /**
+   * The first row's download identifier digested exactly as written, where
+   * the read that grouped it carried one: what tells this download from one
+   * whose identifier differs only in spacing.
+   */
+  readonly verbatimIdentity?: string | undefined;
 }
 
-function keyOf(item: QueueItem): { readonly key: string; readonly identified: boolean } {
-  const identity = item.origin?.downloadIdentity;
+function keyOf(
+  application: string,
+  identity: string | undefined,
+  queueItemId: number,
+): { readonly key: string; readonly identified: boolean } {
   return identity === undefined
-    ? { key: `${item.application}\u0000row:${item.context.queueItemId}`, identified: false }
-    : { key: `${item.application}\u0000id:${identity}`, identified: true };
+    ? { key: `${application}\u0000row:${queueItemId}`, identified: false }
+    : { key: `${application}\u0000id:${identity}`, identified: true };
 }
 
 /**
  * Groups queue rows into downloads, each placed where its first row was.
  */
-export function groupDownloads(items: readonly QueueItem[]): Download[] {
+export function groupDownloads(
+  items: readonly QueueItem[],
+  verbatim?: ReadonlyMap<number, string>,
+): Download[] {
   const groups = new Map<string, { identified: boolean; rows: QueueItem[] }>();
   for (const item of items) {
-    const { key, identified } = keyOf(item);
+    const { key, identified } = keyOf(
+      item.application,
+      item.origin?.downloadIdentity,
+      item.context.queueItemId,
+    );
     const group = groups.get(key);
     if (group === undefined) {
       groups.set(key, { identified, rows: [item] });
@@ -75,15 +111,26 @@ export function groupDownloads(items: readonly QueueItem[]): Download[] {
       group.rows.push(item);
     }
   }
-  return [...groups].map(([key, group]) => ({
-    key,
-    identified: group.identified,
-    rows: group.rows,
-  }));
+  return [...groups].map(([key, group]) => {
+    const first = group.rows[0]?.context.queueItemId;
+    const exact = first === undefined ? undefined : verbatim?.get(first);
+    return {
+      key,
+      identified: group.identified,
+      rows: group.rows,
+      ...(exact === undefined ? {} : { verbatimIdentity: exact }),
+    };
+  });
 }
 
 /** Why a row is stuck, as the remedy table distinguishes it. */
-type StuckCause = "unavailable" | "failed" | "stalled" | "import_blocked" | "unrecognized";
+type StuckCause =
+  | "unavailable"
+  | "failed"
+  | "stalled"
+  | "import_blocked"
+  | "import_failed"
+  | "unrecognized";
 
 type RowVerdict =
   | { readonly state: Exclude<DownloadState, "stuck"> }
@@ -123,9 +170,22 @@ export const downloadReasons = {
   targetImporting: "Another download for the same movie or episode is being imported.",
   alreadyFixing: "It is already being fixed.",
   queueIncomplete: "This title's queue is too long to read in full, so it is left alone.",
+  importFailed: "Its import failed and needs a person to look at it.",
+  importByHand:
+    "It finished downloading but its files were not moved into the library, and a person needs to move them.",
+  severalEntries:
+    "It spans several queue entries, which this server does not act on together; resolve it directly in the source of albums.",
+  extentUnread: "Its full extent could not be read from the queue, so it is left alone.",
+  stateChanged: "It changed state while it was being checked, so it is left alone.",
 } as const;
 
-const failedStates = new Set(["failed", "failed_pending"]);
+/** Every tracked state that says the download itself failed, in each application's words. */
+const failedStates = new Set([
+  "failed",
+  "failed_pending",
+  "download_failed",
+  "download_failed_pending",
+]);
 
 /**
  * One row's state, from the download-state table.
@@ -145,6 +205,23 @@ function rowVerdict(item: QueueItem): RowVerdict {
   }
   if (status === "download_client_unavailable") {
     return { state: "stuck", cause: "unavailable" };
+  }
+  const needsPerson: StuckCause | undefined =
+    trackedState === "import_failed"
+      ? "import_failed"
+      : trackedState === "import_blocked" || (trackedState === "import_pending" && troubled)
+        ? "import_blocked"
+        : undefined;
+  // Where acting on the row acts on its whole download, an import a person
+  // has to see to goes to them even where the download reads as failed too:
+  // replacing it would blocklist a release that downloaded. Elsewhere the
+  // table reads as it always has.
+  if (
+    needsPerson !== undefined &&
+    isMediaApplication(item.application) &&
+    profileFor(item.application).downloadScope.kind === "download"
+  ) {
+    return { state: "stuck", cause: needsPerson };
   }
   if (status === "failed" || (trackedState !== undefined && failedStates.has(trackedState))) {
     return { state: "stuck", cause: "failed" };
@@ -240,6 +317,10 @@ export function classifyDownload(
   if (causes.has("unrecognized")) {
     return { state, remedy: "none", reason: downloadReasons.unrecognized };
   }
+  // An import the application tried and failed is not one to try again unseen.
+  if (causes.has("import_failed")) {
+    return { state, remedy: "none", reason: downloadReasons.importFailed };
+  }
   if (!download.identified) {
     return { state, remedy: "none", reason: downloadReasons.unidentified };
   }
@@ -301,11 +382,11 @@ function matchedTo(units: KindUnits, candidate: ImportCandidate): readonly numbe
  */
 export async function libraryFileProblem(
   adapter: ApplicationAdapter,
-  kind: TitleKind,
+  kind: DeclaredKind,
   mediaId: number,
   mapped: readonly number[],
 ): Promise<string | undefined> {
-  const files = await kindProfiles[kind].units.fileStates(adapter.client, mediaId);
+  const files = await declaredKindProfiles[kind].units.fileStates(adapter.client, mediaId);
   let cannotSay = false;
   for (const id of mapped) {
     const hasFile = files.get(id);
@@ -415,12 +496,12 @@ export function importingOthers(
  */
 async function confirmImport(
   adapter: ApplicationAdapter,
-  kind: TitleKind,
+  kind: DeclaredKind,
   mediaId: number,
   download: Download,
   guard: ImportGuard,
 ): Promise<Confirmation> {
-  const { application, units } = kindProfiles[kind];
+  const { application, units } = declaredKindProfiles[kind];
   const first = download.rows[0];
   if (first === undefined) {
     return { ok: false, reason: downloadReasons.filesNotFound };
@@ -526,14 +607,39 @@ async function confirmImport(
  */
 export async function judgeDownload(
   adapter: ApplicationAdapter,
-  kind: TitleKind,
+  kind: DeclaredKind,
   mediaId: number,
   download: Download,
   pending: PendingAction | undefined,
   guard: ImportGuard,
 ): Promise<Judgement> {
   const classified = classifyDownload(download, pending);
-  if (classified.state !== "stuck" || classified.remedy !== "import") {
+  if (classified.state !== "stuck" || classified.remedy === "none") {
+    return classified;
+  }
+  const application = declaredKindProfiles[kind].application;
+  // Finishing an import by album is not served: a person moves the files.
+  if (
+    classified.remedy === "import" &&
+    mediaApplicationProfiles[application].importUnit === "album"
+  ) {
+    return { state: "stuck", remedy: "none", reason: downloadReasons.importByHand };
+  }
+  // Where acting on an entry acts on its whole download, the entries it acts
+  // through are claimed with it — consulted only, by a caller that acts on
+  // nothing — and held while its outcome is pending, so an entry that comes
+  // back under another download identifier is not acted on a second time.
+  if (
+    profileFor(application).downloadScope.kind === "download" &&
+    !guard.reserve(download.rows.map(queueEntryKey))
+  ) {
+    return { state: "stuck", remedy: "none", reason: downloadReasons.alreadyFixing };
+  }
+  const extent = await extentProblem(adapter, application, mediaId, download);
+  if (extent !== undefined) {
+    return { state: "stuck", remedy: "none", reason: extent };
+  }
+  if (classified.remedy !== "import") {
     return classified;
   }
   const confirmed = await confirmImport(adapter, kind, mediaId, download, guard);
@@ -545,6 +651,162 @@ export async function judgeDownload(
         files: confirmed.files,
       }
     : { state: "stuck", remedy: "none", reason: confirmed.reason };
+}
+
+/**
+ * Whether a download, where acting on one of its queue entries acts on the
+ * whole download, is one entry of this title's, or why it is not.
+ *
+ * Its extent is read from one read of the whole queue, never from the
+ * title's own rows, since one download can cover several albums of several
+ * artists. A download of several entries, or one whose entry's id another
+ * entry also carries, is left to be resolved directly. One the read cannot
+ * show whole, or that names no download to look for, is left alone, and so is
+ * one whose entry there is no longer exactly the row judged — the same id,
+ * the same download, filed under the same artist and album — since acting on
+ * that id would act on whatever download it names now. One that is now in
+ * another state, or reports another tracked status, than the row its remedy
+ * was chosen from is left alone too. Where the application acts on one row
+ * alone, nothing is read.
+ */
+async function extentProblem(
+  adapter: ApplicationAdapter,
+  application: MediaApplication,
+  mediaId: number,
+  download: Download,
+): Promise<string | undefined> {
+  const activity = profileFor(application);
+  if (activity.downloadScope.kind !== "download") {
+    return undefined;
+  }
+  const [row, ...more] = download.rows;
+  if (more.length > 0) {
+    return downloadReasons.severalEntries;
+  }
+  const identity = row?.origin?.downloadIdentity;
+  if (row === undefined || identity === undefined) {
+    return downloadReasons.extentUnread;
+  }
+  const snapshot = await readQueueSnapshot(adapter.client, activity);
+  if (snapshot.status !== "complete") {
+    return downloadReasons.extentUnread;
+  }
+  const entries = snapshot.rows.filter(
+    (entry) => entry.downloadIdentity === identity || entry.queueItemId === row.context.queueItemId,
+  );
+  const [entry] = entries;
+  if (entries.length > 1) {
+    return downloadReasons.severalEntries;
+  }
+  // Exactly as written in both reads: an identifier that changed only in its
+  // spacing names another download.
+  if (
+    entry === undefined ||
+    entry.queueItemId !== row.context.queueItemId ||
+    entry.downloadIdentity !== identity ||
+    entry.verbatimIdentity === undefined ||
+    entry.verbatimIdentity !== download.verbatimIdentity
+  ) {
+    return downloadReasons.extentUnread;
+  }
+  // Only the entry acted on has its associations read and checked, and one
+  // that cannot be read is not shown to be the row judged.
+  let current: QueueItem;
+  try {
+    current = entry.item();
+    if (
+      entry.mediaId() !== mediaId ||
+      current.album === undefined ||
+      current.album.id !== row.album?.id
+    ) {
+      return downloadReasons.extentUnread;
+    }
+  } catch {
+    return downloadReasons.extentUnread;
+  }
+  // A value neither read recognized stands for whatever upstream wrote, so
+  // two of them equal says nothing about whether it changed.
+  const judged = row.evidence;
+  const now = current.evidence;
+  const compared = [
+    [judged.status, now.status],
+    [judged.trackedState, now.trackedState],
+    [judged.trackedStatus, now.trackedStatus],
+  ] as const;
+  return compared.every(([was, is]) => was === is && was !== "unknown")
+    ? undefined
+    : downloadReasons.stateChanged;
+}
+
+/**
+ * The claim of one queue entry a download acts through, held beside the
+ * download's own, so an entry that comes back under another download
+ * identifier is still the entry an earlier action holds.
+ */
+function queueEntryKey(row: QueueItem): string {
+  return `${row.application}\u0000entry:${row.context.queueItemId}`;
+}
+
+/**
+ * The queue rows a title has, as its kind scopes them. A kind that scopes none
+ * has every row filed under the title's own record where it owns its
+ * application's downloads, and otherwise none.
+ */
+export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScope | undefined {
+  const scoped = declaredKindProfiles[kind].queueScope;
+  if (scoped !== undefined) {
+    return scoped(title);
+  }
+  return ownsDownloads(kind) ? ownRows(title) : undefined;
+}
+
+/**
+ * Whether a claim whose outcome is unknown is released for want of evidence,
+ * its hold bound having passed. Where acting on one entry acts on its whole
+ * download it never is: only a complete read of the whole queue without the
+ * download releases it, and until then doubt keeps it, as the claim map's
+ * bound caps.
+ */
+function holdExpired(context: MediaContext, claimed: PendingOutcome): boolean {
+  const application = claimed.application;
+  const whole =
+    isMediaApplication(application) && profileFor(application).downloadScope.kind === "download";
+  return !whole && context.clock.now() - claimed.attemptedAt >= uncertainHoldMs;
+}
+
+/** One read of the whole queue, shared by every check that asks for it. */
+type QueueSnapshotRead = (activity: MediaProfile) => Promise<QueueSnapshot>;
+
+/**
+ * Whether a download is shown gone from its application's queue. Where acting
+ * on one entry acts on the whole download, that takes a read of the whole
+ * queue shown complete — the download may have been refiled under another
+ * title meanwhile, where the title's own rows would not show it; elsewhere,
+ * the title's own rows, read in full. A read that cannot show the whole of
+ * what it covers shows nothing gone. In the whole queue, the entry the action
+ * was sent for counts as the download as well as the download's own
+ * identifier does: an entry that has since lost its identifier is still there.
+ */
+async function downloadGone(
+  adapter: ApplicationAdapter,
+  activity: MediaProfile,
+  claimed: PendingOutcome,
+  key: string,
+  snapshot: QueueSnapshotRead,
+): Promise<boolean> {
+  if (activity.downloadScope.kind === "download") {
+    const whole = await snapshot(activity);
+    return (
+      whole.status === "complete" &&
+      !whole.rows.some(
+        (row) =>
+          row.queueItemId === claimed.queueItemId ||
+          keyOf(activity.application, row.downloadIdentity, row.queueItemId).key === key,
+      )
+    );
+  }
+  const rows = await readQueueForMedia(adapter.client, claimed.mediaId, activity, "summary");
+  return !rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key);
 }
 
 /** The command states after which an import will not move again. */
@@ -614,9 +876,10 @@ async function uncertainImportSettled(
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
+  snapshot: QueueSnapshotRead,
 ): Promise<boolean> {
   const age = context.clock.now() - claimed.attemptedAt;
-  if (age >= uncertainHoldMs) {
+  if (holdExpired(context, claimed)) {
     return true;
   }
   const application = claimed.application;
@@ -624,15 +887,9 @@ async function uncertainImportSettled(
     return false;
   }
   try {
-    const rows = await readQueueForMedia(
-      adapter.client,
-      claimed.mediaId,
-      profileFor(application),
-      "summary",
-    );
     // Absence counts only from a read that covered the whole answer: a read
     // the scan bound cut short says nothing about the rows beyond it.
-    if (!rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key)) {
+    if (await downloadGone(adapter, profileFor(application), claimed, key, snapshot)) {
       return true;
     }
     if (await everyTargetHasFile(adapter, application, claimed)) {
@@ -660,9 +917,9 @@ async function uncertainImportSettled(
 }
 
 /**
- * Whether a replacement whose answer was lost is settled: a read of the
- * title's whole queue no longer lists the download, or the hold bound has
- * passed. A read cut short, or one that failed, is no evidence. A download
+ * Whether a replacement whose answer was lost is settled: a complete read of
+ * the queue no longer lists the download, or the hold bound has passed. A
+ * read cut short, or one that failed, is no evidence. A download
  * still listed when the bound passes was evidently not removed, so acting on
  * it again is acting on it for the first time.
  */
@@ -671,8 +928,9 @@ async function uncertainReplacementSettled(
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
+  snapshot: QueueSnapshotRead,
 ): Promise<boolean> {
-  if (context.clock.now() - claimed.attemptedAt >= uncertainHoldMs) {
+  if (holdExpired(context, claimed)) {
     return true;
   }
   const application = claimed.application;
@@ -680,13 +938,7 @@ async function uncertainReplacementSettled(
     return false;
   }
   try {
-    const rows = await readQueueForMedia(
-      adapter.client,
-      claimed.mediaId,
-      profileFor(application),
-      "summary",
-    );
-    return !rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key);
+    return await downloadGone(adapter, profileFor(application), claimed, key, snapshot);
   } catch {
     return false;
   }
@@ -698,12 +950,13 @@ async function pendingSettled(
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
+  snapshot: QueueSnapshotRead,
 ): Promise<boolean> {
   if (claimed.action === "replace") {
-    return uncertainReplacementSettled(context, adapter, key, claimed);
+    return uncertainReplacementSettled(context, adapter, key, claimed, snapshot);
   }
   if (claimed.commandId === undefined) {
-    return uncertainImportSettled(context, adapter, key, claimed);
+    return uncertainImportSettled(context, adapter, key, claimed, snapshot);
   }
   try {
     const refresh = await readCommandRecord(adapter.client, claimed.application, claimed.commandId);
@@ -736,10 +989,17 @@ export async function refreshPending(
   const pending = context.claims
     .pending()
     .filter(([, claimed]) => claimed.application === adapter.application);
+  // Every claim here is one application's, so one read of its whole queue,
+  // taken when first asked for, answers every absence check of this refresh.
+  let whole: Promise<QueueSnapshot> | undefined;
+  const snapshot: QueueSnapshotRead = (activity) => {
+    whole ??= readQueueSnapshot(adapter.client, activity);
+    return whole;
+  };
   for (let index = 0; index < pending.length; index += refreshConcurrency) {
     await Promise.all(
       pending.slice(index, index + refreshConcurrency).map(async ([key, claimed]) => {
-        if (await pendingSettled(context, adapter, key, claimed)) {
+        if (await pendingSettled(context, adapter, key, claimed, snapshot)) {
           context.claims.releasePending(key, claimed);
         }
       }),
@@ -765,12 +1025,12 @@ export const unnamedEpisodesWarning =
  * do not cover.
  */
 export function downloadLabel(
-  kind: TitleKind,
+  kind: DeclaredKind,
   download: Download,
   parts: UnitParts | undefined,
   warnings: string[],
 ): string | undefined {
-  const { label, units } = kindProfiles[kind];
+  const { label, units } = declaredKindProfiles[kind];
   if (label === undefined) {
     return undefined;
   }

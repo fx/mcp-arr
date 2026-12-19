@@ -2,9 +2,10 @@ import type { LibraryTitle } from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaErrorFor } from "./errors.js";
-import { kindProfiles, type TitleKind } from "./kinds.js";
+import { type DeclaredKind, declaredKindProfiles, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
+import type { TitleId } from "./units.js";
 
 /**
  * A title named by kind and id, resolved to the library record it is filed
@@ -30,15 +31,15 @@ export type ResolvedTitle =
  */
 export async function resolveTitle(
   context: MediaContext,
-  kind: TitleKind,
-  id: number,
+  kind: DeclaredKind,
+  id: TitleId,
 ): Promise<ResolvedTitle> {
   const served = await kindAdapter(context, kind);
   if (!served.ok) {
     return served;
   }
   try {
-    const record = await kindProfiles[kind].library.read(served.adapter.client, id);
+    const record = await declaredKindProfiles[kind].library.read(served.adapter.client, id);
     const title = record?.title === undefined ? undefined : publishedText(context, record.title);
     return { ok: true, adapter: served.adapter, version: served.version, record, title };
   } catch (error) {

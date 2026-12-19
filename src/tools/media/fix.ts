@@ -15,6 +15,7 @@ import {
   judgeDownload,
   libraryFileProblem,
   pendingAction,
+  queueScopeOf,
   refreshPending,
 } from "./downloads.js";
 import {
@@ -24,10 +25,15 @@ import {
   mediaErrorForCode,
   notInLibraryError,
 } from "./errors.js";
-import { kindProfiles, ownsDownloads, type TitleKind } from "./kinds.js";
+import {
+  type DeclaredKind,
+  declaredKindProfiles,
+  type QueueScope,
+  type TitleKind,
+} from "./kinds.js";
 import { type FixedDownload, type FixResult, maxListedEntries } from "./schemas.js";
 import { resolveTitle } from "./titles.js";
-import { partsOf, type UnitParts } from "./units.js";
+import { partsOf, type TitleId, type UnitParts } from "./units.js";
 
 /** The one sentence each outcome of a fix that did nothing is explained with. */
 export const fixReasons = {
@@ -50,17 +56,22 @@ const truncatedQueueWarning =
   "this title has more queue entries than could be read, so remaining counts only those read";
 
 export interface FixRequest {
-  readonly kind: TitleKind;
-  readonly id: number;
+  readonly kind: DeclaredKind;
+  readonly id: TitleId;
 }
 
-interface FixScope {
+/** A result for a kind that may not be published yet, naming it as the call did. */
+export type DeclaredFixResult = Omit<FixResult, "kind" | "id"> & {
+  readonly kind?: DeclaredKind | undefined;
+  readonly id?: TitleId | undefined;
+};
+
+/** The title's queue rows, and what acting on them needs. */
+interface FixScope extends QueueScope {
   readonly context: MediaContext;
   readonly adapter: ApplicationAdapter;
   readonly version: string;
-  readonly kind: TitleKind;
-  /** The library record's own identifier. */
-  readonly mediaId: number;
+  readonly kind: DeclaredKind;
   readonly errors: MediaError[];
 }
 
@@ -91,7 +102,7 @@ async function startImport(
 ): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
-  const { application, units } = kindProfiles[kind];
+  const { application, units } = declaredKindProfiles[kind];
   const episodeIds = [...new Set(files.flatMap((file) => file.approved?.episodeIds ?? []))];
   const attemptedAt = context.clock.now();
   let sent = false;
@@ -148,6 +159,7 @@ async function startImport(
 async function replace(
   scope: FixScope,
   key: string,
+  queueItemId: number | undefined,
   action: { readonly path: string; readonly query: UpstreamQuery },
 ): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
@@ -161,7 +173,8 @@ async function replace(
     }
     context.claims.markPending(key, {
       action: "replace",
-      application: kindProfiles[kind].application,
+      application: declaredKindProfiles[kind].application,
+      queueItemId,
       attemptedAt,
       mediaId,
       episodeIds: [],
@@ -201,7 +214,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     return none(fixReasons.tooManyFixes);
   }
 
-  const application = kindProfiles[kind].application;
+  const application = declaredKindProfiles[kind].application;
   try {
     const fresh = await readQueueForMedia(
       adapter.client,
@@ -209,7 +222,10 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
       profileFor(application),
       "summary",
     );
-    const downloads = groupDownloads(fresh.items);
+    const downloads = groupDownloads(
+      fresh.items.filter((row) => scope.includes(row)),
+      fresh.verbatimIdentities,
+    );
     const current = downloads.find((candidate) => candidate.key === key);
     if (current === undefined) {
       claims.release(key);
@@ -255,7 +271,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
         }
         return none(fixReasons.notReplaceable);
       }
-      return await replace(scope, key, compiled.transition.action);
+      return await replace(scope, key, first?.context.queueItemId, compiled.transition.action);
     }
 
     if (judgement.remedy === "import") {
@@ -281,38 +297,67 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
  * to a download comes from the reading {@link fixOne} takes once it holds the
  * claim.
  */
-export async function fixTitle(context: MediaContext, request: FixRequest): Promise<FixResult> {
+export function fixTitle(
+  context: MediaContext,
+  request: { readonly kind: TitleKind; readonly id: number },
+): Promise<FixResult>;
+export function fixTitle(context: MediaContext, request: FixRequest): Promise<DeclaredFixResult>;
+export async function fixTitle(
+  context: MediaContext,
+  request: FixRequest,
+): Promise<DeclaredFixResult> {
   const { kind, id } = request;
   const resolved = await resolveTitle(context, kind, id);
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
   }
   const named = { kind, id, ...(resolved.title === undefined ? {} : { title: resolved.title }) };
+  const { application, label, library, units } = declaredKindProfiles[kind];
   const record = resolved.record;
-  if (record === undefined) {
+  // A record the kind does not count as held — an album its application
+  // keeps unmonitored — is not in the library either; one that does not say
+  // whether it is held is an answer this server cannot read.
+  let held: boolean;
+  try {
+    held = record !== undefined && library.held(record);
+  } catch (error) {
+    return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
+  }
+  if (record === undefined || !held) {
     return { ...named, warnings: [], errors: [notInLibraryError(kind)] };
   }
   const adapter = resolved.adapter;
-  const { application, label, units } = kindProfiles[kind];
+  // Only a title of a kind the queue files its rows under has rows there;
+  // any other kind's identifier would name some other title's download. A
+  // kind whose downloads are not served yet says so from its declaration,
+  // before anything else is read or settled.
+  let queue: QueueScope | undefined;
+  try {
+    queue = queueScopeOf(kind, record);
+  } catch (error) {
+    return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
+  }
   await refreshPending(context, adapter);
 
-  // Only a title of the kind the queue files its rows under has rows there;
-  // any other kind's identifier would name some other title's download.
   let downloads: Download[] = [];
   let truncated = false;
-  if (ownsDownloads(kind)) {
-    try {
+  try {
+    if (queue !== undefined) {
       const rows = await readQueueForMedia(
         adapter.client,
-        record.id,
+        queue.mediaId,
         profileFor(application),
         "summary",
       );
-      downloads = groupDownloads(rows.items);
+      const scoped = queue;
+      downloads = groupDownloads(
+        rows.items.filter((row) => scoped.includes(row)),
+        rows.verbatimIdentities,
+      );
       truncated = rows.truncated;
-    } catch (error) {
-      return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
     }
+  } catch (error) {
+    return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
   }
   const stuck = downloads.filter(
     (download) => classifyDownload(download, undefined).state === "stuck",
@@ -334,7 +379,8 @@ export async function fixTitle(context: MediaContext, request: FixRequest): Prom
     adapter,
     version: resolved.version,
     kind,
-    mediaId: record.id,
+    mediaId: queue?.mediaId ?? record.id,
+    includes: (row) => queue?.includes(row) ?? false,
     errors: [],
   };
   const outcomes: FixedDownload[] = [];

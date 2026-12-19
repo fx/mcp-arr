@@ -988,6 +988,32 @@ describe("media_fix with an import whose answer was lost", () => {
   });
 });
 
+describe("media_fix on an entry that comes back under another download", () => {
+  it("decides it as status reports it, held by nothing the first download claimed", async () => {
+    instances.state("sonarr").queue = [structuredClone(blocked)];
+    makeImportable();
+    // The import starts, and its command is still running.
+    const started = await fix();
+    expect(started.content.downloads?.[0]?.action).toBe("import_started");
+
+    // The same queue entry, now another download that failed.
+    instances.state("sonarr").queue = [
+      {
+        ...structuredClone(blocked),
+        downloadId: "another-download",
+        status: "completed",
+        trackedDownloadState: "failed",
+        trackedDownloadStatus: "error",
+      },
+    ];
+    const reported = await status();
+    const fixed = await fix();
+
+    expect(reported.content.downloads?.[0]).toMatchObject({ state: "stuck", remedy: "replace" });
+    expect(fixed.content.downloads?.[0]?.action).toBe("replaced");
+  });
+});
+
 describe("media_fix concludes nothing from a read cut short", () => {
   /** Rows of other downloads of the same title, enough to fill the scan bound. */
   function filler(): UpstreamRecord[] {

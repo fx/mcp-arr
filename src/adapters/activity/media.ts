@@ -59,6 +59,7 @@ import {
   safeText,
   safeUpstreamLabel,
   safeUpstreamText,
+  verbatimDownloadIdentity,
 } from "./parse.js";
 import { type ActivityRequestFor, withinWindow } from "./requests.js";
 import {
@@ -155,7 +156,11 @@ const queueAssociationSchema = queueRecordSchema.pick({ artistId: true, albumId:
 /** What a row the resolution acts on is also read for: its associations and its state. */
 const queueRowSchema = queueIdentitySchema.extend({
   ...queueAssociationSchema.shape,
-  ...queueRecordSchema.pick({ status: true, trackedDownloadState: true }).shape,
+  ...queueRecordSchema.pick({
+    status: true,
+    trackedDownloadStatus: true,
+    trackedDownloadState: true,
+  }).shape,
 });
 
 const queueStatusSchema = z.object({
@@ -540,6 +545,8 @@ export interface QueueSnapshotRow {
   readonly queueItemId: number;
   /** The salted digest of the download the row belongs to, where it names one. */
   readonly downloadIdentity?: string | undefined;
+  /** The same digest of the identifier exactly as written, which tells two spellings apart. */
+  readonly verbatimIdentity?: string | undefined;
   /**
    * The record the row is filed under, where it names one, read and checked
    * only now, for a row the resolution acts on: a malformed one refuses this
@@ -608,6 +615,7 @@ export async function readQueueSnapshot(
       return {
         queueItemId: identity.id,
         downloadIdentity: downloadIdentity(identity.downloadId),
+        verbatimIdentity: verbatimOf(identity.downloadId),
         mediaId: () =>
           mediaIdOf(
             profile,
@@ -628,6 +636,13 @@ export async function readQueueSnapshot(
 /** Every queue row filed under one series or movie, in the order upstream listed them. */
 export interface MediaQueueRows {
   readonly items: readonly QueueItem[];
+  /**
+   * Each row's download identifier digested exactly as written, by queue item
+   * id, where it names one and no other row of the title carries the same id:
+   * what tells two spellings of one identifier apart. Read only where acting
+   * on one row acts on its whole download.
+   */
+  readonly verbatimIdentities?: ReadonlyMap<number, string> | undefined;
   /**
    * Set when the scan bound stopped the read before the instance's answer
    * ended, or when the answer held a row that names no title.
@@ -675,7 +690,47 @@ export async function readQueueForMedia(
   return {
     items: page.items,
     truncated: unowned || page.hasMore || (page.warnings?.length ?? 0) > 0,
+    // Read only where acting on one row acts on its whole download, the one
+    // place a download is told from another spelled differently.
+    ...(profile.downloadScope.kind === "download"
+      ? {
+          verbatimIdentities: verbatimIdentitiesOf(
+            records.filter((record) => mediaIdOf(profile, record) === mediaId),
+          ),
+        }
+      : {}),
   };
+}
+
+/**
+ * Each row's download identifier digested exactly as written, by queue item
+ * id, kept only for an id the rows carry once: under a repeated id, which
+ * row's identifier a digest belongs to is not established. One pass counts
+ * the ids and one more keeps the digests.
+ */
+export function verbatimIdentitiesOf(
+  rows: readonly { readonly id: number; readonly downloadId?: string | null | undefined }[],
+): ReadonlyMap<number, string> {
+  const seen = new Map<number, number>();
+  for (const row of rows) {
+    seen.set(row.id, (seen.get(row.id) ?? 0) + 1);
+  }
+  const digests = new Map<number, string>();
+  for (const row of rows) {
+    const id = row.id;
+    const digest = seen.get(id) === 1 ? verbatimOf(row.downloadId) : undefined;
+    if (digest !== undefined) {
+      digests.set(id, digest);
+    }
+  }
+  return digests;
+}
+
+/** A download identifier's digest exactly as written, where it is one. */
+function verbatimOf(value: string | null | undefined): string | undefined {
+  return typeof value === "string" && downloadIdentity(value) !== undefined
+    ? verbatimDownloadIdentity(value)
+    : undefined;
 }
 
 export type BlocklistUpstream = z.infer<typeof blocklistRecordSchema>;

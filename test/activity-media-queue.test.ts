@@ -4,6 +4,7 @@ import {
   readQueue,
   readQueueForMedia,
   sonarrProfile,
+  verbatimIdentitiesOf,
 } from "../src/adapters/activity/media.js";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { classifyDownload, type Download, groupDownloads } from "../src/tools/media/downloads.js";
@@ -199,5 +200,39 @@ describe("the queue at the newer recorded versions", () => {
     );
     expect(none.items).toEqual([]);
     expect(none.hasMore).toBe(false);
+  });
+});
+
+describe("exact download identifiers", () => {
+  it("are kept only for a queue id read once, in one linear pass", () => {
+    // Every row's id is read through a counter, so the work is measured in
+    // reads rather than time.
+    let reads = 0;
+    const rows = Array.from({ length: 5_000 }, (_, index) => {
+      const id = index === 4_999 ? 0 : index;
+      return {
+        get id() {
+          reads += 1;
+          return id;
+        },
+        downloadId: `example-download-${String(index)}`,
+      };
+    });
+
+    const digests = verbatimIdentitiesOf(rows);
+
+    expect(reads).toBeLessThanOrEqual(3 * rows.length);
+    expect(digests.size).toBe(4_998);
+    expect(digests.has(0)).toBe(false);
+    expect(digests.has(1)).toBe(true);
+  });
+
+  it("are not read where acting on a row acts on it alone", async () => {
+    const rows = await recorded("sonarr");
+    const { client } = libraryHarness("sonarr", () => jsonResponse(rows));
+
+    const read = await readQueueForMedia(client, 12, sonarrProfile, "summary");
+
+    expect(read.verbatimIdentities).toBeUndefined();
   });
 });
