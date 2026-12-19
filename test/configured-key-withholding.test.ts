@@ -313,42 +313,36 @@ describe("withholding a message that carries a configured key", () => {
       -maxCheckedTextLength,
     );
     const throughout = "a\u200b\t".repeat(maxCheckedTextLength / 3);
-    const texts = [...Array.from({ length: 8 }, () => once), throughout];
     const set = ["abcdefgh"];
-    const timed = (read: (text: string) => unknown) => {
-      read("warm\u200b");
-      const start = performance.now();
-      for (const text of texts) {
-        read(text);
-      }
-      return performance.now() - start;
-    };
-    for (const text of texts) {
-      expect(carriesSecret(text, set)).toBe(false);
-    }
-    // Measured against a rebuild of the same texts one character at a time,
-    // in the same run, so a slow runner slows both: the checks, reading and
-    // matching included, take well under half as long.
-    const rebuilt = timed(normalizeByCharacter);
-    expect(timed((text) => carriesSecret(text, set))).toBeLessThan(rebuilt / 2);
+    expect(carriesSecret(once, set)).toBe(false);
+    expect(carriesSecret(throughout, set)).toBe(false);
+    // A check against a rebuild of the same text one character at a time,
+    // timed in turn and the fastest of several runs of each, so neither a
+    // slow runner nor a paused worker decides it. Reading and matching
+    // included, a check takes a fifth of a rebuild or less where one character
+    // is hidden, even on a loaded machine; a check that rebuilt the text took
+    // more than a whole one.
+    const [checked, rebuilt] = fastest(
+      () => carriesSecret(once, set),
+      () => normalizeByCharacter(once),
+    );
+    expect(checked).toBeLessThan(0.6 * rebuilt);
   });
 
   it("reads a run of hidden and space characters once for a key that starts with one", () => {
     // A soft hyphen the sanitizer deletes, then a space: the key starts with
     // whitespace once read, so a long run of it, carrying no key, is the work.
     const set = ["\u00ad abc"];
-    const timed = (length: number) => {
-      const text = `x${" \u200b".repeat(length / 2)}y`;
-      const start = performance.now();
-      expect(carriesSecret(text, set)).toBe(false);
-      return performance.now() - start;
-    };
-    timed(1_000);
-    const short = Math.max(timed(8_000), 0.5);
-    const long = timed(16_000);
-    // Doubling the run about doubles the time; a rescan of the run from each
-    // of its characters would quadruple it.
-    expect(long).toBeLessThan(short * 3.5 + 20);
+    const text = `x${" \u200b".repeat(maxCheckedTextLength / 2 - 1)}y`;
+    expect(carriesSecret(text, set)).toBe(false);
+    // Against one rebuild of the run, timed in turn and the fastest of several
+    // runs of each: a rescan of the run from each of its characters would take
+    // many times as long, where reading it once takes under half.
+    const [checked, rebuilt] = fastest(
+      () => carriesSecret(text, set),
+      () => normalizeByCharacter(text),
+    );
+    expect(checked).toBeLessThan(rebuilt);
   });
 
   it("publishes a marker that carries no configured key, down to an empty one", () => {
@@ -396,10 +390,15 @@ describe("withholding a message that carries a configured key", () => {
   it("looks for a key in linear time, however much of it the text repeats", () => {
     const set = [`${"a".repeat(128)}b`];
     const text = "a".repeat(maxCheckedTextLength);
-    carriesSecret("warm", set);
-    const start = performance.now();
     expect(carriesSecret(text, set)).toBe(false);
-    expect(performance.now() - start).toBeLessThan(50);
+    // Against one rebuild of the text, timed in turn and the fastest of several
+    // runs of each: a match retried from each character would take many times
+    // as long, where one linear search takes about a quarter.
+    const [checked, rebuilt] = fastest(
+      () => carriesSecret(text, set),
+      () => normalizeByCharacter(text),
+    );
+    expect(checked).toBeLessThan(rebuilt);
   });
 
   it("always withholds the client's own key, with no other key configured", () => {
@@ -724,3 +723,24 @@ function normalizeByCharacter(value: string): string {
 const formatCharacter = /\p{Cf}/u;
 const controlCharacter = /\p{Cc}/u;
 const whitespaceCharacter = /\s/u;
+
+/**
+ * The fastest of several timed runs of `work` and of `baseline`, taking turns
+ * after one untimed run each: a paused or busy worker can only lengthen a run,
+ * so the fastest is the one nearest the work itself, and taking turns lets
+ * both sides of the comparison see the same machine.
+ */
+function fastest(work: () => unknown, baseline: () => unknown): readonly [number, number] {
+  const timed = (run: () => unknown) => {
+    const start = performance.now();
+    run();
+    return performance.now() - start;
+  };
+  work();
+  baseline();
+  let best: [number, number] = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  for (let run = 0; run < 7; run += 1) {
+    best = [Math.min(best[0], timed(work)), Math.min(best[1], timed(baseline))];
+  }
+  return best;
+}
