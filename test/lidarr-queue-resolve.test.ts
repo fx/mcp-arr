@@ -890,6 +890,43 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(lidarr)).toEqual(["queue/501"]);
   });
 
+  it("replays a row whose answer was lost under two references when it is named alone", async () => {
+    const rows = [row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows, { loseQueueAnswers: true });
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 501);
+
+    const lost = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [first, second],
+    });
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+
+    const alone = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [first],
+    });
+    expect(alone.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("acts once on one pending release named by two references from separate reads", async () => {
+    const { context, lidarr } = await stub(() => [pending(501, 7, 32)]);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 501);
+    expect(second).not.toBe(first);
+
+    const applied = await call(queueResolve, context, {
+      intent: "remove_pending",
+      mode: "apply",
+      items: [first, second],
+    });
+    expect(onlyOutcome(applied).items).toHaveLength(1);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
     const secret = "canary-lidarr-queue-77ab";
     const rows = [

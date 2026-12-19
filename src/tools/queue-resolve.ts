@@ -272,6 +272,38 @@ function downloadEffects(
 }
 
 /**
+ * The selected references, each row once.
+ *
+ * A row selected twice — by one reference repeated, or by two references
+ * separate reads minted for it — is acted on once, as a selection of it alone
+ * would be, and answered under the first reference that named it. A reference
+ * that does not resolve keeps its place and its own error.
+ */
+function distinctRows(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  intent: QueueResolveIntentInput,
+): readonly { reference: string; resolved: ReturnType<typeof resolveQueueReference> }[] {
+  const named = new Set<number>();
+  return [...new Set(intent.items)]
+    .map((reference) => ({
+      reference,
+      resolved: resolveQueueReference(invocation.state.references, reference, application, {
+        requireKind: queueIntentItemKind(intent.intent),
+        property: "items",
+      }),
+    }))
+    .filter(({ resolved }) => {
+      if (!resolved.ok) {
+        return true;
+      }
+      const repeated = named.has(resolved.value.queueItemId);
+      named.add(resolved.value.queueItemId);
+      return !repeated;
+    });
+}
+
+/**
  * Reads and compiles every selected row from one read of the whole queue, where
  * the application acts on whole downloads.
  *
@@ -298,26 +330,7 @@ async function readFromQueue(
   version: string,
   intent: QueueResolveIntentInput,
 ): Promise<{ items: readonly ItemValidation[] } | { blocked: ToolError }> {
-  // A row selected twice — by one reference repeated, or by two references
-  // separate reads minted for it — is acted on once, as a selection of it
-  // alone would be, and answered under the first reference that named it.
-  const named = new Set<number>();
-  const selected = [...new Set(intent.items)]
-    .map((reference) => ({
-      reference,
-      resolved: resolveQueueReference(invocation.state.references, reference, application, {
-        requireKind: queueIntentItemKind(intent.intent),
-        property: "items",
-      }),
-    }))
-    .filter(({ resolved }) => {
-      if (!resolved.ok) {
-        return true;
-      }
-      const repeated = named.has(resolved.value.queueItemId);
-      named.add(resolved.value.queueItemId);
-      return !repeated;
-    });
+  const selected = distinctRows(invocation, application, intent);
 
   let snapshot: QueueSnapshot = { status: "complete", rows: [] };
   if (selected.some((entry) => entry.resolved.ok)) {
@@ -571,7 +584,9 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
     // Where the application acts on whole downloads, a row selected twice is
     // acted on once here too; Sonarr and Radarr keep the selection as given.
     const references =
-      profile.downloadScope.kind === "download" ? [...new Set(intent.items)] : intent.items;
+      profile.downloadScope.kind === "download"
+        ? distinctRows(invocation, application, intent).map(({ reference }) => reference)
+        : intent.items;
     const snapshot = queueSnapshotReader(invocation.adapter.client, application);
     const read: ItemValidation[] = [];
     for (const reference of references) {
@@ -922,11 +937,25 @@ function perItemClaim(
   // selection of one valid row beside one stale row with no record for the row
   // that did send — so a later direct apply of it, whose key differs from this
   // call's, would have sent it a second time. A mixed selection of inspect and
-  // sending rows therefore still claims for the rows that send.
-  if (context.items.length < 2) {
+  // sending rows therefore still claims for the rows that send. And it is the
+  // selection as the caller named it, not as it was left once a row named by
+  // two references was acted on once: the call's own record is keyed by the
+  // references named, as a set, so only a selection of this one reference —
+  // however often it is repeated — shares its key.
+  const input = invocation.input;
+  const named =
+    typeof input === "object" &&
+    input !== null &&
+    Array.isArray((input as { items?: unknown }).items)
+      ? (input as { items: readonly unknown[] }).items
+      : undefined;
+  if (
+    named === undefined
+      ? context.items.length < 2
+      : new Set(named).size === 1 && named[0] === item.reference
+  ) {
     return undefined;
   }
-  const input = invocation.input;
   return {
     tool: "arr_queue_resolve",
     variant: context.intent,
