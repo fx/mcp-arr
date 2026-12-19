@@ -81,7 +81,7 @@ import {
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError } from "../http/errors.js";
-import { type ConfiguredKeyCheck, carriesUrlOrUserinfo, withheldMarker } from "../http/secrets.js";
+import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { titleLockKey } from "../state/title-locks.js";
 import {
@@ -2623,9 +2623,10 @@ function describeProposals(
 
 /**
  * A name or path a rename discloses: exactly as the instance wrote it, so the
- * plan names exactly the record and files it acts on — a name with a slash
- * included — unless it carries a configured key, a URL, or a user and
- * password. Then it is withheld whole.
+ * plan names exactly the record and files it acts on, unless it carries a
+ * configured key. These are the operator's own library names and paths,
+ * returned to that operator; hardening them further is one change for every
+ * application.
  */
 function shownUpstream(
   value: string | undefined,
@@ -2634,7 +2635,7 @@ function shownUpstream(
   if (value === undefined) {
     return undefined;
   }
-  return withhold(value) || carriesUrlOrUserinfo(value) ? withheldMarker(withhold) : value;
+  return withhold(value) ? withheldMarker(withhold) : value;
 }
 
 /**

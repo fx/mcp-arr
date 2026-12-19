@@ -1042,41 +1042,28 @@ describe("Lidarr renames and moves", () => {
     expect(disclosure(planned)).toContain("[withheld: contained a configured credential]");
   });
 
-  it("withholds a disclosed name or proposed path carrying a URL or credentials, however hidden", async () => {
+  it("quotes a name and a proposed path carrying no configured key as the instance wrote them", async () => {
+    const artist = await artistRecord();
+    // An artist named, and a path proposed, as a URL: an unobserved state.
+    // Only a configured key is withheld from a rename's disclosure.
+    const url = "https://files.example.invalid/01.flac";
+    heldArtist().artistName = url;
     const [file] = lidarr.trackFiles().filter((held) => held.albumId === albumOne);
-    // Instance-written text carrying a URL or credentials, some of it behind a
-    // zero-width space: unobserved states.
-    for (const carrying of [
-      "https://user:password@example.invalid",
-      "/music/prefix_https://files.example.invalid/a.flac?token=secret",
-      "https:\u200b//files.example.invalid/01.flac?token=secret",
-      "user\u200b:password@files.example.invalid/01.flac",
-    ]) {
-      await lidarr.close();
-      lidarr = await startLidarrInstance();
-      context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
-      const artist = await artistRecord();
-      heldArtist().artistName = carrying;
-      lidarr.proposeRenames([
-        {
-          artistId: file?.artistId,
-          albumId: file?.albumId,
-          trackNumbers: [1],
-          trackFileId: file?.id,
-          existingPath: file?.path,
-          newPath: carrying,
-        },
-      ]);
+    lidarr.proposeRenames([
+      {
+        artistId: file?.artistId,
+        albumId: file?.albumId,
+        trackNumbers: [1],
+        trackFileId: file?.id,
+        existingPath: file?.path,
+        newPath: url,
+      },
+    ]);
 
-      const planned = await change({ intent: "rename", mode: "plan", media: artist.reference });
-      const serialized = JSON.stringify(planned);
-      expect(serialized, carrying).not.toContain("password");
-      expect(serialized, carrying).not.toContain("secret");
-      // A plain path is quoted as the instance wrote it.
-      expect(disclosure(planned), carrying).toContain(String(file?.path));
-    }
+    const planned = await change({ intent: "rename", mode: "plan", media: artist.reference });
+    expect(summaries(planned).join("\n")).toContain(`“${url}”`);
+    expect(disclosure(planned)).toContain(`rename ${String(file?.path)} to ${url}`);
   });
-
   it("quotes a name carrying a separator as the instance wrote it", async () => {
     const artist = await artistRecord();
     // An artist named with a slash: an unobserved state.
