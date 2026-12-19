@@ -63,7 +63,10 @@ function queueRow(
 }
 
 /** The file a download holds for one track of the album, as a manual-import row. */
-function scanRow(track: number, options: { release?: number; context?: boolean } = {}): Row {
+function scanRow(
+  track: number,
+  options: { release?: number; album?: number | null; context?: boolean } = {},
+): Row {
   const held = options.context === true;
   const release = options.release ?? selected;
   return {
@@ -72,7 +75,7 @@ function scanRow(track: number, options: { release?: number; context?: boolean }
     name: `example-${String(track)}.flac`,
     size: 1_000 * track,
     artist: { id: artistId },
-    album: { id: albumId },
+    album: options.album === null ? null : { id: options.album ?? albumId },
     albumReleaseId: release,
     // Each release numbers its own tracks, as the stub's track read does.
     tracks: [{ id: 1070 + track + (release - selected) * 100 }],
@@ -95,8 +98,8 @@ interface StubOptions {
   readonly snapshot?: readonly Row[];
   /** The total the whole-queue read reports, where not its row count. */
   readonly queueTotal?: number;
-  /** What the download's scan answers. */
-  readonly scan?: readonly Row[];
+  /** What the download's scan answers, or what each scan answers by its ordinal from 1. */
+  readonly scan?: readonly Row[] | ((ordinal: number) => readonly Row[]);
   /** Tracks of the selected release the library already holds a file for. */
   readonly held?: readonly number[];
   /** The releases the album lists, where not the recorded two. */
@@ -126,7 +129,11 @@ function stub(options: StubOptions = {}): Stub {
   const commands: Row[] = [];
   const deleted: string[] = [];
   const queue = options.queue ?? [queueRow(501)];
-  const scan = options.scan ?? [scanRow(1), scanRow(2)];
+  const scanAt = (ordinal: number): readonly Row[] => {
+    const answer = options.scan ?? [scanRow(1), scanRow(2)];
+    return typeof answer === "function" ? answer(ordinal) : answer;
+  };
+  const scan = scanAt(1);
   const prefix = `${describeApplication("lidarr").apiBasePath}/`;
   const fetch: FetchLike = async (input, init) => {
     const url = new URL(input);
@@ -215,7 +222,9 @@ function stub(options: StubOptions = {}): Stub {
         );
       case "manualimport":
         scans.push(Object.fromEntries(query));
-        return jsonResponse(query.get("downloadId") === "example-download-1" ? scan : []);
+        return jsonResponse(
+          query.get("downloadId") === "example-download-1" ? scanAt(scans.length) : [],
+        );
       default:
         return jsonResponse({ message: "not found" }, 404);
     }
@@ -354,6 +363,27 @@ describe("media_fix for an album", () => {
 
       expect(upstream.reprocessed).toHaveLength(2);
       expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
+      expect(upstream.commands).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["confirms it", "a file of another album", 2, scanRow(5, { album: 65 })],
+    ["confirms it", "a file mapped to no album", 2, scanRow(5, { album: null })],
+    ["sends the command", "a file of another album", 3, scanRow(5, { album: 65 })],
+    ["sends the command", "a file mapped to no album", 3, scanRow(5, { album: null })],
+  ] as const)(
+    "imports nothing when, as it %s, the download holds %s too",
+    async (_when, _what, from, extra) => {
+      // The first scan judges the download; the second is the confirmation's
+      // validation, and the third the one immediately before the command.
+      const upstream = stub({
+        scan: (ordinal) => [scanRow(1), scanRow(2), ...(ordinal >= from ? [extra] : [])],
+      });
+      const result = await fix(upstream);
+
+      expect(upstream.scans).toHaveLength(from);
+      expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.changed }]);
       expect(upstream.commands).toEqual([]);
     },
   );

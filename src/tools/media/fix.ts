@@ -133,9 +133,12 @@ async function startImport(
       });
     } else {
       // The album sender answers every refusal of its own validation — the
-      // held tracks read again among it — and throws only from the command.
+      // held tracks read again, and the whole download scanned again, among
+      // it — and throws only from the command.
       sent = true;
-      submission = await submitAlbumImport(adapter.client, application, [album], "auto");
+      submission = await submitAlbumImport(adapter.client, application, [album], "auto", {
+        wholeSource: true,
+      });
     }
   } catch (error) {
     const failure = mediaErrorFor(kind, error);

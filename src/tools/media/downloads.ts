@@ -593,8 +593,8 @@ export function albumRefusalReason(code: string): string {
  * imported, and no other fix, may hold the album. Then the album's whole group
  * is reprocessed exactly as the import would carry it, by the guard the album
  * import adapter applies again immediately before it sends — the held tracks
- * read here among what it holds unchanged — and the files are checked for
- * room together.
+ * read here among what it holds unchanged, and the download holding no file
+ * the judgement did not see — and the files are checked for room together.
  */
 async function confirmAlbumImport(
   adapter: ApplicationAdapter,
@@ -700,7 +700,11 @@ async function confirmAlbumImport(
       },
     })),
   };
-  const validated = await validateAlbumImport(client, application, [album]);
+  // The download was judged whole, so a file it holds now that was not judged
+  // refuses, whatever it maps to.
+  const validated = await validateAlbumImport(client, application, [album], {
+    wholeSource: true,
+  });
   if (validated.status !== "ok") {
     return { ok: false, reason: albumRefusalReason(validated.error.code) };
   }
