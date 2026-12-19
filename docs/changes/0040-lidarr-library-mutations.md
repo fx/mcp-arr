@@ -107,7 +107,12 @@ Additionally:
 - `update_file_metadata` and retagging for Lidarr.
 - Automatic searches beyond search-on-add, release search and grab, queue resolution, and manual import, which belong to [0041](./0041-lidarr-acquisition-and-import.md).
 - Any `media` toolset kind or published `media` byte, which belongs to [0042](./0042-music-media-kinds.md).
-- Any change to Sonarr or Radarr mutations.
+- Any change to Sonarr or Radarr mutations, except these deliberate corrections to `delete_media` and `delete_file`, which apply to every application:
+  - An apply reports each removed record or deleted file on its own item, with the call-level wording kept for the plan alone.
+  - A file `DELETE` answered 409 is a recoverable `conflict` that proves no effect.
+  - A call whose every item was refused with no effect settles `failed`, so the same call is retried rather than answered from its receipt.
+  - A record or file named twice in one selection is counted once.
+  - Sonarr's record deletion with `deleteFiles` is disclosed as requested and unconfirmed, because `SeriesService.DeleteSeries` answers before `MediaFileDeletionService` deletes the files in an asynchronous handler.
 
 ## Tasks
 

@@ -1416,6 +1416,30 @@ describe("arr_library_change delete_media", () => {
     expect(asked.every((keys) => keys.length === 0)).toBe(true);
   });
 
+  it("settles a Radarr deletion refused with 429 failed, and sends it again on retry", async () => {
+    const movie = (await movieRecords())[0];
+    instances.failRoute("radarr", "movie/8", 429, "DELETE");
+    const intent = {
+      intent: "delete_media",
+      mode: "apply",
+      items: [requireReference(movie?.reference, "movie")],
+      deleteFiles: false,
+      addImportListExclusion: false,
+    };
+
+    const refused = await change(intent);
+    expect(outcomeFor(refused, "radarr").items?.[0]?.error?.code).toBe("rate_limit");
+    expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+
+    instances.healRoute("radarr", "movie/8");
+    const retried = await change(intent);
+    expect(retried.status).toBe("ok");
+    expect(writes("radarr").map((write) => `${write.method} ${write.route}`)).toEqual([
+      "DELETE movie/8",
+      "DELETE movie/8",
+    ]);
+  });
+
   it("refuses a plan whose record no longer holds what the plan disclosed", async () => {
     const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
     const planned = await change({
@@ -1680,6 +1704,32 @@ describe("arr_library_change delete_file", () => {
       expect.objectContaining({ method: "DELETE", route: "episodefile/2003" }),
     ]);
     expect(instances.body("sonarr", "episodefile")).toEqual([]);
+  });
+
+  it("settles a Sonarr file deletion refused with 409 failed, and sends it again on retry", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const files = await episodeFileRecords(series.reference);
+    instances.failRoute("sonarr", "episodefile/2001", 409, "DELETE");
+    const intent = {
+      intent: "delete_file",
+      mode: "apply",
+      files: [requireReference(files[0]?.reference, "episode file")],
+    };
+
+    const refused = await change(intent);
+    expect(outcomeFor(refused, "sonarr").items?.[0]?.error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+    });
+    expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+
+    instances.healRoute("sonarr", "episodefile/2001");
+    const retried = await change(intent);
+    expect(retried.status).toBe("ok");
+    expect(writes("sonarr").map((write) => `${write.method} ${write.route}`)).toEqual([
+      "DELETE episodefile/2001",
+      "DELETE episodefile/2001",
+    ]);
   });
 
   it("leaves a deletion that reached nothing retryable with the same input", async () => {
