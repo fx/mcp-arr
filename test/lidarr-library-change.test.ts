@@ -744,6 +744,52 @@ describe("Lidarr deletions", () => {
     expect(writesSince(before)).toEqual([]);
   });
 
+  it("refuses a mixed deletion with the album's artist read's own error when only that read fails", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    // The artist's first two reads fail: the one that finds the claim, and the
+    // one made for the album under it. Its own read as a selected record
+    // succeeds.
+    lidarr.fail({
+      method: "GET",
+      route: `artist/${recordedArtist}`,
+      status: 429,
+      body: {},
+      times: 2,
+    });
+
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference, artist.reference],
+      deleteFiles: false,
+      addImportListExclusion: true,
+    });
+
+    expect(outcome(result).error).toMatchObject({ code: "rate_limit", recoverable: true });
+    expect(lidarr.writes).toEqual([]);
+  });
+
+  it("deletes an album beside one that names no artist when the selection names no artist", async () => {
+    const one = await albumRecord(albumOne);
+    const two = await albumRecord(albumTwo);
+    // An album record naming no artist: an unobserved state.
+    lidarr.patchAlbum(albumOne, { artistId: undefined });
+
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [one.reference, two.reference],
+      deleteFiles: false,
+      addImportListExclusion: true,
+    });
+
+    expect(result.applications[0]?.items?.map((item) => item.status)).toEqual(["error", "ok"]);
+    expect(lidarr.writes.map((write) => `${write.method} ${write.route}`)).toEqual([
+      `DELETE album/${albumTwo}`,
+    ]);
+  });
+
   it("refuses a selection naming an artist when a read of one of its records fails, sending nothing", async () => {
     const artist = await artistRecord();
     const album = await albumRecord(albumOne, artist.reference);
@@ -999,6 +1045,32 @@ describe("Lidarr track files", () => {
     const retried = await change(args);
     expect(retried.status).toBe("ok");
     expect(sent("DELETE", /^trackfile\//u)).toHaveLength(3);
+  });
+
+  it("refuses a selection spanning albums when one file reports no path, sending nothing", async () => {
+    const files = await trackFiles();
+    const byAlbum = new Map<string, Published>();
+    for (const file of files as readonly (Published & { lidarr?: { albumId?: number } })[]) {
+      byAlbum.set(String(file.lidarr?.albumId), file);
+    }
+    const [pathless, other] = [...byAlbum.values()];
+    // A track file whose path the instance does not report: an unobserved state.
+    const held = lidarr.trackFiles().find((file) => String(file.id) === pathless?.id);
+    if (held === undefined || other === undefined) {
+      throw new Error("Expected track files of two albums");
+    }
+    held.path = null;
+    const before = lidarr.requests.length;
+
+    const result = await change({
+      intent: "delete_file",
+      mode: "apply",
+      files: [pathless?.reference, other.reference],
+    });
+
+    expect(errorCode(result)).toBe("invalid_input");
+    expect(outcome(result).error?.message).toContain("same album");
+    expect(writesSince(before)).toEqual([]);
   });
 
   it("refuses a bulk selection spanning albums, sending nothing", async () => {

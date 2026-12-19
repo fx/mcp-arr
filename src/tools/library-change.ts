@@ -829,6 +829,8 @@ interface SettledGuard {
   observations(): readonly ReadSetObservation[];
   /** The claim key of every title found settled. */
   claims(): readonly string[];
+  /** The failure of a read of one title, where its read failed. */
+  unread(titleId: number): ToolError | undefined;
 }
 
 function settledGuard(
@@ -838,6 +840,7 @@ function settledGuard(
 ): SettledGuard {
   const profile = mediaApplicationProfiles[application];
   const titles = new Map<number, Promise<Resolved<UpstreamResource>>>();
+  const unread = new Map<number, ToolError>();
   const settled = new Map<number, string>();
   let refused: ToolError | undefined;
 
@@ -878,10 +881,11 @@ function settledGuard(
         id,
       ).then(
         (value): Resolved<UpstreamResource> => ({ ok: true, value }),
-        (error: unknown): Resolved<UpstreamResource> => ({
-          ok: false,
-          error: toolErrorForThrown(error, application),
-        }),
+        (error: unknown): Resolved<UpstreamResource> => {
+          const failure = toolErrorForThrown(error, application);
+          unread.set(id, failure);
+          return { ok: false, error: failure };
+        },
       );
       titles.set(id, read);
     }
@@ -915,6 +919,7 @@ function settledGuard(
         value: { pendingAdd: false },
       })),
     claims: () => [...new Set(settled.values())],
+    unread: (titleId) => unread.get(titleId),
   };
 }
 
@@ -1567,10 +1572,18 @@ async function readDeletePreconditions(
     if (child) {
       const titleId = titleIdOf(resource, profile);
       if (titleId === undefined) {
+        // Nothing is sent for it either way; it refuses the whole selection
+        // only where the selection also names a title its deletion could reach.
         unfiledChild = true;
-      } else {
-        childTitles.add(titleId);
+        const failure = createToolError({
+          code: "unexpected_response",
+          message: `${application}: this record could not be read as under any ${profile.record.kind}, and nothing was sent for it`,
+          application,
+        });
+        items.push({ reference, error: failure, observation: unreadable(failure) });
+        continue;
       }
+      childTitles.add(titleId);
     }
     const unclaimed = await guard.check(resource, checked.value);
     if (unclaimed !== undefined) {
@@ -1637,7 +1650,8 @@ async function readDeletePreconditions(
   // is never taken as unrelated. One whose read failed sends nothing itself,
   // and refuses a selection that also names a title its deletion could reach,
   // with the read's own failure, so whether retrying can help is kept. One
-  // whose record names none would be sent, so it refuses any selection.
+  // whose record names none sends nothing either, and refuses a selection
+  // only where it names a title too.
   if (unreadChild !== undefined && selectedTitles.size > 0) {
     return blocked(unreadChild);
   }
@@ -1645,7 +1659,7 @@ async function readDeletePreconditions(
   if (refusal !== undefined) {
     return blocked(refusal);
   }
-  if (unfiledChild) {
+  if (unfiledChild && selectedTitles.size > 0) {
     return blocked(
       createToolError({
         code: "unexpected_response",
@@ -1663,7 +1677,10 @@ async function readDeletePreconditions(
   // of the overlapping titles it is.
   const overlaps = [...childTitles].filter((id) => selectedTitles.has(id));
   if (overlaps.length > 0) {
-    const unread = overlaps.map((id) => unreadTitles.get(id)).find((error) => error !== undefined);
+    // A title's own read, or the read of it made for a record under it.
+    const unread = overlaps
+      .map((id) => unreadTitles.get(id) ?? guard.unread(id))
+      .find((error) => error !== undefined);
     if (unread !== undefined) {
       return blocked(unread);
     }
@@ -1887,6 +1904,11 @@ interface SelectedFile {
 interface ReadFilesResult {
   readonly items: readonly SelectedItem[];
   readonly selected: readonly SelectedFile[];
+  /**
+   * Every file whose parent is known, the refused ones too, so a selection is
+   * grouped by every record it names and not only by the files it keeps.
+   */
+  readonly grouped: readonly { readonly kind: MediaFileKind; readonly parentId: number }[];
 }
 
 /**
@@ -1904,6 +1926,7 @@ async function readFiles(
 ): Promise<ReadFilesResult> {
   const items: SelectedItem[] = [];
   const selected: SelectedFile[] = [];
+  const grouped: { kind: MediaFileKind; parentId: number }[] = [];
 
   for (const reference of references) {
     const identity = resolveFileIdentity(invocation, application, reference);
@@ -1926,6 +1949,11 @@ async function readFiles(
       continue;
     }
 
+    const parentId = fileParentId(identity.value.kind, resource);
+    if (parentId !== undefined) {
+      grouped.push({ kind: identity.value.kind, parentId });
+    }
+
     if (
       depends === "identity" &&
       mediaApplicationProfiles[application].deletionObservesPath &&
@@ -1936,7 +1964,6 @@ async function readFiles(
       continue;
     }
 
-    const parentId = fileParentId(identity.value.kind, resource);
     if (parentId === undefined) {
       const failure = conflict(
         invocation,
@@ -1950,7 +1977,7 @@ async function readFiles(
     items.push({ reference, observation: fileState(identity.value.kind, resource, depends) });
   }
 
-  return { items, selected };
+  return { items, selected, grouped };
 }
 
 /**
@@ -1965,7 +1992,7 @@ async function readFiles(
  */
 function checkSingleParent(
   invocation: OperationInvocation,
-  selected: readonly SelectedFile[],
+  selected: readonly { readonly kind: MediaFileKind; readonly parentId: number }[],
 ): ToolError | undefined {
   const kind = selected[0]?.kind;
   if (kind === undefined) {
@@ -2071,7 +2098,7 @@ async function readFilePreconditions(
     intent.files,
     intent.intent === "delete_file" ? "identity" : "metadata",
   );
-  const grouping = checkSingleParent(invocation, read.selected);
+  const grouping = checkSingleParent(invocation, read.grouped);
   if (grouping !== undefined) {
     return blocked(grouping);
   }
