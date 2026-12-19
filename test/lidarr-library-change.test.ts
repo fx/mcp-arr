@@ -958,6 +958,27 @@ describe("Lidarr renames and moves", () => {
     });
   });
 
+  it("refuses a rename plan once either previewed path changes only by whitespace, sending nothing", async () => {
+    const artist = await artistRecord();
+    for (const field of ["existingPath", "newPath"] as const) {
+      const proposals = proposeEveryFile();
+      const planned = await change({ intent: "rename", mode: "plan", media: artist.reference });
+      expect(planned.status, field).toBe("ok");
+      // The same preview with one path gaining a trailing space, a different
+      // name on disk: an unobserved state.
+      lidarr.proposeRenames(
+        proposals.map((proposal, index) =>
+          index === 0 ? { ...proposal, [field]: `${String(proposal[field])} ` } : proposal,
+        ),
+      );
+
+      const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+
+      expect(errorCode(applied), field).toBe("stale_plan");
+      expect(sent("POST", "command"), field).toEqual([]);
+    }
+  });
+
   it("refuses an album rename planned under one artist once the album is filed under another", async () => {
     const album = await albumRecord(albumOne);
     const proposals = proposeEveryFile();

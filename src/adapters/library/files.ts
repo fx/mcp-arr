@@ -17,6 +17,7 @@ import {
   text,
   upstreamId,
   upstreamText,
+  verbatim,
 } from "./parse.js";
 
 /**
@@ -529,8 +530,10 @@ export async function readRenameProposals(
       : [
           {
             fileId,
-            existingPath: text(proposal.existingPath),
-            newPath: text(proposal.newPath),
+            // As written: a trailing space is a different name on disk, and
+            // the plan discloses and fingerprints exactly these paths.
+            existingPath: verbatim(proposal.existingPath),
+            newPath: verbatim(proposal.newPath),
           },
         ];
   });
