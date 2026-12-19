@@ -15,8 +15,14 @@ import {
 import type { ImportCandidate } from "../adapters/import/model.js";
 import type { MediaApplication } from "../adapters/library/model.js";
 import { isMediaApplication } from "../adapters/library/model.js";
+import { mediaApplicationProfiles } from "../adapters/media-application.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { createToolError, type ToolError } from "./errors.js";
+import {
+  albumImportHandler,
+  albumImportPreconditions,
+  isAlbumImportContext,
+} from "./import-albums.js";
 import { resolveCandidateReference } from "./import-references.js";
 import { projectJob } from "./jobs.js";
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
@@ -229,7 +235,11 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
   const application = invocation.application;
   if (!isMediaApplication(application)) {
     return blocked(
-      fail(invocation, "invalid_input", "manual import is a Sonarr and Radarr workflow"),
+      fail(
+        invocation,
+        "invalid_input",
+        "manual import is a workflow of the media applications only",
+      ),
     );
   }
   const input = parseInput(invocation);
@@ -237,6 +247,11 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
     return blocked(
       fail(invocation, "invalid_input", "the arguments do not match the arr_import_execute schema"),
     );
+  }
+  // An application that validates and imports an album at a time is planned
+  // and sent through its own path, which groups the selection by album.
+  if (mediaApplicationProfiles[application].importUnit === "album") {
+    return albumImportPreconditions(invocation, application, input.candidates, input.importMode);
   }
 
   const files: ValidatedFile[] = [];
@@ -378,6 +393,9 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
 
 export const importExecuteHandler: OperationHandler = async (invocation) => {
   const context = invocation.validated;
+  if (isAlbumImportContext(context)) {
+    return albumImportHandler(invocation, context);
+  }
   if (!isExecuteContext(context)) {
     return {
       status: "error",

@@ -928,8 +928,8 @@ const definitions = [
     "queue.resolve.route_to_manual_import",
     "arr_queue_resolve",
     "route_to_manual_import",
-    // Not Lidarr's yet: it hands a download on to manual import, and the
-    // change that extends Lidarr's import through execution adds Lidarr here.
+    // Not Lidarr's yet: it hands a download on to manual import, and a later
+    // change adds Lidarr here.
     media,
     // Declared `read` because that is what it is: the transition sends no
     // upstream request and changes nothing, answering with the import
@@ -989,7 +989,7 @@ const definitions = [
   // operator's filesystem and, for a tracked download in any mode but `copy`,
   // may consume the source. The handler discloses which of those this
   // particular call reaches; the declaration is about what the operation is.
-  define("import.execute", "arr_import_execute", undefined, media, "destructive", {
+  define("import.execute", "arr_import_execute", undefined, acquisition, "destructive", {
     handler: importExecuteHandler,
     readPreconditions: importExecutePreconditions,
   }),
