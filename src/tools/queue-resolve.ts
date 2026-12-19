@@ -447,11 +447,13 @@ async function readItem(
 
   let current: QueueItem | undefined;
   try {
-    // A row naming no record, where the application acts on whole downloads,
-    // is looked for in one read of the whole queue: no scoped read can find
-    // it, and a miss in a read that did not hold the whole queue is not the
-    // row gone.
-    if (profile.downloadScope.kind === "download" && resolved.value.mediaId === undefined) {
+    // Where the application acts on whole downloads, the row is found in one
+    // read of the whole queue, shared by the selection: a queue id is a hash,
+    // so only that read can show no other row — filed under another artist,
+    // which a scoped read would miss — carries the same one, and a row naming
+    // no record no scoped read can find at all. A read that did not hold the
+    // whole queue shows neither.
+    if (profile.downloadScope.kind === "download") {
       const read = await snapshot();
       if (read.status !== "complete") {
         return {
@@ -460,11 +462,27 @@ async function readItem(
           error: toolError(
             "conflict",
             application,
-            "that queue item names no record, and the queue did not answer whole within this server's queue scan bound, so whether it is still queued is not established; nothing was sent",
+            "the queue did not answer whole within this server's queue scan bound, so whether this queue item is still queued, and its id its own, is not established; nothing was sent",
           ),
         };
       }
-      current = read.rows.find((row) => row.context.queueItemId === resolved.value.queueItemId);
+      const rows = read.rows.filter(
+        (row) => row.context.queueItemId === resolved.value.queueItemId,
+      );
+      if (rows.length > 1) {
+        return {
+          status: "error",
+          reference,
+          error: toolError(
+            "conflict",
+            application,
+            "more than one queue item carries this queue item's id, so which one resolving it acts on is not established; nothing was sent",
+          ),
+        };
+      }
+      // Filed under another record than the reference names is a row that
+      // moved, as the scoped read this replaces would have found it gone.
+      current = rows.find((row) => row.context.mediaId === resolved.value.mediaId);
     } else {
       current = await readQueueDetails(
         invocation.adapter.client,

@@ -469,7 +469,7 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(lidarr)).toEqual([]);
   });
 
-  it("resolves every remaining queue intent with its exact request, pending ones without the download read", async () => {
+  it("resolves every remaining queue intent with its exact request, from one read of the queue", async () => {
     const completed = {
       ...row(501, 7, 32, "example-download-9"),
       status: "completed",
@@ -525,10 +525,9 @@ describe("Lidarr downloads of several albums", () => {
       expect(deletes(lidarr), intent).toEqual([
         { route: method === "POST" ? "queue/grab/501" : "queue/501", method, query },
       ]);
-      // Only a tracked download is read whole; a pending release is one row.
-      expect(queuePages(lidarr, before), intent).toEqual(
-        intent === "change_category_mark_imported" ? [["1", "5000"]] : [],
-      );
+      // Each reads the whole queue once: a tracked row for its download, and a
+      // pending release to show its queue id is its own.
+      expect(queuePages(lidarr, before), intent).toEqual([["1", "5000"]]);
     }
   });
 
@@ -653,7 +652,7 @@ describe("Lidarr downloads of several albums", () => {
 
   it("reconciles a lost pending removal from the row's own read, however long the queue", async () => {
     const held = pending(501, 7, 32);
-    let rows = [held, ...filler(5_000)];
+    let rows = [held, ...filler(4_999)];
     const { watched, validated } = watchValidated();
     const { context, state } = await stub(() => rows, { loseQueueAnswers: true }, watched);
     const reference = await queueReference(context, 501);
@@ -924,6 +923,37 @@ describe("Lidarr downloads of several albums", () => {
       items: [first, second],
     });
     expect(onlyOutcome(applied).items).toHaveLength(1);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("refuses a pending release whose queue id another artist's row also carries, sending nothing", async () => {
+    let rows: Row[] = [pending(501, 7, 32)];
+    const { context, lidarr } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    rows = [...rows, row(501, 30, 118, "example-download-30")];
+    for (const intent of ["remove_pending", "force_pending_grab"] as const) {
+      const applied = await call(queueResolve, context, {
+        intent,
+        mode: "apply",
+        items: [reference],
+      });
+      const outcome = onlyOutcome(applied);
+      expect(outcome.items?.[0]?.error?.code ?? outcome.error?.code, intent).toBe("conflict");
+    }
+    expect(queueWrites(lidarr)).toEqual([]);
+  });
+
+  it("sends a pending release whose queue id is its own", async () => {
+    const { context, lidarr } = await stub(() => [pending(501, 7, 32), ...filler(3)]);
+    const reference = await queueReference(context, 501);
+
+    const applied = await call(queueResolve, context, {
+      intent: "remove_pending",
+      mode: "apply",
+      items: [reference],
+    });
+    expect(onlyOutcome(applied).status).toBe("ok");
     expect(queueWrites(lidarr)).toEqual(["queue/501"]);
   });
 
