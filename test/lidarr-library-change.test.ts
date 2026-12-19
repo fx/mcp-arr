@@ -925,8 +925,13 @@ describe("Lidarr deletions", () => {
 
     // The album's read fails, so whether it is under the artist is not known;
     // and the artist's read fails, so it was never read at all.
-    for (const route of [`album/${albumOne}`, `artist/${recordedArtist}`]) {
-      lidarr.fail({ method: "GET", route, status: 503, body: { message: "x" }, times: 1 });
+    // Every read of it fails: the claim lookup's, and each made under the
+    // claim, so the refusal is the read's own and not the overlap's.
+    for (const [route, times] of [
+      [`album/${albumOne}`, 2],
+      [`artist/${recordedArtist}`, 3],
+    ] as const) {
+      lidarr.fail({ method: "GET", route, status: 503, body: { message: "x" }, times });
       const result = await change({
         intent: "delete_media",
         mode: "apply",
@@ -935,6 +940,7 @@ describe("Lidarr deletions", () => {
         addImportListExclusion: true,
       });
       expect(result.status, route).toBe("error");
+      expect(errorCode(result), route).toBe("unexpected_response");
       expect(result.applications[0]?.items, route).toBeUndefined();
     }
     expect(writesSince(before)).toEqual([]);
@@ -1034,6 +1040,88 @@ describe("Lidarr renames and moves", () => {
     expect(planned.status).toBe("ok");
     expect(JSON.stringify(planned)).not.toContain(lidarr.apiKey);
     expect(disclosure(planned)).toContain("[withheld: contained a configured credential]");
+  });
+
+  it("scrubs a URL from a disclosed name, and withholds a proposed path that carries one", async () => {
+    const artist = await artistRecord();
+    // Instance-written text carrying URL credentials: an unobserved state.
+    heldArtist().artistName = "https://user:password@example.invalid";
+    const [file] = lidarr.trackFiles().filter((held) => held.albumId === albumOne);
+    lidarr.proposeRenames([
+      {
+        artistId: file?.artistId,
+        albumId: file?.albumId,
+        trackNumbers: [1],
+        trackFileId: file?.id,
+        existingPath: file?.path,
+        newPath: "smb://user:secret@files.example.invalid/01.flac",
+      },
+    ]);
+
+    const planned = await change({ intent: "rename", mode: "plan", media: artist.reference });
+    expect(planned.status).toBe("ok");
+    const serialized = JSON.stringify(planned);
+    expect(serialized).not.toContain("password");
+    expect(serialized).not.toContain("secret");
+    // A plain path is quoted as the instance wrote it.
+    expect(disclosure(planned)).toContain(String(file?.path));
+  });
+
+  it("refuses a rename whose artist cannot be claimed, in plan and apply, starting nothing", async () => {
+    const cases = [
+      {
+        name: "an album naming no artist",
+        code: "conflict",
+        set: () => lidarr.patchAlbum(albumOne, { artistId: undefined }),
+      },
+      {
+        name: "an artist that cannot be read",
+        code: "unexpected_response",
+        set: () =>
+          lidarr.fail({ method: "GET", route: `artist/${recordedArtist}`, status: 503, body: {} }),
+      },
+      {
+        name: "an artist naming no MusicBrainz id",
+        code: "unexpected_response",
+        set: () => {
+          delete heldArtist().foreignArtistId;
+        },
+      },
+    ];
+    for (const { name, code, set } of cases) {
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
+      const fresh = name.startsWith("an artist naming")
+        ? (await artistRecord()).reference
+        : (await albumRecord(albumOne)).reference;
+      set();
+      for (const mode of ["plan", "apply"]) {
+        const result = await change({ intent: "rename", mode, media: fresh });
+        expect(errorCode(result), `${name} ${mode}`).toBe(code);
+      }
+      expect(sent("POST", "command"), name).toEqual([]);
+    }
+  });
+
+  it("renames and deletes under an artist whose add options are still pending", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    // An artist still being added: an unobserved state. Only adds, monitoring,
+    // and edits wait for it to settle.
+    lidarr.rearm(Number(recordedArtist));
+
+    const renamed = await change({ intent: "rename", mode: "apply", media: artist.reference });
+    expect(renamed.status).toBe("ok");
+    const deleted = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference],
+      deleteFiles: false,
+      addImportListExclusion: true,
+    });
+    expect(deleted.status).toBe("ok");
+    expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
   });
 
   it("names the artist or album a rename acts on, and refuses its plan once that name changes", async () => {

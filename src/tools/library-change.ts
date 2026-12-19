@@ -1,3 +1,4 @@
+import { maxTitleLength, safeUpstreamText } from "../adapters/activity/parse.js";
 import {
   type AddMediaRequest,
   addMediaPayload,
@@ -2615,16 +2616,25 @@ function describeProposals(
 ): readonly string[] {
   return proposals.map((proposal) => {
     const from =
-      shownText(proposal.existingPath, withhold) ?? "a path this instance did not report";
-    const to = shownText(proposal.newPath, withhold) ?? "a path this instance did not report";
+      shownPath(proposal.existingPath, withhold) ?? "a path this instance did not report";
+    const to = shownPath(proposal.newPath, withhold) ?? "a path this instance did not report";
     return `rename ${from} to ${to}`;
   });
 }
 
-/** Instance-written text as a disclosure quotes it: whole, unless it carries a configured key. */
-function shownText(value: string | undefined, withhold: ConfiguredKeyCheck): string | undefined {
-  return publishableText(value, withhold, (text) => text);
+/**
+ * A proposed path as a disclosure quotes it: as the instance wrote it, so the
+ * plan names exactly the file it renames, unless it carries a URL, credential
+ * syntax, or a configured key, which no path on disk needs.
+ */
+function shownPath(value: string | undefined, withhold: ConfiguredKeyCheck): string | undefined {
+  return value !== undefined && urlOrCredential.test(value)
+    ? "[withheld: a path carrying a URL or a credential]"
+    : publishableText(value, withhold, (text) => text);
 }
+
+/** A URL scheme, or a user and password before an `@`. */
+const urlOrCredential = /\b[a-z][a-z0-9+.-]*:\/\/|[^\s\\/@:]+:[^\s\\/@]*@/iu;
 
 /**
  * Reads what a rename would do, without renaming anything.
@@ -2697,8 +2707,11 @@ async function readRenamePreconditions(
   }
 
   const title =
-    shownText(recordTitle(resource), invocation.adapter.client.carriesConfiguredKey) ??
-    "the selected record";
+    safeUpstreamText(
+      recordTitle(resource),
+      invocation.adapter.client.carriesConfiguredKey,
+      maxTitleLength,
+    ) ?? "the selected record";
   const scope = `${proposals.length} file(s)`;
   const context: CommandContext = {
     kind: contextKind,
