@@ -15,12 +15,21 @@ import {
 } from "../../adapters/library/changes.js";
 import { canonicalMetadataId } from "../../adapters/library/model.js";
 import type { LibraryTitle } from "../../adapters/library/titles.js";
-import { mediaApplicationProfiles } from "../../adapters/media-application.js";
+import {
+  mediaApplicationProfiles,
+  type TitleRecordKind,
+} from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaDefaults, MediaKindDefaults } from "../../config/environment.js";
 import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
-import { isUnheld, runWithClaims, titleLockKey, unheld } from "../../state/title-locks.js";
+import {
+  isUnheld,
+  runWithClaims,
+  titleLockKey,
+  type Unheld,
+  unheld,
+} from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -593,7 +602,7 @@ async function addChild(
   context: MediaContext,
   adapter: ApplicationAdapter,
   request: AddRequest,
-  parent: string,
+  parent: TitleRecordKind,
 ): Promise<DeclaredAddResult> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
@@ -617,7 +626,7 @@ async function addChild(
       return failed(mediaError(kind, "unexpected_response"));
     }
     const missing = unheld(held, [titleLockKey(parent, parentId)]);
-    return missing ?? decideChild(context, adapter, request, candidate, parentId);
+    return missing ?? decideChild(context, adapter, request, candidate, parentId, held);
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
 }
@@ -629,7 +638,10 @@ async function addChild(
  * already in the library; unmonitored, and it is monitored and searched for;
  * none, and it is created, under the title as its own record reads where the
  * library holds the title, or with the title, with the kind's defaults, where
- * it does not. Under a title the library holds, nothing is sent until that
+ * it does not. A record the library already holds is written under the title
+ * it is filed under, whatever title the lookup now names, so that title's
+ * claim is taken too before anything is decided. Under a title the library
+ * holds, nothing is sent until that
  * title has finished applying its own add, whose pending actions would undo
  * what this call did, and no default is consulted.
  */
@@ -639,7 +651,8 @@ async function decideChild(
   request: AddRequest,
   candidate: LookupCandidate,
   parentId: string,
-): Promise<DeclaredAddResult> {
+  held: readonly string[],
+): Promise<DeclaredAddResult | Unheld> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
   const application = mediaApplicationProfiles[route.application];
@@ -658,6 +671,22 @@ async function decideChild(
   if (record.value !== undefined && route.library.held(record.value)) {
     return succeeded(request, candidate, "already_in_library", undefined);
   }
+  if (record.value !== undefined) {
+    // Held unmonitored: monitored under the title it is filed under, whose
+    // claim and settled state decide it, not the one the lookup names.
+    const filed = record.value.parent;
+    if (filed?.externalId === undefined) {
+      return failed(mediaError(kind, "unexpected_response"));
+    }
+    const missing = unheld(held, [titleLockKey(parentKind, filed.externalId)]);
+    if (missing !== undefined) {
+      return missing;
+    }
+    const title = await settledTitle(adapter, kind, parentKind, filed.id, filed.externalId);
+    return "error" in title
+      ? failed(title.error)
+      : monitorChild(adapter, request, candidate, record.value, title.warnings);
+  }
 
   const found = await attempt(kind, () => findTitle(client, route.application, parentId));
   if (!found.ok) {
@@ -665,39 +694,53 @@ async function decideChild(
   }
   const parentRecord = found.value;
   if (parentRecord === undefined) {
-    // A record of the album with no artist the library can be asked for is
-    // one filed under an artist stored under another spelling of its id.
-    if (record.value !== undefined) {
-      return failed(mediaError(kind, "unexpected_response"));
-    }
     return createChild(context, adapter, request, candidate, { status: "new", parentId });
   }
+  const title = await settledTitle(adapter, kind, parentKind, parentRecord.id, parentId);
+  return "error" in title
+    ? failed(title.error)
+    : createChild(context, adapter, request, candidate, {
+        status: "existing",
+        resource: title.resource,
+        warnings: title.warnings,
+      });
+}
 
-  // Read by its own id: the record the settled-artist guard reads, and the
-  // one sent.
+/**
+ * A title the library holds, read by its own id — the record the
+ * settled-artist guard reads, and the one an add under it sends — once it has
+ * finished applying its own add and names the metadata id it is claimed by.
+ */
+async function settledTitle(
+  adapter: ApplicationAdapter,
+  kind: DeclaredKind,
+  titleKind: TitleRecordKind,
+  id: number,
+  metadataId: string,
+): Promise<
+  | { readonly resource: UpstreamResource; readonly warnings: readonly string[] }
+  | { readonly error: MediaError }
+> {
+  const route = declaredKindProfiles[kind];
+  const field = mediaApplicationProfiles[route.application].childAdd?.parentMetadataIdField;
   const title = await attempt(kind, () =>
-    readRecordResource(client, route.application, parentKind, parentRecord.id),
+    readRecordResource(adapter.client, route.application, titleKind, id),
   );
   if (!title.ok) {
-    return failed(title.error);
+    return { error: title.error };
   }
-  const stored = title.value[childAdd.parentMetadataIdField];
+  const stored = field === undefined ? undefined : title.value[field];
   if (
     hasPendingAddOptions(title.value) ||
     typeof stored !== "string" ||
-    canonicalMetadataId(stored) !== canonicalMetadataId(parentId)
+    canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)
   ) {
-    return failed(mediaError(kind, "conflict"));
+    return { error: mediaError(kind, "conflict") };
   }
-  const warnings = title.value.monitored === false ? [unmonitoredParentWarning] : [];
-  if (record.value !== undefined) {
-    return monitorChild(adapter, request, candidate, record.value, warnings);
-  }
-  return createChild(context, adapter, request, candidate, {
-    status: "existing",
+  return {
     resource: title.value,
-    warnings,
-  });
+    warnings: title.value.monitored === false ? [unmonitoredParentWarning] : [],
+  };
 }
 
 /** Where an added record is filed: under a title the library holds, or with a new one. */

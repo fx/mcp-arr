@@ -516,3 +516,39 @@ describe("music adds of one artist, one at a time", () => {
     expect(state.titleLocks.size).toBe(0);
   });
 });
+
+describe("an album held unmonitored under another artist than the lookup names", () => {
+  it("claims and guards the artist the library holds it under, refusing while that artist is pending", async () => {
+    // Album 63 held unmonitored under artist 17, and a lookup of its id
+    // nesting the recorded artist 18 instead: an unobserved state built from
+    // recorded records.
+    lidarr.patchAlbum(heldAlbumId, { monitored: false });
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Row[];
+    const other = lidarr.artists().find((record) => record.id === 18);
+    const stored = lidarr.artists().find((record) => record.id === heldArtistId);
+    const candidate = recorded.find((record) => record.foreignAlbumId === heldAlbum);
+    lidarr.fail({
+      method: "GET",
+      route: "album/lookup",
+      status: 200,
+      body: [{ ...candidate, id: heldAlbumId, artistId: 18, artist: other }],
+    });
+    // The artist the album is filed under is still applying its own add.
+    lidarr.rearm(heldArtistId);
+
+    const refused = await add("album", heldAlbum);
+
+    expect(codes(refused)).toEqual(["conflict"]);
+    expect(writesSince(0)).toEqual([]);
+    expect(sent("GET", `artist/${heldArtistId}`).length).toBeGreaterThan(0);
+    expect(state.titleLocks.size).toBe(0);
+
+    lidarr.settle(heldArtistId);
+    const added = await add("album", heldAlbum);
+    expect(codes(added)).toEqual([]);
+    expect(added.outcome).toBe("added");
+    expect(writesSince(0).map((write) => write.route)).toEqual(["album/monitor", "command"]);
+    expect(stored?.addOptions).toBeUndefined();
+  });
+});
