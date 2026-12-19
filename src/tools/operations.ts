@@ -22,7 +22,11 @@ import { importExecuteHandler, importExecutePreconditions } from "./import-execu
 import { importInspectHandler } from "./import-inspect.js";
 import { jobCancelHandler, jobCancelPreconditions, jobGetHandler } from "./jobs.js";
 import { libraryQueryHandler } from "./library.js";
-import { libraryChangeHandler, libraryChangePreconditions } from "./library-change.js";
+import {
+  libraryChangeClaims,
+  libraryChangeHandler,
+  libraryChangePreconditions,
+} from "./library-change.js";
 import type { ProjectedToolName, ToolName } from "./names.js";
 import { queueResolveHandler, queueResolvePreconditions } from "./queue-resolve.js";
 import type { Effect, ItemOutcome } from "./results.js";
@@ -167,6 +171,15 @@ export type PreconditionReader = (invocation: OperationInvocation) => Promise<Pr
 
 export type OperationHandler = (invocation: OperationInvocation) => Promise<OperationOutcome>;
 
+/**
+ * The claims an apply is expected to need, read before any is held: one key per
+ * title it writes to, as `titleLockKey` builds it. A guess, not a
+ * decision — the precondition read that runs under them reports the titles it
+ * actually found, and the dispatcher takes any it does not hold before
+ * anything is sent — so a reader that cannot tell names nothing.
+ */
+export type ClaimReader = (invocation: OperationInvocation) => Promise<readonly string[]>;
+
 interface OperationBlueprint<TId extends string> {
   readonly id: TId;
   /**
@@ -217,6 +230,8 @@ interface OperationBlueprint<TId extends string> {
   readonly upstream: OperationUpstreamNeed;
   readonly handler: OperationHandler;
   readonly readPreconditions: PreconditionReader | undefined;
+  /** The claims an apply holds while it validates and writes, where it takes any. */
+  readonly claims: ClaimReader | undefined;
 }
 
 export type OperationUpstreamNeed = "required" | "local_first";
@@ -225,6 +240,7 @@ interface DefineOptions {
   readonly minimumVersions?: Readonly<Partial<Record<ApplicationId, string>>>;
   readonly handler?: OperationHandler;
   readonly readPreconditions?: PreconditionReader;
+  readonly claims?: ClaimReader;
   readonly upstream?: OperationUpstreamNeed;
 }
 
@@ -274,6 +290,7 @@ function define<const TId extends string>(
     upstream: options.upstream ?? "required",
     handler: options.handler ?? unsupportedOperationHandler,
     readPreconditions: options.readPreconditions,
+    claims: options.claims,
   };
 }
 
@@ -313,6 +330,7 @@ const importInspect: DefineOptions = { handler: importInspectHandler };
 const libraryChange: DefineOptions = {
   handler: libraryChangeHandler,
   readPreconditions: libraryChangePreconditions,
+  claims: libraryChangeClaims,
 };
 
 /**
@@ -390,9 +408,9 @@ const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
 /**
  * The media applications the library writes below that name `libraryWrites`
  * serve: Sonarr, Radarr, and Lidarr. Written out for the same reason, so a
- * library write extended to Lidarr is one named here, and one that is not — an
- * add, a deletion, a file deletion, a rename, a move, a file-metadata edit —
- * still refuses it.
+ * library write extended to Lidarr is one named here, and one that is not — a
+ * deletion, a file deletion, a rename, a move, a file-metadata edit — still
+ * refuses it.
  */
 const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
 
@@ -896,7 +914,7 @@ const definitions = [
     "queue.resolve.ignore_tracking",
     "arr_queue_resolve",
     "ignore_tracking",
-    media,
+    acquisition,
     "mutate",
     queueResolve,
   ),
@@ -904,7 +922,7 @@ const definitions = [
     "queue.resolve.remove_from_client_and_delete_data",
     "arr_queue_resolve",
     "remove_from_client_and_delete_data",
-    media,
+    acquisition,
     "destructive",
     queueResolve,
   ),
@@ -912,7 +930,7 @@ const definitions = [
     "queue.resolve.blocklist_and_remove",
     "arr_queue_resolve",
     "blocklist_and_remove",
-    media,
+    acquisition,
     "destructive",
     queueResolve,
   ),
@@ -920,7 +938,7 @@ const definitions = [
     "queue.resolve.change_category_mark_imported",
     "arr_queue_resolve",
     "change_category_mark_imported",
-    media,
+    acquisition,
     "mutate",
     queueResolve,
   ),
@@ -928,6 +946,8 @@ const definitions = [
     "queue.resolve.route_to_manual_import",
     "arr_queue_resolve",
     "route_to_manual_import",
+    // Not Lidarr's yet: it hands a download on to manual import, and a later
+    // change adds Lidarr here.
     media,
     // Declared `read` because that is what it is: the transition sends no
     // upstream request and changes nothing, answering with the import
@@ -942,7 +962,7 @@ const definitions = [
     "queue.resolve.force_pending_grab",
     "arr_queue_resolve",
     "force_pending_grab",
-    media,
+    acquisition,
     "start_job",
     queueResolve,
   ),
@@ -950,7 +970,7 @@ const definitions = [
     "queue.resolve.remove_pending",
     "arr_queue_resolve",
     "remove_pending",
-    media,
+    acquisition,
     "mutate",
     queueResolve,
   ),
@@ -958,7 +978,7 @@ const definitions = [
     "queue.resolve.blocklist_pending",
     "arr_queue_resolve",
     "blocklist_pending",
-    media,
+    acquisition,
     "mutate",
     queueResolve,
   ),
@@ -997,7 +1017,7 @@ const definitions = [
     "library.change.add_media",
     "arr_library_change",
     "add_media",
-    media,
+    libraryWrites,
     "mutate",
     libraryChange,
   ),

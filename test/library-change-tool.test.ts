@@ -493,6 +493,104 @@ describe("arr_library_change add_media", () => {
     });
   });
 
+  it("answers a Sonarr add's plan and apply exactly as it did before Lidarr adds", async () => {
+    const candidate = await lookupCandidate("sonarr", "Example New Series");
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const rootFolder = requireReference(series.rootFolder?.reference, "root folder");
+    const qualityProfile = requireReference(series.qualityProfile?.reference, "quality profile");
+
+    const planned = await change({
+      intent: "add_media",
+      mode: "plan",
+      application: "sonarr",
+      lookup: candidate.reference,
+      rootFolder,
+      qualityProfile,
+      monitor: "all",
+      searchOnAdd: false,
+    });
+    const applied = await change({ mode: "apply", plan: planReference(planned) });
+
+    // The whole of both answers, as main gave them: no warnings member added
+    // anywhere, and the same read-set fingerprints.
+    const added = {
+      application: "sonarr",
+      severity: "consequential",
+      summary: "add “Example New Series” to the library",
+    };
+    const answered = [{ application: "sonarr", status: "ok", warnings: [] }];
+    expect(planned).toEqual({
+      status: "ok",
+      applications: answered,
+      warnings: [],
+      errors: [],
+      mutation: {
+        requestedEffects: [added],
+        predictedEffects: [added],
+        readSet: [
+          { key: `lookup:${candidate.reference}`, digest: "19df51b4c864874009f781a11b2c8b51" },
+          { key: `qualityProfile:${qualityProfile}`, digest: "790bdf6af3a8239262e163639a2ad7d9" },
+          { key: `rootFolder:${rootFolder}`, digest: "105c3989c6364d4cb0f1f7167faa2e26" },
+        ],
+        plan: planReference(planned),
+      },
+    });
+    expect(applied).toEqual({
+      status: "ok",
+      applications: answered,
+      warnings: [],
+      errors: [],
+      mutation: {
+        requestedEffects: [added],
+        predictedEffects: [],
+        receipt: { reference: expect.stringMatching(/^apl_/u), state: "succeeded" },
+      },
+    });
+  });
+
+  it("refuses Lidarr's add options for Sonarr and Radarr as unsupported, writing nothing", async () => {
+    const candidates = {
+      sonarr: await lookupCandidate("sonarr", "Example New Series"),
+      radarr: await lookupCandidate("radarr", "Example Unadded Movie"),
+    };
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const movie = (await movieRecords())[0];
+    const configuration = {
+      sonarr: {
+        rootFolder: requireReference(series.rootFolder?.reference, "root folder"),
+        qualityProfile: requireReference(series.qualityProfile?.reference, "quality profile"),
+      },
+      radarr: {
+        rootFolder: requireReference(movie?.rootFolder?.reference, "root folder"),
+        qualityProfile: requireReference(movie?.qualityProfile?.reference, "quality profile"),
+      },
+    };
+
+    for (const application of ["sonarr", "radarr"] as const) {
+      const base = {
+        intent: "add_media",
+        mode: "apply",
+        application,
+        lookup: candidates[application].reference,
+        ...configuration[application],
+        monitor: "all",
+        searchOnAdd: false,
+      };
+      for (const [label, extra] of [
+        // Any configuration reference: it is refused before it is resolved.
+        ["metadataProfile", { metadataProfile: configuration[application].qualityProfile }],
+        ["monitorNewItems", { monitorNewItems: "none" }],
+        ["latest", { monitor: "latest" }],
+        ["first", { monitor: "first" }],
+      ] as const) {
+        const result = await change({ ...base, ...extra });
+        expect(result.status, `${application} ${label}`).toBe("error");
+        expect(errorCodes(result), `${application} ${label}`).toEqual(["unsupported_capability"]);
+      }
+      expect(writes(application), application).toEqual([]);
+    }
+  });
+
   it("launches a search only when the caller asked for one", async () => {
     const candidate = await lookupCandidate("radarr", "Example Unadded Movie");
     const movie = (await movieRecords())[0];

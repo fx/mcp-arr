@@ -48,13 +48,14 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `blocklist_and_remove` MUST require an explicit replacement-search choice of allow or suppress.
 - `change_category_mark_imported` MUST be compiled without also requesting client removal.
 - `ignore_tracking` MUST be compiled without removal, blocklist, or category-change flags.
-- A plan to resolve a tracked download, or to mark its history failed, that covers several library records, such as a Lidarr download of several albums or of several artists' albums, MUST list every record the action affects, established from every row or record of that download rather than from one artist's, MUST refuse as `conflict` when that set cannot be read completely within the server's read bound, and where a replacement search is allowed MUST disclose that it may cover each artist the download covers.
+- Where an application's queue resolution acts on a whole download rather than on one queue item — Lidarr, whose queue lists one row per album of a download — resolving a queue item whose download spans several queue items, such as a download of several albums or of several artists' albums, MUST be refused as `conflict` with nothing sent, until a later change defines the shared outcome such a download's rows need; the download's extent MUST be established from the whole queue rather than from one artist's rows, and MUST be refused as `conflict` when the queue cannot be read completely within the server's read bound. Sonarr and Radarr resolve the selected queue item alone, as before. [0041](../../changes/0041-lidarr-acquisition-and-import.md) gives the reason: deleting one row acts on every row of the download, so several selected rows of it would share one request, one outcome, and one reconciliation.
+- A plan to mark a tracked download's history failed that covers several library records, such as a Lidarr download of several albums or of several artists' albums, MUST list every record the action affects, established from every record of that download rather than from one artist's, MUST refuse as `conflict` when that set cannot be read completely within the server's read bound, and where a replacement search is allowed MUST disclose that it may cover each artist the download covers.
 
 #### Scenario: Resolve one album of a multi-album download
 
 - **GIVEN** a failed Lidarr download covers two albums and is listed as two queue rows
 - **WHEN** the caller plans `blocklist_and_remove` for one row
-- **THEN** the plan lists both albums as removed from the queue, and the request sends all four delete flags explicitly
+- **THEN** the plan is refused as `conflict`, nothing is sent, and the refusal tells the caller to resolve the download in Lidarr directly
 
 #### Scenario: Blocklist without replacement search
 
@@ -156,3 +157,4 @@ None.
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-12-18 | Lidarr activity reads added: per-application tracked states and events, unsupported media filters refused, scoped reads kept on paged routes, and unmodelled protocols reported as unknown | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
 | 2026-12-18 | Resolution of a download covering several records required to list every record it acts on, established from the whole download, and refused when that cannot be read within the bound | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
+| 2026-12-19 | Resolution of a queue item whose download spans several queue items refused until shared outcomes are defined; the listing requirement kept for marking such a download's history failed | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |

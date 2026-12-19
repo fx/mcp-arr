@@ -6,6 +6,7 @@ import {
   mintBlocklistReference,
   mintHistoryReference,
   mintQueueReference,
+  queueDownloadCheck,
   resolveBlocklistReference,
   resolveHistoryReference,
   resolveQueueReference,
@@ -83,8 +84,8 @@ function trackedItem(overrides: Partial<QueueItem> = {}): QueueItem {
       protocol: "torrent",
       downloadClient: "Example Client",
       // A salted digest, not the client's identifier — but planted with the
-      // canary anyway, because the assertion is that nothing from `origin`
-      // reaches a reference at all.
+      // canary anyway, because the assertion is that nothing readable from
+      // `origin` reaches a reference: only a one-way check of the digest.
       downloadIdentity: `${canary}-digest`,
     },
     ...overrides,
@@ -275,7 +276,7 @@ describe("activity references are opaque", () => {
 });
 
 describe("activity references retain what a transition needs", () => {
-  it("retains the item kind, status, tracked state, and media association", () => {
+  it("retains the item kind, status, tracked state, media association, and download check", () => {
     const { store } = storeAt();
     const { context } = queueOf(store);
 
@@ -286,6 +287,7 @@ describe("activity references retain what a transition needs", () => {
       status: "completed",
       trackedState: "import_blocked",
       mediaId: 12,
+      downloadCheck: queueDownloadCheck(`${canary}-digest`),
     });
   });
 
@@ -605,5 +607,23 @@ describe("activity references retain what a transition needs", () => {
         resolveQueueReference(store, plant("queue", { ...queueDetail, mediaId: -1 }), "sonarr"),
       ),
     ).toContain("retained media association is unusable");
+    expect(
+      messageOf(
+        resolveQueueReference(
+          store,
+          plant("queue", { ...queueDetail, downloadCheck: 7 }),
+          "sonarr",
+        ),
+      ),
+    ).toContain("retained download check is unusable");
+
+    // A null download check is absent, as an undefined one is: the row named
+    // no download when the reference was minted.
+    const absent = resolveQueueReference(
+      store,
+      plant("queue", { ...queueDetail, downloadCheck: null }),
+      "sonarr",
+    );
+    expect(absent.ok && absent.value.downloadCheck).toBeUndefined();
   });
 });

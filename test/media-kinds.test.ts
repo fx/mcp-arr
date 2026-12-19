@@ -36,11 +36,12 @@ import { mediaToolDefinitions } from "../src/tools/media/definitions.js";
 import { targetKey } from "../src/tools/media/downloads.js";
 import {
   downloadKindFor,
-  type KindProfile,
   kindProfiles,
   kindsServedElsewhere,
   misplacedDownloadKinds,
+  musicKindProfiles,
   ownsDownloads,
+  type PublishedKindProfile,
   type TitleKind,
   titleKinds,
 } from "../src/tools/media/kinds.js";
@@ -622,7 +623,7 @@ function incompleteTables(): unknown[] {
     // @ts-expect-error -- a collection is no title record either.
     (client: UpstreamClient) => readRecordTitleByExternalId(client, "collection", 1),
     // @ts-expect-error -- a kind cannot be declared over a nested record.
-    { ...kindProfiles.series, record: "season" } satisfies KindProfile,
+    { ...kindProfiles.series, record: "season" } satisfies PublishedKindProfile,
   ];
 }
 
@@ -734,8 +735,10 @@ describe("several kinds on one application", () => {
 
   it("refuse a kind whose record or lookup another application owns", () => {
     expect(kindsServedElsewhere()).toEqual([]);
+    const declared = { ...kindProfiles, ...musicKindProfiles };
     expect(
       kindsServedElsewhere({
+        ...declared,
         movie: { ...kindProfiles.movie, record: "series" },
         series: { ...kindProfiles.series, lookup: "movie_lookup" },
       }),
@@ -744,10 +747,19 @@ describe("several kinds on one application", () => {
     // even when its own application owns it.
     expect(
       kindsServedElsewhere({
-        movie: kindProfiles.movie,
+        ...declared,
         series: { ...kindProfiles.series, record: "season" as TitleRecordKind },
       }),
     ).toEqual(["series"]);
+    // A record below a title is added below it and unmonitored, never deleted;
+    // and an album is not added as a title of its own.
+    expect(
+      kindsServedElsewhere({
+        ...declared,
+        artist: { ...musicKindProfiles.artist, removal: { as: "unmonitor" } },
+        album: { ...musicKindProfiles.album, add: { as: "title", record: "artist" } },
+      }),
+    ).toEqual(["artist", "album"]);
   });
 });
 

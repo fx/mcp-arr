@@ -20,6 +20,7 @@ import {
   text,
   upstreamFlag,
   upstreamId,
+  upstreamNumber,
   upstreamText,
 } from "./parse.js";
 
@@ -39,7 +40,8 @@ import {
  * the configured keys this layer does not.
  *
  * Every route here is a GET, and each is one a recorded fixture covers: the
- * library list, a series' episodes, and a series' episode files.
+ * library list, a series' episodes, a series' episode files, and an artist's
+ * or one album's albums.
  */
 
 /**
@@ -66,6 +68,8 @@ function episodesRoute(profile: MediaApplicationProfile): string {
 const titleRecordSchema = z.object({
   id: upstreamId,
   title: upstreamText,
+  // An artist names itself here rather than by `title`.
+  artistName: upstreamText,
   tvdbId: optionalUpstreamId,
   tmdbId: optionalUpstreamId,
   foreignArtistId: upstreamText,
@@ -82,13 +86,26 @@ const titleRecordSchema = z.object({
 
 type TitleUpstream = z.infer<typeof titleRecordSchema>;
 
-/** One series or movie in the library, as the decisions over it read it. */
+/** The title a record below one is filed under, as the record's own answer nests it. */
+export interface LibraryParent {
+  /** The parent's own library identifier. */
+  readonly id: number;
+  /** Its metadata identifier, in {@link metadataIdOf}'s form, where the answer carries one. */
+  readonly externalId?: string | undefined;
+  readonly monitored?: boolean | undefined;
+}
+
+/** One series, movie, artist, or album in the library, as the decisions over it read it. */
 export interface LibraryTitle {
   readonly application: MediaApplication;
   /** The library record's own identifier. */
   readonly id: number;
-  /** The TVDB id of a series or the TMDB id of a movie, where the record carries one. */
-  readonly externalId?: number | undefined;
+  /**
+   * The TVDB id of a series, the TMDB id of a movie, or the MusicBrainz id of
+   * an artist or an album in {@link metadataIdOf}'s form, where the record
+   * carries one.
+   */
+  readonly externalId?: number | string | undefined;
   /** Upstream text, unsanitized; see the module note. */
   readonly title?: string | undefined;
   readonly monitored?: boolean | undefined;
@@ -101,11 +118,28 @@ export interface LibraryTitle {
   readonly releaseDates: readonly string[];
   /** Movies only: the vertical resolution of the file the record holds, where it names one. */
   readonly fileResolution?: number | undefined;
+  /** Albums only: the artist the album is filed under. */
+  readonly parent?: LibraryParent | undefined;
 }
 
 function positiveId(value: number | null | undefined): number | undefined {
   const id = count(value);
   return id !== undefined && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/**
+ * A metadata identifier in the one form every match of it uses: an integer as
+ * it is, and a MusicBrainz id trimmed and lower-cased, since a source or a
+ * caller may write one in either case or with stray spacing.
+ */
+export function metadataIdOf(
+  value: number | string | null | undefined,
+): number | string | undefined {
+  if (typeof value === "number") {
+    return positiveId(value);
+  }
+  const written = text(value)?.trim().toLowerCase();
+  return written === "" ? undefined : written;
 }
 
 function mapTitle(
@@ -116,14 +150,11 @@ function mapTitle(
   const profile = mediaApplicationProfiles[application];
   const ownFile = profile.title.ownFile;
   const lookup = lookupOf(profile, kind);
-  const metadataId = lookup === undefined ? undefined : record[lookup.metadataIdField];
   return {
     application,
     id: record.id,
-    // Only an integer metadata identifier is read here; a text one is the
-    // `media` toolset's to read once a kind identified by one is served.
-    externalId: typeof metadataId === "number" ? positiveId(metadataId) : undefined,
-    title: text(record.title),
+    externalId: lookup === undefined ? undefined : metadataIdOf(record[lookup.metadataIdField]),
+    title: text(record.title) ?? text(record.artistName),
     monitored: flag(record.monitored),
     qualityProfileId: positiveId(record.qualityProfileId),
     hasFile: ownFile === undefined ? undefined : flag(record.hasFile),
@@ -178,9 +209,12 @@ export function readLibraryTitles(
 export async function readRecordTitleByExternalId(
   client: UpstreamClient,
   kind: TitleRecordKind,
-  externalId: number,
+  externalId: number | string,
 ): Promise<LibraryTitle | undefined> {
-  return (await readRecordTitles(client, kind)).find((title) => title.externalId === externalId);
+  const wanted = metadataIdOf(externalId);
+  return (await readRecordTitles(client, kind)).find(
+    (title) => wanted !== undefined && title.externalId === wanted,
+  );
 }
 
 /** The same, among the application's own top-level records. */
@@ -313,4 +347,144 @@ export async function readEpisodeFileResolutions(
   return ownRecords(records, seriesId, route)
     .map((record) => qualityResolution(record.quality))
     .filter((pixels): pixels is number => pixels !== undefined);
+}
+
+/** The application whose titles have albums below them, which the readers below serve. */
+const albumProfile = mediaApplicationProfiles.lidarr;
+
+const albumRoute = (() => {
+  const level = albumProfile.children.find((child) => child.kind === "album");
+  if (level === undefined) {
+    throw new Error(`${albumProfile.application} describes no album to read`);
+  }
+  return level.route;
+})();
+
+/**
+ * An album, held to naming its artist and its MusicBrainz id: an album is
+ * matched to a title and to its artist through them, so one that names neither
+ * fails the read rather than being left out of it as if the library did not
+ * hold it.
+ */
+const albumTitleSchema = z.object({
+  id: upstreamId,
+  artistId: upstreamId.min(1),
+  title: upstreamText,
+  foreignAlbumId: z.string().regex(/\S/u),
+  monitored: upstreamFlag,
+  releaseDate: upstreamText,
+  statistics: z.object({ trackFileCount: upstreamNumber, trackCount: upstreamNumber }).nullish(),
+  artist: z
+    .object({ artistName: upstreamText, foreignArtistId: upstreamText, monitored: upstreamFlag })
+    .nullish(),
+});
+
+type AlbumUpstream = z.infer<typeof albumTitleSchema>;
+
+/**
+ * How a result names an album: its artist and itself, so two albums of one
+ * name can be told apart without another field. An album whose artist the
+ * answer did not name is named by itself.
+ */
+export function albumTitle(
+  artist: string | undefined,
+  album: string | undefined,
+): string | undefined {
+  if (album === undefined) {
+    return undefined;
+  }
+  return artist === undefined ? album : `${artist} \u2013 ${album}`;
+}
+
+/**
+ * Whether every track the album counts has a file, read from the counts the
+ * album reports over its selected release. An album that counts no tracks, or
+ * does not say, cannot say.
+ */
+function albumHasFile(album: AlbumUpstream): boolean | undefined {
+  const tracks = count(album.statistics?.trackCount);
+  const files = count(album.statistics?.trackFileCount);
+  if (tracks === undefined || files === undefined || tracks <= 0) {
+    return undefined;
+  }
+  return files >= tracks;
+}
+
+function mapAlbum(album: AlbumUpstream): LibraryTitle {
+  const artist = album.artist ?? undefined;
+  const releaseDate = text(album.releaseDate);
+  const artistId = metadataIdOf(artist?.foreignArtistId);
+  return {
+    application: albumProfile.application,
+    id: album.id,
+    externalId: metadataIdOf(album.foreignAlbumId),
+    title: albumTitle(text(artist?.artistName), text(album.title)),
+    monitored: flag(album.monitored),
+    hasFile: albumHasFile(album),
+    releaseDates: releaseDate === undefined ? [] : [releaseDate],
+    parent: {
+      id: album.artistId,
+      externalId: typeof artistId === "string" ? artistId : undefined,
+      monitored: flag(artist?.monitored),
+    },
+  };
+}
+
+/** What bounds one read of albums: one album by its MusicBrainz id, an artist's, or some by id. */
+export type AlbumQuery =
+  | { readonly foreignAlbumId: string }
+  | { readonly artistId: number }
+  | { readonly albumIds: readonly number[] };
+
+/**
+ * The albums one query names, each with the artist it is filed under.
+ *
+ * The album route answers an unfiltered read with the whole library, so every
+ * read here names what bounds it, and what the instance returns is matched to
+ * that bound here as well. Lidarr matches a MusicBrainz id exactly, so an album
+ * by its id is read under {@link metadataIdOf}'s form and, when it differs, the
+ * caller's trimmed spelling, and matched in that form. Lidarr stores the ids its
+ * metadata service returns, which are already in that form; a stored id spelled
+ * some third way is not found, because finding it would mean reading the whole
+ * library.
+ */
+export async function readAlbumTitles(
+  client: UpstreamClient,
+  query: AlbumQuery,
+): Promise<readonly LibraryTitle[]> {
+  const wanted = "foreignAlbumId" in query ? metadataIdOf(query.foreignAlbumId) : undefined;
+  if (
+    ("foreignAlbumId" in query && wanted === undefined) ||
+    ("albumIds" in query && query.albumIds.length === 0)
+  ) {
+    return [];
+  }
+  const sent =
+    "albumIds" in query
+      ? [{ albumIds: [...query.albumIds] }]
+      : "artistId" in query
+        ? [{ artistId: query.artistId }]
+        : [...new Set([String(wanted), query.foreignAlbumId.trim()])].map((foreignAlbumId) => ({
+            foreignAlbumId,
+          }));
+  const records = new Map<number, z.infer<typeof albumTitleSchema>>();
+  for (const filter of sent) {
+    for (const record of parseUpstream(
+      z.array(albumTitleSchema),
+      await client.get(albumRoute, filter),
+      albumProfile.application,
+      albumRoute,
+    )) {
+      records.set(record.id, record);
+    }
+  }
+  return [...records.values()]
+    .map(mapAlbum)
+    .filter((album) =>
+      "albumIds" in query
+        ? query.albumIds.includes(album.id)
+        : "artistId" in query
+          ? album.parent?.id === query.artistId
+          : album.externalId === wanted,
+    );
 }

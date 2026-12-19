@@ -2,6 +2,7 @@ import { recordResourcePath } from "../../adapters/library/changes.js";
 import { deleteRecordResource, recordDeletionQuery } from "../../adapters/library/files.js";
 import { readRecordTitleByExternalId } from "../../adapters/library/titles.js";
 import { isUpstreamError } from "../../http/errors.js";
+import { titleLockKey } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import { mediaErrorFor } from "./errors.js";
@@ -31,7 +32,7 @@ export interface RemoveRequest {
  * answered its delete with a 404.
  */
 export function removeTitle(context: MediaContext, request: RemoveRequest): Promise<RemoveResult> {
-  return context.titleLocks.run(`${request.kind}:${request.id}`, () =>
+  return context.titleLocks.run(titleLockKey(request.kind, request.id), () =>
     removeTitleOnce(context, request),
   );
 }

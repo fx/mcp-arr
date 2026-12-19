@@ -137,4 +137,100 @@ describe("arr_library_change against Lidarr over stdio", () => {
       await child.forceCleanup().catch(() => undefined);
     }
   });
+
+  it("plans and applies an artist add and an album add, and refuses an add naming no metadata profile", async () => {
+    const lidarr = await startLidarrInstance();
+    started.push(lidarr);
+    const child = spawnBuiltServer(lidarrInstanceEnvironment(lidarr), 15_000);
+    let id = 1;
+    /** The next request id. */
+    const next = () => {
+      id += 1;
+      return id;
+    };
+
+    try {
+      await child.initializeSession(id, LATEST_PROTOCOL_VERSION);
+      const artists = await tool(child, next(), "arr_library_query", {
+        view: "artists",
+        detail: "full",
+        applications: ["lidarr"],
+      });
+      const artist = items(artists).find((item) => item.id === "17");
+      const configuration = {
+        rootFolder: reference(artist?.rootFolder),
+        qualityProfile: reference(artist?.qualityProfile),
+        metadataProfile: reference(
+          (artist?.lidarr as { metadataProfile?: unknown })?.metadataProfile,
+        ),
+      };
+      /** A recorded candidate the library does not hold, by its MusicBrainz id. */
+      const lookup = async (musicBrainzId: string, kind: string) => {
+        const found = await tool(child, next(), "arr_library_query", {
+          view: "lookup",
+          term: `lidarr:${musicBrainzId}`,
+          applications: ["lidarr"],
+        });
+        return reference(
+          items(found).find((item) => (item.lidarr as { kind?: string })?.kind === kind),
+        );
+      };
+      const add = async (musicBrainzId: string, kind: string) => ({
+        intent: "add_media",
+        application: "lidarr",
+        lookup: await lookup(musicBrainzId, kind),
+        ...configuration,
+        monitor: "all",
+        searchOnAdd: false,
+      });
+
+      for (const [musicBrainzId, kind, route] of [
+        ["00000000-0000-4000-8000-000000000002", "artist", "artist"],
+        ["00000000-0000-4000-8000-000000000004", "album", "album"],
+      ] as const) {
+        const args = await add(musicBrainzId, kind);
+        const planned = await tool(child, next(), "arr_library_change", {
+          ...args,
+          mode: "plan",
+        });
+        expect(planned.status, kind).toBe("ok");
+        expect(planned.mutation?.requestedEffects.length, kind).toBeGreaterThan(0);
+        expect(planned.applications[0]?.warnings.join("\n"), kind).toContain("metadata service");
+        expect(
+          lidarr.writes.filter((write) => write.route === route),
+          kind,
+        ).toEqual([]);
+
+        const applied = await tool(child, next(), "arr_library_change", {
+          mode: "apply",
+          plan: planned.mutation?.plan,
+        });
+        expect(applied.status, kind).toBe("ok");
+        expect(applied.mutation?.receipt?.state, kind).toBe("succeeded");
+        expect(
+          lidarr.writes.filter((write) => write.method === "POST" && write.route === route),
+          kind,
+        ).toHaveLength(1);
+      }
+
+      const { metadataProfile: _omitted, ...unprofiled } = await add(
+        "00000000-0000-4000-8000-000000000007",
+        "album",
+      );
+      const writes = lidarr.writes.length;
+      const refused = await tool(child, next(), "arr_library_change", {
+        ...unprofiled,
+        mode: "apply",
+      });
+      expect(refused.status).toBe("error");
+      expect(refused.applications[0]?.error?.code).toBe("invalid_input");
+      expect(lidarr.writes).toHaveLength(writes);
+
+      await child.terminateGracefully();
+      assertCleanProtocolStdout(child.stdout);
+      expect(child.stderr).toBe("");
+    } finally {
+      await child.forceCleanup().catch(() => undefined);
+    }
+  });
 });

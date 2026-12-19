@@ -2,11 +2,13 @@ import {
   type AddMediaRequest,
   addMediaPayload,
   type ConfigurationRecord,
+  createChildRecord,
   createMedia,
   currentTagIds,
   hasPendingAddOptions,
   type LookupCandidate,
   lookupApplications,
+  lookupProfiles,
   monitorSelections,
   type RecordChanges,
   readConfigurationRecords,
@@ -57,20 +59,26 @@ import type {
   MediaFileKind,
   MediaLookupKind,
   MediaRecordKind,
+  MetadataId,
 } from "../adapters/library/model.js";
 import {
+  canonicalMetadataId,
   isMediaApplication,
   isMediaFileKind,
   isMediaLookupKind,
   mediaRecordKinds,
 } from "../adapters/library/model.js";
 import {
+  type ChildAddParent,
+  lookupOf,
   type MediaApplicationProfile,
+  type MediaChildAddProfile,
   mediaApplicationProfiles,
   modelsSeasons,
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
+import { titleLockKey } from "../state/title-locks.js";
 import {
   createToolError,
   type ToolError,
@@ -79,6 +87,7 @@ import {
   toolErrorProvesNoEffect,
 } from "./errors.js";
 import type {
+  ClaimReader,
   OperationHandler,
   OperationInvocation,
   OperationOutcome,
@@ -167,6 +176,11 @@ interface AddContext {
   readonly intent: "add_media";
   readonly candidate: LookupCandidate;
   readonly request: AddMediaRequest;
+  /**
+   * Set when the candidate is a record below a title — a Lidarr album — added
+   * on its own, with how it is added and the title it is filed under.
+   */
+  readonly child?: ChildAdd | undefined;
 }
 
 interface ItemsContext {
@@ -314,11 +328,17 @@ function mediaApplicationOf(invocation: OperationInvocation): Resolved<MediaAppl
  * kind this mutation can act on. A season's identity is composite upstream, so
  * it is split back into the series it belongs to and the season number.
  */
-function resolveMediaIdentity(
+/** The kind a media reference names and the upstream identifier it carries. */
+interface MediaEntry {
+  readonly kind: string;
+  readonly upstreamId: string;
+}
+
+function resolveMediaEntry(
   invocation: OperationInvocation,
   token: string,
   property: string,
-): Resolved<MediaIdentity> {
+): Resolved<MediaEntry> {
   const resolution = invocation.state.references.resolve(token, "media");
   if (!resolution.ok) {
     return {
@@ -336,11 +356,26 @@ function resolveMediaIdentity(
   }
 
   const kind = entry.payload.snapshot.detail?.kind;
-  if (typeof kind !== "string" || !isResolvableKind(kind)) {
+  if (typeof kind !== "string") {
+    return { ok: false, error: invalid(invocation, `${property} does not name a library record`) };
+  }
+  return { ok: true, value: { kind, upstreamId: entry.payload.snapshot.upstreamId } };
+}
+
+function resolveMediaIdentity(
+  invocation: OperationInvocation,
+  token: string,
+  property: string,
+): Resolved<MediaIdentity> {
+  const entry = resolveMediaEntry(invocation, token, property);
+  if (!entry.ok) {
+    return entry;
+  }
+  const { kind, upstreamId } = entry.value;
+  if (!isResolvableKind(kind)) {
     return { ok: false, error: invalid(invocation, `${property} does not name a library record`) };
   }
 
-  const upstreamId = entry.payload.snapshot.upstreamId;
   if (kind === "season") {
     const parts = /^(\d+)\/(\d+)$/u.exec(upstreamId);
     const seriesId = parts?.[1];
@@ -364,6 +399,42 @@ function resolveMediaIdentity(
     return { ok: false, error: invalid(invocation, `${property} does not name a single record`) };
   }
   return { ok: true, value: { kind, id } };
+}
+
+/** A lookup result a reference names, by its metadata source's identifier. */
+interface LookupIdentity {
+  readonly kind: MediaLookupKind;
+  readonly metadataId: MetadataId;
+}
+
+/**
+ * Turns an add's lookup reference back into the metadata identifier it names:
+ * an integer TVDB or TMDB id, or a MusicBrainz id kept as text, as the metadata
+ * source writes it. The text is only ever sent back to the lookup as a search
+ * term, never interpolated into a route.
+ */
+function resolveLookupIdentity(
+  invocation: OperationInvocation,
+  token: string,
+): Resolved<LookupIdentity> {
+  const entry = resolveMediaEntry(invocation, token, "lookup");
+  if (!entry.ok) {
+    return entry;
+  }
+  const { kind, upstreamId } = entry.value;
+  if (!isMediaLookupKind(kind)) {
+    return { ok: false, error: invalid(invocation, "lookup must name a metadata lookup result") };
+  }
+  const field = lookupProfiles[kind].metadataIdField;
+  if (field === "foreignArtistId" || field === "foreignAlbumId") {
+    return upstreamId.trim() === ""
+      ? { ok: false, error: invalid(invocation, "lookup does not name a single record") }
+      : { ok: true, value: { kind, metadataId: upstreamId } };
+  }
+  const id = /^\d+$/u.test(upstreamId) ? Number(upstreamId) : Number.NaN;
+  return Number.isSafeInteger(id)
+    ? { ok: true, value: { kind, metadataId: id } }
+    : { ok: false, error: invalid(invocation, "lookup does not name a single record") };
 }
 
 const resolvableKinds: readonly string[] = [
@@ -527,18 +598,28 @@ async function readDependencies(
   return { ok: true, value: results };
 }
 
+/**
+ * The read-set entries of a mutation's configuration dependencies.
+ *
+ * A metadata profile is sent and disclosed by its id alone, so its display
+ * name is nothing a plan rests on, and renaming it leaves the plan valid. With
+ * `namedByPathOnly`, the same holds for every dependency but a root folder,
+ * whose path is what the write sends.
+ */
 function dependencyObservations(
   results: readonly DependencyResult[],
+  namedByPathOnly = false,
 ): readonly ReadSetObservation[] {
-  return results.map((result) => ({
-    key: `${result.request.property}:${result.request.token}`,
-    // A metadata profile is sent and disclosed by its id alone, so its display
-    // name is nothing a plan rests on, and renaming it leaves the plan valid.
-    value:
-      result.request.kind === "metadata_profile"
-        ? { kind: result.request.kind, id: result.record.id }
-        : { kind: result.request.kind, id: result.record.id, name: result.record.name },
-  }));
+  return results.map((result) => {
+    const kind = result.request.kind;
+    const byId = kind === "metadata_profile" || (namedByPathOnly && kind !== "root_folder");
+    return {
+      key: `${result.request.property}:${result.request.token}`,
+      value: byId
+        ? { kind, id: result.record.id }
+        : { kind, id: result.record.id, name: result.record.name },
+    };
+  });
 }
 
 function parseIntent(invocation: OperationInvocation): Resolved<LibraryChangeIntent> {
@@ -575,15 +656,186 @@ function effect(
 /* add_media                                                                   */
 /* -------------------------------------------------------------------------- */
 
+/** A record added on its own below its title, and the title as the read found it. */
+interface ChildAdd {
+  readonly profile: MediaChildAddProfile;
+  readonly parent: ChildAddParent;
+  /** The title's name, as the plan discloses it. */
+  readonly parentTitle: string;
+}
+
+/** A field of a record that holds non-blank text, or `undefined`. */
+function textOf(resource: Readonly<Record<string, unknown>>, field: string): string | undefined {
+  const value = resource[field];
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+/** A record nested in an upstream resource, where it is one. */
+function nestedRecord(
+  resource: Readonly<Record<string, unknown>>,
+  field: string,
+): Readonly<Record<string, unknown>> | undefined {
+  const value = resource[field];
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * The metadata identifier of the title a child candidate nests: the artist of
+ * an album lookup result, or `undefined` when it names none.
+ */
+function nestedTitleId(
+  childProfile: MediaChildAddProfile,
+  candidate: LookupCandidate,
+): { readonly resource: Readonly<Record<string, unknown>>; readonly id: string } | undefined {
+  const resource = nestedRecord(candidate.resource, childProfile.parentResource);
+  const id =
+    resource === undefined ? undefined : textOf(resource, childProfile.parentMetadataIdField);
+  return resource === undefined || id === undefined ? undefined : { resource, id };
+}
+
+type ChildParentRead =
+  | {
+      readonly ok: true;
+      readonly child: ChildAdd;
+      readonly observation: ReadSetObservation;
+      /** The title's claim, which the add's decision rests on. */
+      readonly claim: string;
+    }
+  | { readonly ok: false; readonly error: ToolError };
+
+/**
+ * Decides which title a record added on its own is filed under.
+ *
+ * The candidate nests its title, and the library is asked, bounded by the
+ * title's metadata identifier, whether it already holds it. A title that is
+ * new is sent as the candidate nests it; one already in the library must have
+ * finished applying its own add, or the actions still pending on it would undo
+ * this add's monitoring after it reported success, and must be recorded under
+ * the identifier the candidate names, because the add is claimed under that
+ * one. Either way what was found is fingerprinted, because the plan discloses
+ * it: a different title, or one that arrived or became unsettled since, makes
+ * the plan stale rather than adding under it.
+ */
+async function readChildParent(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  childProfile: MediaChildAddProfile,
+  candidate: LookupCandidate,
+): Promise<ChildParentRead> {
+  const profile = mediaApplicationProfiles[application];
+  const nested = nestedTitleId(childProfile, candidate);
+  const titleField = lookupOf(profile, profile.record.kind)?.titleField;
+  if (nested === undefined || profile.findTitle === undefined || titleField === undefined) {
+    return {
+      ok: false,
+      error: conflict(
+        invocation,
+        `that lookup result names no ${profile.record.kind} it belongs to, so it cannot be added`,
+      ),
+    };
+  }
+
+  // Found by its metadata identifier, then read by its own id: the record the
+  // settled-artist guard reads, and the one sent.
+  const found = await profile.findTitle(invocation.adapter.client, application, nested.id);
+  const held =
+    found === undefined
+      ? undefined
+      : await readRecordResource(
+          invocation.adapter.client,
+          application,
+          profile.record.kind,
+          found.id,
+        );
+  // A held title is disclosed by its own record's name, which is what the
+  // plan rests on; a new one by the name the lookup gives it.
+  const parentTitle = textOf(held ?? nested.resource, titleField);
+  if (parentTitle === undefined) {
+    return {
+      ok: false,
+      error: conflict(
+        invocation,
+        `that lookup result names no ${profile.record.kind} it belongs to, so it cannot be added`,
+      ),
+    };
+  }
+  let parent: ChildAddParent;
+  if (held === undefined) {
+    parent = { status: "new", resource: nested.resource };
+  } else {
+    if (hasPendingAddOptions(held)) {
+      return { ok: false, error: pendingAddConflict(invocation, profile) };
+    }
+    // The record is sent as read, and Lidarr files the album under whatever
+    // artist it names. So it has to name the artist this add is claimed on: an
+    // artist found under an id it was merged from names another one.
+    const stored = textOf(held, childProfile.parentMetadataIdField);
+    if (stored === undefined || canonicalMetadataId(stored) !== canonicalMetadataId(nested.id)) {
+      return {
+        ok: false,
+        error: conflict(
+          invocation,
+          `the ${profile.record.kind} that lookup result belongs to is recorded under a different metadata identifier than the lookup names, so the add was not sent`,
+        ),
+      };
+    }
+    parent = { status: "existing", resource: held };
+  }
+
+  return {
+    ok: true,
+    child: { profile: childProfile, parent, parentTitle },
+    claim: titleLockKey(profile.record.kind, nested.id),
+    observation: {
+      // Keyed by the id's canonical form, so the same artist spelled
+      // differently on a later read leaves an unchanged plan valid.
+      key: `${profile.record.kind}:${canonicalMetadataId(nested.id)}`,
+      value: {
+        title: parentTitle,
+        existing: held?.id ?? null,
+        // Only a settled title gets this far, and a plan made against one is
+        // what a title whose add is pending again must invalidate.
+        pendingAdd: false,
+      },
+    },
+  };
+}
+
+/** The refusal of an add of a record below a title that the library already holds. */
+function heldChildConflict(invocation: OperationInvocation, title: string): ToolError {
+  return createToolError({
+    code: "conflict",
+    message: `${invocation.application}: “${title}” is already in this library, monitored or not; set its monitoring instead of adding it again`,
+    application: invocation.application,
+    remediation:
+      "Read the record from arr_library_query and call arr_library_change with intent set_monitoring on its reference.",
+  });
+}
+
+/**
+ * The new-item monitoring an add sends where the caller named none: `none`, for
+ * an artist add as for an album add. An add asks for what it names; monitoring
+ * whatever the metadata source reports for the artist later would extend it to
+ * a discography nobody asked for, and the plan says which value is sent.
+ */
+const defaultNewItemMonitoring = "none";
+
 /**
  * Validates an add before anything is created.
  *
  * Three things have to hold, and all three are read from the instance rather
  * than assumed: the candidate still exists in its metadata source, it is not
- * already a library record, and the root folder, quality profile, and tags the
- * caller named still exist. The candidate's library identity is part of the
- * read set, so a record added between planning and applying makes the plan
- * stale instead of producing a duplicate.
+ * already a library record, and the root folder, profiles, and tags the caller
+ * named still exist. The candidate's library identity is part of the read set,
+ * so a record added between planning and applying makes the plan stale instead
+ * of producing a duplicate.
+ *
+ * A candidate below a title — a Lidarr album — also decides which title it is
+ * filed under, and whether that title is new or already in the library. Where
+ * the application keeps an added title's pending add actions on its record,
+ * the read reports the title it decided on as the claim the apply must hold.
  */
 async function readAddPreconditions(
   invocation: OperationInvocation,
@@ -593,6 +845,7 @@ async function readAddPreconditions(
   if (intent.application !== application) {
     return blocked(invalid(invocation, "the named application is not the one being called"));
   }
+  const profile = mediaApplicationProfiles[application];
   if (!supportsMonitorSelection(application, intent.monitor)) {
     return blocked(
       unsupported(
@@ -601,34 +854,56 @@ async function readAddPreconditions(
       ),
     );
   }
+  const options = checkTitleOptions(invocation, profile, intent);
+  if (options !== undefined) {
+    return blocked(options);
+  }
+  if (profile.metadataProfiles && intent.metadataProfile === undefined) {
+    return blocked(invalid(invocation, "metadataProfile is required for this application"));
+  }
 
-  const identity = resolveMediaIdentity(invocation, intent.lookup, "lookup");
+  const identity = resolveLookupIdentity(invocation, intent.lookup);
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const kind = identity.value.kind;
-  if (!isMediaLookupKind(kind)) {
-    return blocked(invalid(invocation, "lookup must name a metadata lookup result"));
-  }
+  const { kind, metadataId } = identity.value;
   if (lookupApplications[kind] !== application) {
     return blocked(unsupported(invocation, "that lookup result belongs to another application"));
   }
 
-  const dependencies = await readDependencies(invocation, application, [
-    { token: intent.rootFolder, kind: "root_folder", property: "rootFolder" },
-    { token: intent.qualityProfile, kind: "quality_profile", property: "qualityProfile" },
-    ...(intent.tags ?? []).map((token) => ({ token, kind: "tag" as const, property: "tags" })),
-  ]);
-  if (!dependencies.ok) {
-    return blocked(dependencies.error);
+  const childProfile =
+    profile.childAdd?.kind === lookupProfiles[kind].record ? profile.childAdd : undefined;
+  const readAddDependencies = () =>
+    readDependencies(invocation, application, [
+      { token: intent.rootFolder, kind: "root_folder", property: "rootFolder" },
+      { token: intent.qualityProfile, kind: "quality_profile", property: "qualityProfile" },
+      ...(intent.metadataProfile === undefined
+        ? []
+        : [
+            {
+              token: intent.metadataProfile,
+              kind: "metadata_profile" as const,
+              property: "metadataProfile",
+            },
+          ]),
+      ...(intent.tags ?? []).map((token) => ({ token, kind: "tag" as const, property: "tags" })),
+    ]);
+
+  // A title add reads its configuration first, as it always has. A record
+  // added under a title reads the candidate and its title first, because only
+  // a new title takes the add's root folder, profiles, and tags: under one
+  // already in the library they are not applied, so they are neither read nor
+  // depended on.
+  let dependencies: Resolved<readonly DependencyResult[]> | undefined;
+  if (childProfile === undefined) {
+    dependencies = await readAddDependencies();
+    if (!dependencies.ok) {
+      return blocked(dependencies.error);
+    }
   }
 
-  const candidate = await readLookupCandidate(
-    invocation.adapter.client,
-    application,
-    kind,
-    identity.value.id,
-  );
+  const client = invocation.adapter.client;
+  const candidate = await readLookupCandidate(client, application, kind, metadataId);
   if (candidate === undefined) {
     return blocked(
       createToolError({
@@ -638,21 +913,75 @@ async function readAddPreconditions(
       }),
     );
   }
-  if (candidate.existingId !== undefined) {
-    return blocked(
-      conflict(
-        invocation,
-        `“${candidate.title}” is already in this library; edit the existing record instead of adding it again`,
-      ),
-    );
+
+  let child: ChildAdd | undefined;
+  const childObservations: ReadSetObservation[] = [];
+  let claims: readonly string[] = [];
+  if (childProfile === undefined) {
+    // The lookup marks a title the library holds only for the spelling it
+    // matched, so where the library can be asked, it is asked too.
+    const held =
+      candidate.existingId !== undefined ||
+      (await profile.findTitle?.(client, application, candidate.metadataId)) !== undefined;
+    if (held) {
+      return blocked(
+        conflict(
+          invocation,
+          `“${candidate.title}” is already in this library; edit the existing record instead of adding it again`,
+        ),
+      );
+    }
+    if (profile.pendingAddOptions) {
+      claims = [titleLockKey(profile.record.kind, candidate.metadataId)];
+    }
+  } else {
+    // The lookup marks a record the library holds only for the spelling it
+    // matched, and only under the title it now names. So the library is asked
+    // for the record itself, wherever it is filed, and one it holds, monitored
+    // or not, is never added again.
+    if (
+      candidate.existingId !== undefined ||
+      (await childProfile.findHeld(client, application, candidate.metadataId)) !== undefined
+    ) {
+      return blocked(heldChildConflict(invocation, candidate.title));
+    }
+    const parent = await readChildParent(invocation, application, childProfile, candidate);
+    if (!parent.ok) {
+      return blocked(parent.error);
+    }
+    child = parent.child;
+    childObservations.push(parent.observation);
+    claims = [parent.claim];
+    if (child.parent.status === "existing") {
+      // The title's own records are compared by canonical id too, so one held
+      // under another spelling is not added again.
+      const wanted = canonicalMetadataId(candidate.metadataId);
+      const held = await childProfile.readHeld(client, application, child.parent.resource.id);
+      if (
+        held.some((record) => {
+          const id = textOf(record, childProfile.metadataIdField);
+          return id !== undefined && canonicalMetadataId(id) === wanted;
+        })
+      ) {
+        return blocked(heldChildConflict(invocation, candidate.title));
+      }
+    } else {
+      dependencies = await readAddDependencies();
+      if (!dependencies.ok) {
+        return blocked(dependencies.error);
+      }
+    }
   }
 
-  const rootFolder = dependencies.value.find((entry) => entry.request.kind === "root_folder");
-  const qualityProfile = dependencies.value.find(
-    (entry) => entry.request.kind === "quality_profile",
-  );
+  const resolved = dependencies?.ok === true ? dependencies.value : [];
+  const rootFolder = resolved.find((entry) => entry.request.kind === "root_folder");
+  const qualityProfile = resolved.find((entry) => entry.request.kind === "quality_profile");
+  const metadataProfile = resolved.find((entry) => entry.request.kind === "metadata_profile");
   const rootFolderPath = rootFolder?.record.name;
-  if (rootFolderPath === undefined || qualityProfile === undefined) {
+  if (
+    dependencies !== undefined &&
+    (rootFolderPath === undefined || qualityProfile === undefined)
+  ) {
     return blocked(
       conflict(invocation, "this instance reported no usable root folder or quality profile"),
     );
@@ -665,13 +994,20 @@ async function readAddPreconditions(
     candidate,
     request: {
       rootFolderPath,
-      qualityProfileId: qualityProfile.record.id,
-      tagIds: dependencies.value
+      qualityProfileId: qualityProfile?.record.id,
+      metadataProfileId: metadataProfile?.record.id,
+      tagIds: resolved
         .filter((entry) => entry.request.kind === "tag")
         .map((entry) => entry.record.id),
       monitor: intent.monitor,
+      // Always sent where the application models it, so the candidate's own
+      // value, which the plan neither discloses nor fingerprints, never decides.
+      monitorNewItems:
+        intent.monitorNewItems ??
+        (profile.newItemMonitorSelections.length > 0 ? defaultNewItemMonitoring : undefined),
       searchOnAdd: intent.searchOnAdd,
     },
+    child,
   };
 
   return {
@@ -685,25 +1021,97 @@ async function readAddPreconditions(
         // different one added by applying that plan. The rest of a candidate's
         // metadata is deliberately not, because both applications refresh it
         // from their own source when the record is created, so a refreshed
-        // overview or rating changes nothing about the effect.
+        // overview or rating changes nothing about the effect. A MusicBrainz id
+        // is kept in its canonical form, so the source respelling it does not.
         value: {
-          metadataId: candidate.metadataId,
+          metadataId:
+            typeof candidate.metadataId === "string"
+              ? canonicalMetadataId(candidate.metadataId)
+              : candidate.metadataId,
           title: candidate.title,
           existing: candidate.existingId ?? null,
         },
       },
-      ...dependencyObservations(dependencies.value),
+      ...childObservations,
+      // A Lidarr add sends and discloses its profiles and tags by id, and its
+      // root folder by path. Sonarr's and Radarr's adds keep the read sets
+      // their plans have always had.
+      ...dependencyObservations(resolved, profile.rootFoldersByPath),
     ],
+    claims,
   };
 }
 
-function addEffects(application: MediaApplication, context: AddContext): readonly Effect[] {
-  return [
-    effect(application, `add “${context.candidate.title}” to the library`),
-    ...(context.request.searchOnAdd
-      ? [effect(application, `start an acquisition search for “${context.candidate.title}”`)]
-      : []),
-  ];
+/**
+ * What an add requests, and what the application does with it that the request
+ * does not name.
+ *
+ * An album added on its own adds its artist too when the artist is new, and
+ * Lidarr removes any import-list exclusion of either, so both are effects. An
+ * album filed under an artist already in the library leaves that artist as it
+ * is, so the add's own root folder, profiles, and new-album monitoring do
+ * nothing, and the plan says so rather than letting them read as applied.
+ */
+function addEffects(
+  application: MediaApplication,
+  context: AddContext,
+): { readonly effects: readonly Effect[]; readonly warnings: readonly string[] } {
+  const profile = mediaApplicationProfiles[application];
+  const title = context.candidate.title;
+  const effects: Effect[] = [];
+  const warnings: string[] = [];
+  const child = context.child;
+
+  if (child === undefined) {
+    const newItems = context.request.monitorNewItems;
+    const level = profile.childAdd?.kind;
+    effects.push(
+      effect(
+        application,
+        newItems === undefined || level === undefined
+          ? `add “${title}” to the library`
+          : `add “${title}” to the library, with ${level} monitoring ${context.request.monitor} and new-${level} monitoring ${newItems}`,
+      ),
+    );
+    if (profile.noneMonitorsNothing && context.request.monitor === "none") {
+      effects.push(
+        effect(
+          application,
+          `create “${title}” unmonitored: with monitor none the application leaves the ${profile.record.kind} unmonitored`,
+        ),
+      );
+    }
+  } else {
+    const level = child.profile.kind;
+    effects.push(effect(application, `add the ${level} “${title}” to the library, monitored`));
+    if (child.parent.status === "new") {
+      effects.push(
+        effect(
+          application,
+          `add its ${profile.record.kind} “${child.parentTitle}” to the library, monitored, with only “${title}” of its ${level}s monitored and new-${level} monitoring ${context.request.monitorNewItems ?? defaultNewItemMonitoring}`,
+        ),
+      );
+    } else {
+      warnings.push(
+        `“${child.parentTitle}” is already in the library: “${title}” is added under it unchanged, and this add's root folder, profiles, tags, and new-${level} monitoring are not applied`,
+      );
+    }
+    effects.push(
+      effect(
+        application,
+        `remove any import-list exclusion of “${title}” or of “${child.parentTitle}”`,
+      ),
+    );
+  }
+  if (context.request.searchOnAdd) {
+    effects.push(effect(application, `start an acquisition search for “${title}”`));
+  }
+  if (profile.addRefetchesMetadata) {
+    warnings.push(
+      `the application re-reads “${title}” from its metadata service when adding it, and the add fails if that service does`,
+    );
+  }
+  return { effects, warnings };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -792,6 +1200,10 @@ function titleIdOf(
  * on it, as any other unreadable selection does. Each title is read once per
  * call, and every title found settled joins the read set, so a plan made
  * against it is refused at apply once its options are pending again.
+ *
+ * Every title found settled is also a claim the write must hold, by its
+ * metadata identifier, so a title that names none fails the items resting on
+ * it: nothing could serialize a write to it with another.
  */
 interface SettledGuard {
   /** The refusal of one record of a kind, or `undefined` once its title has settled. */
@@ -800,6 +1212,8 @@ interface SettledGuard {
   refusal(): ToolError | undefined;
   /** Every title found settled, for the read set. */
   observations(): readonly ReadSetObservation[];
+  /** The claim key of every title found settled. */
+  claims(): readonly string[];
 }
 
 function settledGuard(
@@ -808,7 +1222,7 @@ function settledGuard(
 ): SettledGuard {
   const profile = mediaApplicationProfiles[application];
   const titles = new Map<number, Promise<Resolved<UpstreamResource>>>();
-  const settled = new Set<number>();
+  const settled = new Map<number, string>();
   let refused: ToolError | undefined;
 
   const accept = (title: UpstreamResource): ToolError | undefined => {
@@ -816,7 +1230,26 @@ function settledGuard(
       refused ??= pendingAddConflict(invocation, profile);
       return refused;
     }
-    settled.add(title.id);
+    const claim = titleClaim(profile, title);
+    if (claim === undefined) {
+      return createToolError({
+        code: "unexpected_response",
+        message: `${application}: a ${profile.record.kind} this write touches names no metadata identifier, so this item's write cannot be serialized with others to it and was not sent`,
+        application,
+      });
+    }
+    // Two reads of one title in this call that name it differently leave no
+    // one claim every write resting on it is held under, so the whole call is
+    // refused rather than one of them kept.
+    const earlier = settled.get(title.id);
+    if (earlier !== undefined && earlier !== claim) {
+      refused ??= conflict(
+        invocation,
+        `this ${profile.record.kind}'s metadata identifier changed between two reads of it in this call, and nothing was sent`,
+      );
+      return refused;
+    }
+    settled.set(title.id, claim);
     return undefined;
   };
   const readTitle = (id: number): Promise<Resolved<UpstreamResource>> => {
@@ -859,11 +1292,25 @@ function settledGuard(
     },
     refusal: () => refused,
     observations: () =>
-      [...settled].map((id) => ({
+      [...settled.keys()].map((id) => ({
         key: `settled:${profile.record.kind}:${id}`,
         value: { pendingAdd: false },
       })),
+    claims: () => [...new Set(settled.values())],
   };
+}
+
+/**
+ * The one claim key of a title, shared with the `media` toolset's removal: its
+ * record kind and its metadata identifier, so `artist:<MusicBrainz id>`
+ * whichever toolset, client, or spelling of the id takes it.
+ */
+function titleClaim(profile: MediaApplicationProfile, title: UpstreamResource): string | undefined {
+  const field = lookupOf(profile, profile.record.kind)?.metadataIdField;
+  const id = field === undefined ? undefined : title[field];
+  return typeof id === "string" && id.trim() !== ""
+    ? titleLockKey(profile.record.kind, id)
+    : undefined;
 }
 
 /** The monitored flag a record reports, where it reports one. */
@@ -1308,6 +1755,7 @@ async function readItemPreconditions(
       ...itemObservations(application, read.items),
       ...read.guard.observations(),
     ],
+    claims: read.guard.claims(),
   };
 }
 
@@ -2142,6 +2590,126 @@ export const libraryChangePreconditions: PreconditionReader = async (invocation)
   }
 };
 
+/**
+ * The titles an apply writes to, claimed for as long as it runs.
+ *
+ * Only an application that keeps an added title's pending add actions on its
+ * record needs them, because only there can a write race what an add left
+ * pending. For it, an add takes the claim of the title it creates or files
+ * under, so two overlapping adds of one new artist's albums cannot both find
+ * the artist absent and both create it; and a monitoring change and an edit
+ * take one claim per title they touch — the artist an artist reference names,
+ * or the one an album reference is filed under — so two writes to one artist,
+ * or a write and a removal of it, run one after the other.
+ *
+ * The keys are read here, before they are held, and read again by the
+ * precondition read under them, which reports the titles it decided on. Every
+ * read here is therefore advisory: each record is read once, and one that
+ * cannot be read claims nothing, leaving the read under the claims to decide
+ * and to report the failure. Items are looked up a few at a time, and their
+ * keys are returned in item order, whichever read answers first.
+ */
+export const libraryChangeClaims: ClaimReader = async (invocation) => {
+  const application = mediaApplicationOf(invocation);
+  if (!application.ok || !mediaApplicationProfiles[application.value].pendingAddOptions) {
+    return [];
+  }
+  const intent = parseIntent(invocation);
+  if (intent.ok && intent.value.intent === "add_media") {
+    return addClaims(invocation, application.value, intent.value.lookup);
+  }
+  if (
+    !intent.ok ||
+    (intent.value.intent !== "set_monitoring" && intent.value.intent !== "edit_media")
+  ) {
+    return [];
+  }
+  const profile = mediaApplicationProfiles[application.value];
+  const kinds = intent.value.intent === "edit_media" ? editableKinds : monitorableKinds;
+  const reads = new Map<string, Promise<UpstreamResource | undefined>>();
+  const read = (kind: MediaRecordKind, id: number): Promise<UpstreamResource | undefined> => {
+    const path = recordResourcePath(kind, id);
+    let answer = reads.get(path);
+    if (answer === undefined) {
+      answer = readRecordResource(invocation.adapter.client, application.value, kind, id).catch(
+        () => undefined,
+      );
+      reads.set(path, answer);
+    }
+    return answer;
+  };
+
+  const claimOf = async (reference: string): Promise<string | undefined> => {
+    const identity = resolveMediaIdentity(invocation, reference, "items");
+    // The kinds the intent accepts, as `readItems` checks them, so an item it
+    // refuses by its kind claims nothing.
+    const checked = identity.ok
+      ? checkItemKind(invocation, application.value, kinds, identity.value.kind)
+      : undefined;
+    if (!identity.ok || checked === undefined || !checked.ok) {
+      return undefined;
+    }
+    const kind = checked.value;
+    const record = await read(kind, identity.value.id);
+    const titleId = record === undefined ? undefined : titleIdOf(record, profile);
+    const title =
+      kind === profile.record.kind
+        ? record
+        : titleId === undefined
+          ? undefined
+          : await read(profile.record.kind, titleId);
+    return title === undefined ? undefined : titleClaim(profile, title);
+  };
+
+  // Every read above settles rather than rejects, so a batch never abandons
+  // a read still in flight.
+  const keys: string[] = [];
+  const items = intent.value.items;
+  for (let index = 0; index < items.length; index += claimConcurrency) {
+    const found = await Promise.all(items.slice(index, index + claimConcurrency).map(claimOf));
+    keys.push(...found.filter((key) => key !== undefined));
+  }
+  return keys;
+};
+
+/**
+ * The claim an add is expected to need: the title a title lookup names, or the
+ * one a child lookup's candidate nests, read from the lookup. Advisory, as
+ * every read here is: a lookup that fails claims nothing, and the read under
+ * the claims decides.
+ */
+async function addClaims(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  lookup: string,
+): Promise<readonly string[]> {
+  const profile = mediaApplicationProfiles[application];
+  const identity = resolveLookupIdentity(invocation, lookup);
+  if (!identity.ok || lookupApplications[identity.value.kind] !== application) {
+    return [];
+  }
+  const { kind, metadataId } = identity.value;
+  const record = lookupProfiles[kind].record;
+  if (record === profile.record.kind) {
+    return [titleLockKey(record, metadataId)];
+  }
+  const child = profile.childAdd;
+  if (child?.kind !== record) {
+    return [];
+  }
+  const candidate = await readLookupCandidate(
+    invocation.adapter.client,
+    application,
+    kind,
+    metadataId,
+  ).catch(() => undefined);
+  const nested = candidate === undefined ? undefined : nestedTitleId(child, candidate);
+  return nested === undefined ? [] : [titleLockKey(profile.record.kind, nested.id)];
+}
+
+/** How many items' claims are looked up at once. */
+const claimConcurrency = 4;
+
 function itemOutcome(
   reference: string,
   error: ToolError | undefined,
@@ -2457,19 +3025,34 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
   }
 
   if (context.form === "add") {
-    const effects = addEffects(application.value, context);
+    const { effects, warnings } = addEffects(application.value, context);
+    // Only an add with something to warn of says so, so the adds of an
+    // application with nothing to warn of answer as they always have.
+    const warned = warnings.length === 0 ? {} : { warnings };
     if (invocation.mode === "plan") {
-      return { status: "ok", plan: { requestedEffects: effects, predictedEffects: effects } };
+      return {
+        status: "ok",
+        plan: { requestedEffects: effects, predictedEffects: effects, ...warned },
+      };
     }
 
-    const created = await createMedia(
-      invocation.adapter.client,
-      application.value,
-      addMediaPayload(application.value, context.candidate, context.request),
-    );
+    const child = context.child;
+    const created =
+      child === undefined
+        ? await createMedia(
+            invocation.adapter.client,
+            application.value,
+            addMediaPayload(application.value, context.candidate, context.request),
+          )
+        : await createChildRecord(
+            invocation.adapter.client,
+            child.profile.kind,
+            child.profile.payload(context.candidate, child.parent, context.request),
+          );
     return {
       status: "ok",
       effects,
+      ...warned,
       ...(created === undefined
         ? {
             // The instance accepted the request but told this server nothing
