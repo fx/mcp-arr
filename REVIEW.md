@@ -41,9 +41,11 @@ What is deliberately withheld is different and is enforced elsewhere: a secret's
 
 ## A Configured Key Is an Operator's Token, Not Text This Server Writes
 
-The configured API keys `carriesSecret` in `src/http/secrets.ts` withholds are tokens an operator copies from each instance — a 32-character hexadecimal key in every supported application. Withholding exists so that a key an instance echoes, or a caller can make appear, never reaches published text.
+The configured API keys `carriesSecret` in `src/http/secrets.ts` withholds are tokens an operator copies from each instance, and every supported application generates them as 32-character hexadecimal strings. Withholding exists so that a key an instance echoes, or a caller can make appear, never reaches published text. The check deliberately handles other shapes too — a short or hand-written key, one carrying whitespace or hidden characters — so a finding that such a key can still appear in published text remains in scope.
 
 A finding that needs a configured key to equal or contain text this server composes itself — `withheldTextMarker` or its fallback, a fixed prefix such as `mapped: `, a sanitizer's replacement marker, or any other fixed message fragment — is a false positive: no operator configures such a key, and guarding against one only grows the matcher. A key an instance or a caller could make appear in published text remains in scope.
+
+A performance finding that needs a configured key far longer than the applications generate — more than 64 characters — or one built as an adversarial pattern, such as a long run of one character around a near-match, is a false positive too. With keys of the length the applications generate, every check stays linear in practice.
 
 ## Planning Builds the Same Request an Apply Sends
 
