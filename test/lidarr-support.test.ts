@@ -14,14 +14,14 @@ import {
 /**
  * Which operations serve Lidarr, as their written-out support lists state.
  *
- * Lidarr is served for reads — import inspection of a download or an artist's
- * folder among them — for release searches, grabs, and automatic searches, for
- * the writes to existing library records its profile has builders for, and for
- * the job tools that follow and cancel the commands it runs. Every operation
- * that adds or moves a record, edits a file's metadata, resolves a queue row, changes
- * activity, reprocesses an import candidate, or imports leaves it off its
- * list, so a caller naming Lidarr for one is refused as an unsupported
- * capability before anything is read.
+ * Lidarr is served for reads — import inspection and reprocessing of a download
+ * or an artist's folder among them — for release searches, grabs, and automatic
+ * searches, for the writes to existing library records its profile has builders
+ * for, and for the job tools that follow and cancel the commands it runs. Every
+ * operation that adds or moves a record, edits a file's metadata, resolves a
+ * queue row, changes activity, or imports leaves it off its list, so a caller
+ * naming Lidarr for one is refused as an unsupported capability before anything
+ * is read.
  */
 
 let statusFixtures: ReadonlyMap<ApplicationId, VersionedFixture<Record<string, unknown>>>;
@@ -83,6 +83,7 @@ describe("the operations Lidarr is served by", () => {
       "release.search.lidarr_artist",
       "import.inspect.queue_item",
       "import.inspect.library_context",
+      "import.inspect.candidate_reprocess",
       "config.observe.indexers",
       "config.observe.download_clients",
       "config.observe.notifications",
@@ -121,12 +122,10 @@ describe("the operations Lidarr is served by", () => {
         expect(refused, operation.id).toContain(operation);
       }
     }
-    // A reprocess is a read too, and still not Lidarr's.
     for (const id of [
       "library.change.add_media",
       "library.change.update_file_metadata",
       "library.change.move_media",
-      "import.inspect.candidate_reprocess",
     ]) {
       expect(
         refused.map((operation) => operation.id),
@@ -175,7 +174,7 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no add, file-metadata edit, queue resolution, reprocess, or import.
+    // no add, move, file-metadata edit, queue resolution, or import.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",

@@ -184,11 +184,13 @@ export const referenceProperties = [
   "qualityProfile",
   "queue",
   "records",
+  "releaseOf",
   "releases",
   "remove",
   "rootFolder",
   "series",
   "tags",
+  "tracks",
 ] as const;
 
 const referencePropertySet: ReadonlySet<string> = new Set(referenceProperties);
