@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import type { SecretWithholder } from "../../http/secrets.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import {
   count,
@@ -47,7 +47,7 @@ function numbers(values: readonly (number | null | undefined)[] | null | undefin
 function mapRelease(
   record: SonarrRelease,
   detail: ReleaseDetailLevel,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): ReleaseCandidate {
   return {
     ...mapReleaseBase(record, { detail, decided: true, withhold }),
@@ -80,7 +80,7 @@ async function search(
     source: releases,
     window,
     map: (record): ReleaseSearchItem => ({
-      release: mapRelease(record, detail, client.withholdSecrets),
+      release: mapRelease(record, detail, client.carriesConfiguredKey),
       identity: cacheIdentity(application, record),
     }),
   });

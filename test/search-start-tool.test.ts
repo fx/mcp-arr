@@ -388,7 +388,9 @@ describe("arr_search_start apply mode", () => {
 
     expect(result.status).toBe("ok");
     expect(JSON.stringify(result)).not.toContain(testApiKeys.sonarr);
-    expect(outcomeFor(result, "sonarr").warnings.join(" ")).toContain("[redacted key]");
+    expect(outcomeFor(result, "sonarr").warnings.join(" ")).toContain(
+      "[withheld: contained a configured credential]",
+    );
   });
 
   it("hands the caller a job reference arr_job_get already understands", async () => {

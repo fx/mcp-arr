@@ -6,7 +6,7 @@ import {
   type UpstreamErrorKind,
   upstreamErrorKindForStatus,
 } from "./errors.js";
-import { withholdSecrets } from "./secrets.js";
+import { carriesSecret } from "./secrets.js";
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -124,11 +124,11 @@ export interface UpstreamClient {
    */
   readonly apiBaseUrl: string;
   /**
-   * The text with every configured API key taken out, or `undefined` where it
-   * cannot be published at all, as {@link withholdSecrets} decides. Adapters
-   * pass it to `publishableText` with the sanitizer for the field.
+   * Whether the text carries any configured API key, as {@link carriesSecret}
+   * decides. Adapters pass it to `publishableText` with the sanitizer for the
+   * field.
    */
-  withholdSecrets(text: string, marker?: string): string | undefined;
+  carriesConfiguredKey(text: string): boolean;
   get(path: string, query?: UpstreamQuery): Promise<unknown>;
   /** Creates an upstream resource. Only a mutation adapter may call this. */
   post(path: string, body: UpstreamRequestBody, query?: UpstreamQuery): Promise<unknown>;
@@ -488,7 +488,7 @@ export function createUpstreamClient(options: UpstreamClientOptions): UpstreamCl
     application,
     apiBaseUrl,
 
-    withholdSecrets: (text: string, marker?: string) => withholdSecrets(text, secrets, marker),
+    carriesConfiguredKey: (text: string) => carriesSecret(text, secrets),
 
     get(path: string, query?: UpstreamQuery): Promise<unknown> {
       return send("GET", path, query, undefined);

@@ -95,7 +95,7 @@ export async function readCommandRecord(
       await client.get(route),
       application,
       route,
-      client.withholdSecrets,
+      client.carriesConfiguredKey,
     );
     return {
       status: "observed",

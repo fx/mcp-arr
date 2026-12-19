@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import type { SecretWithholder } from "../../http/secrets.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import {
   count,
@@ -136,7 +136,7 @@ export function indexerRef(id: number | null | undefined, name?: string | undefi
  */
 function prowlarrHistoryData(
   data: HistoryDataBag,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): HistoryData | undefined {
   return present({
     queryType: dataText(data, "queryType", withhold),
@@ -163,13 +163,13 @@ export async function readProwlarrHistory(
     context: { application, historyRecordId: record.id },
     eventType: historyEventType(record.eventType),
     date: safeLabel(record.date),
-    title: safeUpstreamText(record.sourceTitle, client.withholdSecrets, maxTitleLength),
+    title: safeUpstreamText(record.sourceTitle, client.carriesConfiguredKey, maxTitleLength),
     indexer: count(record.indexerId) === undefined ? undefined : indexerRef(record.indexerId),
     downloadIdentity: downloadIdentity(record.downloadId),
     successful: record.successful ?? undefined,
     data:
       request.detail === "full"
-        ? prowlarrHistoryData(record.data, client.withholdSecrets)
+        ? prowlarrHistoryData(record.data, client.carriesConfiguredKey)
         : undefined,
   });
 
@@ -232,7 +232,7 @@ export async function readIndexerStatistics(
       application,
       indexer: indexerRef(
         record.indexerId,
-        safeUpstreamLabel(record.indexerName, client.withholdSecrets),
+        safeUpstreamLabel(record.indexerName, client.carriesConfiguredKey),
       ),
       queries: count(record.numberOfQueries),
       grabs: count(record.numberOfGrabs),

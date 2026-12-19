@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import { type SecretWithholder, withholdWhole } from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, withheldTextMarker } from "../../http/secrets.js";
 import type { MediaApplication, MediaRef } from "../library/model.js";
 import { mediaRef } from "../library/model.js";
 import {
@@ -293,7 +293,7 @@ const maxStatusMessages = 20;
  */
 function safeLanguages(
   languages: z.infer<typeof languageList>,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): readonly string[] | undefined {
   const names = languageNames(languages);
   if (names === undefined) {
@@ -307,7 +307,7 @@ function safeLanguages(
 
 function statusMessages(
   groups: z.infer<typeof statusMessageSchema>[] | null | undefined,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): readonly QueueStatusMessage[] {
   if (!Array.isArray(groups)) {
     return [];
@@ -325,7 +325,7 @@ export function mapQueueItem(
   profile: MediaProfile,
   record: QueueUpstream,
   detail: DetailLevel,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): QueueItem {
   const application = profile.application;
   const status = closedWord(record.status, queueStatuses, "unknown");
@@ -428,7 +428,9 @@ export async function readQueue(
   });
 
   return filteredUpstreamPage(
-    records.map((record) => mapQueueItem(profile, record, request.detail, client.withholdSecrets)),
+    records.map((record) =>
+      mapQueueItem(profile, record, request.detail, client.carriesConfiguredKey),
+    ),
     window,
     envelope.records.length,
     count(envelope.totalRecords),
@@ -468,7 +470,7 @@ export async function readQueueDetails(
     source: records,
     window: { offset: 0, pageSize: 1 },
     include: (record) => record.id === request.queueItemId,
-    map: (record) => mapQueueItem(profile, record, request.detail, client.withholdSecrets),
+    map: (record) => mapQueueItem(profile, record, request.detail, client.carriesConfiguredKey),
   });
   return page.items[0];
 }
@@ -503,7 +505,7 @@ async function findOnQueuePage(
   const record = envelope.records.find((candidate) => candidate.id === request.queueItemId);
   return record === undefined
     ? undefined
-    : mapQueueItem(profile, record, request.detail, client.withholdSecrets);
+    : mapQueueItem(profile, record, request.detail, client.carriesConfiguredKey);
 }
 
 /** Every queue row filed under one series or movie, in the order upstream listed them. */
@@ -548,7 +550,7 @@ export async function readQueueForMedia(
     source: records,
     window: { offset: 0, pageSize: defaultScanLimit },
     include: (record) => mediaIdOf(profile, record) === mediaId,
-    map: (record) => mapQueueItem(profile, record, detail, client.withholdSecrets),
+    map: (record) => mapQueueItem(profile, record, detail, client.carriesConfiguredKey),
   });
   // A row that names no title may be one of this title's — a season pack's
   // sibling, say — so the read is incomplete rather than merely smaller.
@@ -572,7 +574,7 @@ export type BlocklistUpstream = z.infer<typeof blocklistRecordSchema>;
 export function mapBlocklistRecord(
   profile: MediaProfile,
   record: BlocklistUpstream,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): BlocklistRecord {
   const application = profile.application;
   const mediaId = mediaIdOf(profile, record);
@@ -634,7 +636,7 @@ export async function readBlocklist(
   });
 
   return filteredUpstreamPage(
-    records.map((record) => mapBlocklistRecord(profile, record, client.withholdSecrets)),
+    records.map((record) => mapBlocklistRecord(profile, record, client.carriesConfiguredKey)),
     window,
     envelope.records.length,
     count(envelope.totalRecords),
@@ -642,18 +644,18 @@ export async function readBlocklist(
 }
 
 /**
- * A path's last segment as a label, with the configured keys taken out of the
- * whole path first: one that carries a separator would otherwise leave its
- * tail behind as the segment.
+ * A path's last segment as a label, withheld where the whole path carries a
+ * configured key: one that crosses a separator would otherwise leave part of
+ * itself behind as the segment.
  */
 function lastSegment(
   path: string | null | undefined,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): string | undefined {
-  const whole = typeof path === "string" ? withholdWhole(path, withhold) : undefined;
-  return whole === undefined
-    ? undefined
-    : safeUpstreamLabel(whole.split(/[\\/]/u).at(-1), withhold);
+  if (typeof path !== "string") {
+    return undefined;
+  }
+  return withhold(path) ? withheldTextMarker : safeLabel(path.split(/[\\/]/u).at(-1));
 }
 
 /**
@@ -681,8 +683,8 @@ export async function readDiskSpace(
     map: (volume): DiskCondition => ({
       application: profile.application,
       label:
-        safeUpstreamLabel(volume.label, client.withholdSecrets) ??
-        lastSegment(volume.path, client.withholdSecrets),
+        safeUpstreamLabel(volume.label, client.carriesConfiguredKey) ??
+        lastSegment(volume.path, client.carriesConfiguredKey),
       freeBytes: count(volume.freeSpace),
       totalBytes: count(volume.totalSpace),
     }),
@@ -700,7 +702,7 @@ export function mapMediaHistoryRecord(
   profile: MediaProfile,
   record: HistoryUpstream,
   detail: DetailLevel,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): HistoryRecord {
   const application = profile.application;
   const mediaId = mediaIdOf(profile, record);
@@ -729,7 +731,7 @@ export function mapMediaHistoryRecord(
 function historyData(
   profile: MediaProfile,
   bag: HistoryUpstream["data"],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ) {
   const data = mediaHistoryData(bag, withhold);
   return data === undefined || data.protocol === undefined
@@ -747,7 +749,7 @@ export async function readMediaHistory(
   const wanted = request.mediaIds === undefined ? undefined : new Set(request.mediaIds);
 
   const map = (record: HistoryUpstream): HistoryRecord =>
-    mapMediaHistoryRecord(profile, record, request.detail, client.withholdSecrets);
+    mapMediaHistoryRecord(profile, record, request.detail, client.carriesConfiguredKey);
 
   const history = profile.history;
   if (history.paged) {

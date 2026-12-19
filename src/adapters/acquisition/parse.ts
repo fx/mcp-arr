@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
-import { publishableText, type SecretWithholder } from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
 import {
   count,
@@ -225,7 +225,7 @@ export function safeReason(
 export function scrubLabel(
   value: string | null | undefined,
   known: readonly string[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): string | undefined {
   return publishableText(value, withhold, (label) => safeLabel(safeReason(label, known)));
 }
@@ -243,7 +243,7 @@ export function scrubLabel(
 export function scrubTaxonomyLabel(
   value: string | null | undefined,
   known: readonly string[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): string | undefined {
   return publishableText(value, withhold, (label) => safeTaxonomyLabel(safeReason(label, known)));
 }
@@ -283,7 +283,7 @@ function namesNothing(label: string): boolean {
 export function safeLabelList(
   values: readonly (string | null | undefined)[] | null | undefined,
   known: readonly string[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): readonly string[] | undefined {
   return scrubbedList(values, (value) => scrubLabel(value, known, withhold));
 }
@@ -299,7 +299,7 @@ export function safeLabelList(
 export function safeTaxonomyList(
   values: readonly (string | null | undefined)[] | null | undefined,
   known: readonly string[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): readonly string[] | undefined {
   return scrubbedList(values, (value) => scrubTaxonomyLabel(value, known, withhold));
 }
@@ -329,7 +329,7 @@ function rejectionType(value: string | null | undefined): ReleaseRejectionType {
  */
 function releaseRejections(
   record: UpstreamRelease,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): readonly ReleaseRejection[] {
   return (record.rejections ?? []).flatMap((rejection): ReleaseRejection[] => {
     const raw = typeof rejection === "string" ? rejection : rejection.reason;
@@ -371,7 +371,7 @@ function releaseApproved(
 
 export function releaseDecision(
   record: UpstreamRelease,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): ReleaseDecision {
   const rejections = releaseRejections(record, withhold);
   return { approved: releaseApproved(record, rejections), rejections };
@@ -417,7 +417,7 @@ function releaseAgeMinutes(record: UpstreamRelease): number | undefined {
 function releaseQuality(
   quality: UpstreamRelease["quality"],
   known: readonly string[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): ReleaseQuality | undefined {
   if (quality === null || quality === undefined) {
     return undefined;
@@ -450,7 +450,7 @@ function releaseDetail(
   detail: ReleaseDetailLevel,
   categories: readonly string[] | undefined,
   known: readonly string[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): ReleaseDetail | undefined {
   if (detail !== "full") {
     return undefined;
@@ -481,7 +481,7 @@ export interface ReleaseBaseOptions {
   readonly decided: boolean;
   readonly categories?: readonly string[] | undefined;
   /** Takes the configured API keys out of every text the release carries. */
-  readonly withhold: SecretWithholder;
+  readonly withhold: ConfiguredKeyCheck;
   /** The application's own protocol words, where it does not write the normalized ones. */
   readonly protocols?: MediaProtocolWords;
 }

@@ -411,6 +411,6 @@ describe("correcting a candidate's media through the tools", () => {
 
     expect(instance.commands).toHaveLength(1);
     expect(JSON.stringify(applied)).not.toContain(testApiKeys.sonarr);
-    expect(JSON.stringify(applied)).toContain("[redacted key]");
+    expect(JSON.stringify(applied)).toContain("[withheld: contained a configured credential]");
   });
 });

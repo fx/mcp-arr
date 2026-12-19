@@ -514,7 +514,9 @@ describe("arr_job_get", () => {
     expect(projectionOf(failed).status).toBe("failed");
     for (const result of [failed, again]) {
       expect(JSON.stringify(result)).not.toContain(testApiKeys.sonarr);
-      expect(result.applications[0]?.warnings.join(" ")).toContain("[redacted key]");
+      expect(result.applications[0]?.warnings.join(" ")).toContain(
+        "[withheld: contained a configured credential]",
+      );
     }
   });
 

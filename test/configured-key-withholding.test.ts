@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { mapReleaseBase } from "../src/adapters/acquisition/parse.js";
 import { maxMessageLength, safeUpstreamText } from "../src/adapters/activity/parse.js";
-import { fileNameOf, mapCandidate } from "../src/adapters/import/candidates.js";
-import { withholdSecrets } from "../src/http/secrets.js";
+import { contextRows, fileNameOf, mapCandidate } from "../src/adapters/import/candidates.js";
+import { carriesSecret, withheldTextMarker } from "../src/http/secrets.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { activityFixture } from "./support/activity.js";
@@ -113,7 +113,7 @@ describe("arr_activity_query", () => {
       expect(result.applications[0]?.status, view).toBe("ok");
       const published = JSON.stringify(result);
       expect(published, view).not.toContain(key);
-      expect(published, view).toContain("[redacted key]");
+      expect(published, view).toContain(withheldTextMarker);
     });
   }
 
@@ -124,13 +124,13 @@ describe("arr_activity_query", () => {
       expect(result.applications[0]?.status, view).toBe("ok");
       const published = JSON.stringify(result);
       expect(published, view).not.toContain(key);
-      expect(published, view).toContain("[redacted key]");
+      expect(published, view).toContain(withheldTextMarker);
     });
   }
 });
 
 describe("the release and import labels", () => {
-  const withhold = (text: string, marker?: string) => withholdSecrets(text, [key], marker);
+  const withhold = (text: string) => carriesSecret(text, [key]);
 
   it("withholds a configured key from a release's rejections and labels", async () => {
     const [release] = (await activityFixture<Record<string, unknown>[]>("sonarr", "release")).map(
@@ -147,7 +147,7 @@ describe("the release and import labels", () => {
 
     const published = JSON.stringify({ ...mapped, title: undefined });
     expect(published).not.toContain(key);
-    expect(mapped.decision?.rejections[0]?.reason).toContain("[redacted key]");
+    expect(mapped.decision?.rejections[0]?.reason).toBe(withheldTextMarker);
   });
 
   it("withholds a configured key from an import candidate's rejections and labels", async () => {
@@ -165,15 +165,15 @@ describe("the release and import labels", () => {
     );
 
     expect(JSON.stringify(mapped)).not.toContain(key);
-    expect(mapped?.decision.rejections[0]?.reason).toContain("[redacted key]");
+    expect(mapped?.decision.rejections[0]?.reason).toBe(withheldTextMarker);
   });
 });
 
 describe("withholding a configured key around a sanitizer", () => {
   const withholding =
     (...keys: string[]) =>
-    (text: string, marker?: string) =>
-      withholdSecrets(text, keys, marker);
+    (text: string) =>
+      carriesSecret(text, keys);
 
   it("leaves no prefix of a key split by a hidden character near the length bound", () => {
     // A zero-width space the sanitizer deletes, inside a key the length bound
@@ -221,8 +221,12 @@ describe("withholding a configured key around a sanitizer", () => {
 
   it("withholds a key with consecutive spaces whole, as the sanitizer would collapse it", () => {
     const spaced = "abc  def";
-    expect(safeUpstreamText(`refused: ${spaced} was wrong`, withholding(spaced))).toBeUndefined();
-    expect(safeUpstreamText(`refused: abc def was wrong`, withholding(spaced))).toBeUndefined();
+    expect(safeUpstreamText(`refused: ${spaced} was wrong`, withholding(spaced))).toBe(
+      withheldTextMarker,
+    );
+    expect(safeUpstreamText(`refused: abc def was wrong`, withholding(spaced))).toBe(
+      withheldTextMarker,
+    );
   });
 
   it("leaves no prefix of a key carrying a tab near the length bound", () => {
@@ -250,9 +254,77 @@ describe("withholding a configured key around a sanitizer", () => {
         "plain words only",
       ]) {
         expect(safeUpstreamText(value, withholding(short)), `${short}: ${value}`).toBe(
-          safeUpstreamText(value, (text) => text),
+          safeUpstreamText(value, () => false),
         );
       }
     }
+  });
+
+  it("withholds text carrying two overlapping keys whole, leaving neither in part", () => {
+    const published = safeUpstreamText(
+      "refused abcdefghijklmnop today",
+      withholding("abcdefgh", "hijklmnop"),
+    );
+    expect(published).toBe(withheldTextMarker);
+  });
+
+  it("withholds a file name whose path carries a key across its last separator", () => {
+    const name = fileNameOf("/downloads/secretfoldername/file.mkv", [], withholding("name/file"));
+    expect(name).toBe(withheldTextMarker);
+  });
+
+  it("withholds a credential pair whose name is a configured key, value and all", () => {
+    const published = safeUpstreamText("login failed: password=hunter2", withholding("password"));
+    expect(published).toBe(withheldTextMarker);
+  });
+
+  it("withholds a rejection quoting a release's GUID that carries a key", () => {
+    const mapped = mapReleaseBase(
+      {
+        guid: "opaque:abcdefgh:identity",
+        title: "Example",
+        rejections: ["release opaque:abcdefgh:identity was refused"],
+      },
+      { detail: "summary", decided: true, withhold: withholding("abcdefgh") },
+    );
+    expect(mapped.decision?.rejections[0]?.reason).toBe(withheldTextMarker);
+    expect(JSON.stringify(mapped)).not.toContain("identity");
+  });
+
+  it("withholds a file name whose long identifier carries a key", () => {
+    const half = "A1b2C3d4E5f6G7h8I9j0";
+    const name = fileNameOf(
+      `/downloads/example/${half}abcdefgh${half}.mkv`,
+      [],
+      withholding("abcdefgh"),
+    );
+    expect(name).toBe(withheldTextMarker);
+  });
+
+  it("withholds a scanned row's name from its full path, falling back to no other label", () => {
+    const row = {
+      path: "/downloads/abcdefgh/ijklmnop",
+      relativePath: "ijklmnop",
+      name: "ijklmnop",
+      rejections: [],
+    };
+    const context = { application: "sonarr", sourceKind: "tracked_download" } as const;
+    const withhold = withholding("abcdefgh/ijklmnop");
+
+    expect(mapCandidate(context, row, withhold)?.fileName).toBe(withheldTextMarker);
+    expect(contextRows(context, [{ ...row, additionalFile: true }], withhold)[0]?.fileName).toBe(
+      withheldTextMarker,
+    );
+  });
+
+  it("keeps a rejection quoting a short key, so a release with no approval flags is refused", () => {
+    const mapped = mapReleaseBase(
+      { guid: "example-guid", title: "Example", rejections: ["Refused by abc"] },
+      { detail: "summary", decided: true, withhold: withholding("abc") },
+    );
+    expect(mapped.decision?.approved).toBe(false);
+    expect(mapped.decision?.rejections).toEqual([
+      { type: expect.any(String), reason: withheldTextMarker },
+    ]);
   });
 });

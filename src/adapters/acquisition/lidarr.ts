@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import type { SecretWithholder } from "../../http/secrets.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import { flag, parseUpstream, upstreamFlag, upstreamText } from "../library/parse.js";
 import { mediaApplicationProfiles } from "../media-application.js";
@@ -85,7 +85,7 @@ function mapRelease(
   detail: ReleaseDetailLevel,
   searched: LidarrReleaseFields["searched"],
   named: ReadonlyMap<number, string>,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): ReleaseCandidate {
   return {
     ...mapReleaseBase(
@@ -130,7 +130,7 @@ async function search(
     source: releases,
     window,
     map: (record): ReleaseSearchItem => ({
-      release: mapRelease(record, detail, searched, named, client.withholdSecrets),
+      release: mapRelease(record, detail, searched, named, client.carriesConfiguredKey),
       identity: cacheIdentity(application, record),
     }),
   });

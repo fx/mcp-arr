@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import type { SecretWithholder } from "../../http/secrets.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import type { Effect } from "../../tools/results.js";
 import { maxPageSize } from "../../tools/schemas/common.js";
 import type { MediaApplication } from "../library/model.js";
@@ -195,7 +195,7 @@ export async function readHistoryRecord(
       request.historyRecordId,
     );
     return found.status === "found"
-      ? foundHistory(profile, found.record, found.page, client.withholdSecrets)
+      ? foundHistory(profile, found.record, found.page, client.carriesConfiguredKey)
       : { status: found.status };
   }
 
@@ -205,7 +205,7 @@ export async function readHistoryRecord(
   const match = records.find((record) => record.id === request.historyRecordId);
   return match === undefined
     ? { status: "absent" }
-    : foundHistory(profile, match, records, client.withholdSecrets);
+    : foundHistory(profile, match, records, client.carriesConfiguredKey);
 }
 
 /**
@@ -218,7 +218,7 @@ function foundHistory(
   profile: MediaProfile,
   match: HistoryUpstream,
   alongside: readonly HistoryUpstream[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): HistoryRecordLookup {
   const record = mapMediaHistoryRecord(profile, match, "full", withhold);
   return {
@@ -241,7 +241,7 @@ function failureIdsFor(
     records
       // Only the event and the download are read here, so no text is published
       // and no key has to be withheld from it.
-      .map((entry) => mapMediaHistoryRecord(profile, entry, "summary", (text: string) => text))
+      .map((entry) => mapMediaHistoryRecord(profile, entry, "summary", () => false))
       .filter(
         (entry) => entry.eventType === "download_failed" && entry.downloadIdentity === identity,
       )
@@ -263,7 +263,7 @@ export async function readBlocklistRecord(
     blocklistRecordId,
   );
   return mapLookup(found, (record: BlocklistUpstream) =>
-    mapBlocklistRecord(profile, record, client.withholdSecrets),
+    mapBlocklistRecord(profile, record, client.carriesConfiguredKey),
   );
 }
 

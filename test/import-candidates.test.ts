@@ -365,7 +365,7 @@ describe("candidate mapping", () => {
 
   it("keeps every directory above the file out of its name", () => {
     // No key is configured here, so none is withheld.
-    const name = (path: string | null) => fileNameOf(path, [], (text) => text);
+    const name = (path: string | null) => fileNameOf(path, [], () => false);
     expect(name("/media/example/series/Example/Season 01/file.mkv")).toBe("file.mkv");
     expect(name("C:\\Media\\Example\\file.mkv")).toBe("file.mkv");
     expect(name("file.mkv")).toBe("file.mkv");

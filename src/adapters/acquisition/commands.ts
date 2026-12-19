@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
-import { publishableText, type SecretWithholder } from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import {
   isTerminalJobStatus,
   normalizeJobStatus,
@@ -162,7 +162,7 @@ const acceptedCommandSchema = z.object({
  */
 function commandMessage(
   value: string | null | undefined,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): string | undefined {
   return publishableText(value, withhold, (message) => safeReason(safeText(message)));
 }
@@ -363,7 +363,7 @@ export function readAcceptedCommand(
   body: unknown,
   application: ApplicationId,
   route: string,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): {
   readonly upstreamId: string;
   readonly observation: UpstreamCommandObservation;
@@ -396,7 +396,7 @@ export async function startSearchCommand(
     await client.post(route, commandBody(application, name, request)),
     application,
     route,
-    client.withholdSecrets,
+    client.carriesConfiguredKey,
   );
   return {
     upstreamId: accepted.upstreamId,

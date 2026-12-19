@@ -9,7 +9,6 @@ import type { EnvironmentConfiguration, InstanceConfiguration } from "../config/
 import { findInstance } from "../config/environment.js";
 import { createUpstreamClient, type FetchLike, type UpstreamClient } from "../http/client.js";
 import { isUpstreamError, type UpstreamErrorKind } from "../http/errors.js";
-import { withholdSecrets } from "../http/secrets.js";
 import { isMediaApplication } from "./library/model.js";
 import { mediaApplicationProfiles } from "./media-application.js";
 import { meetsMinimumVersion } from "./version.js";
@@ -85,11 +84,58 @@ export interface AdapterRegistry {
   withholdSecrets(text: string, marker?: string): string | undefined;
 }
 
-export {
-  minimumMarkableSecretLength,
-  redactedSecretMarker,
-  withholdSecrets,
-} from "../http/secrets.js";
+/** What a configured secret becomes where it appeared in published text. */
+export const redactedSecretMarker = "[redacted key]";
+
+/**
+ * The shortest secret a marker may stand in for.
+ *
+ * Marking where a secret appeared tells a reader where its characters were,
+ * and for a short secret that is most of the secret: replacing a three-letter
+ * key in an ordinary title leaves the surrounding letters to say what it was.
+ * Text carrying a shorter one is withheld whole instead.
+ */
+export const minimumMarkableSecretLength = 8;
+
+function escapePattern(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/**
+ * Takes every occurrence of the given secrets out of a piece of text.
+ *
+ * This is an exact-value rule, beside the shape rules the upstream text
+ * sanitizer applies, because a configured key need not look like one: an
+ * operator may have set a short or hand-written key that no credential shape
+ * would match. Matching ignores case, since an upstream source may well have
+ * changed it. A secret of at least {@link minimumMarkableSecretLength}
+ * characters is replaced by `marker`, {@link redactedSecretMarker} unless the
+ * caller needs another; text that carries a
+ * shorter one, anywhere, is withheld whole and answers `undefined`, for the
+ * reason that constant gives. Longer secrets are taken first, so one that
+ * contains another is not left half-replaced.
+ */
+export function withholdSecrets(
+  text: string,
+  secrets: readonly string[],
+  marker: string = redactedSecretMarker,
+): string | undefined {
+  let withheld = text;
+  const ordered = [...new Set(secrets.filter((secret) => secret !== ""))].sort(
+    (left, right) => right.length - left.length,
+  );
+  for (const secret of ordered) {
+    const pattern = new RegExp(escapePattern(secret), "giu");
+    if (!pattern.test(withheld)) {
+      continue;
+    }
+    if (secret.length < minimumMarkableSecretLength) {
+      return undefined;
+    }
+    withheld = withheld.replace(pattern, () => marker);
+  }
+  return withheld;
+}
 
 /**
  * Wraps one upstream client as a version-aware application adapter. The client

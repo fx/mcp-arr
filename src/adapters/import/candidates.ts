@@ -2,7 +2,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
 import { isUpstreamError } from "../../http/errors.js";
-import { publishableText, type SecretWithholder, withholdWhole } from "../../http/secrets.js";
+import {
+  type ConfiguredKeyCheck,
+  publishableText,
+  withheldTextMarker,
+} from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { safeLabelList, safeReason, safeTaxonomyList, scrubLabel } from "../acquisition/parse.js";
 import { safeText } from "../activity/parse.js";
@@ -98,22 +102,50 @@ export function fileIdentity(path: string): string {
  * run on a different platform than this server does, and a Windows path read on
  * Linux would otherwise keep its whole directory chain as part of the "name".
  * What survives goes through the sanitizer afterwards, so a name that still
- * carries a separator is redacted rather than disclosed.
+ * carries a separator is redacted rather than disclosed. The whole path is
+ * checked for a configured key before any of it is cut: one that crosses a
+ * separator would otherwise leave part of itself behind as the name.
  */
 export function fileNameOf(
   path: string | null | undefined,
   known: readonly string[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): string | undefined {
-  const found = text(path);
-  // The keys come out of the whole path first: one that carries a separator
-  // would otherwise leave its tail behind as the name.
-  const raw = found === undefined ? undefined : withholdWhole(found, withhold);
+  const raw = text(path);
   if (raw === undefined) {
     return undefined;
   }
+  if (withhold(raw)) {
+    return withheldTextMarker;
+  }
   const cut = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
   return scrubLabel(cut < 0 ? raw : raw.slice(cut + 1), known, withhold);
+}
+
+/**
+ * A scanned row's file name, from the first of its relative path, path, and
+ * name that has one — unless any of the three carries a configured key, when
+ * the name is withheld: the relative path is a suffix of the path, so a key the
+ * path carries can end inside it, and no other label stands in for one that
+ * was withheld.
+ */
+function rowFileName(
+  record: UpstreamCandidate,
+  known: readonly string[],
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  if (
+    [record.path, record.relativePath, record.name].some(
+      (value) => typeof value === "string" && withhold(value),
+    )
+  ) {
+    return withheldTextMarker;
+  }
+  return (
+    fileNameOf(record.relativePath, known, withhold) ??
+    fileNameOf(record.path, known, withhold) ??
+    scrubLabel(record.name, known, withhold)
+  );
 }
 
 const rejectionSchema = z.object({
@@ -455,7 +487,7 @@ function rejectionType(value: string | null | undefined): ImportRejectionType {
 function candidateRejections(
   context: ImportScanContext,
   record: UpstreamCandidate,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): readonly ImportRejection[] {
   const known = knownLiterals(context, record);
 
@@ -507,7 +539,7 @@ function proper(version: number | undefined): boolean | undefined {
 function candidateQuality(
   record: UpstreamCandidate,
   known: readonly string[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): ImportQuality | undefined {
   const quality = record.quality?.quality;
   const revision = record.quality?.revision;
@@ -567,7 +599,7 @@ function identifiablePath(record: UpstreamCandidate): string | undefined {
 export function mapCandidate(
   context: ImportScanContext,
   record: UpstreamCandidate,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): ImportCandidate | undefined {
   const application = context.application;
   const path = identifiablePath(record);
@@ -618,10 +650,7 @@ export function mapCandidate(
   return {
     application,
     sourceKind: context.sourceKind,
-    fileName:
-      fileNameOf(record.relativePath, known, withhold) ??
-      fileNameOf(record.path, known, withhold) ??
-      scrubLabel(record.name, known, withhold),
+    fileName: rowFileName(record, known, withhold),
     fileIdentity: identity,
     sizeBytes,
     media: mediaId === undefined ? undefined : mediaRef(application, profile.record.kind, mediaId),
@@ -743,16 +772,13 @@ export function isContextRow(record: UpstreamCandidate): boolean {
 export function contextRows(
   context: ImportScanContext,
   records: readonly UpstreamCandidate[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): readonly ImportContextRow[] {
   return records.filter(isContextRow).map((record) => {
     const known = knownLiterals(context, record);
     const resource = mediaApplicationProfiles[context.application].record.resource;
     return {
-      fileName:
-        fileNameOf(record.relativePath, known, withhold) ??
-        fileNameOf(record.path, known, withhold) ??
-        scrubLabel(record.name, known, withhold),
+      fileName: rowFileName(record, known, withhold),
       mediaId: recordId(count(record[resource]?.id)),
       ...albumMapping(context.application, record),
     };
@@ -778,7 +804,7 @@ export const maxAlbumGroupMembers = 1_000;
 export function mapAlbumCandidates(
   context: ImportScanContext,
   records: readonly UpstreamCandidate[],
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): readonly ImportCandidate[] {
   const candidates = records.flatMap((record) => {
     const candidate = isContextRow(record) ? undefined : mapCandidate(context, record, withhold);
@@ -944,10 +970,11 @@ async function readCandidates(
   const byAlbum = mediaApplicationProfiles[context.application].importUnit === "album";
   const examined = byAlbum ? records.slice(0, defaultScanLimit) : records;
   const grouped = byAlbum
-    ? mapAlbumCandidates(context, examined, client.withholdSecrets)
+    ? mapAlbumCandidates(context, examined, client.carriesConfiguredKey)
     : undefined;
   const cut = byAlbum && examined.length < records.length;
-  const held = grouped === undefined ? [] : contextRows(context, examined, client.withholdSecrets);
+  const held =
+    grouped === undefined ? [] : contextRows(context, examined, client.carriesConfiguredKey);
   const groups = grouped === undefined ? [] : summarizeAlbumGroups(grouped, held);
   const page: AdapterPage<ImportCandidate> & {
     readonly albums?: readonly ImportAlbumGroup[];
@@ -957,7 +984,8 @@ async function readCandidates(
           source: records,
           window,
           include: (record) => identifiablePath(record) !== undefined,
-          map: (record) => mapCandidate(context, record, client.withholdSecrets) as ImportCandidate,
+          map: (record) =>
+            mapCandidate(context, record, client.carriesConfiguredKey) as ImportCandidate,
         })
       : albumPage(grouped, groups, window);
 
@@ -1285,7 +1313,7 @@ export async function reprocessCandidate(
   const candidate = mapCandidate(
     context,
     decidedRow(context.application, row, decided),
-    client.withholdSecrets,
+    client.carriesConfiguredKey,
   );
   return candidate === undefined
     ? { status: "absent", error: scanRefusal(application, "absent") }

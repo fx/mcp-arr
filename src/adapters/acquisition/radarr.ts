@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import type { SecretWithholder } from "../../http/secrets.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import { count, parseUpstream, textList, upstreamNumber, upstreamText } from "../library/parse.js";
 import type { ReleaseCandidate, ReleaseSearchItem } from "./model.js";
@@ -40,7 +40,7 @@ function movieTitles(record: RadarrRelease): readonly string[] | undefined {
 function mapRelease(
   record: RadarrRelease,
   detail: ReleaseDetailLevel,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): ReleaseCandidate {
   return {
     ...mapReleaseBase(record, { detail, decided: true, withhold }),
@@ -72,7 +72,7 @@ export async function searchMovie(
     source: releases,
     window,
     map: (record): ReleaseSearchItem => ({
-      release: mapRelease(record, request.detail, client.withholdSecrets),
+      release: mapRelease(record, request.detail, client.carriesConfiguredKey),
       identity: cacheIdentity(application, record),
     }),
   });

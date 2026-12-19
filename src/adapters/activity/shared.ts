@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
-import type { SecretWithholder } from "../../http/secrets.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import {
   type AdapterPage,
   type PageWindow,
@@ -90,7 +90,7 @@ export type HistoryDataBag = HistoryUpstream["data"];
 export function dataText(
   data: HistoryDataBag,
   key: string,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): string | undefined {
   const value = data?.[key];
   return typeof value === "string" ? safeUpstreamLabel(value, withhold) : undefined;
@@ -141,7 +141,7 @@ export function historyEventType(value: string | null | undefined): HistoryEvent
  */
 export function mediaHistoryData(
   data: HistoryDataBag,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): HistoryData | undefined {
   return present({
     reason: dataText(data, "reason", withhold),
@@ -307,9 +307,9 @@ export async function readHealth(
     map: (check): HealthCheck => ({
       application,
       severity: closedWord(check.type, healthSeverities, "unknown"),
-      source: safeUpstreamLabel(check.source, client.withholdSecrets),
+      source: safeUpstreamLabel(check.source, client.carriesConfiguredKey),
       message:
-        safeUpstreamText(check.message, client.withholdSecrets) ??
+        safeUpstreamText(check.message, client.carriesConfiguredKey) ??
         "the instance reported a health check with no message",
     }),
   });
@@ -353,15 +353,15 @@ export async function readCommands(
       application,
       context: { application, commandId: command.id },
       name:
-        safeUpstreamLabel(command.name, client.withholdSecrets) ??
-        safeUpstreamLabel(command.commandName, client.withholdSecrets) ??
+        safeUpstreamLabel(command.name, client.carriesConfiguredKey) ??
+        safeUpstreamLabel(command.commandName, client.carriesConfiguredKey) ??
         "unnamed command",
       status: closedWord(command.status, commandStatuses, "unknown"),
       queued: safeLabel(command.queued),
       started: safeLabel(command.started),
       ended: safeLabel(command.ended),
-      trigger: safeUpstreamLabel(command.trigger, client.withholdSecrets),
-      message: safeUpstreamText(command.message, client.withholdSecrets),
+      trigger: safeUpstreamLabel(command.trigger, client.carriesConfiguredKey),
+      message: safeUpstreamText(command.message, client.carriesConfiguredKey),
     }),
   });
 }

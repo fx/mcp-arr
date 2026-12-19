@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
 import { UpstreamError } from "../../http/errors.js";
-import { normalizeHidden, publishableText, type SecretWithholder } from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, normalizeHidden, publishableText } from "../../http/secrets.js";
 import { text } from "../library/parse.js";
 
 /**
@@ -159,7 +159,7 @@ export function safeText(
  */
 export function safeUpstreamText(
   value: string | null | undefined,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
   maxLength = maxMessageLength,
 ): string | undefined {
   return publishableText(value, withhold, (text) => safeText(text, maxLength));
@@ -192,7 +192,7 @@ export function safeLabel(value: string | null | undefined): string | undefined 
  */
 export function safeUpstreamLabel(
   value: string | null | undefined,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): string | undefined {
   return publishableText(value, withhold, safeLabel);
 }
@@ -382,7 +382,7 @@ export const qualitySchema = z
 
 export function qualityName(
   value: z.infer<typeof qualitySchema>,
-  withhold: SecretWithholder,
+  withhold: ConfiguredKeyCheck,
 ): string | undefined {
   return safeUpstreamLabel(value?.quality?.name, withhold);
 }
