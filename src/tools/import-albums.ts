@@ -249,6 +249,7 @@ export async function albumImportPreconditions(
         origin: originOf(retained),
         identity: retained.fileIdentity,
         downloadIdentity: retained.downloadIdentity,
+        sizeBytes: retained.sizeBytes,
         patch: {
           mediaId: retained.mediaId,
           albumId,
@@ -266,15 +267,14 @@ export async function albumImportPreconditions(
   if (validation.status !== "ok") {
     return { status: "blocked", error: validation.error };
   }
-  // A file whose size moved since it was inspected is not the file that was.
-  const sizes = new Map(validation.members.map((member) => [member.identity, member.sizeBytes]));
-  if (selected.some(({ retained }) => sizes.get(retained.fileIdentity) !== retained.sizeBytes)) {
-    return fail(
-      invocation,
-      "stale_reference",
-      "a candidate changed since it was inspected (size); inspect it again",
-    );
-  }
+  // Every field of every command row, as this validation built it: the read
+  // set compares them between plan and apply, and the sender immediately
+  // before its command, so the rows imported are the rows validated.
+  const digests = new Map(validation.members.map((member) => [member.identity, member.digest]));
+  const validated = groups.map((group) => ({
+    ...group,
+    members: group.members.map((member) => ({ ...member, element: digests.get(member.identity) })),
+  }));
 
   const plans: AlbumPlan[] = [];
   for (const [albumId, members] of albums) {
@@ -300,7 +300,7 @@ export async function albumImportPreconditions(
     kind: contextKind,
     application,
     importMode,
-    groups,
+    groups: validated,
     references: selected.map((candidate) => candidate.reference),
     albums: plans,
     tracked: selected.some((candidate) => candidate.retained.sourceKind === "tracked_download"),
@@ -310,7 +310,7 @@ export async function albumImportPreconditions(
     status: "ok",
     validated: context,
     warnings,
-    observations: observationsFor(selected, plans),
+    observations: observationsFor(selected, plans, digests),
   };
 }
 
@@ -361,15 +361,18 @@ async function checkRoom(
 }
 
 /**
- * What an album import depends on: each file's mapping and source as its
+ * What an album import depends on: every field of each command row as the
+ * scan and the mapping build it, each file's mapping and source as its
  * reference holds it, and the tracks of each album the library already holds,
  * because the plan discloses the files the import replaces.
  */
 function observationsFor(
   selected: readonly Mapped[],
   plans: readonly AlbumPlan[],
+  rows: ReadonlyMap<string, string>,
 ): readonly ReadSetObservation[] {
   return [
+    ...[...rows].map(([identity, digest]) => ({ key: `row:${identity}`, value: digest })),
     ...selected.map(({ retained }) => ({
       key: `candidate:${retained.fileIdentity}`,
       value: {

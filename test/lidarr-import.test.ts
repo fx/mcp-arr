@@ -1330,6 +1330,68 @@ describe("Lidarr album import", () => {
     expect(writesSince(target, before)).toEqual(["POST manualimport"]);
   });
 
+  it("refuses, sending nothing, when a file of the album a corrected group moved to appears", async () => {
+    const files = [row(1), row(2)];
+    const target = stub(byDownload({ "example-download-1": files }));
+    const [candidate] = (await inspectDownload(target, 501)).candidates;
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const other = await libraryReference(target.context, { view: "albums", artist }, 65);
+    const moved = inspection(
+      await call(inspect, target.context, {
+        source: "candidate_reprocess",
+        candidate: candidate?.reference,
+        mapping: { album: other },
+      }),
+    );
+    // A file the scan maps to the album the group now names, nobody selected.
+    files.push(row(3, { album: 65, release: 205 }));
+    const before = target.requests.length;
+
+    const outcome = onlyOutcome(await importAll(target, references(moved)));
+    expect(outcome.error?.code).toBe("stale_reference");
+    expect(writesSince(target, before)).toEqual([]);
+  });
+
+  it("refuses, sending no command, a file whose size changes just before the command", async () => {
+    const files = [row(1), row(2)];
+    let reads = 0;
+    const scan = byDownload({ "example-download-1": files });
+    const target = stub((query) => {
+      if (query.size > 0) {
+        reads += 1;
+        // The inspection, then the precondition: the third scan is the one
+        // the sender reads immediately before its command.
+        if (reads === 3) {
+          return scan(query).map((entry, index) => (index === 0 ? { ...entry, size: 1 } : entry));
+        }
+      }
+      return scan(query);
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("stale_reference");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("refuses an apply as a stale plan when a file's uncorrected quality has changed", async () => {
+    const files = [row(1), row(2)];
+    const target = stub(byDownload({ "example-download-1": files }));
+    const scanned = await inspectDownload(target, 501);
+    const planned = await importAll(target, references(scanned), "plan");
+    files[0] = {
+      ...row(1),
+      quality: { quality: { id: 4, name: "MP3-320" }, revision: { version: 1, real: 0 } },
+    };
+
+    const applied = await call(execute, target.context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+    expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
+    expect(target.commands).toEqual([]);
+  });
+
   it("imports a corrected group under the corrections it was reprocessed with", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2, { release: 106 })] }));
     const [first, second] = (await inspectDownload(target, 501)).candidates;

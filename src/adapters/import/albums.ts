@@ -4,6 +4,7 @@ import { createToolError, type ToolError } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import { downloadIdentity } from "../activity/parse.js";
 import type { MediaApplication } from "../library/model.js";
+import { queryDigest } from "../library/paging.js";
 import { count, flag, parseUpstream, upstreamFlag, upstreamId } from "../library/parse.js";
 import {
   levelOf,
@@ -166,6 +167,14 @@ export interface AlbumMemberRequest {
   readonly identity: string;
   /** The digest of the download a tracked candidate's scan read, where it read one. */
   readonly downloadIdentity?: string | undefined;
+  /** The file's size when it was inspected; a file of another size is another file. */
+  readonly sizeBytes?: number | undefined;
+  /**
+   * The digest of the element a validation already built for this file, where
+   * one did: the element sent now must be that element, so what a plan was
+   * checked against is what its apply imports.
+   */
+  readonly element?: string | undefined;
   /**
    * The complete mapping the command carries for this file, which the fresh
    * reprocess is held to.
@@ -189,7 +198,19 @@ export interface ValidatedAlbumMember {
   readonly identity: string;
   /** The element the reprocess was sent, and the command carries, for the file. */
   readonly element: UpstreamBody;
-  readonly sizeBytes?: number | undefined;
+  /** {@link elementDigest} of the element. */
+  readonly digest: string;
+}
+
+/**
+ * A digest of every field of a command row, the file's path and download
+ * identifier left out: both are this file's location, which no plan holds,
+ * and both are checked apart — the path by the file's identity and the
+ * download by its own digest.
+ */
+function elementDigest(element: UpstreamBody): string {
+  const { path: _path, downloadId: _downloadId, ...fields } = element;
+  return queryDigest([JSON.stringify(fields)]);
 }
 
 export type AlbumValidation =
@@ -311,7 +332,14 @@ export async function validateAlbumImport(
         "this download or folder holds more files than one scan reads, so an album of it cannot be shown whole; import it from the application itself",
       );
     }
-    const albums = new Set([...entry.identities].map((identity) => found.candidates.get(identity)));
+    // The albums of this origin's selected files, both as the scan maps them
+    // and as the command will name them after any correction.
+    const albums = new Set<number | undefined>([
+      ...[...entry.identities].map((identity) => found.candidates.get(identity)),
+      ...groups
+        .filter((group) => group.members.some((member) => originKey(member.origin) === key))
+        .map((group) => group.albumId),
+    ]);
     for (const [identity, album] of found.candidates) {
       if (albums.has(album) && !named.has(identity)) {
         return refusal(
@@ -354,11 +382,23 @@ export async function validateAlbumImport(
           "a file of this album no longer comes from the download it was inspected from; inspect it again",
         );
       }
-      prepared.push({
-        identity: member.identity,
-        element: albumElement(found.context, found.row, found.path, member.patch),
-        sizeBytes: count(found.row.size),
-      });
+      const element = albumElement(found.context, found.row, found.path, member.patch);
+      const digest = elementDigest(element);
+      if (count(found.row.size) !== member.sizeBytes) {
+        return refusal(
+          application,
+          "stale_reference",
+          "a file of this album changed since it was inspected (size); inspect it again",
+        );
+      }
+      if (member.element !== undefined && member.element !== digest) {
+        return refusal(
+          application,
+          "conflict",
+          "a file of this album changed since this import was validated; plan it again",
+        );
+      }
+      prepared.push({ identity: member.identity, element, digest });
     }
 
     const answered = parseUpstream(
