@@ -17,12 +17,11 @@ import {
  */
 vi.mock("../src/tools/media/kinds.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/tools/media/kinds.js")>();
+  const movie = { ...actual.kindProfiles.movie, settings: ["rootFolder"] };
   return {
     ...actual,
-    kindProfiles: {
-      ...actual.kindProfiles,
-      movie: { ...actual.kindProfiles.movie, settings: ["rootFolder"] },
-    },
+    kindProfiles: { ...actual.kindProfiles, movie },
+    declaredKindProfiles: { ...actual.declaredKindProfiles, movie },
   };
 });
 

@@ -57,6 +57,13 @@ import type { DetailLevel, LibraryRequestFor } from "./requests.js";
 
 const application = "lidarr" as const;
 
+/**
+ * The metadata profile Lidarr 3.1.6.5079 reserves and keeps empty, named by
+ * `MetadataProfileService.NONE_PROFILE_NAME`: it admits no album types, so an
+ * artist created with it holds only the albums added to it.
+ */
+export const lidarrEmptyMetadataProfile = "None";
+
 export const lidarrRoutes = {
   artist: "artist",
   artistLookup: "artist/lookup",

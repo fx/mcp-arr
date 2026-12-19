@@ -2,10 +2,12 @@ import { z } from "zod";
 import type { SearchStartRequest } from "../../adapters/acquisition/requests.js";
 import type { QueueItem } from "../../adapters/activity/model.js";
 import {
+  type ConfigurationRecord,
   lookupApplications,
   lookupProfiles,
   recordApplications,
 } from "../../adapters/library/changes.js";
+import { lidarrEmptyMetadataProfile } from "../../adapters/library/lidarr.js";
 import type {
   CalendarEvent,
   LookupResult,
@@ -50,7 +52,7 @@ import { profileResolution, type QualityAxis } from "./resolution.js";
 import type { AddInput, SearchAgainInput } from "./schemas.js";
 import { episodesLabel, type NumberedPart, passed, type TitleId, type TitleUnit } from "./units.js";
 
-export { type TitleKind, titleKinds } from "../../config/media-kinds.js";
+export { type DeclaredKind, type TitleKind, titleKinds } from "../../config/media-kinds.js";
 
 /**
  * The kinds of title the `media` toolset talks about, and everything the kind
@@ -163,6 +165,18 @@ export interface UnitScope {
   includes(unit: TitleUnit): boolean;
 }
 
+/**
+ * A `media_add` input of a kind not yet published: its kind and id alone, as
+ * the call's own options are published with the kind.
+ */
+export interface UnpublishedAddInput {
+  readonly kind: MusicKind;
+  readonly id: string;
+}
+
+/** A validated `media_add` input of any declared kind. */
+export type DeclaredAddInput = AddInput | UnpublishedAddInput;
+
 /** The monitoring an add sends: of the title's records, and of what its source reports later. */
 export interface AddMonitoring {
   readonly monitor: MonitorSelection;
@@ -204,13 +218,19 @@ export interface KindProfile<TId extends TitleId = TitleId> {
   /** How a one-line summary names the scope a result repeats; empty for a whole title. */
   describeScope(fields: ScopeFields): string;
   /** The upstream monitoring a validated `media_add` input of this kind sends. */
-  addOptions(request: AddInput): AddMonitoring;
+  addOptions(request: DeclaredAddInput): AddMonitoring;
   readonly add: KindAddShape;
   readonly removal: KindRemoval;
   /** The axis a quality profile is chosen on for this kind; absent for a kind with none. */
   readonly qualityAxis?: QualityAxis | undefined;
   /** The deployment-default settings a new title of this kind is added with. */
   readonly settings: readonly MediaDefaultSetting[];
+  /**
+   * Of an instance's metadata profiles, those a new title of this kind takes
+   * when none is configured: the one there is is taken, and none or several
+   * is the operator's to settle. Absent for a kind that names none.
+   */
+  metadataProfiles?(profiles: readonly ConfigurationRecord[]): readonly ConfigurationRecord[];
   /** The library record a calendar entry belongs to, by its library identifier. */
   recordOf(media: MediaItem): number | undefined;
   /** Every date a calendar entry may be due on. */
@@ -237,7 +257,7 @@ type ServedBy<TApplication extends MediaApplication> = <
 ) => value is Served<TValue, TApplication>;
 
 /** Whether a validated input is one of the kind's own forms, narrowing it to them. */
-type OwnForm<TKind extends DeclaredKind> = <TValue extends { readonly kind: TitleKind }>(
+type OwnForm<TKind extends DeclaredKind> = <TValue extends { readonly kind: DeclaredKind }>(
   value: TValue,
 ) => value is Extract<TValue, { readonly kind: TKind }>;
 
@@ -278,7 +298,7 @@ function declareKind<
   const served = <TValue extends { readonly application: MediaApplication }>(
     value: TValue,
   ): value is Served<TValue, TApplication> => value.application === application;
-  const own = <TValue extends { readonly kind: TitleKind }>(
+  const own = <TValue extends { readonly kind: DeclaredKind }>(
     value: TValue,
   ): value is Extract<TValue, { readonly kind: TKind }> => value.kind === kind;
   const description = describe({ served, own, profile: mediaApplicationProfiles[application] });
@@ -555,6 +575,9 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     add: { as: "title", record },
     removal: { as: "delete" },
     settings: kindSettings.artist,
+    // Any but the reserved empty one, which would hold none of its albums.
+    metadataProfiles: (profiles) =>
+      profiles.filter((profile) => profile.name !== lidarrEmptyMetadataProfile),
     // An artist falls due on its albums' release dates: an album's entry is
     // filed under the artist it names, at the release date it is anchored to.
     recordOf: (media) =>
@@ -609,6 +632,10 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
   // its artist's next refresh.
   removal: { as: "unmonitor" },
   settings: kindSettings.album,
+  // The reserved empty one, as Lidarr's own client gives an artist an album
+  // add creates: it holds the albums added to it and nothing else.
+  metadataProfiles: (profiles) =>
+    profiles.filter((profile) => profile.name === lidarrEmptyMetadataProfile),
   recordOf: (media) =>
     served(media) && media.ref.kind === "album" ? albumOf(media.ref) : undefined,
   // An album has one date, its release date, which its entry is anchored to.
@@ -636,8 +663,12 @@ export const musicKindProfiles: Readonly<Record<MusicKind, KindProfile<string>>>
   album,
 };
 
-/** Every declared kind's profile, published or not, for the checks that hold each to its rules. */
-const declaredKindProfiles: Readonly<Record<DeclaredKind, KindProfile>> = {
+/**
+ * Every declared kind's profile, published or not: what the checks hold each
+ * to its rules, and what the internals that already serve an unpublished kind
+ * read it from.
+ */
+export const declaredKindProfiles: Readonly<Record<DeclaredKind, KindProfile>> = {
   ...kindProfiles,
   ...musicKindProfiles,
 };
