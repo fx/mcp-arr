@@ -1506,13 +1506,24 @@ export function createQueueReconciliationReader(
   options: QueueReconciliationOptions,
 ): (record: ApplyRecord) => Promise<ApplyReconciliation> {
   return async (record: ApplyRecord): Promise<ApplyReconciliation> => {
-    if (options.targets.length === 0) {
+    // A row the apply refused without sending anything — one beside a row
+    // whose outcome was replayed rather than sent, say — has no lost outcome:
+    // its refusal stands, whatever its download has since become.
+    const refused = new Set(
+      (record.items ?? []).flatMap((outcome) =>
+        outcome.error !== undefined && toolErrorProvesNoEffect(outcome.error.code)
+          ? [outcome.reference]
+          : [],
+      ),
+    );
+    const targets = options.targets.filter((target) => !refused.has(target.reference));
+    if (targets.length === 0) {
       return { status: "indeterminate" };
     }
 
     const snapshot = queueSnapshotReader(options.client, options.application);
     const verdicts: TargetVerdict[] = [];
-    for (const target of options.targets) {
+    for (const target of targets) {
       verdicts.push(await reconcileTarget(options, target, snapshot));
     }
 
@@ -1525,7 +1536,7 @@ export function createQueueReconciliationReader(
       // outcomes for selections that never reached an upstream request, and
       // those are still true.
       const reconciled = new Map(
-        options.targets.map((target) => [
+        targets.map((target) => [
           target.reference,
           itemOutcome(target.reference, undefined, [
             "the outcome of this request was lost and upstream state has since confirmed it was applied",

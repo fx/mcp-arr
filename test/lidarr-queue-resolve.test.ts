@@ -1065,6 +1065,38 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(again.lidarr)).toEqual([]);
   });
 
+  it("keeps a row refused beside a replayed one refused when its download is reconciled", async () => {
+    let rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+    const { watched, validated } = watchValidated();
+    const { context, state } = await stub(() => rows, { loseQueueAnswers: true }, watched);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+
+    // The first row's answer is lost, so its receipt is unresolved; selected
+    // again beside the second, it is replayed and the second is refused.
+    await call(queueResolve, context, { intent: "ignore_tracking", mode: "apply", items: [first] });
+    const replayed = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [first, second],
+    });
+    expect(replayed.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(onlyOutcome(replayed).items?.[1]?.error?.code).toBe("conflict");
+
+    rows = [];
+    const reconciled = await state.applies.reconcile(
+      replayed.mutation?.receipt?.reference as string,
+      createQueueReconciliationReader({
+        client: context.registry.adapter("lidarr")?.client as never,
+        application: "lidarr",
+        intent: "ignore_tracking",
+        targets: reconciliationTargetsFor(validated()),
+      }),
+    );
+    const record = reconciled.status === "reconciled" ? reconciled.record : undefined;
+    expect(record?.items?.find((item) => item.reference === second)?.error?.code).toBe("conflict");
+  });
+
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
     const secret = "canary-lidarr-queue-77ab";
     const rows = [
