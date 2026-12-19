@@ -134,14 +134,24 @@ function keyPattern(secret: string): RegExp | undefined {
   if (characters.every((character) => character === " ")) {
     return undefined;
   }
-  let source = "";
-  for (const [index, character] of characters.entries()) {
+  // A key that starts with whitespace matches only from the start of a run of
+  // whitespace and deleted characters, so a miss reads each run once rather
+  // than again from each of its characters.
+  let source = characters[0] === " " ? String.raw`(?<![\s\p{Cf}\p{Cc}])` : "";
+  for (let index = 0; index < characters.length; index += 1) {
+    const character = characters[index] as string;
     if (character === " ") {
       source += spaced;
       continue;
     }
     if (index > 0 && characters[index - 1] !== " ") {
       source += `${deleted}*`;
+    }
+    // A double s also matches a sharp s, as an uppercased sharp s is a double s.
+    if (character.toLowerCase() === "s" && characters[index + 1]?.toLowerCase() === "s") {
+      source += `(?:s${deleted}*s|\u00df|\u1e9e)`;
+      index += 1;
+      continue;
     }
     source += escapePattern(character);
   }

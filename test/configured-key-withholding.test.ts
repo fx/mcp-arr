@@ -273,16 +273,45 @@ describe("withholding a message that carries a configured key", () => {
         }
       }
     }
+    // Each text and key is read once, and each key set is one array held
+    // across the loop, so its patterns are compiled once.
+    const readTexts = texts.map((text) => [text, read(text)] as const);
     const disagreements: string[] = [];
     for (const key of keys) {
-      for (const text of texts) {
-        const expected = read(text).includes(read(key));
-        if (carriesSecret(text, [key]) !== expected) {
+      const set = [key];
+      const readKey = read(key);
+      for (const [text, readText] of readTexts) {
+        if (carriesSecret(text, set) !== readText.includes(readKey)) {
           disagreements.push(`${JSON.stringify(key)} in ${JSON.stringify(text)}`);
         }
       }
     }
     expect(disagreements.slice(0, 10)).toEqual([]);
+  });
+
+  it("reads a run of hidden and space characters once for a key that starts with one", () => {
+    // A soft hyphen the sanitizer deletes, then a space: the key starts with
+    // whitespace once read, so a long run of it, carrying no key, is the work.
+    const set = ["\u00ad abc"];
+    const timed = (length: number) => {
+      const text = `x${" \u200b".repeat(length / 2)}y`;
+      const start = performance.now();
+      expect(carriesSecret(text, set)).toBe(false);
+      return performance.now() - start;
+    };
+    timed(1_000);
+    const short = Math.max(timed(8_000), 0.5);
+    const long = timed(16_000);
+    // Doubling the run about doubles the time; a rescan of the run from each
+    // of its characters would quadruple it.
+    expect(long).toBeLessThan(short * 3.5 + 20);
+  });
+
+  it("finds a key's double s as a sharp s and a sharp s as a double s", () => {
+    expect(carriesSecret("refused: STRASSE-KEY", ["stra\u00dfe-key"])).toBe(true);
+    expect(carriesSecret("refused: stra\u00dfe-key", ["STRASSE-KEY"])).toBe(true);
+    expect(carriesSecret("refused: STRA\u1e9eE-KEY", ["strasse-key"])).toBe(true);
+    expect(carriesSecret("refused: strase-key", ["STRASSE-KEY"])).toBe(false);
   });
 
   it("publishes a marker that carries no configured key, down to an empty one", () => {
