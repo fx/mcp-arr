@@ -1491,8 +1491,12 @@ export function createQueueReconciliationReader(
     // become, and a later read finding the row gone must not rewrite it as a
     // success. A row replayed from a receipt is not such a refusal, even when
     // it reads as a conflict: its own request may still be in flight.
+    //
+    // Only where the application acts on whole downloads: Sonarr and Radarr
+    // weigh every row they targeted, as they always have.
+    const filtered = profileFor(options.application).downloadScope.kind === "download";
     const refused = new Set(
-      (record.items ?? []).flatMap((outcome) =>
+      (filtered ? (record.items ?? []) : []).flatMap((outcome) =>
         outcome.error !== undefined &&
         toolErrorProvesNoEffect(outcome.error.code) &&
         !outcome.warnings.includes(replayedNote)
