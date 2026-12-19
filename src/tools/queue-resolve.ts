@@ -330,7 +330,8 @@ function distinctReferences(
  * read also carries, is a conflict, since what resolving it acts on is not
  * established.
  *
- * Only a download of exactly one row is resolved. Deleting one row of a
+ * One call resolves one tracked download, and only a download of exactly one
+ * row. Deleting one row of a
  * download acts on every album and artist it covers, and resolving several
  * rows of one download through one request — sharing its outcome, its claim,
  * and its reconciliation — is deferred to a change of its own; such a row is
@@ -348,6 +349,19 @@ async function readFromQueue(
     return distinct;
   }
   const selected = distinct.selected;
+  // One call resolves one download. Several in one call would each need their
+  // own claim, outcome, and reconciliation beside the others', and a refusal
+  // of one would have to be weighed against the rest; that is not this
+  // change's to define, so the selection is refused whole.
+  if (selected.filter(({ resolved }) => resolved.ok).length > 1) {
+    return {
+      blocked: toolError(
+        "invalid_input",
+        application,
+        "this selection names more than one tracked download; resolve one Lidarr download per call",
+      ),
+    };
+  }
 
   let snapshot: QueueSnapshot = { status: "complete", rows: [] };
   if (selected.some((entry) => entry.resolved.ok)) {
@@ -1424,17 +1438,13 @@ async function reconcileTarget(
   target: QueueReconciliationTarget,
   snapshot: () => Promise<QueueSnapshot>,
 ): Promise<TargetVerdict> {
-  // A row of a whole download is read with the rest of its download, and so
-  // is a row of such an application that names no record, which no scoped read
-  // can find and one page of the queue can only miss. Any other row is read on
-  // its own, as it always was.
-  const wholeDownload =
-    profileFor(options.application).downloadScope.kind === "download" &&
-    target.downloadIdentity !== undefined;
-  const wholeQueue =
-    wholeDownload ||
-    (profileFor(options.application).downloadScope.kind === "download" &&
-      target.mediaId === undefined);
+  // Where the application acts on whole downloads, every row — a tracked one,
+  // with the rest of its download, and a pending release alike — is read from
+  // one read of the whole queue: a scoped read can miss a row it does not
+  // reach, and a miss there is not the row gone. Any other application's row
+  // is read on its own, as it always was.
+  const wholeQueue = profileFor(options.application).downloadScope.kind === "download";
+  const wholeDownload = wholeQueue && target.downloadIdentity !== undefined;
   const row = wholeQueue
     ? await readFromSnapshot(snapshot, target)
     : await readTargetRow(options, target);
