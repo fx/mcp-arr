@@ -96,21 +96,38 @@ function folded(value: string): string {
   return fold.replaceAll("\u03c2", "\u03c3");
 }
 
+/** A string in each casing a key is compared in. */
+interface Casings {
+  readonly exact: string;
+  readonly lower: string;
+  readonly upper: string;
+  readonly folded: string;
+}
+
+function casings(value: string): Casings {
+  return {
+    exact: value,
+    lower: value.toLowerCase(),
+    upper: value.toUpperCase(),
+    folded: folded(value),
+  };
+}
+
 /**
- * Whether `text` holds `secret` exactly, or once both are lowercased, once both
- * are uppercased, or once both are {@link folded}: an upstream source may well
- * have changed a key's case, and no one casing of a whole string finds every
- * key — a Greek capital sigma lowercases differently at the end of a word than
- * inside one, and a capital sharp s lowercases to a letter that uppercases to
- * two.
+ * Whether a text holds a secret exactly, or once both are lowercased, once
+ * both are uppercased, or once both are {@link folded}: an upstream source may
+ * well have changed a key's case, and no one casing of a whole string finds
+ * every key — a Greek capital sigma lowercases differently at the end of a word
+ * than inside one, and a capital sharp s lowercases to a letter that uppercases
+ * to two.
  */
-function holds(text: string, secret: string): boolean {
+function holds(text: Casings, secret: Casings): boolean {
   return (
-    secret.trim() !== "" &&
-    (text.includes(secret) ||
-      text.toLowerCase().includes(secret.toLowerCase()) ||
-      text.toUpperCase().includes(secret.toUpperCase()) ||
-      folded(text).includes(folded(secret)))
+    secret.exact.trim() !== "" &&
+    (text.exact.includes(secret.exact) ||
+      text.lower.includes(secret.lower) ||
+      text.upper.includes(secret.upper) ||
+      text.folded.includes(secret.folded))
   );
 }
 
@@ -125,8 +142,15 @@ function holds(text: string, secret: string): boolean {
  * a run of spaces is found as the sanitizer will have written it.
  */
 export function carriesSecret(text: string, secrets: readonly string[]): boolean {
-  const read = comparable(text);
-  return secrets.some((secret) => holds(text, secret) || holds(read, comparable(secret)));
+  // The text as written is cased once and checked against every key first;
+  // only where none is found is it read as the sanitizer reads it, and that
+  // once too, since a long reply costs several times its size to normalize.
+  const written = casings(text);
+  if (secrets.some((secret) => holds(written, casings(secret)))) {
+    return true;
+  }
+  const read = casings(comparable(text));
+  return secrets.some((secret) => holds(read, casings(comparable(secret))));
 }
 
 /**

@@ -227,6 +227,15 @@ describe("withholding a message that carries a configured key", () => {
     expect(carriesSecret("\u1e9e\u03bf\u03c3\u03b1", ["\u00df\u039f\u03a3"])).toBe(true);
   });
 
+  it("decides on a long reply as it does on a short one, before and after normalizing", () => {
+    const long = "ab ".repeat(700_000);
+    expect(carriesSecret(`${key} ${long}`, [key])).toBe(true);
+    expect(carriesSecret(`${long}${key.toUpperCase()}`, [key])).toBe(true);
+    // Found only once the zero-width space the sanitizer deletes is gone.
+    expect(carriesSecret(`${long}${key.slice(0, 5)}\u200b${key.slice(5)}`, [key])).toBe(true);
+    expect(carriesSecret(long, [key, "abc  def"])).toBe(false);
+  });
+
   it("always withholds the client's own key, with no other key configured", () => {
     const client = createUpstreamClient({
       application: "sonarr",
