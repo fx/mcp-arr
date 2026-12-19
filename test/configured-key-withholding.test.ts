@@ -8,7 +8,7 @@ import { type ActivityViewData, runActivityQuery } from "../src/adapters/activit
 import { mapCandidate } from "../src/adapters/import/candidates.js";
 import type { ApplicationId } from "../src/applications.js";
 import { createUpstreamClient } from "../src/http/client.js";
-import { carriesSecret, withheldTextMarker } from "../src/http/secrets.js";
+import { carriesSecret, maxCheckedTextLength, withheldTextMarker } from "../src/http/secrets.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolResult } from "../src/tools/results.js";
 import {
@@ -227,13 +227,20 @@ describe("withholding a message that carries a configured key", () => {
     expect(carriesSecret("\u1e9e\u03bf\u03c3\u03b1", ["\u00df\u039f\u03a3"])).toBe(true);
   });
 
-  it("decides on a long reply as it does on a short one, before and after normalizing", () => {
-    const long = "ab ".repeat(700_000);
-    expect(carriesSecret(`${key} ${long}`, [key])).toBe(true);
-    expect(carriesSecret(`${long}${key.toUpperCase()}`, [key])).toBe(true);
-    // Found only once the zero-width space the sanitizer deletes is gone.
-    expect(carriesSecret(`${long}${key.slice(0, 5)}\u200b${key.slice(5)}`, [key])).toBe(true);
-    expect(carriesSecret(long, [key, "abc  def"])).toBe(false);
+  it("decides on a reply just under the size cap as on a short one, and withholds a longer one unread", () => {
+    const under = "ab "
+      .repeat(maxCheckedTextLength)
+      .slice(0, maxCheckedTextLength - key.length - 6);
+    expect(carriesSecret(`${key} ${under}`, [key])).toBe(true);
+    expect(carriesSecret(`${under}${key.toUpperCase()}`, [key])).toBe(true);
+    // Found though a zero-width space the sanitizer deletes splits it.
+    expect(carriesSecret(`${under}${key.slice(0, 5)}\u200b${key.slice(5)}`, [key])).toBe(true);
+    expect(carriesSecret(under, [key, "abc  def"])).toBe(false);
+    expect(safeUpstreamText(under, withholding(key))).toBe(safeUpstreamText(under, () => false));
+
+    const over = "ab ".repeat(maxCheckedTextLength).slice(0, maxCheckedTextLength + 1);
+    expect(carriesSecret(over, [key])).toBe(true);
+    expect(safeUpstreamText(over, withholding(key))).toBe(withheldTextMarker);
   });
 
   it("always withholds the client's own key, with no other key configured", () => {

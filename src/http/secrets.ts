@@ -75,60 +75,66 @@ export function normalizeHidden(value: string): string {
 }
 
 /**
- * A text as the upstream-text sanitizer reads it, with the hidden characters it
- * deletes deleted and the whitespace it collapses collapsed: neither can keep a
- * key apart until the sanitizer has put it back together.
+ * The longest text that is checked for a key. A longer one is withheld whole
+ * without being read: no instance writes a message that long, and matching
+ * one would cost the server more than publishing it is worth.
  */
-function comparable(value: string): string {
-  return normalizeHidden(value).replaceAll(/\s+/gu, " ");
+export const maxCheckedTextLength = 1024 * 1024;
+
+/**
+ * What the upstream-text sanitizer deletes from a text: a format character,
+ * and a control that is not whitespace. Whitespace controls — a tab, a line
+ * break — it turns into a space instead.
+ */
+const deleted = String.raw`(?:\p{Cf}|(?!\s)\p{Cc})`;
+
+/** A run of whitespace as the sanitizer collapses it, with anything it deletes inside. */
+const spaced = String.raw`\s[\s\p{Cf}\p{Cc}]*`;
+
+function escapePattern(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
 }
 
 /**
- * A string with each character lowercased on its own, and the final sigma
- * written as the medial one: a casing that does not depend on a character's
- * neighbours, so a key compares the same wherever it sits in the text.
+ * The pattern a key is found by in a text as written, matching it as the
+ * upstream-text sanitizer would read both: any character it deletes may sit
+ * between two of the key's, a whitespace run in the key matches any run of
+ * whitespace, and case is matched by Unicode case folding — so a final and a
+ * medial sigma, a capital and a small sharp s, are one letter. The text is
+ * never copied to be normalized or recased.
  */
-function folded(value: string): string {
-  let fold = "";
-  for (const character of value) {
-    fold += character.toLowerCase();
+function keyPattern(secret: string): RegExp | undefined {
+  const characters = [...normalizeHidden(secret).replaceAll(/\s+/gu, " ")];
+  if (characters.every((character) => character === " ")) {
+    return undefined;
   }
-  return fold.replaceAll("\u03c2", "\u03c3");
+  let source = "";
+  for (const [index, character] of characters.entries()) {
+    if (character === " ") {
+      source += spaced;
+      continue;
+    }
+    if (index > 0 && characters[index - 1] !== " ") {
+      source += `${deleted}*`;
+    }
+    source += escapePattern(character);
+  }
+  return new RegExp(source, "iu");
 }
 
-/** A string in each casing a key is compared in. */
-interface Casings {
-  readonly exact: string;
-  readonly lower: string;
-  readonly upper: string;
-  readonly folded: string;
-}
+/** The patterns of one set of keys, compiled once for as long as the set is held. */
+const compiled = new WeakMap<readonly string[], readonly RegExp[]>();
 
-function casings(value: string): Casings {
-  return {
-    exact: value,
-    lower: value.toLowerCase(),
-    upper: value.toUpperCase(),
-    folded: folded(value),
-  };
-}
-
-/**
- * Whether a text holds a secret exactly, or once both are lowercased, once
- * both are uppercased, or once both are {@link folded}: an upstream source may
- * well have changed a key's case, and no one casing of a whole string finds
- * every key — a Greek capital sigma lowercases differently at the end of a word
- * than inside one, and a capital sharp s lowercases to a letter that uppercases
- * to two.
- */
-function holds(text: Casings, secret: Casings): boolean {
-  return (
-    secret.exact.trim() !== "" &&
-    (text.exact.includes(secret.exact) ||
-      text.lower.includes(secret.lower) ||
-      text.upper.includes(secret.upper) ||
-      text.folded.includes(secret.folded))
-  );
+function patternsFor(secrets: readonly string[]): readonly RegExp[] {
+  let patterns = compiled.get(secrets);
+  if (patterns === undefined) {
+    patterns = secrets.flatMap((secret) => {
+      const pattern = keyPattern(secret);
+      return pattern === undefined ? [] : [pattern];
+    });
+    compiled.set(secrets, patterns);
+  }
+  return patterns;
 }
 
 /**
@@ -137,20 +143,14 @@ function holds(text: Casings, secret: Casings): boolean {
  * An exact-value rule, beside the shape rules the upstream-text sanitizers
  * apply, because a configured key need not look like one: an operator may have
  * set a short or hand-written key that no credential shape would match. Each
- * secret is looked for as configured in the text as written, and in its
- * {@link comparable} form in the text read that way, so a key holding a tab or
- * a run of spaces is found as the sanitizer will have written it.
+ * secret is looked for as {@link keyPattern} describes. A text longer than
+ * {@link maxCheckedTextLength} counts as carrying one, unread.
  */
 export function carriesSecret(text: string, secrets: readonly string[]): boolean {
-  // The text as written is cased once and checked against every key first;
-  // only where none is found is it read as the sanitizer reads it, and that
-  // once too, since a long reply costs several times its size to normalize.
-  const written = casings(text);
-  if (secrets.some((secret) => holds(written, casings(secret)))) {
+  if (text.length > maxCheckedTextLength) {
     return true;
   }
-  const read = casings(comparable(text));
-  return secrets.some((secret) => holds(read, casings(comparable(secret))));
+  return patternsFor(secrets).some((pattern) => pattern.test(text));
 }
 
 /**
