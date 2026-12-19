@@ -10,6 +10,7 @@ import type { ApplicationId } from "../src/applications.js";
 import { createUpstreamClient } from "../src/http/client.js";
 import {
   carriesSecret,
+  carriesUrlOrUserinfo,
   maxCheckedTextLength,
   normalizeHidden,
   publishableText,
@@ -437,6 +438,36 @@ describe("withholding a message that carries a configured key", () => {
  * catch — and every field it was planted in must come back as the marker, on a
  * record that was mapped, while the key appears nowhere in the answer.
  */
+describe("text carrying a URL or credentials", () => {
+  it("finds a scheme or a user and password anywhere, however hidden, and nothing in a plain name", () => {
+    for (const carrying of [
+      "https://user:password@example.invalid",
+      "/music/prefix_https://files.example.invalid/a.flac?token=secret",
+      "https:\u200b//files.example.invalid/01.flac?token=secret",
+      "user\u200b:password@files.example.invalid/01.flac",
+    ]) {
+      expect(carriesUrlOrUserinfo(carrying), carrying).toBe(true);
+    }
+    for (const plain of ["AC/DC", "/music/Example Artist/01 - Example.flac", "C:\\Music\\a@b"]) {
+      expect(carriesUrlOrUserinfo(plain), plain).toBe(false);
+    }
+  });
+
+  it("reads a long colon-free name once", () => {
+    const text = "a".repeat(1024 * 1024);
+    expect(carriesUrlOrUserinfo(text)).toBe(false);
+    // Against one character-by-character rebuild of the text, timed in turn
+    // and the fastest of several runs of each: a scan retried from each
+    // character would take many times as long, where one pass takes about as
+    // long as the rebuild.
+    const [checked, rebuilt] = fastest(
+      () => carriesUrlOrUserinfo(text),
+      () => normalizeByCharacter(text),
+    );
+    expect(checked).toBeLessThan(3 * rebuilt);
+  });
+});
+
 describe("display-only labels", () => {
   /** Answers each route with its recorded body, changed by `plant`. */
   async function respondWith(

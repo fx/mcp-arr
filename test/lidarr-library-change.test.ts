@@ -1048,6 +1048,7 @@ describe("Lidarr renames and moves", () => {
     // zero-width space: unobserved states.
     for (const carrying of [
       "https://user:password@example.invalid",
+      "/music/prefix_https://files.example.invalid/a.flac?token=secret",
       "https:\u200b//files.example.invalid/01.flac?token=secret",
       "user\u200b:password@files.example.invalid/01.flac",
     ]) {

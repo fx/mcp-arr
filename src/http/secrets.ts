@@ -84,6 +84,33 @@ export function normalizeHidden(value: string): string {
 }
 
 /**
+ * Whether a text, read with its hidden characters removed, carries a URL or a
+ * user and password: a `://` anywhere — conservative on purpose, so a name
+ * containing one is caught too — or an `@` after a `:` with no whitespace,
+ * `/`, or `\\` between them. One pass over the text, with no pattern that can
+ * backtrack.
+ */
+export function carriesUrlOrUserinfo(value: string): boolean {
+  const text = normalizeHidden(value);
+  if (text.includes("://")) {
+    return true;
+  }
+  let colon = false;
+  for (const character of text) {
+    if (character === "@") {
+      if (colon) {
+        return true;
+      }
+    } else if (character === ":") {
+      colon = true;
+    } else if (character === "/" || character === "\\" || character.trim() === "") {
+      colon = false;
+    }
+  }
+  return false;
+}
+
+/**
  * The longest text that is checked for a key. A longer one is withheld whole
  * without being read: no instance writes a message that long, and matching
  * one would cost the server more than publishing it is worth.
