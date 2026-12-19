@@ -647,7 +647,7 @@ const definitions = [
     "import.inspect.queue_item",
     "arr_import_inspect",
     "queue_item",
-    media,
+    acquisition,
     "read",
     importInspect,
   ),
@@ -655,7 +655,7 @@ const definitions = [
     "import.inspect.library_context",
     "arr_import_inspect",
     "library_context",
-    media,
+    acquisition,
     "read",
     importInspect,
   ),
@@ -663,6 +663,8 @@ const definitions = [
     "import.inspect.candidate_reprocess",
     "arr_import_inspect",
     "candidate_reprocess",
+    // Not Lidarr's yet: a Lidarr reprocess re-decides a whole album group,
+    // which is its own change.
     media,
     "read",
     importInspect,
@@ -919,9 +921,8 @@ const definitions = [
     "queue.resolve.route_to_manual_import",
     "arr_queue_resolve",
     "route_to_manual_import",
-    // Not Lidarr's yet: it answers with an import inspection to perform next,
-    // and `arr_import_inspect` does not serve Lidarr until the change that
-    // extends import to it adds Lidarr here too.
+    // Not Lidarr's yet: it hands a download on to manual import, and the
+    // change that extends Lidarr's import through execution adds Lidarr here.
     media,
     // Declared `read` because that is what it is: the transition sends no
     // upstream request and changes nothing, answering with the import

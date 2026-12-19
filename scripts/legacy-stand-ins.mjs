@@ -185,6 +185,7 @@ export const legacyStandIns = {
     ],
   },
   "radarr/v3/6.3.0.10514/manualimport.json": {
+    "externalId:importRowId": [4001, 4002],
     formatName: ["Example Movie Format"],
     message: ["Sample file", "Unable to parse movie from filename"],
     path: [
@@ -454,6 +455,7 @@ export const legacyStandIns = {
     ],
   },
   "sonarr/v3/4.0.19.2979/manualimport.json": {
+    "externalId:importRowId": [3001, 3002, 3003],
     formatName: ["Example Format"],
     message: [
       "Episode file already imported at this quality",

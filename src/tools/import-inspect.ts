@@ -5,10 +5,16 @@ import {
   scanTrackedDownload,
 } from "../adapters/import/candidates.js";
 import { compileCorrections } from "../adapters/import/corrections.js";
-import type { ImportCandidate } from "../adapters/import/model.js";
-import type { MediaApplication } from "../adapters/library/model.js";
+import type {
+  ImportAlbumGroup,
+  ImportCandidate,
+  ImportContextRow,
+} from "../adapters/import/model.js";
+import type { MediaApplication, MediaKind } from "../adapters/library/model.js";
 import { isMediaApplication } from "../adapters/library/model.js";
 import { decodePageCursor, encodePageCursor, queryDigest } from "../adapters/library/paging.js";
+import { mediaApplicationProfiles } from "../adapters/media-application.js";
+import { associatedAlbumKinds, associatedRecordKinds, createMediaMinter } from "./activity.js";
 import { resolveQueueReference } from "./activity-references.js";
 import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
 import { mintCandidateReference, resolveCandidateReference } from "./import-references.js";
@@ -60,6 +66,18 @@ interface PublishedCandidate {
   readonly decision: ImportCandidate["decision"];
   readonly existingLibraryFile: boolean;
   readonly sourceKind: ImportCandidate["sourceKind"];
+  readonly media?: PublishedIdentity | undefined;
+  readonly album?: PublishedIdentity | undefined;
+  readonly release?: string | undefined;
+  readonly tracks?: readonly string[] | undefined;
+}
+
+type MediaMinter = ReturnType<typeof createMediaMinter>;
+type PublishedIdentity = ReturnType<MediaMinter>;
+
+/** Whether this application validates and imports an album at a time. */
+function importsByAlbum(application: MediaApplication): boolean {
+  return mediaApplicationProfiles[application].importUnit === "album";
 }
 
 /**
@@ -72,11 +90,27 @@ interface PublishedCandidate {
 function publishCandidate(
   invocation: OperationInvocation,
   candidate: ImportCandidate,
+  mint?: MediaMinter,
 ): PublishedCandidate | undefined {
   const reference = mintCandidateReference(invocation.state.references, candidate);
   if (reference === undefined) {
     return undefined;
   }
+  // The album mapping is published only where the application imports by
+  // album; the other applications' candidates keep the shape they had.
+  const music =
+    mint === undefined
+      ? {}
+      : {
+          media:
+            candidate.media === undefined
+              ? undefined
+              : mint(candidate.media, associatedRecordKinds),
+          album:
+            candidate.album === undefined ? undefined : mint(candidate.album, associatedAlbumKinds),
+          release: candidate.release === undefined ? undefined : String(candidate.release),
+          tracks: candidate.tracks?.map((track) => track.id),
+        };
   return {
     reference,
     fileName: candidate.fileName,
@@ -92,10 +126,65 @@ function publishCandidate(
     decision: candidate.decision,
     existingLibraryFile: candidate.existingLibraryFile,
     sourceKind: candidate.sourceKind,
+    ...music,
   };
 }
 
-function mediaIdOf(invocation: OperationInvocation, token: string): Resolved<number> {
+/**
+ * Publishes the album groups a page shows — those its candidates belong to,
+ * and the albums it holds that the scan named only by context rows — each with
+ * the references of its candidates shown here and the library's context rows
+ * for it.
+ *
+ * A group is a fact about the whole scan, so its releases, its mixed mark, and
+ * its member count are the same on every page that shows it, while what one
+ * page publishes, and mints references for, is bounded by that page's size:
+ * at most an album and an artist reference for each entry of it. Context rows
+ * mint nothing, and are bounded by the scan limit.
+ */
+function publishAlbums(
+  application: MediaApplication,
+  groups: readonly ImportAlbumGroup[],
+  shown: readonly { readonly candidate: ImportCandidate; readonly reference: string }[],
+  context: readonly ImportContextRow[],
+  mint: MediaMinter,
+) {
+  const profile = mediaApplicationProfiles[application];
+  return groups.map((group) => ({
+    album:
+      group.albumId === undefined
+        ? undefined
+        : mint({ application, kind: "album", id: String(group.albumId) }, associatedAlbumKinds),
+    media:
+      group.mediaId === undefined
+        ? undefined
+        : mint(
+            { application, kind: profile.record.kind, id: String(group.mediaId) },
+            associatedRecordKinds,
+          ),
+    releases: group.releases.map(String),
+    // Not executable until a reprocess maps every file of the group to one.
+    mixed: group.releases.length > 1,
+    members: group.members,
+    candidates: shown
+      .filter((entry) => entry.candidate.context.albumId === group.albumId)
+      .map((entry) => entry.reference),
+    context: context
+      .filter((row) => row.albumId === group.albumId)
+      .map((row) => ({
+        fileName: row.fileName,
+        release: row.releaseId === undefined ? undefined : String(row.releaseId),
+        tracks: row.trackIds?.map(String),
+      })),
+  }));
+}
+
+/** The upstream id a media reference names, held to one record kind where `kind` is given. */
+function mediaIdOf(
+  invocation: OperationInvocation,
+  token: string,
+  kind?: MediaKind,
+): Resolved<number> {
   const resolution = invocation.state.references.resolve(token, "media");
   if (!resolution.ok) {
     return {
@@ -112,9 +201,13 @@ function mediaIdOf(invocation: OperationInvocation, token: string): Resolved<num
   }
   const upstreamId = entry.payload.snapshot.upstreamId;
   const id = /^\d+$/u.test(upstreamId) ? Number(upstreamId) : Number.NaN;
-  return Number.isSafeInteger(id)
-    ? { ok: true, value: id }
-    : { ok: false, error: invalid(invocation, "media does not name a single record") };
+  if (!Number.isSafeInteger(id)) {
+    return { ok: false, error: invalid(invocation, "media does not name a single record") };
+  }
+  if (kind !== undefined && entry.payload.snapshot.detail?.kind !== kind) {
+    return { ok: false, error: invalid(invocation, `media must name a record of kind ${kind}`) };
+  }
+  return { ok: true, value: id };
 }
 
 function scanRefusal(invocation: OperationInvocation, status: "absent" | "unmapped"): ToolError {
@@ -152,7 +245,7 @@ export const importInspectHandler: OperationHandler = async (invocation) => {
   if (!isMediaApplication(application)) {
     return {
       status: "error",
-      error: invalid(invocation, "manual import is a Sonarr and Radarr workflow"),
+      error: invalid(invocation, "manual import is a workflow of the media applications only"),
     };
   }
   const parsed = importInspectInputSchema.safeParse(invocation.input);
@@ -235,7 +328,23 @@ async function scan(
       window,
     );
   } else {
-    const media = mediaIdOf(invocation, token);
+    // An application that imports by album is handed album and track
+    // references as readily as artist ones, and an album's number read as an
+    // artist's would scan an unrelated artist's folder, so its library context
+    // must name the record kind itself, and has no season to narrow it to.
+    // Sonarr and Radarr keep the checks they were specified with.
+    const byAlbum = importsByAlbum(application);
+    if (byAlbum && input.seasonNumber !== undefined) {
+      return {
+        status: "error",
+        error: invalid(invocation, "this application has no seasons to narrow a scan to"),
+      };
+    }
+    const media = mediaIdOf(
+      invocation,
+      token,
+      byAlbum ? mediaApplicationProfiles[application].record.kind : undefined,
+    );
     if (!media.ok) {
       return { status: "error", error: media.error };
     }
@@ -251,13 +360,19 @@ async function scan(
     return { status: "error", error: scanRefusal(invocation, result.status) };
   }
 
-  const published = result.scan.items.flatMap((candidate) => {
-    const entry = publishCandidate(invocation, candidate);
-    return entry === undefined ? [] : [entry];
+  const mint = importsByAlbum(application)
+    ? createMediaMinter(invocation.state.references)
+    : undefined;
+  const shown = result.scan.items.flatMap((candidate) => {
+    const entry = publishCandidate(invocation, candidate, mint);
+    return entry === undefined ? [] : [{ candidate, reference: entry.reference, entry }];
   });
+  const published = shown.map((item) => item.entry);
   const continuation: Continuation = {
     pageSize: input.pageSize,
-    returned: published.length,
+    // An album the scan names only by context rows takes a slot of the page
+    // as a candidate does.
+    returned: published.length + result.scan.albums.filter((group) => group.members === 0).length,
     hasMore: result.scan.hasMore,
     ...(result.scan.hasMore
       ? { cursor: encodePageCursor(paging.digest, paging.offset + input.pageSize) }
@@ -266,7 +381,21 @@ async function scan(
 
   return {
     status: "ok",
-    data: { source: input.source, candidates: published },
+    data: {
+      source: input.source,
+      candidates: published,
+      ...(mint === undefined
+        ? {}
+        : {
+            albums: publishAlbums(
+              application,
+              result.scan.albums,
+              shown,
+              result.scan.context,
+              mint,
+            ),
+          }),
+    },
     continuation,
     warnings: [
       ...(result.scan.warnings ?? []),

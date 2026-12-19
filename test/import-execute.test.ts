@@ -1,10 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { fileIdentity } from "../src/adapters/import/candidates.js";
-import {
-  type ImportFileRequest,
-  manualImportCommandName,
-  submitManualImport,
-} from "../src/adapters/import/execute.js";
+import { type ImportFileRequest, submitManualImport } from "../src/adapters/import/execute.js";
+import { manualImportCommandName } from "../src/adapters/media-application.js";
 import { activityFixture } from "./support/activity.js";
 import { jsonResponse, libraryHarness, type UpstreamCall } from "./support/library.js";
 

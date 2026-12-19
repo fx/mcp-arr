@@ -280,8 +280,22 @@ export interface MediaApplicationProfile {
   readonly bulkFileBody: (parentId: number, fileIds: readonly number[]) => UpstreamBody;
   /** The move command's payload, for one record. */
   readonly moveBody: (request: MoveRequest) => UpstreamBody;
-  /** The field a manual-import row names its record with. */
-  readonly importRowRecord: (mediaId: number) => UpstreamBody;
+  /**
+   * What a manual import is validated and executed by: each file on its own,
+   * or each album as a whole. Lidarr's reprocessing and import command both
+   * group the files they are sent by album and judge each group as one, so a
+   * Lidarr import is planned, validated, and sent an album at a time.
+   */
+  readonly importUnit: "file" | "album";
+  /**
+   * The fields a manual-import row — a reprocess element and a command file
+   * alike — names its mapping with.
+   */
+  readonly importRowRecord: (mapping: ImportRowMapping) => UpstreamBody;
+  /** The flags a manual-import scan is sent with beyond the scan's own target. */
+  readonly importScanQuery: UpstreamQuery;
+  /** The `ManualImport` command's body around the files it carries. */
+  readonly importCommand: (files: readonly UpstreamBody[], importMode: string) => UpstreamBody;
   /**
    * The answer that means the application's metadata service failed, rather
    * than the instance, the request, or something in front of it. Absent where
@@ -289,6 +303,26 @@ export interface MediaApplicationProfile {
    * upstream boundary gives its status.
    */
   readonly metadataFailure: MetadataFailure | undefined;
+}
+
+/** What one manual-import row maps its file to. */
+export interface ImportRowMapping {
+  /** The series, movie, or artist. */
+  readonly mediaId: number;
+  readonly albumId?: number | undefined;
+  readonly releaseId?: number | undefined;
+  readonly trackIds?: readonly number[] | undefined;
+}
+
+/**
+ * The one command a manual import submits, written once: no published input
+ * and no field of any reference can reach the name an instance is asked to run.
+ */
+export const manualImportCommandName = "ManualImport";
+
+/** The command body Sonarr and Radarr import with: the name, the mode, the files. */
+function fileImportCommand(files: readonly UpstreamBody[], importMode: string): UpstreamBody {
+  return { name: manualImportCommandName, importMode, files: [...files] };
 }
 
 function notServed(application: MediaApplication, operation: string): never {
@@ -369,7 +403,10 @@ const sonarrProfile = {
     destinationPath: request.destinationPath,
     seriesId: request.recordId,
   }),
-  importRowRecord: (mediaId) => ({ seriesId: mediaId }),
+  importUnit: "file",
+  importRowRecord: (mapping) => ({ seriesId: mapping.mediaId }),
+  importScanQuery: {},
+  importCommand: fileImportCommand,
   metadataFailure: undefined,
 } satisfies MediaApplicationProfile;
 
@@ -424,7 +461,10 @@ const radarrProfile = {
     destinationPath: request.destinationPath,
     movieId: request.recordId,
   }),
-  importRowRecord: (mediaId) => ({ movieId: mediaId }),
+  importUnit: "file",
+  importRowRecord: (mapping) => ({ movieId: mapping.mediaId }),
+  importScanQuery: {},
+  importCommand: fileImportCommand,
   metadataFailure: undefined,
 } satisfies MediaApplicationProfile;
 
@@ -511,7 +551,14 @@ const lidarrProfile = {
   renameQuery: () => notServed("lidarr", "renaming files"),
   bulkFileBody: () => notServed("lidarr", "a bulk file command"),
   moveBody: () => notServed("lidarr", "moving a title"),
+  importUnit: "album",
   importRowRecord: () => notServed("lidarr", "a manual import"),
+  // `replaceExistingFiles` defaults to true on Lidarr's scan, which both
+  // leaves the album's tracks already in the library out of matching and,
+  // carried into a command, deletes every existing file of the album. It is
+  // never left to that default.
+  importScanQuery: { replaceExistingFiles: false },
+  importCommand: () => notServed("lidarr", "a manual import"),
   // Lidarr 3.1.6.5079's `SkyHookProxy` raises every metadata-service failure as
   // a `SkyHookException`, a client exception of status 503 that the API's
   // error pipeline answers with `{ message, description }`. Every message it

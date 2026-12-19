@@ -19,6 +19,7 @@ import {
   keptFileExtensions,
   legacyStandInsFor,
   locationOf,
+  routeRecordFieldOf,
   tagBlockFieldOf,
   validateShiftedFacts,
 } from "./identifying-content.mjs";
@@ -41,6 +42,7 @@ export {
   isProviderField,
   keptFileExtensions,
   listedVocabularies,
+  routeRecordFieldOf,
   shippedLanguages,
   structuralAllowlistSize,
   structuralApplicationsOf,
@@ -202,6 +204,7 @@ const recordedVersions = {
         "importlistexclusion",
         "release",
         "indexerflag",
+        "manualimport",
       ],
     },
   },
@@ -634,18 +637,28 @@ function validateApprovedRoute(relativePath, endpoint) {
  * rules. `context.application` is the application the body is recorded from,
  * which decides every word a closed list admits; with none, no word is
  * admitted and every string must be a stand-in.
+ *
+ * `context.route` is the route the body answers, and `context.body` marks the
+ * body itself — set where a fixture is validated whole, on its `body` key — so
+ * a record at the top of it is judged by what its route says such a record
+ * holds, whatever fields sit beside it.
  */
 export function validateSanitizedValue(value, location, legacy = undefined, context = {}) {
   const { application } = context;
   if (Array.isArray(value)) {
     // A list's items sit where the list does, however deeply lists nest;
     // only its direct items are covered by the field that named the list.
+    // The direct items of a body are its route's records.
     value.forEach((item, index) => {
       validateSanitizedValue(
         item,
         `${location}[${index}]`,
         legacy,
-        Array.isArray(item) ? { ...context, classified: false } : context,
+        Array.isArray(item)
+          ? { ...context, classified: false }
+          : context.body === true
+            ? { ...context, body: false, record: true }
+            : context,
       );
     });
     return;
@@ -680,9 +693,14 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
       if (!isFieldName(key)) {
         throw new Error(`Key that is not a field name is not allowed at ${at}`);
       }
-      // A fact's context passes to every descendant, whatever its key.
+      // A fact's context passes to every descendant, whatever its key. A
+      // record its route returns is judged by what the route says it holds.
       const field =
-        context.fact === undefined ? identifyingFieldOf(key, value, context.key) : undefined;
+        context.fact === undefined
+          ? ((context.record === true || context.body === true
+              ? routeRecordFieldOf(context.route, key)
+              : undefined) ?? identifyingFieldOf(key, value, context.key))
+          : undefined;
       const fact = context.fact ?? factOf(field);
       const covered = fact === undefined && coversValue(field, child);
       validateSanitizedValue(child, at, legacy, {
@@ -707,6 +725,8 @@ export function validateSanitizedValue(value, location, legacy = undefined, cont
               ? "value"
               : undefined,
         application,
+        // A fixture's own body, which carries the route it answers.
+        ...(context.root === true && key === "body" ? { route: context.route, body: true } : {}),
       });
       if (covered && !isNeutralIdentifyingValue(field, child, legacy, application)) {
         throw new Error(`Identifying ${field} is not neutralized at ${at}`);
@@ -887,6 +907,8 @@ export function validateFixture(value, options) {
   const legacy = options.legacy === false ? undefined : legacyStandInsFor(relativePath);
   validateSanitizedValue({ metadata: sanitizedMetadata, body }, "fixture", legacy, {
     application: metadata.application,
+    route: endpoint.slice(`/api/${metadata.apiVersion}/`.length),
+    root: true,
   });
   if (legacy === undefined) {
     // A fixture a capture wrote says so; see `capturedBy`.

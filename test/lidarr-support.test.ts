@@ -14,12 +14,13 @@ import {
 /**
  * Which operations serve Lidarr, as their written-out support lists state.
  *
- * Lidarr is served for reads, for the job tools that follow and cancel the
- * commands it runs, for release searches, grabs, and automatic searches, and
- * for queue resolution, apart from routing a download to manual import. Every
- * operation that writes to the library, changes activity, or imports leaves it
- * off its list, so a caller naming Lidarr for one is refused as an unsupported
- * capability before anything is read.
+ * Lidarr is served for reads — import inspection of a download or an artist's
+ * folder among them — for the job tools that follow and cancel the commands it
+ * runs, for release searches, grabs, and automatic searches, and for queue
+ * resolution, apart from routing a download to manual import. Every operation
+ * that writes to the library, changes activity, reprocesses an import
+ * candidate, or imports leaves it off its list, so a caller naming Lidarr for
+ * one is refused as an unsupported capability before anything is read.
  */
 
 let statusFixtures: ReadonlyMap<ApplicationId, VersionedFixture<Record<string, unknown>>>;
@@ -66,7 +67,7 @@ describe("the operations Lidarr is served by", () => {
     }
   });
 
-  it("are exactly the reads, searches, grab, queue, and job operations the changes name", () => {
+  it("are exactly the reads, import inspections, searches, grab, queue, and job operations the changes name", () => {
     expect(served.map((operation) => operation.id)).toEqual([
       "library.query.artists",
       "library.query.albums",
@@ -86,6 +87,8 @@ describe("the operations Lidarr is served by", () => {
       "activity.query.disk_space",
       "release.search.lidarr_album",
       "release.search.lidarr_artist",
+      "import.inspect.queue_item",
+      "import.inspect.library_context",
       "config.observe.indexers",
       "config.observe.download_clients",
       "config.observe.notifications",
@@ -120,7 +123,12 @@ describe("the operations Lidarr is served by", () => {
         expect(refused, operation.id).toContain(operation);
       }
     }
-    for (const id of ["import.inspect.queue_item", "queue.resolve.route_to_manual_import"]) {
+    // A reprocess is a read too, and still not Lidarr's; nor is routing a
+    // download to manual import.
+    for (const id of [
+      "import.inspect.candidate_reprocess",
+      "queue.resolve.route_to_manual_import",
+    ]) {
       expect(
         refused.map((operation) => operation.id),
         id,
@@ -164,11 +172,12 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no library change, activity change, or import.
+    // no library change, activity change, reprocess, or import.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",
         "arr_activity_query",
+        "arr_import_inspect",
         "arr_config_observe",
         "arr_release_search",
         "arr_search_start",

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -184,6 +184,7 @@ describe("versioned fixture contract", () => {
       "lidarr/v1/3.1.6.5079/importlistexclusion.json",
       "lidarr/v1/3.1.6.5079/release.json",
       "lidarr/v1/3.1.6.5079/indexerflag.json",
+      "lidarr/v1/3.1.6.5079/manualimport.json",
       "prowlarr/v1/2.5.2.5491/system-status.json",
       "prowlarr/v1/2.5.2.5491/indexer.json",
       "prowlarr/v1/2.5.2.5491/indexerstatus.json",
@@ -1611,6 +1612,28 @@ describe("a key that is not a field's name, wherever a capture meets it", () => 
     const message = messageOf(() => validate(fixture));
     expect(message).toContain("Fixture body appName does not match metadata");
     expect(message).not.toContain("Private");
+  });
+});
+
+describe("a manual-import row's number", () => {
+  const relativePath = fixturePathFor("lidarr", "manualimport");
+
+  async function recordedWith(row: Record<string, unknown>) {
+    const fixture = JSON.parse(await readFile(path.join(fixtureRoot, relativePath), "utf8")) as {
+      body: Record<string, unknown>[];
+    };
+    return { ...fixture, body: [row, ...fixture.body.slice(1)] };
+  }
+
+  it("is refused raw by its route, whatever fields sit beside it", async () => {
+    // Neither the album release nor the context flag a scan row usually has.
+    const bare = await recordedWith({ id: 1_829_018_327, path: "/media/example/example-1.flac" });
+    expect(() => validate(bare, relativePath)).toThrow(
+      "Identifying externalId:importRowId is not neutralized at fixture.body[0].id",
+    );
+    // Its stand-in passes, and a library id nested in the row is not one.
+    const neutral = await recordedWith({ id: 900_001, artist: { id: 1_829_018_327 } });
+    expect(() => validate(neutral, relativePath)).not.toThrow();
   });
 });
 
