@@ -22,7 +22,11 @@ import { importExecuteHandler, importExecutePreconditions } from "./import-execu
 import { importInspectHandler } from "./import-inspect.js";
 import { jobCancelHandler, jobCancelPreconditions, jobGetHandler } from "./jobs.js";
 import { libraryQueryHandler } from "./library.js";
-import { libraryChangeHandler, libraryChangePreconditions } from "./library-change.js";
+import {
+  libraryChangeClaims,
+  libraryChangeHandler,
+  libraryChangePreconditions,
+} from "./library-change.js";
 import type { ProjectedToolName, ToolName } from "./names.js";
 import { queueResolveHandler, queueResolvePreconditions } from "./queue-resolve.js";
 import type { Effect, ItemOutcome } from "./results.js";
@@ -167,6 +171,15 @@ export type PreconditionReader = (invocation: OperationInvocation) => Promise<Pr
 
 export type OperationHandler = (invocation: OperationInvocation) => Promise<OperationOutcome>;
 
+/**
+ * The claims an apply is expected to need, read before any is held: one key per
+ * title it writes to, as `titleLockKey` builds it. A guess, not a
+ * decision — the precondition read that runs under them reports the titles it
+ * actually found, and the dispatcher takes any it does not hold before
+ * anything is sent — so a reader that cannot tell names nothing.
+ */
+export type ClaimReader = (invocation: OperationInvocation) => Promise<readonly string[]>;
+
 interface OperationBlueprint<TId extends string> {
   readonly id: TId;
   /**
@@ -217,6 +230,8 @@ interface OperationBlueprint<TId extends string> {
   readonly upstream: OperationUpstreamNeed;
   readonly handler: OperationHandler;
   readonly readPreconditions: PreconditionReader | undefined;
+  /** The claims an apply holds while it validates and writes, where it takes any. */
+  readonly claims: ClaimReader | undefined;
 }
 
 export type OperationUpstreamNeed = "required" | "local_first";
@@ -225,6 +240,7 @@ interface DefineOptions {
   readonly minimumVersions?: Readonly<Partial<Record<ApplicationId, string>>>;
   readonly handler?: OperationHandler;
   readonly readPreconditions?: PreconditionReader;
+  readonly claims?: ClaimReader;
   readonly upstream?: OperationUpstreamNeed;
 }
 
@@ -274,6 +290,7 @@ function define<const TId extends string>(
     upstream: options.upstream ?? "required",
     handler: options.handler ?? unsupportedOperationHandler,
     readPreconditions: options.readPreconditions,
+    claims: options.claims,
   };
 }
 
@@ -313,6 +330,7 @@ const importInspect: DefineOptions = { handler: importInspectHandler };
 const libraryChange: DefineOptions = {
   handler: libraryChangeHandler,
   readPreconditions: libraryChangePreconditions,
+  claims: libraryChangeClaims,
 };
 
 /**

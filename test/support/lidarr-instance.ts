@@ -75,6 +75,13 @@ export interface LidarrInstance {
   fail(failure: LidarrFailure): void;
   /** Applies every write and then drops the connection, as a lost answer would. */
   loseWriteAnswers(lose: boolean): void;
+  /** Holds every write back this long before applying it, so two calls can overlap. */
+  delayWrites(ms: number): void;
+  /**
+   * Runs `hook` on each request as it arrives, before it is answered, so a test
+   * can change the library between two reads; `undefined` removes it.
+   */
+  onRequest(hook: ((request: LidarrRequest) => void) | undefined): void;
   close(): Promise<void>;
 }
 
@@ -130,6 +137,8 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   const failures: { failure: LidarrFailure; remaining: number }[] = [];
   let monitoredOnly: readonly number[] | undefined;
   let loseAnswers = false;
+  let writeDelay = 0;
+  let requestHook: ((request: LidarrRequest) => void) | undefined;
   // Well clear of every identifier the recorded fixtures use, so a started
   // command is always distinguishable from one that was already there.
   let nextCommandId = 95_001;
@@ -332,7 +341,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     const method = request.method ?? "GET";
     readBody(request).then(
       (body) => {
-        requests.push({ method, route, query: queryOf(url), body });
+        const arrived = { method, route, query: queryOf(url), body };
+        requests.push(arrived);
+        requestHook?.(arrived);
         if (request.headers["x-api-key"] !== apiKey) {
           send(response, 401, { message: "unauthorized" });
           return;
@@ -353,6 +364,10 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         }
         if (method === "GET") {
           handleRead(response, route, url);
+          return;
+        }
+        if (writeDelay > 0) {
+          setTimeout(() => handleWrite(response, method, route, url, body), writeDelay);
           return;
         }
         handleWrite(response, method, route, url, body);
@@ -407,6 +422,12 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     loseWriteAnswers(lose) {
       loseAnswers = lose;
+    },
+    delayWrites(ms) {
+      writeDelay = ms;
+    },
+    onRequest(hook) {
+      requestHook = hook;
     },
     close: () =>
       new Promise<void>((resolve, reject) => {

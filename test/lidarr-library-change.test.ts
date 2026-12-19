@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type TitleLocks, titleLockKey } from "../src/state/title-locks.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -50,18 +51,19 @@ afterEach(async () => {
 async function call(
   definition: ToolDefinition,
   args: Record<string, unknown>,
+  on: ToolContext = context,
 ): Promise<ToolResult<unknown>> {
   const parsed = definition.inputSchema.safeParse(args);
   if (!parsed.success) {
     throw new Error(`Arguments rejected by the published schema: ${parsed.error.message}`);
   }
-  const result = await definition.handle(context, parsed.data);
+  const result = await definition.handle(on, parsed.data);
   expect(definition.outputSchema.safeParse(result).success).toBe(true);
   return result;
 }
 
-function change(args: Record<string, unknown>): Promise<ToolResult<unknown>> {
-  return call(changeTool, args);
+function change(args: Record<string, unknown>, on?: ToolContext): Promise<ToolResult<unknown>> {
+  return call(changeTool, args, on);
 }
 
 function outcome(result: ToolResult<unknown>) {
@@ -303,27 +305,30 @@ describe("the settled-artist guard", () => {
     }
   });
 
-  it("reads an artist once for a selection of its albums", async () => {
+  it("reads an artist once per read of a selection of its albums, never once per album", async () => {
     const artist = await artistRecord();
     const one = await albumRecord(albumOne, artist.reference);
     const two = await albumRecord(albumTwo, artist.reference);
-    const before = lidarr.requests.length;
-
-    const applied = await change({
+    const args = {
       intent: "set_monitoring",
-      mode: "apply",
       items: [one.reference, two.reference],
       monitored: false,
-    });
-
-    expect(applied.status).toBe("ok");
-    expect(
+    };
+    const artistReads = (from: number) =>
       lidarr.requests
-        .slice(before)
+        .slice(from)
         .filter(
           (request) => request.method === "GET" && request.route === `artist/${recordedArtist}`,
-        ),
-    ).toHaveLength(1);
+        );
+
+    const beforePlan = lidarr.requests.length;
+    expect((await change({ ...args, mode: "plan" })).status).toBe("ok");
+    expect(artistReads(beforePlan)).toHaveLength(1);
+
+    const before = lidarr.requests.length;
+    expect((await change({ ...args, mode: "apply" })).status).toBe("ok");
+    // Once to find the artist's claim, and once under it by the guard.
+    expect(artistReads(before)).toHaveLength(2);
   });
 });
 
@@ -924,5 +929,234 @@ describe("what a Lidarr monitoring change or edit rests on", () => {
       expect(errorCode(result), mode).toBe("unexpected_response");
     }
     expect(sent("PUT", `artist/${recordedArtist}`)).toEqual([]);
+  });
+});
+
+/** One apply's hold on its claims: the keys it held, and when. */
+interface Hold {
+  readonly keys: readonly string[];
+  readonly started: number;
+  ended?: number;
+}
+
+/**
+ * A context on the test's own state — the one its references were minted
+ * into — whose title locks record every set of claims an apply holds, and when.
+ */
+function recordingContext(): { context: ToolContext; holds: Hold[] } {
+  const state = context.state;
+  const holds: Hold[] = [];
+  let tick = 0;
+  const titleLocks: TitleLocks = {
+    run: state.titleLocks.run,
+    runAll(keys, action) {
+      return state.titleLocks.runAll(keys, async () => {
+        tick += 1;
+        const hold: Hold = { keys: [...keys].sort(), started: tick };
+        holds.push(hold);
+        try {
+          return await action();
+        } finally {
+          tick += 1;
+          hold.ended = tick;
+        }
+      });
+    },
+    get size() {
+      return state.titleLocks.size;
+    },
+  };
+  return {
+    context: createTestToolContext({
+      environment: lidarrInstanceEnvironment(lidarr),
+      state: { ...state, titleLocks },
+    }),
+    holds,
+  };
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe("one writer per artist", () => {
+  /** A recorded artist's claim, as every toolset keys it. */
+  function claimOf(id: number): string {
+    const artist = lidarr.artists().find((record) => record.id === id);
+    return titleLockKey("artist", String(artist?.foreignArtistId));
+  }
+
+  it("runs two overlapping edits of one artist one after the other, so neither undoes the other", async () => {
+    const artist = await artistRecord();
+    const edit = (changes: Record<string, unknown>) =>
+      change({ intent: "edit_media", mode: "apply", items: [artist.reference], changes });
+    lidarr.delayWrites(40);
+
+    const results = await Promise.all([
+      edit({ monitorNewItems: "none" }),
+      edit({ monitored: false }),
+    ]);
+
+    expect(results.map((result) => result.status)).toEqual(["ok", "ok"]);
+    // Each sent the whole record as it stood once the other had written it.
+    expect(heldArtist()).toMatchObject({ monitorNewItems: "none", monitored: false });
+    expect(context.state.titleLocks.size).toBe(0);
+  });
+
+  it("takes one claim for an artist whose id two records spell in different case and spacing", async () => {
+    // Two recorded artists naming one MusicBrainz id, written once in lower
+    // case and once upper-cased and padded: an unobserved state.
+    const id = "00000000-0000-4000-8000-0000000000ab";
+    heldArtist().foreignArtistId = id;
+    const other = lidarr.artists().find((record) => record.id === 18);
+    if (other === undefined) {
+      throw new Error("Expected a second recorded artist");
+    }
+    other.foreignArtistId = `  ${id.toUpperCase()} `;
+    const [first, second] = [await artistRecord(), await artistRecord("18")];
+    const recording = recordingContext();
+    lidarr.delayWrites(40);
+
+    const results = await Promise.all(
+      [first, second].map((artist) =>
+        change(
+          { intent: "set_monitoring", mode: "apply", items: [artist.reference], monitored: false },
+          recording.context,
+        ),
+      ),
+    );
+
+    expect(results.map((result) => result.status)).toEqual(["ok", "ok"]);
+    const holds = [...recording.holds].sort((a, b) => a.started - b.started);
+    expect(holds.map((hold) => hold.keys)).toEqual([[`artist:${id}`], [`artist:${id}`]]);
+    // One claim: the second hold began only once the first had ended.
+    expect(holds[1]?.started).toBeGreaterThan(holds[0]?.ended ?? Number.POSITIVE_INFINITY);
+  });
+
+  /**
+   * Moves the album to each artist in turn, one move per read of it after the
+   * first: an album filed under another artist between two reads, which no
+   * recorded instance did.
+   */
+  function moveAlbumOnRead(...artistIds: readonly number[]): void {
+    let reads = 0;
+    lidarr.onRequest((request) => {
+      if (request.method !== "GET" || request.route !== `album/${albumOne}`) {
+        return;
+      }
+      reads += 1;
+      const artistId = artistIds[reads - 2];
+      if (artistId !== undefined) {
+        lidarr.patchAlbum(albumOne, { artistId });
+      }
+    });
+  }
+
+  it("takes the claim of the artist an album moved to while its claim was found, and changes it", async () => {
+    const album = await albumRecord(albumOne);
+    moveAlbumOnRead(18);
+    const recording = recordingContext();
+    const before = lidarr.requests.length;
+
+    const result = await change(
+      { intent: "set_monitoring", mode: "apply", items: [album.reference], monitored: false },
+      recording.context,
+    );
+
+    expect(result.status).toBe("ok");
+    expect(recording.holds.map((hold) => hold.keys)).toEqual([
+      [claimOf(17)],
+      [claimOf(17), claimOf(18)].sort(),
+    ]);
+    expect(writesSince(before).map((write) => write.route)).toEqual(["album/monitor"]);
+  });
+
+  it("refuses as conflict, sending nothing, when the album moves again under the new claims", async () => {
+    const album = await albumRecord(albumOne);
+    moveAlbumOnRead(18, 19);
+    const recording = recordingContext();
+    const before = lidarr.requests.length;
+
+    const result = await change(
+      { intent: "set_monitoring", mode: "apply", items: [album.reference], monitored: false },
+      recording.context,
+    );
+
+    expect(errorCode(result)).toBe("conflict");
+    expect(recording.holds).toHaveLength(2);
+    expect(writesSince(before)).toEqual([]);
+    expect(context.state.titleLocks.size).toBe(0);
+  });
+
+  it("waits for a removal of the artist, and holds one back while it writes", async () => {
+    const artist = await artistRecord();
+    // The key a `media` removal of this artist takes, from another spelling.
+    const removal = titleLockKey(
+      "artist",
+      `  ${String(heldArtist().foreignArtistId).toUpperCase()} `,
+    );
+    const edit = (changes: Record<string, unknown>) =>
+      change({ intent: "edit_media", mode: "apply", items: [artist.reference], changes });
+
+    let release: () => void = () => undefined;
+    const removing = context.state.titleLocks.run(
+      removal,
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const blocked = edit({ monitored: false });
+    await pause(50);
+    expect(sent("PUT", `artist/${recordedArtist}`)).toEqual([]);
+    release();
+    await removing;
+    expect((await blocked).status).toBe("ok");
+    expect(sent("PUT", `artist/${recordedArtist}`)).toHaveLength(1);
+
+    lidarr.delayWrites(40);
+    const writing = edit({ monitorNewItems: "none" });
+    while (sent("PUT", `artist/${recordedArtist}`).length < 2) {
+      await pause(2);
+    }
+    // Started while the write is held back, the removal reads only once it landed.
+    const seen = await context.state.titleLocks.run(
+      removal,
+      async () => heldArtist().monitorNewItems,
+    );
+    expect((await writing).status).toBe("ok");
+    expect(seen).toBe("none");
+  });
+
+  it("holds no claim once a write is refused, fails upstream, or names an artist it cannot key", async () => {
+    const artist = await artistRecord();
+    const write = (monitored: boolean) =>
+      change({ intent: "set_monitoring", mode: "apply", items: [artist.reference], monitored });
+
+    lidarr.rearm(Number(recordedArtist));
+    expect(errorCode(await write(false))).toBe("conflict");
+    expect(context.state.titleLocks.size).toBe(0);
+    lidarr.settle(Number(recordedArtist));
+
+    lidarr.fail({
+      method: "PUT",
+      route: `artist/${recordedArtist}`,
+      status: 500,
+      body: {},
+      times: 1,
+    });
+    expect((await write(false)).status).toBe("error");
+    expect(context.state.titleLocks.size).toBe(0);
+
+    // An artist record naming no MusicBrainz id: an unobserved state.
+    const id = heldArtist().foreignArtistId;
+    delete heldArtist().foreignArtistId;
+    const unkeyed = await write(true);
+    expect(unkeyed.applications[0]?.items?.[0]?.error?.code).toBe("unexpected_response");
+    expect(context.state.titleLocks.size).toBe(0);
+
+    heldArtist().foreignArtistId = id;
+    expect((await write(true)).status).toBe("ok");
+    expect(context.state.titleLocks.size).toBe(0);
   });
 });

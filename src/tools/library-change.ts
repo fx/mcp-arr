@@ -65,12 +65,14 @@ import {
   mediaRecordKinds,
 } from "../adapters/library/model.js";
 import {
+  lookupOf,
   type MediaApplicationProfile,
   mediaApplicationProfiles,
   modelsSeasons,
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
+import { titleLockKey } from "../state/title-locks.js";
 import {
   createToolError,
   type ToolError,
@@ -79,6 +81,7 @@ import {
   toolErrorProvesNoEffect,
 } from "./errors.js";
 import type {
+  ClaimReader,
   OperationHandler,
   OperationInvocation,
   OperationOutcome,
@@ -792,6 +795,10 @@ function titleIdOf(
  * on it, as any other unreadable selection does. Each title is read once per
  * call, and every title found settled joins the read set, so a plan made
  * against it is refused at apply once its options are pending again.
+ *
+ * Every title found settled is also a claim the write must hold, by its
+ * metadata identifier, so a title that names none fails the items resting on
+ * it: nothing could serialize a write to it with another.
  */
 interface SettledGuard {
   /** The refusal of one record of a kind, or `undefined` once its title has settled. */
@@ -800,6 +807,8 @@ interface SettledGuard {
   refusal(): ToolError | undefined;
   /** Every title found settled, for the read set. */
   observations(): readonly ReadSetObservation[];
+  /** The claim key of every title found settled. */
+  claims(): readonly string[];
 }
 
 function settledGuard(
@@ -808,7 +817,7 @@ function settledGuard(
 ): SettledGuard {
   const profile = mediaApplicationProfiles[application];
   const titles = new Map<number, Promise<Resolved<UpstreamResource>>>();
-  const settled = new Set<number>();
+  const settled = new Map<number, string>();
   let refused: ToolError | undefined;
 
   const accept = (title: UpstreamResource): ToolError | undefined => {
@@ -816,7 +825,15 @@ function settledGuard(
       refused ??= pendingAddConflict(invocation, profile);
       return refused;
     }
-    settled.add(title.id);
+    const claim = titleClaim(profile, title);
+    if (claim === undefined) {
+      return createToolError({
+        code: "unexpected_response",
+        message: `${application}: a ${profile.record.kind} this write touches names no metadata identifier, so the write cannot be serialized with others to it, and nothing was sent`,
+        application,
+      });
+    }
+    settled.set(title.id, claim);
     return undefined;
   };
   const readTitle = (id: number): Promise<Resolved<UpstreamResource>> => {
@@ -859,11 +876,25 @@ function settledGuard(
     },
     refusal: () => refused,
     observations: () =>
-      [...settled].map((id) => ({
+      [...settled.keys()].map((id) => ({
         key: `settled:${profile.record.kind}:${id}`,
         value: { pendingAdd: false },
       })),
+    claims: () => [...new Set(settled.values())],
   };
+}
+
+/**
+ * The one claim key of a title, shared with the `media` toolset's removal: its
+ * record kind and its metadata identifier, so `artist:<MusicBrainz id>`
+ * whichever toolset, client, or spelling of the id takes it.
+ */
+function titleClaim(profile: MediaApplicationProfile, title: UpstreamResource): string | undefined {
+  const field = lookupOf(profile, profile.record.kind)?.metadataIdField;
+  const id = field === undefined ? undefined : title[field];
+  return typeof id === "string" && id.trim() !== ""
+    ? titleLockKey(profile.record.kind, id)
+    : undefined;
 }
 
 /** The monitored flag a record reports, where it reports one. */
@@ -1308,6 +1339,7 @@ async function readItemPreconditions(
       ...itemObservations(application, read.items),
       ...read.guard.observations(),
     ],
+    claims: read.guard.claims(),
   };
 }
 
@@ -2140,6 +2172,74 @@ export const libraryChangePreconditions: PreconditionReader = async (invocation)
     case "move_media":
       return readMovePreconditions(invocation, application.value, intent.value);
   }
+};
+
+/**
+ * The titles an apply writes to, claimed for as long as it runs.
+ *
+ * Only an application that keeps an added title's pending add actions on its
+ * record needs them, because only there can a write race what an add left
+ * pending. For it, a monitoring change and an edit take one claim per title
+ * they touch — the artist an artist reference names, or the one an album
+ * reference is filed under — so two writes to one artist, or a write and a
+ * removal of it, run one after the other.
+ *
+ * The keys are read here, before they are held, and read again by the
+ * precondition read under them, which reports the titles it decided on. Every
+ * read here is therefore advisory: each record is read once, and one that
+ * cannot be read claims nothing, leaving the read under the claims to decide
+ * and to report the failure.
+ */
+export const libraryChangeClaims: ClaimReader = async (invocation) => {
+  const application = mediaApplicationOf(invocation);
+  if (!application.ok || !mediaApplicationProfiles[application.value].pendingAddOptions) {
+    return [];
+  }
+  const intent = parseIntent(invocation);
+  if (
+    !intent.ok ||
+    (intent.value.intent !== "set_monitoring" && intent.value.intent !== "edit_media")
+  ) {
+    return [];
+  }
+  const profile = mediaApplicationProfiles[application.value];
+  const reads = new Map<string, Promise<UpstreamResource | undefined>>();
+  const read = (kind: MediaRecordKind, id: number): Promise<UpstreamResource | undefined> => {
+    const path = recordResourcePath(kind, id);
+    let answer = reads.get(path);
+    if (answer === undefined) {
+      answer = readRecordResource(invocation.adapter.client, application.value, kind, id).catch(
+        () => undefined,
+      );
+      reads.set(path, answer);
+    }
+    return answer;
+  };
+
+  const keys: string[] = [];
+  for (const reference of intent.value.items) {
+    const identity = resolveMediaIdentity(invocation, reference, "items");
+    if (!identity.ok || !isRecordKind(identity.value.kind)) {
+      continue;
+    }
+    const kind = identity.value.kind;
+    if (recordApplications[kind] !== application.value) {
+      continue;
+    }
+    const record = await read(kind, identity.value.id);
+    const titleId = record === undefined ? undefined : titleIdOf(record, profile);
+    const title =
+      kind === profile.record.kind
+        ? record
+        : titleId === undefined
+          ? undefined
+          : await read(profile.record.kind, titleId);
+    const key = title === undefined ? undefined : titleClaim(profile, title);
+    if (key !== undefined) {
+      keys.push(key);
+    }
+  }
+  return keys;
 };
 
 function itemOutcome(
