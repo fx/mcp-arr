@@ -1804,6 +1804,28 @@ describe("arr_library_change delete_file", () => {
     expect(instances.body("sonarr", "episodefile")).toEqual([]);
   });
 
+  it("fails a malformed file naming another series on its own, and deletes the file beside it", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const files = await episodeFileRecords(series.reference);
+    // A file now naming another series in an answer that cannot be read as a
+    // file: an unobserved state.
+    instances.patch("sonarr", "episodefile", 2003, { seriesId: 13, quality: 42 });
+
+    const applied = await change({
+      intent: "delete_file",
+      mode: "apply",
+      files: files.map((file) => file.reference),
+    });
+
+    expect(outcomeFor(applied, "sonarr").items?.map((item) => item.status)).toEqual([
+      "ok",
+      "error",
+    ]);
+    expect(writes("sonarr")).toEqual([
+      expect.objectContaining({ method: "DELETE", route: "episodefile/2001" }),
+    ]);
+  });
+
   it("settles a Sonarr file deletion refused with 409 failed, and sends it again on retry", async () => {
     const series = seriesByTitle(await seriesRecords(), "Example Series");
     const files = await episodeFileRecords(series.reference);

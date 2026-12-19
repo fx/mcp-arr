@@ -2505,7 +2505,13 @@ async function readFilePreconditions(
     intent.files,
     intent.intent === "delete_file" ? "identity" : "metadata",
   );
-  const grouping = checkSingleParent(invocation, read.grouped);
+  // Where a file deletion observes paths, a file refused for its path still
+  // counts toward the records the selection spans; elsewhere only the files
+  // read whole are grouped, as they always were.
+  const grouping = checkSingleParent(
+    invocation,
+    mediaApplicationProfiles[application].deletionObservesPath ? read.grouped : read.selected,
+  );
   if (grouping !== undefined) {
     return blocked(grouping);
   }

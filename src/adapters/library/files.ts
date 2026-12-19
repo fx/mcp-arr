@@ -150,8 +150,8 @@ export function fileParentId(kind: MediaFileKind, resource: unknown): number | u
   }
   const parent = mediaApplicationProfiles[fileApplications[kind]].file.parent.field;
   const value = (resource as Readonly<Record<string, unknown>>)[parent];
-  const id = typeof value === "number" ? count(value) : undefined;
-  return id === undefined || id <= 0 ? undefined : id;
+  // An identifier, as the record schemas read one: anything else names no parent.
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
 /** Deletes one media file, and with it the data on disk it stands for. */

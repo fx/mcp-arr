@@ -1010,6 +1010,30 @@ describe("Lidarr track files", () => {
     return view({ view: "track_files", artist: (await artistRecord()).reference });
   }
 
+  it("fails a file whose album id is not a whole number on its own, and deletes the file beside it", async () => {
+    const files = (await trackFiles()) as readonly (Published & {
+      lidarr?: { albumId?: number };
+    })[];
+    const [odd, kept] = files.filter((file) => file.lidarr?.albumId === files[0]?.lidarr?.albumId);
+    const held = lidarr.trackFiles().find((file) => String(file.id) === odd?.id);
+    if (held === undefined || kept === undefined) {
+      throw new Error("Expected two track files of one album");
+    }
+    // An album id that is not an identifier: an unobserved state.
+    held.albumId = Number(held.albumId) + 0.5;
+
+    const applied = await change({
+      intent: "delete_file",
+      mode: "apply",
+      files: [odd?.reference, kept.reference],
+    });
+
+    expect(applied.applications[0]?.items?.map((item) => item.status)).toEqual(["error", "ok"]);
+    expect(sent("DELETE", /^trackfile\//u).map((request) => request.route)).toEqual([
+      `trackfile/${kept.id}`,
+    ]);
+  });
+
   it("deletes a track file from disk and reports it deleted only once the request succeeded", async () => {
     const [file] = await trackFiles();
     const planned = await change({ intent: "delete_file", mode: "plan", files: [file?.reference] });
