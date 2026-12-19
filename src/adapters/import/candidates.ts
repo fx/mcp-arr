@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
 import { isUpstreamError } from "../../http/errors.js";
-import { publishableText, type SecretWithholder } from "../../http/secrets.js";
+import { publishableText, type SecretWithholder, withholdWhole } from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { safeLabelList, safeReason, safeTaxonomyList, scrubLabel } from "../acquisition/parse.js";
 import { safeText } from "../activity/parse.js";
@@ -105,7 +105,10 @@ export function fileNameOf(
   known: readonly string[],
   withhold: SecretWithholder,
 ): string | undefined {
-  const raw = text(path);
+  const found = text(path);
+  // The keys come out of the whole path first: one that carries a separator
+  // would otherwise leave its tail behind as the name.
+  const raw = found === undefined ? undefined : withholdWhole(found, withhold);
   if (raw === undefined) {
     return undefined;
   }

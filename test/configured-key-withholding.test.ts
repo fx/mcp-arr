@@ -1,11 +1,17 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { mapReleaseBase } from "../src/adapters/acquisition/parse.js";
-import { mapCandidate } from "../src/adapters/import/candidates.js";
+import { maxMessageLength, safeUpstreamText } from "../src/adapters/activity/parse.js";
+import { fileNameOf, mapCandidate } from "../src/adapters/import/candidates.js";
 import { withholdSecrets } from "../src/http/secrets.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { activityFixture } from "./support/activity.js";
-import { createTestToolContext, jsonResponse, testApiKeys } from "./support/tool-context.js";
+import {
+  allApplicationsEnvironment,
+  createTestToolContext,
+  jsonResponse,
+  testApiKeys,
+} from "./support/tool-context.js";
 
 /**
  * Configured API keys kept out of every free text an instance writes.
@@ -160,5 +166,71 @@ describe("the release and import labels", () => {
 
     expect(JSON.stringify(mapped)).not.toContain(key);
     expect(mapped?.decision.rejections[0]?.reason).toContain("[redacted key]");
+  });
+});
+
+describe("withholding a configured key around a sanitizer", () => {
+  const withholding =
+    (...keys: string[]) =>
+    (text: string, marker?: string) =>
+      withholdSecrets(text, keys, marker);
+
+  it("leaves no prefix of a key split by a hidden character near the length bound", () => {
+    // A zero-width space the sanitizer deletes, inside a key the length bound
+    // would otherwise cut once the key is whole again.
+    const split = `${key.slice(0, 5)}\u200b${key.slice(5)}`;
+    for (let offset = 0; offset < key.length; offset += 1) {
+      // Ordinary words, which no sanitizer rule redacts, up to the bound.
+      const filler = "ab ".repeat(maxMessageLength).slice(0, maxMessageLength - offset);
+      const value = `${filler}${split}`;
+      const published = safeUpstreamText(value, withholding(key)) ?? "";
+      expect(published, String(offset)).not.toContain(key.slice(0, 3));
+    }
+  });
+
+  it("takes a key carrying a path separator out of the whole path before naming a file", () => {
+    const separated = "abcdefgh/ijklmnop";
+    const name = fileNameOf(`/downloads/example/${separated}`, [], withholding(separated));
+    expect(name ?? "").not.toContain("ijklmnop");
+    expect(name ?? "").not.toContain("abcdefgh");
+  });
+
+  it("takes a key carrying a path separator out of a volume's path before naming it", async () => {
+    const separated = "abcdefgh/ijklmnop";
+    const context = createTestToolContext({
+      environment: { ...allApplicationsEnvironment, RADARR_API_KEY: separated },
+      fetch: async (url) =>
+        url.includes("system/status")
+          ? jsonResponse(texts.get("system/status"))
+          : jsonResponse([{ path: `/mnt/${separated}`, freeSpace: 1, totalSpace: 2 }]),
+    });
+    const parsed = activityTool.inputSchema.safeParse({
+      view: "disk_space",
+      applications: ["sonarr"],
+    });
+    if (!parsed.success) {
+      throw new Error(`Arguments rejected: ${parsed.error.message}`);
+    }
+
+    const result = await activityTool.handle(context, parsed.data);
+
+    expect(result.applications[0]?.status).toBe("ok");
+    expect(JSON.stringify(result)).not.toContain("ijklmnop");
+    expect(JSON.stringify(result)).not.toContain("abcdefgh");
+  });
+
+  it("publishes key-free text exactly as the sanitizer does, whatever its markers spell", () => {
+    // Keys that the sanitizer's own markers happen to contain.
+    for (const short of ["url", "key", "redacted"]) {
+      for (const value of [
+        "see https://example.invalid/a for details",
+        "path /media/example/file.mkv",
+        "plain words only",
+      ]) {
+        expect(safeUpstreamText(value, withholding(short)), `${short}: ${value}`).toBe(
+          safeUpstreamText(value, (text) => text),
+        );
+      }
+    }
   });
 });

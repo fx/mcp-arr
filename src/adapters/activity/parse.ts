@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
 import { UpstreamError } from "../../http/errors.js";
-import { publishableText, type SecretWithholder } from "../../http/secrets.js";
+import { normalizeHidden, publishableText, type SecretWithholder } from "../../http/secrets.js";
 import { text } from "../library/parse.js";
 
 /**
@@ -54,56 +54,6 @@ export function optionalClosedWord<TWord extends string>(
   fallback: TWord,
 ): TWord | undefined {
   return text(value) === undefined ? undefined : closedWord(value, allowed, fallback);
-}
-
-/**
- * The character classes upstream text is normalized against.
- *
- * They are named by Unicode general category rather than by a table of ranges,
- * because a hand-written table is wrong the moment it is written: an earlier
- * version of this listed the bidirectional overrides it could think of and
- * still let U+061C ARABIC LETTER MARK through. `Cf` is every format character —
- * the zero-width and word-joining characters, the bidirectional controls,
- * U+061C, and the byte order mark. `Cc` is every C0 and C1 control, which
- * covers NUL and the ANSI escape introducer.
- *
- * The whitespace test is deliberately applied to controls only, and never used
- * to exempt a format character. JavaScript counts U+FEFF as whitespace, so a
- * `\s` guard over both classes would have exempted the byte order mark — the
- * one format character an attacker is most likely to reach for.
- */
-const formatPattern = /\p{Cf}/u;
-const controlPattern = /\p{Cc}/u;
-const whitespacePattern = /\s/u;
-
-/**
- * Removes what can hide inside a token, and spaces what genuinely separates.
- *
- * A format character and a non-whitespace control are **deleted**, not turned
- * into a space, because turning one into a space is itself an attack: a
- * zero-width space or a NUL wedged into the middle of a URL would split it into
- * two tokens, and the redaction rules below would then take only the first,
- * leaving the tail readable. Deleting them puts the token back together before
- * anything tries to match it.
- *
- * A tab or a line break is real layout, so it becomes a space. What survives
- * such a break is a bare word rather than a path fragment — a path fragment is
- * recognizable by the separator it carries, and the residual-separator rule
- * takes anything that carries one.
- */
-function normalizeHidden(value: string): string {
-  let normalized = "";
-  for (const character of value) {
-    if (formatPattern.test(character)) {
-      continue;
-    }
-    if (controlPattern.test(character)) {
-      normalized += whitespacePattern.test(character) ? " " : "";
-      continue;
-    }
-    normalized += character;
-  }
-  return normalized;
 }
 
 /**

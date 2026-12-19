@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import type { SecretWithholder } from "../../http/secrets.js";
+import { type SecretWithholder, withholdWhole } from "../../http/secrets.js";
 import type { MediaApplication, MediaRef } from "../library/model.js";
 import { mediaRef } from "../library/model.js";
 import {
@@ -642,6 +642,21 @@ export async function readBlocklist(
 }
 
 /**
+ * A path's last segment as a label, with the configured keys taken out of the
+ * whole path first: one that carries a separator would otherwise leave its
+ * tail behind as the segment.
+ */
+function lastSegment(
+  path: string | null | undefined,
+  withhold: SecretWithholder,
+): string | undefined {
+  const whole = typeof path === "string" ? withholdWhole(path, withhold) : undefined;
+  return whole === undefined
+    ? undefined
+    : safeUpstreamLabel(whole.split(/[\\/]/u).at(-1), withhold);
+}
+
+/**
  * Free space per volume.
  *
  * The mount's canonical path is not mapped. The upstream label names the volume
@@ -667,7 +682,7 @@ export async function readDiskSpace(
       application: profile.application,
       label:
         safeUpstreamLabel(volume.label, client.withholdSecrets) ??
-        safeUpstreamLabel(volume.path?.split(/[\\/]/u).at(-1), client.withholdSecrets),
+        lastSegment(volume.path, client.withholdSecrets),
       freeBytes: count(volume.freeSpace),
       totalBytes: count(volume.totalSpace),
     }),

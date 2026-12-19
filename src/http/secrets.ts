@@ -82,6 +82,111 @@ export type SecretWithholder = (text: string, marker?: string) => string | undef
 const keySentinel = `Zq${randomBytes(6).toString("hex")}qZ`;
 
 /**
+ * The character classes upstream text is normalized against.
+ *
+ * They are named by Unicode general category rather than by a table of ranges,
+ * because a hand-written table is wrong the moment it is written: an earlier
+ * version of this listed the bidirectional overrides it could think of and
+ * still let U+061C ARABIC LETTER MARK through. `Cf` is every format character —
+ * the zero-width and word-joining characters, the bidirectional controls,
+ * U+061C, and the byte order mark. `Cc` is every C0 and C1 control, which
+ * covers NUL and the ANSI escape introducer.
+ *
+ * The whitespace test is deliberately applied to controls only, and never used
+ * to exempt a format character. JavaScript counts U+FEFF as whitespace, so a
+ * `\s` guard over both classes would have exempted the byte order mark — the
+ * one format character an attacker is most likely to reach for.
+ */
+const formatPattern = /\p{Cf}/u;
+const controlPattern = /\p{Cc}/u;
+const whitespacePattern = /\s/u;
+
+/**
+ * Removes what can hide inside a token, and spaces what genuinely separates.
+ *
+ * A format character and a non-whitespace control are **deleted**, not turned
+ * into a space, because turning one into a space is itself an attack: a
+ * zero-width space or a NUL wedged into the middle of a URL would split it into
+ * two tokens, and the redaction rules below would then take only the first,
+ * leaving the tail readable. Deleting them puts the token back together before
+ * anything tries to match it.
+ *
+ * A tab or a line break is real layout, so it becomes a space. What survives
+ * such a break is a bare word rather than a path fragment — a path fragment is
+ * recognizable by the separator it carries, and the upstream-text sanitizer's
+ * residual-separator rule takes anything that carries one.
+ *
+ * Kept here, beside the exact-value rule, because that rule has to compare a
+ * key against text exactly as the sanitizer will read it.
+ */
+export function normalizeHidden(value: string): string {
+  let normalized = "";
+  for (const character of value) {
+    if (formatPattern.test(character)) {
+      continue;
+    }
+    if (controlPattern.test(character)) {
+      normalized += whitespacePattern.test(character) ? " " : "";
+      continue;
+    }
+    normalized += character;
+  }
+  return normalized;
+}
+
+/**
+ * The text a configured key is looked for in: as the upstream-text sanitizer
+ * reads it, with the hidden characters it deletes deleted and the whitespace it
+ * collapses collapsed, so neither can keep a key apart until the sanitizer has
+ * put it back together.
+ */
+function comparable(value: string): string {
+  return normalizeHidden(value).replaceAll(/\s+/gu, " ");
+}
+
+/**
+ * An upstream value with every configured key taken out of it, or `undefined`
+ * where one is too short to mark, before anything is cut out of it.
+ *
+ * A value that carries no key comes back exactly as it was. One that does
+ * comes back in its {@link comparable} form with the key replaced by `marker`,
+ * so a caller that extracts part of it — a path's last segment — cannot leave
+ * a key behind on the far side of a separator the key itself contained.
+ */
+export function withholdWhole(
+  value: string,
+  withhold: SecretWithholder,
+  marker: string = redactedSecretMarker,
+): string | undefined {
+  const normalized = comparable(value);
+  const withheld = withhold(normalized, marker);
+  return withheld === normalized ? value : withheld;
+}
+
+/** A marker the upstream-text sanitizers write, which no key is looked for inside. */
+const sanitizerMarker = /\[redacted[^\]]*\]/gu;
+
+/**
+ * Takes the configured keys out of sanitized text, everywhere but inside the
+ * markers the sanitizers wrote: a short key that happens to spell part of one,
+ * `url` in `[redacted url]`, is not in the text an instance wrote.
+ */
+function withholdOutsideMarkers(text: string, withhold: SecretWithholder): string | undefined {
+  let published = "";
+  let from = 0;
+  for (const match of text.matchAll(sanitizerMarker)) {
+    const withheld = withhold(text.slice(from, match.index));
+    if (withheld === undefined) {
+      return undefined;
+    }
+    published += withheld + match[0];
+    from = match.index + match[0].length;
+  }
+  const rest = withhold(text.slice(from));
+  return rest === undefined ? undefined : published + rest;
+}
+
+/**
  * Upstream text as a result may carry it, or `undefined` where nothing
  * publishable is left.
  *
@@ -90,15 +195,15 @@ const keySentinel = `Zq${randomBytes(6).toString("hex")}qZ`;
  * a path; `withhold` takes out the API keys actually configured, whatever they
  * look like, and withholds the text outright when one is too short to mark.
  *
- * The exact rule runs on both sides of the sanitizer. Before it, with the
- * sentinel above, so the sanitizer's length bound cannot cut a key in half and
- * leave a readable prefix, and so the token a key sat in is redacted exactly
- * as it would have been with the key in place. After it, every sentinel that
- * survived becomes the visible marker — one the length bound cut short shows
- * only random characters — and the exact rule runs again, so a key split by a
- * hidden character the sanitizer deletes is caught once it is whole again.
- * Text that carries no configured key comes out exactly as `sanitize` alone
- * would leave it.
+ * Text that carries no configured key — looked for as the sanitizer will read
+ * it — is handed to `sanitize` untouched and comes out exactly as `sanitize`
+ * alone would leave it. Text that carries one is handed over in that read form
+ * with each key replaced by the sentinel above, so the sanitizer's length bound
+ * cannot cut a key in half and leave a readable prefix, and the token a key sat
+ * in is redacted exactly as it would have been with the key in place. Every
+ * sentinel that survived then becomes the visible marker — one the length bound
+ * cut short shows only random characters — and the exact rule runs once more
+ * over what the sanitizer wrote, outside its own markers.
  */
 export function publishableText(
   value: string | null | undefined,
@@ -108,12 +213,15 @@ export function publishableText(
   if (typeof value !== "string") {
     return undefined;
   }
-  const withheld = withhold(value, keySentinel);
+  const withheld = withholdWhole(value, withhold, keySentinel);
   if (withheld === undefined) {
     return undefined;
+  }
+  if (withheld === value) {
+    return sanitize(value);
   }
   const sanitized = sanitize(withheld);
   return sanitized === undefined
     ? undefined
-    : withhold(sanitized.replaceAll(keySentinel, redactedSecretMarker));
+    : withholdOutsideMarkers(sanitized.replaceAll(keySentinel, redactedSecretMarker), withhold);
 }
