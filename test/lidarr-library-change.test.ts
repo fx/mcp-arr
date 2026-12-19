@@ -28,6 +28,7 @@ import { createTestToolContext, fixtureRoot } from "./support/tool-context.js";
 
 const changeTool = findToolDefinition("arr_library_change") as ToolDefinition;
 const queryTool = findToolDefinition("arr_library_query") as ToolDefinition;
+const observeTool = findToolDefinition("arr_config_observe") as ToolDefinition;
 
 /** The recorded artist whose files span two albums, and those albums. */
 const recordedArtist = "17";
@@ -798,5 +799,103 @@ describe("the Lidarr record writes this change does not serve", () => {
       expect(errorCode(await change(args)), String(args.intent)).toBe("unsupported_capability");
     }
     expect(writesSince(before)).toEqual([]);
+  });
+});
+
+describe("what a Lidarr monitoring change or edit rests on", () => {
+  it("keeps an edit's plan valid when its metadata profile is only renamed", async () => {
+    const artist = await artistRecord();
+    const { metadataProfile } = await configuration();
+    const requested = heldArtist().metadataProfileId;
+    // The artist on the other recorded metadata profile, so the edit changes it.
+    heldArtist().metadataProfileId = requested === 1 ? 2 : 1;
+    const planned = await change({
+      intent: "edit_media",
+      mode: "plan",
+      items: [artist.reference],
+      changes: { metadataProfile },
+    });
+    expect(planned.status).toBe("ok");
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "metadataprofile")))
+      .body as Record<string, unknown>[];
+    // The same profiles under other display names, which no plan shows: an
+    // unobserved state.
+    lidarr.replaceConfiguration(
+      "metadataprofile",
+      recorded.map((profile) => ({ ...profile, name: `${String(profile.name)} renamed` })),
+    );
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+
+    expect(applied.status).toBe("ok");
+    expect(bodyOf(sent("PUT", `artist/${recordedArtist}`)[0])).toMatchObject({
+      metadataProfileId: requested,
+    });
+  });
+
+  it("refuses an album that names no usable artist, and still changes the album beside it", async () => {
+    // An album record naming no artist, an artist id of zero, or one that is
+    // not a number: unobserved states, each on an instance of its own.
+    for (const artistId of [undefined, 0, "seventeen"]) {
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
+      const artist = await artistRecord();
+      const named = await albumRecord(albumOne, artist.reference);
+      const other = await albumRecord(albumTwo, artist.reference);
+      lidarr.patchAlbum(albumOne, { artistId });
+      const args = {
+        intent: "set_monitoring",
+        items: [named.reference, other.reference],
+        monitored: false,
+      };
+
+      const planned = await change({ ...args, mode: "plan" });
+      expect(
+        planned.applications[0]?.items?.map((item) => item.error?.code),
+        String(artistId),
+      ).toEqual(["conflict", undefined]);
+
+      const before = lidarr.requests.length;
+      const applied = await change({ ...args, mode: "apply" });
+      expect(
+        applied.applications[0]?.items?.map((item) => item.status),
+        String(artistId),
+      ).toEqual(["error", "ok"]);
+      expect(
+        writesSince(before).map((write) => [write.route, write.body]),
+        String(artistId),
+      ).toEqual([["album/monitor", { albumIds: [albumTwo], monitored: false }]]);
+    }
+  });
+
+  it("refuses a root folder named by its id that reports no path, writing nothing", async () => {
+    const artist = await artistRecord();
+    const observed = await call(observeTool, {
+      domain: "root_folders",
+      applications: ["lidarr"],
+    });
+    const folder = (outcome(observed).data as { records?: { reference: string }[] }).records?.[0];
+    if (folder === undefined) {
+      throw new Error("Expected the recorded root folder");
+    }
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "rootfolder")))
+      .body as Record<string, unknown>[];
+    // The same root folder reporting no path: an unobserved state.
+    lidarr.replaceConfiguration(
+      "rootfolder",
+      recorded.map(({ path: _path, ...rest }) => rest),
+    );
+    const args = {
+      intent: "edit_media",
+      items: [artist.reference],
+      changes: { rootFolder: folder.reference },
+    };
+
+    for (const mode of ["plan", "apply"]) {
+      const result = await change({ ...args, mode });
+      expect(errorCode(result), mode).toBe("unexpected_response");
+    }
+    expect(sent("PUT", `artist/${recordedArtist}`)).toEqual([]);
   });
 });

@@ -532,7 +532,12 @@ function dependencyObservations(
 ): readonly ReadSetObservation[] {
   return results.map((result) => ({
     key: `${result.request.property}:${result.request.token}`,
-    value: { kind: result.request.kind, id: result.record.id, name: result.record.name },
+    // A metadata profile is sent and disclosed by its id alone, so its display
+    // name is nothing a plan rests on, and renaming it leaves the plan valid.
+    value:
+      result.request.kind === "metadata_profile"
+        ? { kind: result.request.kind, id: result.record.id }
+        : { kind: result.request.kind, id: result.record.id, name: result.record.name },
   }));
 }
 
