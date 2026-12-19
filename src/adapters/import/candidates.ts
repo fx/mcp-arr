@@ -672,7 +672,7 @@ export function mapCandidate(
       // The download an album candidate's file comes from, as a salted digest:
       // two queue rows of one download are one source of an album's files.
       downloadIdentity:
-        music.albumId === undefined || context.sourceKind !== "tracked_download"
+        profile.importUnit !== "album" || context.sourceKind !== "tracked_download"
           ? undefined
           : downloadIdentity(context.downloadId),
       fileIdentity: identity,
@@ -806,14 +806,18 @@ export function mapAlbumCandidates(
   });
 }
 
-/** The albums a scan names a candidate of without a path to identify it by. */
+/**
+ * The albums a scan names a candidate of without its own path: a name relative
+ * to the folder never stands in for one, since an import would send it as the
+ * file's path.
+ */
 function pathlessAlbums(
   application: MediaApplication,
   records: readonly UpstreamCandidate[],
 ): ReadonlySet<number | undefined> {
   return new Set(
     records
-      .filter((record) => identifiablePath(record) === undefined && !isContextRow(record))
+      .filter((record) => text(record.path) === undefined && !isContextRow(record))
       .map((record) => albumMapping(application, record).albumId),
   );
 }

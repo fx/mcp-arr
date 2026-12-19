@@ -873,6 +873,31 @@ describe("Lidarr album reprocessing", () => {
     }
   });
 
+  it("refuses, sending nothing, a reprocess once the queue row names another download", async () => {
+    const queue = queueRows.map((entry) => ({ ...entry }));
+    const files = [row(1), row(2)];
+    const target = stub(
+      byDownload({ "example-download-1": files, "example-download-3": files }),
+      undefined,
+      { queue },
+    );
+    const [candidate] = (await inspectDownload(target, 501)).candidates;
+    const first = queue.find((entry) => entry.id === 501);
+    if (first !== undefined) {
+      first.downloadId = "example-download-3";
+    }
+
+    const outcome = onlyOutcome(
+      await call(inspect, target.context, {
+        source: "candidate_reprocess",
+        candidate: candidate?.reference,
+        mapping: { releaseGroup: "EXAMPLEGRP1" },
+      }),
+    );
+    expect(outcome.error?.code).toBe("stale_reference");
+    expect(target.reprocessed).toEqual([]);
+  });
+
   it("refuses, sending nothing, a reprocess that would still name two releases for the album", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2, { release: 106 })] }));
     const [candidate] = (await inspectDownload(target, 501)).candidates;
@@ -1416,20 +1441,25 @@ describe("Lidarr album import", () => {
 
   it("refuses, sending nothing, an album one of whose files the scan names without a path", async () => {
     const pathless = { ...row(3), path: null, relativePath: null };
+    // A name relative to the folder stands in for no path.
+    const relative = { ...row(4), path: null, relativePath: "example-4.flac" };
     // Named so at inspection, the album's group is unknown; named so only
     // afterwards, the fresh scan cannot show the album whole.
-    for (const late of [false, true]) {
-      const files = late ? [row(1), row(2)] : [row(1), row(2), pathless];
-      const target = stub(byDownload({ "example-download-1": files }));
-      const scanned = await inspectDownload(target, 501);
-      if (late) {
-        files.push(pathless);
-      }
-      const before = target.requests.length;
+    for (const missing of [pathless, relative]) {
+      for (const late of [false, true]) {
+        const files = late ? [row(1), row(2)] : [row(1), row(2), missing];
+        const target = stub(byDownload({ "example-download-1": files }));
+        const scanned = await inspectDownload(target, 501);
+        if (late) {
+          files.push(missing);
+        }
+        const before = target.requests.length;
 
-      const outcome = onlyOutcome(await importAll(target, references(scanned)));
-      expect(outcome.error?.code, String(late)).toBe(late ? "conflict" : "invalid_input");
-      expect(writesSince(target, before)).toEqual([]);
+        const outcome = onlyOutcome(await importAll(target, references(scanned)));
+        const label = `${String(missing.relativePath)} ${String(late)}`;
+        expect(outcome.error?.code, label).toBe(late ? "conflict" : "invalid_input");
+        expect(writesSince(target, before)).toEqual([]);
+      }
     }
   });
 

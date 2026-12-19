@@ -88,6 +88,8 @@ export async function reprocessAlbumGroup(
   origin: CandidateOrigin,
   identities: readonly string[],
   patch: UpstreamMappingPatch,
+  /** The digest of the download a tracked group was inspected from. */
+  download?: string | undefined,
 ): Promise<AlbumReprocessResult> {
   if (mediaApplicationProfiles[application].importUnit !== "album") {
     throw new UnservedOperationError(application, "an album reprocess");
@@ -102,6 +104,17 @@ export async function reprocessAlbumGroup(
   const found = await recoverCandidateRows(client, application, origin, new Set(identities));
   if (found.status !== "ok") {
     return found;
+  }
+  // A queue row that names another download now holds files nobody inspected.
+  if (
+    origin.sourceKind === "tracked_download" &&
+    downloadIdentity(found.context.downloadId) !== download
+  ) {
+    return refused(
+      application,
+      "stale_reference",
+      "this album's queue row names another download than the one it was inspected from; inspect it again",
+    );
   }
   // In the order the re-scan lists them, which is the instance's own.
   const members = [...found.rows.values()];

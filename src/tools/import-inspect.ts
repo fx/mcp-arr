@@ -662,6 +662,7 @@ async function reprocessAlbum(
       albumId,
       releaseId,
     },
+    retained.downloadIdentity,
   );
   if (decided.status !== "ok") {
     return { status: "error", error: decided.error };
