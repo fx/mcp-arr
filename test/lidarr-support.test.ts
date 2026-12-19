@@ -20,9 +20,9 @@ import {
  * guarded album import, for adding an artist or one album, for the writes to
  * existing library records its profile has builders for, and for the job tools
  * that follow and cancel the commands it runs. Every operation that moves a
- * record or edits a file's metadata leaves it off its list, so a caller naming
- * Lidarr for one is refused as an unsupported
- * capability before anything is read.
+ * record, or deletes or edits a file, leaves it off its list, so a caller
+ * naming Lidarr for one is refused as an unsupported capability before
+ * anything is read.
  */
 
 let statusFixtures: ReadonlyMap<ApplicationId, VersionedFixture<Record<string, unknown>>>;
@@ -63,7 +63,6 @@ const servedWrites = [
   "library.change.set_monitoring",
   "library.change.edit_media",
   "library.change.delete_media",
-  "library.change.delete_file",
   "library.change.rename",
   "job.cancel",
 ];
@@ -136,7 +135,6 @@ describe("the operations Lidarr is served by", () => {
       "library.change.set_monitoring",
       "library.change.edit_media",
       "library.change.delete_media",
-      "library.change.delete_file",
       "library.change.rename",
       "job.cancel",
     ]);
@@ -151,7 +149,11 @@ describe("the operations Lidarr is served by", () => {
         expect(refused, operation.id).toContain(operation);
       }
     }
-    for (const id of ["library.change.update_file_metadata", "library.change.move_media"]) {
+    for (const id of [
+      "library.change.delete_file",
+      "library.change.update_file_metadata",
+      "library.change.move_media",
+    ]) {
       expect(
         refused.map((operation) => operation.id),
         id,
@@ -197,14 +199,13 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "arr_library_change",
       "arr_library_change",
       "arr_library_change",
-      "arr_library_change",
       "arr_job_cancel",
     ]);
     expect(report?.supportedOperations.map((operation) => operation.variant)).toContain(
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no move or file-metadata edit.
+    // no move or file write.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",

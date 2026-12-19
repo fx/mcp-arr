@@ -5,7 +5,7 @@
 Extend `arr_library_change` to Lidarr: add an artist, or add one album, from a lookup reference with an explicit metadata profile; set monitoring on artists and albums; edit an artist's profiles, root folder, tags, and new-album monitoring; delete an artist or an album with explicit file and exclusion choices; delete track files; preview and run renames; and move an artist. The add is the consequential part. Lidarr applies an add's monitoring options only after its first refresh, so an add that asks for no albums and names none unmonitors everything, including the album it was asked to add; this change makes the safe payload the only one an album add can send. [Library Management](../specs/library-management/) owns the behavior.
 
 **Spec:** [Library Management](../specs/library-management/)
-**Status:** complete
+**Status:** draft
 **Depends On:** 0036, 0039
 
 ## Motivation
@@ -121,14 +121,16 @@ Additionally:
 - [x] Add artists and albums
   - [x] Replace Lidarr's not-served add member with the artist and album payload builders, publish the Lidarr-only monitoring values, `monitorNewItems`, and the metadata-profile pointer with their variant documentation, and extend `add_media`'s support list
   - [x] Run Lidarr's `set_monitoring` and `edit_media` applies under the per-artist claim keyed `artist:<MusicBrainz id>`, re-reading the records and the settled-artist state under it, taking once more the claim of an artist the read under it finds instead, and test overlapping writes to one artist, two spellings of one id, an artist moved between the two reads, and a removal holding the claim
-  - [x] Run Lidarr's artist and album deletions, track-file deletions, and renames under the same claim, by the artist each touches, re-reading it under the claim, and test an overlapping monitoring change and album deletion, an overlapping artist and album deletion, and that no claim outlives a refused or failed deletion
+  - [x] Run Lidarr's artist and album deletions and renames under the same claim, by the artist each touches, re-reading it under the claim, and test an overlapping monitoring change and album deletion, an overlapping artist and album deletion, and that no claim outlives a refused or failed deletion
+  - [ ] Run Lidarr's track-file deletions under the same claim, by the artist of the files' album
   - [x] Run every Lidarr artist add and album add under the same claim, re-reading existence and the settled-artist state under it, and test overlapping adds of one new artist's albums and an overlapping artist and album add
   - [x] Test every payload against a loopback stub, the `albumsToMonitor` rule, the existing-artist album add over two successive adds of one artist's albums, duplicate refusal, `metadata_unavailable` on an add whose 503 names the metadata service and `unexpected_response` on any other 503, plan disclosure of the nested artist and the exclusion removal, and the plan/apply, stale-plan, retry, partial-failure, and redaction matrix
-- [x] Monitor, edit, and delete (Lidarr's `move_media` is deferred to a later change, as Requirements state)
+- [ ] Monitor, edit, and delete (Lidarr's `move_media` is deferred to a later change, as Requirements state)
   - [x] Replace Lidarr's not-served monitoring and edit members with builders, and extend those two intents' support lists
-  - [x] Replace Lidarr's not-served deletion, track-file deletion, and rename members with builders, extend those three intents' support lists, and capture `rename` once with `--query artistId=`, and any other read-only route the plans read that is not yet recorded, one fixture per route
+  - [x] Replace Lidarr's not-served deletion and rename members with builders, extend those two intents' support lists, and capture `rename` once with `--query artistId=`, and any other read-only route the plans read that is not yet recorded, one fixture per route
+  - [ ] Extend `delete_file`'s support list to Lidarr's track files, with its on-disk deletion and cross-album bulk refusal tested through the same matrix
   - [x] Test the settled-artist guard on a loopback stub for `add_media` of an album under an existing artist, `set_monitoring` on albums and on artists, and `edit_media`: serving the artist record with `addOptions` present — with its `RefreshArtist` command queued, started, or already failed — refuses as `conflict` and writes nothing; serving it without `addOptions` — even with a refresh command still running — proceeds; a plan made settled and applied after the stub re-arms the options is refused at apply; and no artist write carries `addOptions`. The pending state is an unobserved state served as a captured `artist` record with `addOptions` added inline, and the PR lists it
-  - [x] Test each intent's request and disclosure — explicit deletion flags, file deletion reported as requested and unconfirmed for artist and album deletions with `deleteFiles: true` and as not requested with `deleteFiles: false`, the album-refresh caveat, the queued move on edit, on-disk track-file deletion, cross-album bulk refusal — through the same matrix
+  - [x] Test each intent's request and disclosure — explicit deletion flags, file deletion reported as requested and unconfirmed for artist and album deletions with `deleteFiles: true` and as not requested with `deleteFiles: false`, the album-refresh caveat, the queued move on edit — through the same matrix
   - [x] Re-measure the `arr` listing, and record the byte-identical `media` listing
   - [x] Move the `arr` listing's ceiling for the Lidarr library mutations
   - [x] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0041](./0041-lidarr-acquisition-and-import.md) has not already, with their tests

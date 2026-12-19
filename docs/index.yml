@@ -319,7 +319,7 @@ changes:
     path: changes/0040-lidarr-library-mutations.md
     description: Extend arr library changes to Lidarr artists, albums, and track files, with the one-album add that stays monitored and every unnamed effect disclosed
     spec: library-management
-    status: complete
+    status: draft
     depends_on: ["0036", "0039"]
   - id: "0041"
     name: lidarr-acquisition-and-import
