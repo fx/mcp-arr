@@ -110,9 +110,9 @@ Additionally:
 
 ## Tasks
 
-- [ ] Search, grab, and automatic search
-  - [ ] Capture `release` once with `--query artistId=` and `indexerflag`, cover the `albumId` variant by request assertion, add the `lidarr_album` and `lidarr_artist` release-search variants and grab support, and add the `lidarr_album` and `lidarr_artist` search-start targets and Lidarr's `missing` and `cutoff_unmet`, refusing `monitoredOnly: false`
-  - [ ] Test search normalization over the fixtures, the never-RSS rule, grab, each command body, disclosures, and the mutation matrix
+- [x] Search, grab, and automatic search
+  - [x] Capture `release` once with `--query artistId=` and `indexerflag`, cover the `albumId` variant by request assertion, add the `lidarr_album` and `lidarr_artist` release-search variants and grab support, and add the `lidarr_album` and `lidarr_artist` search-start targets and Lidarr's `missing` and `cutoff_unmet`, refusing `monitoredOnly: false`
+  - [x] Test search normalization over the fixtures, the never-RSS rule, grab, each command body, disclosures, and the mutation matrix
 - [ ] Queue, history, and blocklist changes
   - [x] Extend queue resolution to Lidarr with the four explicit flags, the complete-download scope read with its bound refusal and stale-plan check, and the multi-album, multi-artist disclosure, tested against a loopback stub through the mutation matrix; `route_to_manual_import` is extended with import inspection, which it hands the download to
   - [ ] Extend `mark_history_failed` and `remove_blocklist_record` to Lidarr with the download's grab walk and its bound refusal, and the multi-album, multi-artist disclosure, tested against a loopback stub through the mutation matrix
@@ -120,7 +120,7 @@ Additionally:
   - [ ] Treat `additionalFile` rows as context only in inspection, reprocess, execution, and the equality comparison, with the partial-album test
   - [ ] Capture `manualimport` once, from a download id or else an artist folder as the Testing Requirements state, cover the other variant by request assertion, and extend inspection with one group per album, each candidate's release shown, the mixed-release mark, the single-release corrective reprocess that clears it, the refusal of any reprocess still carrying two releases, and the track-correction refusal
   - [ ] Extend execution with whole-album selection across inspections, the one-source-context refusal, the mixed-release refusal, the pre-send reprocess of each complete album group, the track-id and release equality guard, the explicit `replaceExistingFiles: false`, and the four disclosures, tested through the mutation matrix
-  - [ ] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
+  - [x] Re-measure the `arr` listing and move its ceiling, and record the byte-identical `media` listing
   - [x] Extend `arr_job_get` and `arr_job_cancel` to Lidarr, if [0040](./0040-lidarr-library-mutations.md) has not already, with their tests — supplied by 0040, which landed first
 - [x] Amend [Acquisition and Import](../specs/acquisition-and-import/) and [Activity Management](../specs/activity-management/) with their Lidarr requirements and changelog rows
 

@@ -45,6 +45,13 @@ const requestForTarget: Readonly<Record<ReleaseSearchTarget, ReleaseSearchReques
     paging: releasePaging(),
   },
   radarr_movie: movieSearch,
+  lidarr_album: { target: "lidarr_album", detail: "summary", albumId: 64, paging: releasePaging() },
+  lidarr_artist: {
+    target: "lidarr_artist",
+    detail: "summary",
+    artistId: 17,
+    paging: releasePaging(),
+  },
   prowlarr_aggregate: {
     target: "prowlarr_aggregate",
     detail: "summary",

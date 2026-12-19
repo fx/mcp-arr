@@ -6,7 +6,7 @@ import type { ReleaseCacheIdentity } from "./model.js";
 /**
  * The release-grab adapter.
  *
- * All three applications resolve a grab out of their own short-lived search
+ * Every application resolves a grab out of its own short-lived search
  * cache, keyed by the indexer and the release GUID that search filed the result
  * under — which is exactly what {@link ReleaseCacheIdentity} holds. So the
  * request this module sends carries nothing else: no download URL, no magnet
@@ -24,10 +24,10 @@ import type { ReleaseCacheIdentity } from "./model.js";
 /**
  * How long an application holds an interactive search result.
  *
- * Sonarr, Radarr, and Prowlarr each keep the releases one search produced in a
- * short-lived in-memory cache and resolve a later grab out of it; thirty
- * minutes is the window all three ship with. It is recorded here because it is
- * the ceiling a release reference's own lifetime has to stay under — a
+ * Sonarr, Radarr, Lidarr, and Prowlarr each keep the releases one search
+ * produced in a short-lived in-memory cache and resolve a later grab out of it;
+ * thirty minutes is the window all four ship with. It is recorded here because
+ * it is the ceiling a release reference's own lifetime has to stay under — a
  * reference that outlived the cache would offer a grab this server already
  * knows cannot resolve — and `tools/acquisition.ts` holds the two to each other.
  */

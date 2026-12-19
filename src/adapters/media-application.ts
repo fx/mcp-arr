@@ -259,6 +259,14 @@ export interface MediaApplicationProfile {
    * rule the caller did not ask for.
    */
   readonly monitorSelections: readonly MonitorSelection[];
+  /**
+   * What the application's missing and cutoff-unmet searches can be asked to
+   * cover: Sonarr and Radarr accept a monitored filter and otherwise search at
+   * their own default wanted scope, while Lidarr's commands search monitored
+   * albums of monitored artists only, whatever they are sent — so a request to
+   * search past that is refused rather than sent and silently narrowed.
+   */
+  readonly wantedSearch: "filterable" | "monitored_only";
   /** The `addOptions` an add payload carries. Search-on-add is never defaulted. */
   readonly addOptions: (request: AddMediaRequest) => UpstreamBody;
   /**
@@ -344,6 +352,7 @@ const sonarrProfile = {
   },
   commands: { rename_files: "RenameFiles", move_record: "MoveSeries" },
   monitorSelections: ["none", "all", "future", "missing", "existing"],
+  wantedSearch: "filterable",
   addOptions: (request) => ({
     monitor: request.monitor,
     searchForMissingEpisodes: request.searchOnAdd,
@@ -399,6 +408,7 @@ const radarrProfile = {
   },
   commands: { rename_files: "RenameFiles", move_record: "MoveMovie" },
   monitorSelections: ["none", "all"],
+  wantedSearch: "filterable",
   addOptions: (request) => ({
     monitor: request.monitor !== "none" ? "movieOnly" : "none",
     searchForMovie: request.searchOnAdd,
@@ -493,6 +503,9 @@ const lidarrProfile = {
   },
   commands: null,
   monitorSelections: [],
+  // `AlbumSearchService` filters both commands to monitored albums of monitored
+  // artists in Lidarr 3.1.6.5079 and reads no filter from the command body.
+  wantedSearch: "monitored_only",
   addOptions: () => notServed("lidarr", "adding a title"),
   deletionQuery: () => notServed("lidarr", "deleting a title"),
   renameQuery: () => notServed("lidarr", "renaming files"),

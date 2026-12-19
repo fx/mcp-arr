@@ -50,6 +50,18 @@ export const releaseSearchInputSchema = variantUnion(
       movie: mediaReferenceSchema,
     }),
     z.strictObject({
+      /** One album, monitored or not. */
+      target: z.literal("lidarr_album"),
+      ...queryBaseShape,
+      album: mediaReferenceSchema,
+    }),
+    z.strictObject({
+      /** An artist's monitored albums, discographies included. */
+      target: z.literal("lidarr_artist"),
+      ...queryBaseShape,
+      artist: mediaReferenceSchema,
+    }),
+    z.strictObject({
       /** Prowlarr aggregate search across its configured indexers. */
       target: z.literal("prowlarr_aggregate"),
       ...queryBaseShape,
@@ -89,7 +101,7 @@ export const releaseGrabInputSchema = variantUnion(
 const monitoredOnlySchema = z
   .boolean()
   .describe(
-    "true restricts the search to monitored wanted media; false sends no filter and runs at the application's own default wanted scope, which does not necessarily include unmonitored media",
+    "true restricts the search to monitored wanted media; false sends no filter and runs at the application's own default wanted scope, which does not necessarily include unmonitored media. Lidarr searches monitored media only and refuses false",
   );
 
 /**
@@ -128,6 +140,16 @@ const searchStartIntentSchema = z.discriminatedUnion("target", [
     target: z.literal("radarr_movie"),
     ...mutationBaseShape,
     movies: bulkReferences(mediaReferenceSchema),
+  }),
+  z.strictObject({
+    target: z.literal("lidarr_album"),
+    ...mutationBaseShape,
+    albums: bulkReferences(mediaReferenceSchema),
+  }),
+  z.strictObject({
+    target: z.literal("lidarr_artist"),
+    ...mutationBaseShape,
+    artist: mediaReferenceSchema,
   }),
   z.strictObject({
     target: z.literal("missing"),
