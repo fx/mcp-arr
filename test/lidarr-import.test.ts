@@ -1667,6 +1667,34 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
+  it("refuses, sending nothing, a selection whose candidates carry different group corrections", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }));
+    const scanned = await inspectDownload(target, 501);
+    const requalify = async (quality: string) =>
+      inspection(
+        await call(inspect, target.context, {
+          source: "candidate_reprocess",
+          candidate: scanned.candidates[0]?.reference,
+          mapping: { quality },
+        }),
+      );
+    const lossy = await requalify("MP3-320");
+    const lossless = await requalify("FLAC");
+    const before = target.requests.length;
+
+    // An uncorrected candidate beside a corrected one, and two corrections.
+    for (const selection of [
+      [lossy.candidates[0]?.reference, scanned.candidates[1]?.reference],
+      [lossy.candidates[0]?.reference, lossless.candidates[1]?.reference],
+    ]) {
+      const outcome = onlyOutcome(await importAll(target, selection));
+      expect(outcome.error?.code).toBe("invalid_input");
+      expect(outcome.error?.message).toContain("reprocess");
+    }
+    expect(sentSince(target, before)).toEqual([]);
+    expect(target.commands).toEqual([]);
+  });
+
   it("imports a corrected group under the corrections it was reprocessed with", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2, { release: 106 })] }));
     const [first, second] = (await inspectDownload(target, 501)).candidates;

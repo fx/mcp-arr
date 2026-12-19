@@ -225,6 +225,16 @@ export async function albumImportPreconditions(
       "the files of one album are mapped to more than one artist; reprocess the album to the one artist it belongs to",
     );
   }
+  // Every row of the album is sent under the one correction its group was
+  // reprocessed with, so candidates corrected apart — or a corrected one
+  // beside one never corrected — have no one correction to be sent under.
+  if (distinct((member) => member.retained.groupCorrection) > 1) {
+    return fail(
+      invocation,
+      "invalid_input",
+      "these candidates carry different corrections of one album; reprocess the album once with the one correction it should take, and import the candidates that reprocess returns",
+    );
+  }
   if (distinct((member) => member.retained.releaseId) > 1) {
     return fail(
       invocation,
