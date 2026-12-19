@@ -28,6 +28,7 @@ import {
   type Judgement,
   judgeDownload,
   pendingAction,
+  queueScopeOf,
   refreshPending,
   reportDownload,
 } from "./downloads.js";
@@ -39,9 +40,11 @@ import {
   mediaErrorForCode,
 } from "./errors.js";
 import {
+  type DeclaredKind,
+  declaredKindProfiles,
   downloadKindFor,
   kindProfiles,
-  ownsDownloads,
+  type QueueScope,
   type TitleKind,
   titleKinds,
 } from "./kinds.js";
@@ -55,7 +58,13 @@ import {
   type StatusResult,
 } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
-import { type NumberedPart, partsOf, type TitleUnit, type UnitParts } from "./units.js";
+import {
+  type NumberedPart,
+  partsOf,
+  type TitleId,
+  type TitleUnit,
+  type UnitParts,
+} from "./units.js";
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -194,7 +203,7 @@ function dueWithin(
 async function judgeForStatus(
   context: MediaContext,
   adapter: ApplicationAdapter,
-  kind: TitleKind,
+  kind: DeclaredKind,
   mediaId: number,
   download: Download,
   siblings: { readonly downloads: readonly Download[]; readonly complete: boolean },
@@ -720,24 +729,50 @@ function distinctResolutions(pixels: readonly number[]): Resolution[] {
   return resolutions.filter((resolution) => found.has(resolution));
 }
 
+/** A result naming a title of a kind that may not be published yet. */
+type Declared<TResult> = Omit<TResult, "kind" | "id"> & {
+  readonly kind?: DeclaredKind | undefined;
+  readonly id?: TitleId | undefined;
+};
+
+/** A status result for a kind that may not be published yet, naming it as the call did. */
+export type DeclaredStatusResult = Omit<Declared<StatusResult>, "downloads"> & {
+  readonly downloads?: readonly Declared<ReportedDownload>[] | undefined;
+};
+
 /** One title's status. Every read is a GET, and a title not in the library is an answer. */
 async function titleStatus(
   context: MediaContext,
-  kind: TitleKind,
-  id: number,
-): Promise<StatusResult> {
+  kind: DeclaredKind,
+  id: TitleId,
+): Promise<DeclaredStatusResult> {
   const resolved = await resolveTitle(context, kind, id);
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
   }
+  const declared = declaredKindProfiles[kind];
   const record = resolved.record;
-  if (record === undefined) {
-    return { kind, id, in_library: false, warnings: [], errors: [] };
+  // A record the kind does not count as held — an album its application keeps
+  // unmonitored — is not in the library either; one that does not say whether
+  // it is held is an answer this server cannot read. A kind whose downloads
+  // are not served yet says so from its declaration. Both before any read.
+  let queue: QueueScope | undefined;
+  try {
+    if (record === undefined || !declared.library.held(record)) {
+      return { kind, id, in_library: false, warnings: [], errors: [] };
+    }
+    queue = queueScopeOf(kind, record);
+  } catch (error) {
+    return {
+      ...namedTitle(kind, id, resolved.title),
+      warnings: [],
+      errors: [mediaErrorFor(kind, error)],
+    };
   }
   const adapter = resolved.adapter;
   await refreshPending(context, adapter);
-  const declared = kindProfiles[kind];
   const application = declared.application;
+  const axis = declared.qualityAxis;
   const now = context.clock.now();
   const warnings: string[] = [];
 
@@ -745,10 +780,11 @@ async function titleStatus(
   let units: readonly TitleUnit[];
   try {
     [rows, units] = await Promise.all([
-      // Only a title of the kind the queue files its rows under has rows there.
-      ownsDownloads(kind)
-        ? readQueueForMedia(adapter.client, record.id, profileFor(application), "summary")
-        : noRows,
+      // Only a title of a kind the queue files its rows under has rows there,
+      // and of them only its own.
+      queue === undefined
+        ? noRows
+        : readQueueForMedia(adapter.client, queue.mediaId, profileFor(application), "summary"),
       declared.units.read(adapter.client, record),
     ]);
   } catch (error) {
@@ -762,8 +798,12 @@ async function titleStatus(
     warnings.push(truncatedRowsWarning);
   }
 
+  // A kind with no quality axis has no resolution to report.
   const [target, files] = await Promise.all([
     (async () => {
+      if (axis === undefined) {
+        return undefined;
+      }
       try {
         const profiles = await readQualityProfiles(adapter.client, application);
         const profile = profiles.find((candidate) => candidate.id === record.qualityProfileId);
@@ -771,13 +811,16 @@ async function titleStatus(
           warnings.push(unreadProfileWarning);
           return undefined;
         }
-        return declared.qualityAxis(profile);
+        return axis(profile);
       } catch {
         warnings.push(unreadProfileWarning);
         return undefined;
       }
     })(),
     (async () => {
+      if (axis === undefined) {
+        return undefined;
+      }
       try {
         return distinctResolutions(await declared.units.fileResolutions(adapter.client, record));
       } catch {
@@ -804,14 +847,18 @@ async function titleStatus(
   );
 
   const parts = partsOf(units);
-  const downloads = groupDownloads(rows.items, rows.verbatimIdentities);
-  const reported: ReportedDownload[] = [];
+  const scoped = queue;
+  const downloads = groupDownloads(
+    scoped === undefined ? [] : rows.items.filter((row) => scoped.includes(row)),
+    rows.verbatimIdentities,
+  );
+  const reported: Declared<ReportedDownload>[] = [];
   for (const download of downloads.slice(0, maxListedEntries)) {
     const judgement = await judgeForStatus(
       context,
       adapter,
       kind,
-      record.id,
+      scoped?.mediaId ?? record.id,
       download,
       { downloads, complete: !rows.truncated },
       warnings,
@@ -852,6 +899,14 @@ export interface StatusRequest {
 export function readStatus(
   context: MediaContext,
   request: { readonly kind: TitleKind; readonly id: number } | undefined,
-): Promise<StatusResult> {
+): Promise<StatusResult>;
+export function readStatus(
+  context: MediaContext,
+  request: { readonly kind: DeclaredKind; readonly id: TitleId },
+): Promise<DeclaredStatusResult>;
+export function readStatus(
+  context: MediaContext,
+  request: { readonly kind: DeclaredKind; readonly id: TitleId } | undefined,
+): Promise<DeclaredStatusResult> {
   return request === undefined ? overview(context) : titleStatus(context, request.kind, request.id);
 }
