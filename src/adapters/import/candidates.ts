@@ -775,13 +775,22 @@ export function mapAlbumCandidates(
   const members = new Map<number | undefined, string[]>();
   for (const candidate of candidates) {
     const key = candidate.context.albumId;
-    members.set(key, [...(members.get(key) ?? []), candidate.fileIdentity]);
+    const group = members.get(key);
+    if (group === undefined) {
+      members.set(key, [candidate.fileIdentity]);
+    } else {
+      group.push(candidate.fileIdentity);
+    }
+  }
+  // Each album's list is sorted once and shared by every candidate of it.
+  for (const group of members.values()) {
+    group.sort();
   }
   return candidates.map((candidate) => {
     const group = members.get(candidate.context.albumId) ?? [];
     return group.length > maxAlbumGroupMembers
       ? candidate
-      : { ...candidate, context: { ...candidate.context, groupMembers: [...group].sort() } };
+      : { ...candidate, context: { ...candidate.context, groupMembers: group } };
   });
 }
 
