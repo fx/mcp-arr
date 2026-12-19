@@ -665,16 +665,11 @@ async function applyItems(
       continue;
     }
 
-    const ofDownload = downloadClaim(context, item);
-    const claim = ofDownload ?? perItemClaim(invocation, context, item);
+    const claim = perItemClaim(invocation, context, item);
     let record: string | undefined;
     if (claim !== undefined) {
       const attempt = invocation.state.applies.begin(claim);
-      // A download's claim holds only while its outcome is unresolved. One
-      // that settled as a success is history, and the rows still being queued
-      // are what this request is for, so it is sent without a record.
-      const settled = ofDownload !== undefined && attempt.record.state === "succeeded";
-      if (attempt.status === "replayed" && !settled) {
+      if (attempt.status === "replayed") {
         // This exact single-item mutation already has a receipt, so nothing is
         // sent for it again and its recorded outcome is repeated. Which outcome
         // that is decides the whole call: a receipt that is not terminal is not
@@ -686,7 +681,7 @@ async function applyItems(
         outcomes.push(replayed.outcome);
         continue;
       }
-      record = attempt.status === "proceed" ? attempt.record.reference : undefined;
+      record = attempt.record.reference;
     }
 
     const sent = await sendTransition(invocation.adapter.client, item.transition);
@@ -879,46 +874,6 @@ function perItemClaim(
       typeof input === "object" && input !== null
         ? { ...(input as Record<string, unknown>), items: [item.reference] }
         : { items: [item.reference] },
-  };
-}
-
-/**
- * The claim a row of a whole download is applied under: the download itself.
- *
- * One request resolves every row of the download, so the rows share one
- * record, keyed by the download's salted digest and the intent rather than by
- * any one row's reference. Whichever row a later call names — alone, in another
- * selection, or while this one is still in flight — reaches that record and
- * is answered from it, so a download whose answer was lost is never sent a
- * second request through a sibling row. The digest is only ever fingerprinted
- * into the record's key.
- *
- * The key also carries when the download was grabbed, which every row of it
- * reports alike. A download the client is asked for again keeps its client
- * identifier, and Lidarr 3.1.6.5079 derives each row's queue id from that
- * identifier and the album (`QueueService.MapQueueItem`), so neither tells the
- * two apart; the grab is newer (`TrackedDownloadService.TrackDownload` reads
- * the latest), so a re-grabbed download is claimed afresh rather than
- * answered from the one resolved before it.
- */
-function downloadClaim(
-  context: QueueResolveContext,
-  item: { readonly status: "ok" } & ValidatedItem,
-): BeginApplyInput | undefined {
-  if (item.download === undefined || item.downloadIdentity === undefined) {
-    return undefined;
-  }
-  const own = item.download.find((row) => row.context.queueItemId === item.observed.queueItemId);
-  return {
-    tool: "arr_queue_resolve",
-    variant: context.intent,
-    application: context.application,
-    intent: {
-      download: item.downloadIdentity,
-      grabbed: own?.progress?.added ?? null,
-      intent: context.intent,
-      replacementSearch: context.replacementSearch ?? null,
-    },
   };
 }
 

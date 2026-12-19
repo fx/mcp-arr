@@ -251,10 +251,10 @@ describe("Lidarr downloads of several albums", () => {
     rows: NonNullable<FixtureInstanceOptions["queueRows"]>,
     options: Omit<FixtureInstanceOptions, "queueRows"> = {},
     operations?: readonly OperationDefinition[],
-    state: WorkflowState = createWorkflowState(),
   ): Promise<{ context: ToolContext; lidarr: FixtureInstance; state: WorkflowState }> {
     const lidarr = await startFixtureInstance("lidarr", { ...options, queueRows: rows });
     started.push(lidarr);
+    const state = createWorkflowState();
     return {
       lidarr,
       state,
@@ -599,74 +599,25 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(lidarr)).toEqual([]);
   });
 
-  it("replays a download whose answer was lost when another of its rows is resolved alone", async () => {
-    const rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
-    const { context, lidarr } = await stub(() => rows, { loseQueueAnswers: true });
-    const first = await queueReference(context, 501);
-    const second = await queueReference(context, 502);
-
-    const lost = await call(queueResolve, context, {
-      intent: "ignore_tracking",
-      mode: "apply",
-      items: [first],
-    });
-    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-
-    // The other row of the same download, named on its own: the download's one
-    // request may already have resolved it, so nothing is sent again.
-    const sibling = await call(queueResolve, context, {
-      intent: "ignore_tracking",
-      mode: "apply",
-      items: [second],
-    });
-    expect(onlyOutcome(sibling).items?.[0]?.status ?? onlyOutcome(sibling).status).toBe("error");
-    expect(sibling.mutation?.receipt?.state).toBe("outcome_unknown");
-    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
-  });
-
-  it("sends one request when two calls resolve rows of one download at once", async () => {
+  it("refuses a row of a download already resolved, named alone later, sending nothing more", async () => {
+    // The download went with its first row's request, so its other row is no
+    // longer in the queue; were it still listed, Lidarr would answer the delete
+    // not found, its download no longer tracked.
     const rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
     const { context, lidarr } = await stub(() => rows);
     const first = await queueReference(context, 501);
     const second = await queueReference(context, 502);
 
-    await Promise.all(
-      [first, second].map((reference) =>
-        call(queueResolve, context, {
-          intent: "ignore_tracking",
-          mode: "apply",
-          items: [reference],
-        }),
-      ),
+    await call(queueResolve, context, { intent: "ignore_tracking", mode: "apply", items: [first] });
+    const later = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [second],
+    });
+    expect(onlyOutcome(later).items?.[0]?.error?.code ?? onlyOutcome(later).error?.code).toBe(
+      "stale_reference",
     );
-    expect(queueWrites(lidarr)).toHaveLength(1);
-  });
-
-  it("resolves a download grabbed again under the same id afresh, and a settled one again", async () => {
-    // Lidarr keeps a re-grabbed download's client id, and derives each row's
-    // queue id from it and the album, so the rows come back under the same ids;
-    // only the grab is newer. Each queue is a fresh instance sharing this
-    // server's state, as one instance would after the first rows were gone.
-    const state = createWorkflowState();
-    const writes: string[] = [];
-    for (const added of ["2255-03-20T00:08:52Z", "2255-04-01T10:00:00Z", "2255-04-01T10:00:00Z"]) {
-      const rows = [
-        { ...row(501, 7, 32, "example-download-9"), added },
-        { ...row(502, 9, 41, "example-download-9"), added },
-      ];
-      const { context, lidarr } = await stub(() => rows, {}, undefined, state);
-      const reference = await queueReference(context, 501);
-      const applied = await call(queueResolve, context, {
-        intent: "ignore_tracking",
-        mode: "apply",
-        items: [reference],
-      });
-      expect(onlyOutcome(applied).status, added).toBe("ok");
-      writes.push(...queueWrites(lidarr));
-    }
-    // The second grab is claimed afresh; the third shares its grab, but that
-    // claim settled as a success and stops nothing once its rows are back.
-    expect(writes).toEqual(["queue/501", "queue/501", "queue/501"]);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
   });
 
   it("reconciles a lost answer for two rows of one download into both rows' outcomes", async () => {
