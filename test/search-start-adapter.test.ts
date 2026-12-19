@@ -33,6 +33,8 @@ const requestForTarget: Readonly<Record<SearchStartTarget, SearchStartRequest>> 
   sonarr_season: { target: "sonarr_season", seriesId: 12, seasonNumber: 1 },
   sonarr_series: { target: "sonarr_series", seriesId: 12 },
   radarr_movie: { target: "radarr_movie", movieIds: [8] },
+  lidarr_album: { target: "lidarr_album", albumIds: [64, 65] },
+  lidarr_artist: { target: "lidarr_artist", artistId: 17 },
   missing: { target: "missing", monitoredOnly: true },
   cutoff_unmet: { target: "cutoff_unmet", monitoredOnly: false },
 };

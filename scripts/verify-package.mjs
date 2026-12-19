@@ -23,6 +23,7 @@ const allowedFiles = [
   "README.md",
   "dist/adapters/acquisition/commands.js",
   "dist/adapters/acquisition/grab.js",
+  "dist/adapters/acquisition/lidarr.js",
   "dist/adapters/acquisition/model.js",
   "dist/adapters/acquisition/parse.js",
   "dist/adapters/acquisition/prowlarr.js",

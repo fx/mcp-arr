@@ -201,6 +201,8 @@ const recordedVersions = {
         "remotepathmapping",
         "importlistexclusion",
         "rename",
+        "release",
+        "indexerflag",
       ],
     },
   },

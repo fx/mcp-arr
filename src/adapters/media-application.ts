@@ -291,6 +291,14 @@ export interface MediaApplicationProfile {
    * a record points at the path.
    */
   readonly rootFoldersByPath: boolean;
+  /**
+   * What the application's missing and cutoff-unmet searches can be asked to
+   * cover: Sonarr and Radarr accept a monitored filter and otherwise search at
+   * their own default wanted scope, while Lidarr's commands search monitored
+   * albums of monitored artists only, whatever they are sent — so a request to
+   * search past that is refused rather than sent and silently narrowed.
+   */
+  readonly wantedSearch: "filterable" | "monitored_only";
   /** The `addOptions` an add payload carries. Search-on-add is never defaulted. */
   readonly addOptions: (request: AddMediaRequest) => UpstreamBody;
   /** How the monitoring of a level below the title is set, where it is set in bulk. */
@@ -403,6 +411,7 @@ const sonarrProfile = {
   newItemMonitorSelections: [],
   metadataProfiles: false,
   rootFoldersByPath: false,
+  wantedSearch: "filterable",
   addOptions: (request) => ({
     monitor: request.monitor,
     searchForMissingEpisodes: request.searchOnAdd,
@@ -469,6 +478,7 @@ const radarrProfile = {
   newItemMonitorSelections: [],
   metadataProfiles: false,
   rootFoldersByPath: false,
+  wantedSearch: "filterable",
   addOptions: (request) => ({
     monitor: request.monitor !== "none" ? "movieOnly" : "none",
     searchForMovie: request.searchOnAdd,
@@ -574,6 +584,9 @@ const lidarrProfile = {
   newItemMonitorSelections: ["all", "none", "new"],
   metadataProfiles: true,
   rootFoldersByPath: true,
+  // `AlbumSearchService` filters both commands to monitored albums of monitored
+  // artists in Lidarr 3.1.6.5079 and reads no filter from the command body.
+  wantedSearch: "monitored_only",
   addOptions: () => notServed("lidarr", "adding a title"),
   childMonitoring: {
     kind: album.kind,

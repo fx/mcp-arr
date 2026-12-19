@@ -183,6 +183,8 @@ describe("versioned fixture contract", () => {
       "lidarr/v1/3.1.6.5079/remotepathmapping.json",
       "lidarr/v1/3.1.6.5079/importlistexclusion.json",
       "lidarr/v1/3.1.6.5079/rename.json",
+      "lidarr/v1/3.1.6.5079/release.json",
+      "lidarr/v1/3.1.6.5079/indexerflag.json",
       "prowlarr/v1/2.5.2.5491/system-status.json",
       "prowlarr/v1/2.5.2.5491/indexer.json",
       "prowlarr/v1/2.5.2.5491/indexerstatus.json",

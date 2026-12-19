@@ -86,7 +86,8 @@ const routes: Readonly<Record<ApplicationId, readonly string[]>> = {
     "release",
     "config/downloadclient",
   ],
-  // Lidarr is served for reads only, every one of them a recorded fixture.
+  // Lidarr's recorded reads, its release search, and the indexer flags that
+  // search names, every one of them a recorded fixture.
   lidarr: [
     "system/status",
     "artist",
@@ -120,6 +121,8 @@ const routes: Readonly<Record<ApplicationId, readonly string[]>> = {
     "rootfolder",
     "remotepathmapping",
     "importlistexclusion",
+    "release",
+    "indexerflag",
   ],
   // Prowlarr has no media library, no queue, no blocklist, and no disk view, so
   // it answers the capability probe, the activity reads it does model, and the
@@ -190,7 +193,8 @@ const queueGrabRoute = /^queue\/grab\/(\d+)$/u;
 const recordRoutes: Readonly<Record<ApplicationId, readonly string[]>> = {
   sonarr: ["series", "episodefile"],
   radarr: ["movie", "moviefile", "collection"],
-  lidarr: [],
+  // Read one at a time by an automatic search's precondition check.
+  lidarr: ["artist", "album"],
   prowlarr: [],
 };
 

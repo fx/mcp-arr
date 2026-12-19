@@ -368,7 +368,6 @@ const searchStart: DefineOptions = {
  */
 const activityQuery: DefineOptions = { handler: activityQueryHandler };
 
-const every = ["sonarr", "radarr", "prowlarr"] as const;
 /**
  * The media applications the operations below that name `media` serve.
  *
@@ -402,6 +401,17 @@ const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
  * its own application's `command/{id}` whichever application minted it.
  */
 const jobApplications = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
+
+/**
+ * The media applications the acquisition operations below that name
+ * `acquisition` serve: the two `media` serves, and Lidarr, which they are
+ * extended to deliberately. Written out apart from the library writes, so
+ * extending acquisition to an application never extends a library write.
+ */
+const acquisition: readonly MediaApplication[] = ["sonarr", "radarr", "lidarr"];
+
+/** Every application a release search can be grabbed from. */
+const everyGrab = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
 
 const media = mediaOperationApplications;
 const mediaReads = mediaReadApplications;
@@ -608,6 +618,22 @@ const definitions = [
     "arr_release_search",
     "radarr_movie",
     radarr,
+    "external",
+    releaseSearch,
+  ),
+  define(
+    "release.search.lidarr_album",
+    "arr_release_search",
+    "lidarr_album",
+    lidarr,
+    "external",
+    releaseSearch,
+  ),
+  define(
+    "release.search.lidarr_artist",
+    "arr_release_search",
+    "lidarr_artist",
+    lidarr,
     "external",
     releaseSearch,
   ),
@@ -825,18 +851,41 @@ const definitions = [
     "start_job",
     searchStart,
   ),
-  define("search.start.missing", "arr_search_start", "missing", media, "start_job", searchStart),
+  define(
+    "search.start.lidarr_album",
+    "arr_search_start",
+    "lidarr_album",
+    lidarr,
+    "start_job",
+    searchStart,
+  ),
+  define(
+    "search.start.lidarr_artist",
+    "arr_search_start",
+    "lidarr_artist",
+    lidarr,
+    "start_job",
+    searchStart,
+  ),
+  define(
+    "search.start.missing",
+    "arr_search_start",
+    "missing",
+    acquisition,
+    "start_job",
+    searchStart,
+  ),
   define(
     "search.start.cutoff_unmet",
     "arr_search_start",
     "cutoff_unmet",
-    media,
+    acquisition,
     "start_job",
     searchStart,
   ),
 
   // arr_release_grab
-  define("release.grab", "arr_release_grab", undefined, every, "start_job", {
+  define("release.grab", "arr_release_grab", undefined, everyGrab, "start_job", {
     handler: releaseGrabHandler,
     readPreconditions: releaseGrabPreconditions,
   }),
