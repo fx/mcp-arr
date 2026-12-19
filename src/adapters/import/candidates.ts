@@ -769,7 +769,8 @@ export const maxAlbumGroupMembers = 1_000;
  * the digests of every candidate of its album, sorted. Context rows are not
  * candidates and are left out; a row with no path to fingerprint is too. An
  * album of more than {@link maxAlbumGroupMembers} candidates retains none, and
- * nor does any candidate of a scan cut short, whose groups may be incomplete.
+ * nor does any candidate of a scan cut short, or of an album one of whose
+ * files the scan names without a path: each such group may be incomplete.
  */
 export function mapAlbumCandidates(
   context: ImportScanContext,
@@ -780,6 +781,7 @@ export function mapAlbumCandidates(
     const candidate = isContextRow(record) ? undefined : mapCandidate(context, record);
     return candidate === undefined ? [] : [candidate];
   });
+  const incomplete = pathlessAlbums(context.application, records);
   const members = new Map<number | undefined, string[]>();
   for (const candidate of candidates) {
     const key = candidate.context.albumId;
@@ -796,10 +798,24 @@ export function mapAlbumCandidates(
   }
   return candidates.map((candidate) => {
     const group = members.get(candidate.context.albumId) ?? [];
-    return !complete || group.length > maxAlbumGroupMembers
+    return !complete ||
+      group.length > maxAlbumGroupMembers ||
+      incomplete.has(candidate.context.albumId)
       ? candidate
       : { ...candidate, context: { ...candidate.context, groupMembers: group } };
   });
+}
+
+/** The albums a scan names a candidate of without a path to identify it by. */
+function pathlessAlbums(
+  application: MediaApplication,
+  records: readonly UpstreamCandidate[],
+): ReadonlySet<number | undefined> {
+  return new Set(
+    records
+      .filter((record) => identifiablePath(record) === undefined && !isContextRow(record))
+      .map((record) => albumMapping(application, record).albumId),
+  );
 }
 
 /**
@@ -1154,6 +1170,8 @@ export type RecoverRowsResult =
       readonly candidates: ReadonlyMap<string, number | undefined>;
       /** Whether the scan held more rows than the scan limit reads. */
       readonly cut: boolean;
+      /** The albums the scan names a candidate of without a path. */
+      readonly pathless: ReadonlySet<number | undefined>;
     }
   | { readonly status: "absent"; readonly error: ToolError }
   | { readonly status: "unmapped"; readonly error: ToolError };
@@ -1194,6 +1212,7 @@ export async function recoverCandidateRows(
     rows,
     candidates,
     cut: scanned.rows.length > defaultScanLimit,
+    pathless: pathlessAlbums(application, scanned.rows),
   };
 }
 

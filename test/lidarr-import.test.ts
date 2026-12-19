@@ -115,6 +115,16 @@ interface StubOptions {
   readonly free?: number;
   /** What a reprocess answers, where it is not each sent row re-decided. */
   readonly answer?: (sent: readonly Row[]) => readonly Row[] | undefined;
+  /** The track file each held track is backed by, where not one of its own. */
+  readonly trackFiles?: Readonly<Record<number, number>>;
+  /** A track's `hasFile`, where not whether it is held. */
+  readonly hasFile?: (track: number) => unknown;
+  /** The ordinal of a reprocess that fails, from 1. */
+  readonly failReprocess?: number;
+  /** How the command is answered: accepted, refused, unreadable, or lost. */
+  readonly command?: "accepted" | "failed" | "unreadable" | "lost";
+  /** The queue the instance lists, where not the shared one. */
+  readonly queue?: readonly Row[];
 }
 
 /**
@@ -177,6 +187,9 @@ function stub(
     if (init.method === "POST" && route === "manualimport") {
       const sent = JSON.parse(String(init.body)) as Row[];
       reprocessed.push(sent);
+      if (reprocessed.length === options.failReprocess) {
+        return jsonResponse({ message: "the instance failed" }, 500);
+      }
       return jsonResponse(
         options.answer?.(sent) ?? redecide(scan(new URLSearchParams()), sent),
         202,
@@ -184,7 +197,24 @@ function stub(
     }
     if (init.method === "POST" && route === "command") {
       commands.push(JSON.parse(String(init.body)) as Row);
-      return jsonResponse({ id: 77, name: "ManualImport", status: "queued" }, 201);
+      switch (options.command ?? "accepted") {
+        case "failed":
+          return jsonResponse({ message: "the instance failed" }, 500);
+        case "unreadable":
+          return new Response("not json", { status: 201 });
+        case "lost":
+          throw new TypeError("the connection was reset");
+        default:
+          return jsonResponse(
+            {
+              id: 77,
+              name: "ManualImport",
+              status: "queued",
+              message: "importing /media/example/example-download-1",
+            },
+            201,
+          );
+      }
     }
     if (init.method !== "GET") {
       return jsonResponse({ message: "not found" }, 404);
@@ -200,11 +230,16 @@ function stub(
         return jsonResponse(albums);
       case "track":
         return jsonResponse(
-          Array.from({ length: 10 }, (_, index) => ({
-            id: 1071 + index,
-            albumId: Number(query.get("albumId")),
-            hasFile: (options.held ?? []).includes(1071 + index),
-          })),
+          Array.from({ length: 10 }, (_, index) => {
+            const id = 1071 + index;
+            const held = (options.held ?? []).includes(id);
+            return {
+              id,
+              albumId: Number(query.get("albumId")),
+              hasFile: options.hasFile === undefined ? held : options.hasFile(id),
+              trackFileId: held ? (options.trackFiles?.[id] ?? 5_000 + id) : 0,
+            };
+          }),
         );
       case "diskspace":
         return jsonResponse([
@@ -219,12 +254,14 @@ function stub(
         return jsonResponse({
           page: 1,
           pageSize: 5_000,
-          totalRecords: queueRows.length,
-          records: queueRows,
+          totalRecords: (options.queue ?? queueRows).length,
+          records: options.queue ?? queueRows,
         });
       case "queue/details":
         return jsonResponse(
-          queueRows.filter((entry) => String(entry.artistId) === query.get("artistId")),
+          (options.queue ?? queueRows).filter(
+            (entry) => String(entry.artistId) === query.get("artistId"),
+          ),
         );
       case "manualimport":
         scans.push(Object.fromEntries(query));
@@ -256,7 +293,10 @@ async function call(
   args: Record<string, unknown>,
 ): Promise<ToolResult<unknown>> {
   // An import names no application: its candidates' references do.
-  const scoped = definition === execute ? args : { ...args, applications: ["lidarr"] };
+  const scoped =
+    definition === execute || definition.name === "arr_job_get"
+      ? args
+      : { ...args, applications: ["lidarr"] };
   const parsed = definition.inputSchema.safeParse(scoped);
   if (!parsed.success) {
     throw new Error(`Arguments rejected by the published schema: ${parsed.error.message}`);
@@ -1250,28 +1290,265 @@ describe("Lidarr album import", () => {
   it("imports one album inspected through two queue rows of its download as one group", async () => {
     const files = [row(1), row(2), row(6, { album: 65, release: 205 })];
     const target = stub(byDownload({ "example-download-1": files }));
-    const throughFirst = await inspectDownload(target, 501);
-    const throughOther = await inspectDownload(target, 505);
-    const [a] = throughFirst.candidates;
-    const [, b] = throughOther.candidates;
+    const [a] = (await inspectDownload(target, 501)).candidates;
+    const [, b] = (await inspectDownload(target, 505)).candidates;
 
-    const outcome = onlyOutcome(
-      await importAll(target, [a?.reference, b?.reference, throughOther.candidates[2]?.reference]),
-    );
+    const outcome = onlyOutcome(await importAll(target, [a?.reference, b?.reference]));
     expect(outcome.error).toBeUndefined();
-    // Each album reprocessed as one group, exactly as the command carries it,
-    // once to plan and once immediately before the command.
+    // Reprocessed as one group, exactly as the command carries it, once to plan
+    // and once immediately before the command.
     expect(target.reprocessed.map((sent) => sent.map((element) => element.albumId))).toEqual([
       [albumId, albumId],
-      [65],
       [albumId, albumId],
-      [65],
     ]);
     expect((target.commands[0]?.files as Row[]).map((file) => file.albumId)).toEqual([
       albumId,
       albumId,
-      65,
     ]);
+  });
+
+  it("refuses, sending nothing, a selection that spans two albums", async () => {
+    const target = stub(
+      byDownload({ "example-download-1": [row(1), row(6, { album: 65, release: 205 })] }),
+    );
+    const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("invalid_input");
+    expect(outcome.error?.message).toContain("one album");
+    expect(sentSince(target, before)).toEqual([]);
+  });
+
+  it("refuses, sending nothing, an album of more files than one import names", async () => {
+    const files = Array.from({ length: 51 }, (_, index) => row(index + 1));
+    const target = stub(byDownload({ "example-download-1": files }));
+    const scanned = await inspectDownload(target, 501, 50);
+    const before = target.requests.length;
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("invalid_input");
+    expect(outcome.error?.message).toContain("more than 50");
+    expect(sentSince(target, before)).toEqual([]);
+  });
+
+  it("refuses a tracked candidate whose download names no id, before anything is sent", async () => {
+    const queue = queueRows.map((entry) =>
+      entry.id === 501 ? { ...entry, downloadId: undefined } : entry,
+    );
+    const target = stub(byDownload({ library: [row(1), row(2)] }), undefined, { queue });
+    const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("invalid_input");
+    expect(writesSince(target, before)).toEqual([]);
+  });
+
+  it("refuses an apply as a stale plan when the download behind the queue row changes", async () => {
+    const queue = queueRows.map((entry) => ({ ...entry }));
+    const files = [row(1), row(2)];
+    const target = stub(
+      byDownload({ "example-download-1": files, "example-download-3": files }),
+      undefined,
+      { queue },
+    );
+    const scanned = await inspectDownload(target, 501);
+    const planned = await importAll(target, references(scanned), "plan");
+    const first = queue.find((entry) => entry.id === 501);
+    if (first !== undefined) {
+      first.downloadId = "example-download-3";
+    }
+
+    const applied = await call(execute, target.context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+    expect(["stale_plan", "stale_reference"]).toContain(onlyOutcome(applied).error?.code);
+    expect(target.commands).toEqual([]);
+  });
+
+  it("refuses, sending nothing, a file the library has since come to hold", async () => {
+    const files = [row(1), row(2)];
+    const target = stub(byDownload({ "example-download-1": files }));
+    const scanned = await inspectDownload(target, 501);
+    files[0] = { ...row(1), trackFileId: 9_001 };
+    const before = target.requests.length;
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("invalid_input");
+    expect(outcome.error?.message).toContain("library-file workflow");
+    expect(writesSince(target, before)).toEqual([]);
+  });
+
+  it("refuses, sending no command, when whether a track holds a file is unknown", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      hasFile: (track) => (track === 1072 ? null : false),
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("conflict");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("discloses every track a replaced file backs, and a plan goes stale when that changes", async () => {
+    const trackFiles: Record<number, number> = { 1071: 6_000, 1075: 6_000 };
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      held: [1071, 1075],
+      trackFiles,
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const planned = await importAll(target, references(scanned), "plan");
+    const summaries = (planned.mutation?.requestedEffects ?? []).map((effect) => effect.summary);
+    // Track 5 is not imported, but its file is the one track 1's import replaces.
+    expect(summaries.join("\n")).toContain("track(s) 1071, 1075");
+
+    trackFiles[1075] = 6_001;
+    const applied = await call(execute, target.context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+    expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("refuses, sending nothing, an album one of whose files the scan names without a path", async () => {
+    const pathless = { ...row(3), path: null, relativePath: null };
+    // Named so at inspection, the album's group is unknown; named so only
+    // afterwards, the fresh scan cannot show the album whole.
+    for (const late of [false, true]) {
+      const files = late ? [row(1), row(2)] : [row(1), row(2), pathless];
+      const target = stub(byDownload({ "example-download-1": files }));
+      const scanned = await inspectDownload(target, 501);
+      if (late) {
+        files.push(pathless);
+      }
+      const before = target.requests.length;
+
+      const outcome = onlyOutcome(await importAll(target, references(scanned)));
+      expect(outcome.error?.code, String(late)).toBe(late ? "conflict" : "invalid_input");
+      expect(writesSince(target, before)).toEqual([]);
+    }
+  });
+
+  it("refuses a candidate inspected as not importable, even once a reprocess would clear it", async () => {
+    const target = stub(
+      byDownload({
+        "example-download-1": [
+          { ...row(1), rejections: [{ reason: "Example rejection", type: "permanent" }] },
+          row(2),
+        ],
+      }),
+    );
+    const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("invalid_input");
+    expect(writesSince(target, before)).toEqual([]);
+  });
+
+  it("refuses, sending nothing, when a file's scanned quality or release group has drifted", async () => {
+    for (const drift of [
+      { quality: { quality: { id: 4, name: "MP3-320" }, revision: { version: 1, real: 0 } } },
+      { releaseGroup: "EXAMPLEGRP2" },
+    ]) {
+      const files = [row(1), row(2)];
+      const target = stub(byDownload({ "example-download-1": files }));
+      const scanned = await inspectDownload(target, 501);
+      files[0] = { ...row(1), ...drift };
+      const before = target.requests.length;
+
+      const outcome = onlyOutcome(await importAll(target, references(scanned)));
+      expect(outcome.error?.code, JSON.stringify(drift)).toBe("stale_reference");
+      expect(writesSince(target, before)).toEqual([]);
+    }
+  });
+
+  it("refuses, sending nothing, when the fresh reprocess rejects a file", async () => {
+    const files = [row(1), row(2)];
+    let rejecting = false;
+    const target = stub(byDownload({ "example-download-1": files }), undefined, {
+      answer: (sent) =>
+        rejecting
+          ? redecide(files, sent).map((answer) => ({
+              ...answer,
+              rejections: [{ reason: "Example rejection", type: "permanent" }],
+            }))
+          : undefined,
+    });
+    const scanned = await inspectDownload(target, 501);
+    rejecting = true;
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(outcome.error?.code).toBe("upstream_rejection");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("refuses the same file named through two inspections", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1)] }));
+    const [first] = (await inspectDownload(target, 501)).candidates;
+    const [again] = (await inspectDownload(target, 501)).candidates;
+
+    const outcome = onlyOutcome(await importAll(target, [first?.reference, again?.reference]));
+    expect(outcome.error?.code).toBe("invalid_input");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("settles as not attempted when the last reprocess fails, so a retry runs", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      // The precondition's reprocess is the first, the sender's the second.
+      failReprocess: 2,
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const failed = await importAll(target, references(scanned));
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(target.commands).toEqual([]);
+
+    const retried = await importAll(target, references(scanned));
+    expect(onlyOutcome(retried).status).toBe("ok");
+    expect(target.commands).toHaveLength(1);
+  });
+
+  for (const answer of ["failed", "unreadable", "lost"] as const) {
+    it(`never resends a command whose answer was ${answer}`, async () => {
+      const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+        command: answer,
+      });
+      const scanned = await inspectDownload(target, 501);
+
+      const first = await importAll(target, references(scanned));
+      expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
+      const repeated = await importAll(target, references(scanned));
+      expect(repeated.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(target.commands).toHaveLength(1);
+    });
+  }
+
+  it("never resends an accepted command, and discloses no path, download, or secret", async () => {
+    const files = [
+      { ...row(1), name: `example-1.flac ${lidarrEnvironment.LIDARR_API_KEY ?? ""}` },
+      row(2),
+    ];
+    const target = stub(byDownload({ "example-download-1": files }));
+    const scanned = await inspectDownload(target, 501);
+
+    const first = await importAll(target, references(scanned));
+    const repeated = await importAll(target, references(scanned));
+    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already applied");
+    expect(target.commands).toHaveLength(1);
+    const job = first.mutation?.job;
+    const read = await call(findToolDefinition("arr_job_get") as ToolDefinition, target.context, {
+      job,
+    });
+    for (const result of [first, repeated, read]) {
+      const text = JSON.stringify(result);
+      expect(text).not.toMatch(/\/media\/example|example-download/u);
+      expect(text).not.toContain(lidarrEnvironment.LIDARR_API_KEY);
+    }
   });
 
   it("refuses, sending nothing, when the scan now holds a candidate of the album nobody selected", async () => {
@@ -1374,15 +1651,13 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
-  it("refuses an apply as a stale plan when a file's uncorrected quality has changed", async () => {
+  it("refuses an apply as a stale plan when a field its rows take from the scan has changed", async () => {
     const files = [row(1), row(2)];
     const target = stub(byDownload({ "example-download-1": files }));
     const scanned = await inspectDownload(target, 501);
     const planned = await importAll(target, references(scanned), "plan");
-    files[0] = {
-      ...row(1),
-      quality: { quality: { id: 4, name: "MP3-320" }, revision: { version: 1, real: 0 } },
-    };
+    // The indexer flags a row carries back, which no reference retains.
+    files[0] = { ...row(1), indexerFlags: 4 };
 
     const applied = await call(execute, target.context, {
       mode: "apply",

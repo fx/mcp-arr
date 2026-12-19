@@ -17,6 +17,7 @@ import { type CandidateReferenceContext, resolveCandidateReference } from "./imp
 import { projectJob } from "./jobs.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
+import { maxBulkItems } from "./schemas/common.js";
 
 /**
  * `arr_import_execute` for an application that imports by album.
@@ -44,17 +45,19 @@ interface AlbumPlan {
   readonly albumId: number;
   readonly mediaId: number;
   readonly releaseId: number;
-  /** Tracks the import carries that the library already holds a file for. */
+  /** Every track backed by a file the import replaces, ascending. */
   readonly replaced: readonly number[];
+  /** Each held track of the album and the file backing it, by track. */
+  readonly held: readonly (readonly [number, number])[];
 }
 
 export interface AlbumImportContext {
   readonly kind: typeof contextKind;
   readonly application: MediaApplication;
   readonly importMode: ImportMode;
-  readonly groups: readonly AlbumGroupRequest[];
+  readonly group: AlbumGroupRequest;
   readonly references: readonly string[];
-  readonly albums: readonly AlbumPlan[];
+  readonly album: AlbumPlan;
   readonly tracked: boolean;
   readonly warnings: readonly string[];
 }
@@ -163,6 +166,13 @@ export async function albumImportPreconditions(
         "that candidate is a file the library already holds; change it through the library-file workflow rather than importing it again",
       );
     }
+    if (candidate.retained.importable === false) {
+      return fail(
+        invocation,
+        "invalid_input",
+        "that candidate was not importable when it was inspected; inspect or reprocess its album again before importing it",
+      );
+    }
     if (!isMapped(candidate)) {
       return fail(
         invocation,
@@ -185,85 +195,93 @@ export async function albumImportPreconditions(
     return fail(invocation, "invalid_input", "name at least one candidate to import");
   }
 
-  const albums = new Map<number, Mapped[]>();
-  for (const candidate of selected) {
-    albums.set(candidate.retained.albumId, [
-      ...(albums.get(candidate.retained.albumId) ?? []),
-      candidate,
-    ]);
+  // One album per import: Lidarr judges and imports by album, and an import
+  // is validated, disclosed, and reported as the one group it is.
+  const [first] = selected;
+  if (first === undefined) {
+    return fail(invocation, "invalid_input", "name at least one candidate to import");
+  }
+  const albumId = first.retained.albumId;
+  if (selected.some((member) => member.retained.albumId !== albumId)) {
+    return fail(
+      invocation,
+      "invalid_input",
+      "these candidates name more than one album; this application imports one album at a time, so import each album on its own",
+    );
+  }
+  const distinct = (value: (member: Mapped) => unknown) =>
+    new Set(selected.map((member) => JSON.stringify(value(member) ?? null))).size;
+  if (distinct((member) => sourceOf(member.retained)) > 1) {
+    return fail(
+      invocation,
+      "conflict",
+      "the files of one album come from more than one source — two downloads, or a download and the library — and this application would import them all under one; import each source's files on their own",
+    );
+  }
+  if (distinct((member) => member.retained.mediaId) > 1) {
+    return fail(
+      invocation,
+      "invalid_input",
+      "the files of one album are mapped to more than one artist; reprocess the album to the one artist it belongs to",
+    );
+  }
+  if (distinct((member) => member.retained.releaseId) > 1) {
+    return fail(
+      invocation,
+      "invalid_input",
+      "the files of one album name more than one release; reprocess the album to the one release every file should take before importing it",
+    );
+  }
+  const inspected = new Set(selected.flatMap((member) => member.retained.groupMembers));
+  if (inspected.size > maxBulkItems) {
+    return fail(
+      invocation,
+      "invalid_input",
+      `this album has more than ${String(maxBulkItems)} files, more than one import can name; it cannot be imported through this tool, so import it from the application itself`,
+    );
+  }
+  const named = new Set(selected.map((member) => member.retained.fileIdentity));
+  const omitted = [...inspected].filter((identity) => !named.has(identity)).length;
+  if (omitted > 0) {
+    return fail(
+      invocation,
+      "invalid_input",
+      `the selection leaves out ${String(omitted)} candidate(s) its inspections returned for this album; this application imports an album's files as one group, so name every one of them`,
+    );
   }
 
-  const groups: AlbumGroupRequest[] = [];
-  const qualities = new Map<string, unknown>();
-  for (const [albumId, members] of albums) {
-    const distinct = (value: (member: Mapped) => unknown) =>
-      new Set(members.map((member) => JSON.stringify(value(member) ?? null))).size;
-    if (distinct((member) => sourceOf(member.retained)) > 1) {
-      return fail(
-        invocation,
-        "conflict",
-        "the files of one album come from more than one source — two downloads, or a download and the library — and this application would import them all under one; import each source's files on their own",
-      );
+  // A corrected quality is sent as the instance defines it; an uncorrected
+  // one goes back exactly as the scan reported it.
+  const corrected = first.retained.groupCorrection?.quality;
+  let quality: unknown;
+  if (corrected !== undefined) {
+    const compiled = await compileCorrections(invocation.adapter.client, application, {
+      quality: corrected,
+    });
+    if (compiled.status !== "ok") {
+      return fail(invocation, "invalid_input", compiled.reason);
     }
-    if (distinct((member) => member.retained.mediaId) > 1) {
-      return fail(
-        invocation,
-        "invalid_input",
-        "the files of one album are mapped to more than one artist; reprocess the album to the one artist it belongs to",
-      );
-    }
-    if (distinct((member) => member.retained.releaseId) > 1) {
-      return fail(
-        invocation,
-        "invalid_input",
-        "the files of one album name more than one release; reprocess the album to the one release every file should take before importing it",
-      );
-    }
-    const named = new Set(members.map((member) => member.retained.fileIdentity));
-    const omitted = new Set(
-      members.flatMap((member) => member.retained.groupMembers).filter((id) => !named.has(id)),
-    ).size;
-    if (omitted > 0) {
-      return fail(
-        invocation,
-        "invalid_input",
-        `the selection leaves out ${String(omitted)} candidate(s) its inspections returned for one album; this application imports an album's files as one group, so name every one of them`,
-      );
-    }
-
-    const requests: AlbumMemberRequest[] = [];
-    for (const { retained } of members) {
-      // A corrected quality is sent as the instance defines it; an uncorrected
-      // one goes back exactly as the scan reported it.
-      const quality = retained.groupCorrection?.quality;
-      if (quality !== undefined && !qualities.has(quality)) {
-        const compiled = await compileCorrections(invocation.adapter.client, application, {
-          quality,
-        });
-        if (compiled.status !== "ok") {
-          return fail(invocation, "invalid_input", compiled.reason);
-        }
-        qualities.set(quality, compiled.compiled.patch.quality);
-      }
-      requests.push({
-        origin: originOf(retained),
-        identity: retained.fileIdentity,
-        downloadIdentity: retained.downloadIdentity,
-        sizeBytes: retained.sizeBytes,
-        patch: {
-          mediaId: retained.mediaId,
-          albumId,
-          releaseId: retained.releaseId,
-          trackIds: retained.trackIds,
-          quality: quality === undefined ? undefined : qualities.get(quality),
-          releaseGroup: retained.groupCorrection?.releaseGroup,
-        },
-      });
-    }
-    groups.push({ albumId, members: requests });
+    quality = compiled.compiled.patch.quality;
   }
+  const requests: AlbumMemberRequest[] = selected.map(({ retained }) => ({
+    origin: originOf(retained),
+    identity: retained.fileIdentity,
+    downloadIdentity: retained.downloadIdentity,
+    sizeBytes: retained.sizeBytes,
+    inspected: retained.selected,
+    patch: {
+      mediaId: retained.mediaId,
+      albumId,
+      releaseId: retained.releaseId,
+      trackIds: retained.trackIds,
+      quality,
+      releaseGroup: retained.groupCorrection?.releaseGroup,
+    },
+  }));
 
-  const validation = await validateAlbumImport(invocation.adapter.client, application, groups);
+  const validation = await validateAlbumImport(invocation.adapter.client, application, [
+    { albumId, members: requests },
+  ]);
   if (validation.status !== "ok") {
     return { status: "blocked", error: validation.error };
   }
@@ -271,25 +289,33 @@ export async function albumImportPreconditions(
   // set compares them between plan and apply, and the sender immediately
   // before its command, so the rows imported are the rows validated.
   const digests = new Map(validation.members.map((member) => [member.identity, member.digest]));
-  const validated = groups.map((group) => ({
-    ...group,
-    members: group.members.map((member) => ({ ...member, element: digests.get(member.identity) })),
-  }));
+  const group: AlbumGroupRequest = {
+    albumId,
+    members: requests.map((member) => ({ ...member, element: digests.get(member.identity) })),
+  };
 
-  const plans: AlbumPlan[] = [];
-  for (const [albumId, members] of albums) {
-    const held = await readHeldTracks(invocation.adapter.client, application, albumId);
-    const carried = members.flatMap((member) => member.retained.trackIds);
-    const [first] = members;
-    if (first !== undefined) {
-      plans.push({
-        albumId,
-        mediaId: first.retained.mediaId,
-        releaseId: first.retained.releaseId,
-        replaced: [...new Set(carried.filter((track) => held.has(track)))].sort((a, b) => a - b),
-      });
-    }
+  // Every track backed by a file the import replaces: the held tracks it
+  // carries, and every other track their files back.
+  const held = await readHeldTracks(invocation.adapter.client, application, albumId);
+  if (held === undefined) {
+    return fail(
+      invocation,
+      "conflict",
+      "this application did not say plainly which tracks of this album hold a file, so there is no evidence which files the import replaces",
+    );
   }
+  const carried = new Set(selected.flatMap((member) => member.retained.trackIds));
+  const files = new Set([...held].filter(([track]) => carried.has(track)).map(([, file]) => file));
+  const plan: AlbumPlan = {
+    albumId,
+    mediaId: first.retained.mediaId,
+    releaseId: first.retained.releaseId,
+    replaced: [...held]
+      .filter(([, file]) => files.has(file))
+      .map(([track]) => track)
+      .sort((a, b) => a - b),
+    held: [...held].sort(([a], [b]) => a - b),
+  };
 
   const room = await checkRoom(invocation, application, selected);
   if (room !== undefined) {
@@ -300,9 +326,9 @@ export async function albumImportPreconditions(
     kind: contextKind,
     application,
     importMode,
-    groups: validated,
+    group,
     references: selected.map((candidate) => candidate.reference),
-    albums: plans,
+    album: plan,
     tracked: selected.some((candidate) => candidate.retained.sourceKind === "tracked_download"),
     warnings,
   };
@@ -310,44 +336,36 @@ export async function albumImportPreconditions(
     status: "ok",
     validated: context,
     warnings,
-    observations: observationsFor(selected, plans, digests),
+    observations: observationsFor(selected, plan, digests),
   };
 }
 
 /**
- * Whether the artist folders the import writes into have room for its files
- * together, summed per mount: two artists' folders on one filesystem share its
- * free space.
+ * Whether the artist's folder has room for the album's files together, by the
+ * mount the folder sits on.
  */
 async function checkRoom(
   invocation: OperationInvocation,
   application: MediaApplication,
   selected: readonly Mapped[],
 ): Promise<PreconditionRead | undefined> {
-  const totals = new Map<number, number>();
-  for (const { retained } of selected) {
-    if (retained.sizeBytes === undefined) {
-      return fail(
-        invocation,
-        "conflict",
-        "this application reports no size for one of these files, so there is no evidence they fit together",
-      );
-    }
-    totals.set(retained.mediaId, (totals.get(retained.mediaId) ?? 0) + retained.sizeBytes);
+  const sizes = selected.map(({ retained }) => retained.sizeBytes);
+  const [first] = selected;
+  const destination =
+    first === undefined
+      ? undefined
+      : await readMediaFolder(invocation.adapter.client, application, first.retained.mediaId);
+  if (sizes.includes(undefined) || destination === undefined) {
+    return fail(
+      invocation,
+      "conflict",
+      "this application reports no size for one of these files, or no folder for their artist, so there is no evidence they fit",
+    );
   }
-  const demands: { destination: string; bytes: number }[] = [];
-  for (const [mediaId, bytes] of totals) {
-    const destination = await readMediaFolder(invocation.adapter.client, application, mediaId);
-    if (destination === undefined) {
-      return fail(
-        invocation,
-        "conflict",
-        "this application reports no folder for that candidate's artist, so there is no destination to check",
-      );
-    }
-    demands.push({ destination, bytes });
-  }
-  const space = await checkFreeSpaceTogether(invocation.adapter.client, application, demands);
+  const bytes = sizes.reduce<number>((total, size) => total + (size ?? 0), 0);
+  const space = await checkFreeSpaceTogether(invocation.adapter.client, application, [
+    { destination, bytes },
+  ]);
   if (space.status === "sufficient") {
     return undefined;
   }
@@ -355,7 +373,7 @@ async function checkRoom(
     invocation,
     "conflict",
     space.status === "insufficient"
-      ? "the destination does not have room for these files together; import fewer albums or free space"
+      ? "the destination does not have room for these files; free space before importing them"
       : "this application did not report free space for the destination, so there is no evidence these files fit",
   );
 }
@@ -368,7 +386,7 @@ async function checkRoom(
  */
 function observationsFor(
   selected: readonly Mapped[],
-  plans: readonly AlbumPlan[],
+  album: AlbumPlan,
   rows: ReadonlyMap<string, string>,
 ): readonly ReadSetObservation[] {
   return [
@@ -385,7 +403,7 @@ function observationsFor(
         source: sourceOf(retained),
       },
     })),
-    ...plans.map((plan) => ({ key: `replaced:${String(plan.albumId)}`, value: plan.replaced })),
+    { key: `held:${String(album.albumId)}`, value: album.held },
   ];
 }
 
@@ -399,27 +417,25 @@ function observationsFor(
 function effectsFor(context: AlbumImportContext): readonly Effect[] {
   const application = context.application;
   const recordKind = mediaApplicationProfiles[application].record.kind;
-  const files = context.groups.reduce((total, group) => total + group.members.length, 0);
+  const album = context.album;
   const effects: Effect[] = [
     {
       application,
       severity: "destructive",
-      summary: `imports ${String(files)} file(s) of ${String(context.albums.length)} album(s) into the library, which moves or copies them on the application's filesystem`,
+      summary: `imports ${String(context.group.members.length)} file(s) of album ${String(album.albumId)} into the library, which moves or copies them on the application's filesystem`,
     },
-  ];
-  for (const album of context.albums) {
-    effects.push({
+    {
       application,
       severity: "consequential",
       summary: `album ${String(album.albumId)} of ${recordKind} ${String(album.mediaId)} may switch its selected release to release ${String(album.releaseId)}, the one these files are mapped to`,
+    },
+  ];
+  if (album.replaced.length > 0) {
+    effects.push({
+      application,
+      severity: "destructive",
+      summary: `replaces the file the library already holds for track(s) ${album.replaced.join(", ")} of album ${String(album.albumId)}, and with it every track that file backs`,
     });
-    if (album.replaced.length > 0) {
-      effects.push({
-        application,
-        severity: "destructive",
-        summary: `replaces the file the library already holds for track(s) ${album.replaced.join(", ")} of album ${String(album.albumId)}`,
-      });
-    }
   }
   effects.push({
     application,
@@ -460,12 +476,13 @@ export const albumImportHandler = async (
   const submission = await submitAlbumImport(
     invocation.adapter.client,
     context.application,
-    context.groups,
+    [context.group],
     context.importMode,
   );
   if (submission.status !== "ok") {
-    // Nothing was sent: every refusal happens before the command is built.
-    return { status: "error", error: submission.error };
+    // Nothing was sent: every refusal and every failure to validate happens
+    // before the command is built, so a retry may run.
+    return { status: "ok", unattempted: submission.error };
   }
 
   const record = invocation.state.jobs.project({
