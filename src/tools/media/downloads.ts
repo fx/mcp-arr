@@ -72,6 +72,12 @@ export interface Download {
   readonly identified: boolean;
   /** Never empty. The first row is the one an action is sent through. */
   readonly rows: readonly QueueItem[];
+  /**
+   * The first row's download identifier digested exactly as written, where
+   * the read that grouped it carried one: what tells this download from one
+   * whose identifier differs only in spacing.
+   */
+  readonly verbatimIdentity?: string | undefined;
 }
 
 function keyOf(
@@ -87,7 +93,10 @@ function keyOf(
 /**
  * Groups queue rows into downloads, each placed where its first row was.
  */
-export function groupDownloads(items: readonly QueueItem[]): Download[] {
+export function groupDownloads(
+  items: readonly QueueItem[],
+  verbatim?: ReadonlyMap<number, string>,
+): Download[] {
   const groups = new Map<string, { identified: boolean; rows: QueueItem[] }>();
   for (const item of items) {
     const { key, identified } = keyOf(
@@ -102,11 +111,16 @@ export function groupDownloads(items: readonly QueueItem[]): Download[] {
       group.rows.push(item);
     }
   }
-  return [...groups].map(([key, group]) => ({
-    key,
-    identified: group.identified,
-    rows: group.rows,
-  }));
+  return [...groups].map(([key, group]) => {
+    const first = group.rows[0]?.context.queueItemId;
+    const exact = first === undefined ? undefined : verbatim?.get(first);
+    return {
+      key,
+      identified: group.identified,
+      rows: group.rows,
+      ...(exact === undefined ? {} : { verbatimIdentity: exact }),
+    };
+  });
 }
 
 /** Why a row is stuck, as the remedy table distinguishes it. */
@@ -684,10 +698,14 @@ async function extentProblem(
   if (entries.length > 1) {
     return downloadReasons.severalEntries;
   }
+  // Exactly as written in both reads: an identifier that changed only in its
+  // spacing names another download.
   if (
     entry === undefined ||
     entry.queueItemId !== row.context.queueItemId ||
-    entry.downloadIdentity !== identity
+    entry.downloadIdentity !== identity ||
+    entry.verbatimIdentity === undefined ||
+    entry.verbatimIdentity !== download.verbatimIdentity
   ) {
     return downloadReasons.extentUnread;
   }

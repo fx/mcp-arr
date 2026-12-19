@@ -222,7 +222,10 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
       profileFor(application),
       "summary",
     );
-    const downloads = groupDownloads(fresh.items.filter((row) => scope.includes(row)));
+    const downloads = groupDownloads(
+      fresh.items.filter((row) => scope.includes(row)),
+      fresh.verbatimIdentities,
+    );
     const current = downloads.find((candidate) => candidate.key === key);
     if (current === undefined) {
       claims.release(key);
@@ -347,7 +350,10 @@ export async function fixTitle(
         "summary",
       );
       const scoped = queue;
-      downloads = groupDownloads(rows.items.filter((row) => scoped.includes(row)));
+      downloads = groupDownloads(
+        rows.items.filter((row) => scoped.includes(row)),
+        rows.verbatimIdentities,
+      );
       truncated = rows.truncated;
     }
   } catch (error) {

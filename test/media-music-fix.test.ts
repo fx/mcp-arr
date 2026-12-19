@@ -125,13 +125,20 @@ function writes(): string[] {
 }
 
 describe("media_fix for an album", () => {
-  it("replaces a failed download of one queue entry through the queue resolution", async () => {
-    const result = await fix();
+  it.each(["downloadFailed", "downloadFailedPending"])(
+    "replaces a download whose tracked state is %s, through the queue resolution",
+    async (state) => {
+      staged.queue = [queueRow(501, { state })];
+      const result = await fix();
 
-    expect(outcomes(result)).toEqual([{ action: "replaced" }]);
-    expect(writes()).toEqual(["DELETE queue/501"]);
-    expect(instance.writes[0]?.query).toMatchObject({ blocklist: "true", skipRedownload: "false" });
-  });
+      expect(outcomes(result)).toEqual([{ action: "replaced" }]);
+      expect(writes()).toEqual(["DELETE queue/501"]);
+      expect(instance.writes[0]?.query).toMatchObject({
+        blocklist: "true",
+        skipRedownload: "false",
+      });
+    },
+  );
 
   it("replaces a download once across concurrent and repeated calls", async () => {
     const both = await Promise.all([fix(), fix()]);
@@ -262,6 +269,7 @@ describe("media_fix for an album", () => {
 
   it.each([
     ["belongs to another download", { downloadId: "example-download-9" }],
+    ["spells its download id another way", { downloadId: "example-download-1 " }],
     ["names another album", { albumId: 65 }],
     ["names another artist", { artistId: 7, albumId: 32 }],
   ])("replaces nothing when its whole-queue entry %s", async (_case, fields) => {

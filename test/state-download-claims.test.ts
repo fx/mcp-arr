@@ -123,6 +123,24 @@ describe("download claims", () => {
     expect(claims.tryClaim("three")).toBe("claimed");
   });
 
+  it("bounds each application's claims apart, so one's holds leave another's room", () => {
+    const claims = createDownloadClaims(2);
+    for (const key of ["lidarr\u0000id:a", "lidarr\u0000id:b"]) {
+      claims.tryClaim(key);
+      claims.markPending(key, {
+        action: "replace",
+        application: "lidarr",
+        attemptedAt: 0,
+        mediaId: 1,
+        episodeIds: [],
+      });
+    }
+
+    expect(claims.tryClaim("lidarr\u0000id:c")).toBe("full");
+    expect(claims.tryClaim("sonarr\u0000id:a")).toBe("claimed");
+    expect(claims.tryClaim("radarr\u0000id:a")).toBe("claimed");
+  });
+
   it("is bounded at a thousand downloads by default", () => {
     const claims = createDownloadClaims();
     for (let index = 0; index < maxDownloadClaims; index += 1) {

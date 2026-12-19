@@ -239,7 +239,10 @@ async function judgeListedImport(
       profileFor(kindProfiles[candidate.kind].application),
       "summary",
     );
-    siblings = { downloads: groupDownloads(rows.items), complete: !rows.truncated };
+    siblings = {
+      downloads: groupDownloads(rows.items, rows.verbatimIdentities),
+      complete: !rows.truncated,
+    };
   } catch {
     if (!warnings.includes(uncheckedWarning)) {
       warnings.push(uncheckedWarning);
@@ -801,7 +804,7 @@ async function titleStatus(
   );
 
   const parts = partsOf(units);
-  const downloads = groupDownloads(rows.items);
+  const downloads = groupDownloads(rows.items, rows.verbatimIdentities);
   const reported: ReportedDownload[] = [];
   for (const download of downloads.slice(0, maxListedEntries)) {
     const judgement = await judgeForStatus(

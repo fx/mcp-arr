@@ -59,6 +59,7 @@ import {
   safeText,
   safeUpstreamLabel,
   safeUpstreamText,
+  verbatimDownloadIdentity,
 } from "./parse.js";
 import { type ActivityRequestFor, withinWindow } from "./requests.js";
 import {
@@ -544,6 +545,8 @@ export interface QueueSnapshotRow {
   readonly queueItemId: number;
   /** The salted digest of the download the row belongs to, where it names one. */
   readonly downloadIdentity?: string | undefined;
+  /** The same digest of the identifier exactly as written, which tells two spellings apart. */
+  readonly verbatimIdentity?: string | undefined;
   /**
    * The record the row is filed under, where it names one, read and checked
    * only now, for a row the resolution acts on: a malformed one refuses this
@@ -612,6 +615,7 @@ export async function readQueueSnapshot(
       return {
         queueItemId: identity.id,
         downloadIdentity: downloadIdentity(identity.downloadId),
+        verbatimIdentity: verbatimOf(identity.downloadId),
         mediaId: () =>
           mediaIdOf(
             profile,
@@ -632,6 +636,11 @@ export async function readQueueSnapshot(
 /** Every queue row filed under one series or movie, in the order upstream listed them. */
 export interface MediaQueueRows {
   readonly items: readonly QueueItem[];
+  /**
+   * Each row's download identifier digested exactly as written, by queue item
+   * id, where it names one: what tells two spellings of one identifier apart.
+   */
+  readonly verbatimIdentities?: ReadonlyMap<number, string> | undefined;
   /**
    * Set when the scan bound stopped the read before the instance's answer
    * ended, or when the answer held a row that names no title.
@@ -676,10 +685,25 @@ export async function readQueueForMedia(
   // A row that names no title may be one of this title's — a season pack's
   // sibling, say — so the read is incomplete rather than merely smaller.
   const unowned = records.some((record) => mediaIdOf(profile, record) === undefined);
+  const verbatim = new Map<number, string>();
+  for (const record of records) {
+    const digest = verbatimOf(record.downloadId);
+    if (digest !== undefined) {
+      verbatim.set(record.id, digest);
+    }
+  }
   return {
     items: page.items,
     truncated: unowned || page.hasMore || (page.warnings?.length ?? 0) > 0,
+    verbatimIdentities: verbatim,
   };
+}
+
+/** A download identifier's digest exactly as written, where it is one. */
+function verbatimOf(value: string | null | undefined): string | undefined {
+  return typeof value === "string" && downloadIdentity(value) !== undefined
+    ? verbatimDownloadIdentity(value)
+    : undefined;
 }
 
 export type BlocklistUpstream = z.infer<typeof blocklistRecordSchema>;

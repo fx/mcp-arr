@@ -18,11 +18,13 @@ import type { ApplicationId } from "../applications.js";
  *
  * It is process memory and lives exactly as long as the process: one map,
  * held by the workflow state, shared by the stdio session and by every HTTP
- * request alike. It is bounded, and a full map refuses a new claim rather than
- * evicting one, because evicting a claim is how a second import would start.
+ * request alike. It is bounded per application, so one application's held
+ * claims never take another's room, and a full application refuses a new
+ * claim rather than evicting one, because evicting a claim is how a second
+ * import would start.
  */
 
-/** The most downloads that may be claimed at once. */
+/** The most downloads of one application that may be claimed at once. */
 export const maxDownloadClaims = 1_000;
 
 /** The two actions whose outcome a claim can be left waiting on. */
@@ -92,6 +94,16 @@ type Claim =
   | { readonly kind: "acting" }
   | { readonly kind: "pending"; readonly outcome: PendingOutcome };
 
+/**
+ * The application a download key names, before its first NUL, as every key a
+ * download is claimed by does; a key that names none shares one bound with
+ * every other such key.
+ */
+function applicationOf(key: string): string {
+  const end = key.indexOf("\u0000");
+  return end < 0 ? "" : key.slice(0, end);
+}
+
 export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadClaims {
   const claims = new Map<string, Claim>();
   const targets = new Map<string, string>();
@@ -108,7 +120,14 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
       if (claims.has(key)) {
         return "held";
       }
-      if (claims.size >= maxEntries) {
+      const application = applicationOf(key);
+      let held = 0;
+      for (const other of claims.keys()) {
+        if (applicationOf(other) === application) {
+          held += 1;
+        }
+      }
+      if (held >= maxEntries) {
         return "full";
       }
       claims.set(key, { kind: "acting" });
