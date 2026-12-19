@@ -76,12 +76,26 @@ export function normalizeHidden(value: string): string {
 
 /**
  * A text as the upstream-text sanitizer reads it, with the hidden characters it
- * deletes deleted and the whitespace it collapses collapsed, and in one case,
- * since an upstream source may well have changed a key's: neither can keep a
+ * deletes deleted and the whitespace it collapses collapsed: neither can keep a
  * key apart until the sanitizer has put it back together.
  */
 function comparable(value: string): string {
-  return normalizeHidden(value).replaceAll(/\s+/gu, " ").toLowerCase();
+  return normalizeHidden(value).replaceAll(/\s+/gu, " ");
+}
+
+/**
+ * Whether `text` holds `secret` exactly, or once both are lowercased, or once
+ * both are uppercased: an upstream source may well have changed a key's case,
+ * and no one casing of a whole string finds every key — a Greek capital sigma
+ * lowercases differently at the end of a word than inside one.
+ */
+function holds(text: string, secret: string): boolean {
+  return (
+    secret.trim() !== "" &&
+    (text.includes(secret) ||
+      text.toLowerCase().includes(secret.toLowerCase()) ||
+      text.toUpperCase().includes(secret.toUpperCase()))
+  );
 }
 
 /**
@@ -95,16 +109,8 @@ function comparable(value: string): string {
  * a run of spaces is found as the sanitizer will have written it.
  */
 export function carriesSecret(text: string, secrets: readonly string[]): boolean {
-  const raw = text.toLowerCase();
   const read = comparable(text);
-  return secrets.some((secret) => {
-    const configured = secret.toLowerCase();
-    const normalized = comparable(secret);
-    return (
-      (configured.trim() !== "" && raw.includes(configured)) ||
-      (normalized.trim() !== "" && read.includes(normalized))
-    );
-  });
+  return secrets.some((secret) => holds(text, secret) || holds(read, comparable(secret)));
 }
 
 /**

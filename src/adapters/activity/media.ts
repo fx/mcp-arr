@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import { type ConfiguredKeyCheck, withheldTextMarker } from "../../http/secrets.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import type { MediaApplication, MediaRef } from "../library/model.js";
 import { mediaRef } from "../library/model.js";
 import {
@@ -56,7 +56,7 @@ import {
   qualityResolution,
   qualitySchema,
   safeLabel,
-  safeUpstreamLabel,
+  safeText,
   safeUpstreamText,
 } from "./parse.js";
 import { type ActivityRequestFor, withinWindow } from "./requests.js";
@@ -291,16 +291,13 @@ const maxStatusMessages = 20;
  * does not control, and one exception is how a sanitizer stops being a
  * guarantee and becomes a habit.
  */
-function safeLanguages(
-  languages: z.infer<typeof languageList>,
-  withhold: ConfiguredKeyCheck,
-): readonly string[] | undefined {
+function safeLanguages(languages: z.infer<typeof languageList>): readonly string[] | undefined {
   const names = languageNames(languages);
   if (names === undefined) {
     return undefined;
   }
   const cleaned = names
-    .map((name) => safeUpstreamLabel(name, withhold))
+    .map((name) => safeLabel(name))
     .filter((name): name is string => name !== undefined);
   return cleaned.length === 0 ? undefined : cleaned;
 }
@@ -313,7 +310,7 @@ function statusMessages(
     return [];
   }
   return groups.slice(0, maxStatusMessageGroups).map((group) => ({
-    title: safeUpstreamText(group.title, withhold, maxTitleLength),
+    title: safeText(group.title, maxTitleLength),
     messages: (group.messages ?? [])
       .slice(0, maxStatusMessages)
       .map((message) => safeUpstreamText(message, withhold))
@@ -335,13 +332,13 @@ export function mapQueueItem(
     application,
     kind,
     context: { application, kind, queueItemId: record.id, mediaId },
-    title: safeUpstreamText(record.title, withhold, maxTitleLength) ?? `queue item ${record.id}`,
+    title: safeText(record.title, maxTitleLength) ?? `queue item ${record.id}`,
     media: mediaAssociation(profile, mediaId),
     episode: episodeAssociation(profile, record.episodeId),
     // Present only where the application names one, so a row from an
     // application with no albums carries no such member at all.
     ...defined("album", albumAssociation(profile, record.albumId)),
-    quality: qualityName(record.quality, withhold),
+    quality: qualityName(record.quality),
     resolution: qualityResolution(record.quality),
     evidence: {
       status,
@@ -370,11 +367,11 @@ export function mapQueueItem(
     // in a history record and nothing more.
     origin: present({
       protocol: protocolWord(profile, record.protocol),
-      indexer: safeUpstreamLabel(record.indexer, withhold),
-      downloadClient: safeUpstreamLabel(record.downloadClient, withhold),
+      indexer: safeLabel(record.indexer),
+      downloadClient: safeLabel(record.downloadClient),
       downloadIdentity: downloadIdentity(record.downloadId),
     }),
-    languages: detail === "full" ? safeLanguages(record.languages, withhold) : undefined,
+    languages: detail === "full" ? safeLanguages(record.languages) : undefined,
   };
 }
 
@@ -581,7 +578,7 @@ export function mapBlocklistRecord(
   return {
     application,
     context: { application, blocklistRecordId: record.id },
-    title: safeUpstreamText(record.sourceTitle, withhold, maxTitleLength),
+    title: safeText(record.sourceTitle, maxTitleLength),
     date: safeLabel(record.date),
     media: mediaAssociation(profile, mediaId),
     episodes: levelAssociations((value) => episodeAssociation(profile, value), record.episodeIds),
@@ -589,9 +586,9 @@ export function mapBlocklistRecord(
       "albums",
       levelAssociations((value) => albumAssociation(profile, value), record.albumIds),
     ),
-    quality: qualityName(record.quality, withhold),
+    quality: qualityName(record.quality),
     protocol: protocolWord(profile, record.protocol),
-    indexer: safeUpstreamLabel(record.indexer, withhold),
+    indexer: safeLabel(record.indexer),
     message: safeUpstreamText(record.message, withhold),
   };
 }
@@ -644,21 +641,6 @@ export async function readBlocklist(
 }
 
 /**
- * A path's last segment as a label, withheld where the whole path carries a
- * configured key: one that crosses a separator would otherwise leave part of
- * itself behind as the segment.
- */
-function lastSegment(
-  path: string | null | undefined,
-  withhold: ConfiguredKeyCheck,
-): string | undefined {
-  if (typeof path !== "string") {
-    return undefined;
-  }
-  return withhold(path) ? withheldTextMarker : safeLabel(path.split(/[\\/]/u).at(-1));
-}
-
-/**
  * Free space per volume.
  *
  * The mount's canonical path is not mapped. The upstream label names the volume
@@ -682,9 +664,7 @@ export async function readDiskSpace(
     window,
     map: (volume): DiskCondition => ({
       application: profile.application,
-      label:
-        safeUpstreamLabel(volume.label, client.carriesConfiguredKey) ??
-        lastSegment(volume.path, client.carriesConfiguredKey),
+      label: safeLabel(volume.label) ?? safeLabel(volume.path?.split(/[\\/]/u).at(-1)),
       freeBytes: count(volume.freeSpace),
       totalBytes: count(volume.totalSpace),
     }),
@@ -715,12 +695,12 @@ export function mapMediaHistoryRecord(
     context: { application, historyRecordId: record.id, mediaId },
     eventType: historyEventType(record.eventType),
     date: safeLabel(record.date),
-    title: safeUpstreamText(record.sourceTitle, withhold, maxTitleLength),
+    title: safeText(record.sourceTitle, maxTitleLength),
     media: mediaAssociation(profile, mediaId),
     episode: episodeAssociation(profile, record.episodeId),
     ...defined("album", albumAssociation(profile, record.albumId)),
     ...defined("track", levelAssociation(levelOf(profile, "track"), application, record.trackId)),
-    quality: qualityName(record.quality, withhold),
+    quality: qualityName(record.quality),
     downloadIdentity: downloadIdentity(record.downloadId),
     successful: flag(record.successful),
     data: detail === "full" ? historyData(profile, record.data, withhold) : undefined,

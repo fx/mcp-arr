@@ -224,7 +224,7 @@ function foundHistory(
   return {
     status: "found",
     record,
-    priorFailureIds: failureIdsFor(profile, alongside, record.downloadIdentity),
+    priorFailureIds: failureIdsFor(profile, alongside, record.downloadIdentity, withhold),
   };
 }
 
@@ -233,20 +233,15 @@ function failureIdsFor(
   profile: MediaProfile,
   records: readonly HistoryUpstream[],
   identity: string | undefined,
+  withhold: ConfiguredKeyCheck,
 ): readonly number[] {
   if (identity === undefined) {
     return [];
   }
-  return (
-    records
-      // Only the event and the download are read here, so no text is published
-      // and no key has to be withheld from it.
-      .map((entry) => mapMediaHistoryRecord(profile, entry, "summary", () => false))
-      .filter(
-        (entry) => entry.eventType === "download_failed" && entry.downloadIdentity === identity,
-      )
-      .map((entry) => entry.context.historyRecordId)
-  );
+  return records
+    .map((entry) => mapMediaHistoryRecord(profile, entry, "summary", withhold))
+    .filter((entry) => entry.eventType === "download_failed" && entry.downloadIdentity === identity)
+    .map((entry) => entry.context.historyRecordId);
 }
 
 /** Re-reads the blocked release a removal names, under the same scan bound. */
@@ -338,7 +333,9 @@ export async function reconcileHistoryFailure(
   // landed look like one that did, which is the direction a receipt must never
   // round in.
   const known = new Set(priorFailureIds);
-  const appeared = failureIdsFor(profile, records, identity).some((id) => !known.has(id));
+  const appeared = failureIdsFor(profile, records, identity, client.carriesConfiguredKey).some(
+    (id) => !known.has(id),
+  );
   return appeared ? { status: "confirmed" } : { status: "unconfirmed" };
 }
 

@@ -53,7 +53,7 @@ function mapRelease(
       // scrubbed with it.
       movieTitles: movieTitles(record),
       year: count(record.year),
-      edition: scrubLabel(record.edition, [record.guid], withhold),
+      edition: scrubLabel(record.edition, [record.guid]),
     },
   };
 }

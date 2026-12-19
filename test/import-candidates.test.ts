@@ -364,16 +364,14 @@ describe("candidate mapping", () => {
   });
 
   it("keeps every directory above the file out of its name", () => {
-    // No key is configured here, so none is withheld.
-    const name = (path: string | null) => fileNameOf(path, [], () => false);
-    expect(name("/media/example/series/Example/Season 01/file.mkv")).toBe("file.mkv");
-    expect(name("C:\\Media\\Example\\file.mkv")).toBe("file.mkv");
-    expect(name("file.mkv")).toBe("file.mkv");
-    expect(name(null)).toBeUndefined();
+    expect(fileNameOf("/media/example/series/Example/Season 01/file.mkv")).toBe("file.mkv");
+    expect(fileNameOf("C:\\Media\\Example\\file.mkv")).toBe("file.mkv");
+    expect(fileNameOf("file.mkv")).toBe("file.mkv");
+    expect(fileNameOf(null)).toBeUndefined();
     // A name that still carries a separator after the last one is cut — which a
     // real path cannot produce, but a hostile one might — is redacted by the
     // sanitizer rather than disclosed.
-    expect(name("odd/name\\file.mkv")).toBe("file.mkv");
+    expect(fileNameOf("odd/name\\file.mkv")).toBe("file.mkv");
   });
 });
 

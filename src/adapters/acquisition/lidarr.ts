@@ -93,8 +93,8 @@ function mapRelease(
       {
         detail,
         decided: true,
-        protocols: mediaApplicationProfiles.lidarr.activity.protocols,
         withhold,
+        protocols: mediaApplicationProfiles.lidarr.activity.protocols,
       },
     ),
     application,
@@ -102,8 +102,8 @@ function mapRelease(
       searched,
       // Parsed out of the indexer's release name, so they are labels of the
       // same provenance as the release group and are scrubbed with it.
-      artistName: scrubLabel(record.artistName, [record.guid], withhold),
-      albumTitle: scrubLabel(record.albumTitle, [record.guid], withhold),
+      artistName: scrubLabel(record.artistName, [record.guid]),
+      albumTitle: scrubLabel(record.albumTitle, [record.guid]),
       discography: flag(record.discography),
     },
   };

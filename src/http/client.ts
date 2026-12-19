@@ -38,8 +38,9 @@ export interface UpstreamClientOptions {
    */
   readonly metadataFailure?: MetadataFailure | undefined;
   /**
-   * The API keys no text read through this client may be published with: every
-   * configured application's, since an instance can quote another's.
+   * The other configured applications' API keys, which no text read through
+   * this client may be published with either: an instance can quote another's.
+   * This client's own key is always withheld, whatever this holds.
    */
   readonly withheldSecrets?: readonly string[] | undefined;
 }
@@ -482,7 +483,7 @@ export function createUpstreamClient(options: UpstreamClientOptions): UpstreamCl
     }
   };
 
-  const secrets = options.withheldSecrets ?? [];
+  const secrets = [options.apiKey, ...(options.withheldSecrets ?? [])];
 
   return {
     application,

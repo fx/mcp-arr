@@ -157,8 +157,8 @@ const acceptedCommandSchema = z.object({
  * credential shape a command message can carry and that a run of fewer than
  * thirty-two characters would otherwise slip through. Composing two audited
  * redactors is deliberate — neither is widened here, and no third denylist is
- * invented. The configured API keys, which need not look like either, are
- * taken out around both by exact value.
+ * invented. A message quoting a configured API key, which need not look like
+ * either, is withheld whole.
  */
 function commandMessage(
   value: string | null | undefined,

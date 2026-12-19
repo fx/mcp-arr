@@ -153,9 +153,9 @@ export function safeText(
 }
 
 /**
- * {@link safeText}, with the configured API keys taken out around it as
- * `publishableText` does: what an instance writes for itself — a message, a
- * title it chose — may quote a key no credential shape would match.
+ * {@link safeText} for a message an instance writes for itself, which may quote
+ * a configured API key no credential shape would match: withheld whole where it
+ * does, as `publishableText` does, and otherwise exactly as {@link safeText}.
  */
 export function safeUpstreamText(
   value: string | null | undefined,
@@ -183,18 +183,6 @@ export const maxTitleLength = 200;
  */
 export function safeLabel(value: string | null | undefined): string | undefined {
   return safeText(value, maxLabelLength);
-}
-
-/**
- * {@link safeLabel}, with the configured API keys taken out around it as
- * `publishableText` does: a name an operator, an indexer, or a download client
- * chose may quote a key no credential shape would match.
- */
-export function safeUpstreamLabel(
-  value: string | null | undefined,
-  withhold: ConfiguredKeyCheck,
-): string | undefined {
-  return publishableText(value, withhold, safeLabel);
 }
 
 /**
@@ -380,11 +368,8 @@ export const qualitySchema = z
   })
   .nullish();
 
-export function qualityName(
-  value: z.infer<typeof qualitySchema>,
-  withhold: ConfiguredKeyCheck,
-): string | undefined {
-  return safeUpstreamLabel(value?.quality?.name, withhold);
+export function qualityName(value: z.infer<typeof qualitySchema>): string | undefined {
+  return safeLabel(value?.quality?.name);
 }
 
 /**

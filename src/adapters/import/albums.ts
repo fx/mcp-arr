@@ -140,7 +140,7 @@ export async function reprocessAlbumGroup(
     return isContextRow(row) || scanned === undefined ? row : decidedAlbumRow(scanned.row, row);
   });
   const candidates = mapAlbumCandidates(found.context, decided, client.carriesConfiguredKey);
-  const context = contextRows(found.context, decided, client.carriesConfiguredKey);
+  const context = contextRows(found.context, decided);
   return {
     status: "ok",
     candidates,

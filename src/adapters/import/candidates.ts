@@ -2,11 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
 import { isUpstreamError } from "../../http/errors.js";
-import {
-  type ConfiguredKeyCheck,
-  publishableText,
-  withheldTextMarker,
-} from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { safeLabelList, safeReason, safeTaxonomyList, scrubLabel } from "../acquisition/parse.js";
 import { safeText } from "../activity/parse.js";
@@ -102,50 +98,18 @@ export function fileIdentity(path: string): string {
  * run on a different platform than this server does, and a Windows path read on
  * Linux would otherwise keep its whole directory chain as part of the "name".
  * What survives goes through the sanitizer afterwards, so a name that still
- * carries a separator is redacted rather than disclosed. The whole path is
- * checked for a configured key before any of it is cut: one that crosses a
- * separator would otherwise leave part of itself behind as the name.
+ * carries a separator is redacted rather than disclosed.
  */
 export function fileNameOf(
   path: string | null | undefined,
-  known: readonly string[],
-  withhold: ConfiguredKeyCheck,
+  known: readonly string[] = [],
 ): string | undefined {
   const raw = text(path);
   if (raw === undefined) {
     return undefined;
   }
-  if (withhold(raw)) {
-    return withheldTextMarker;
-  }
   const cut = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
-  return scrubLabel(cut < 0 ? raw : raw.slice(cut + 1), known, withhold);
-}
-
-/**
- * A scanned row's file name, from the first of its relative path, path, and
- * name that has one — unless any of the three carries a configured key, when
- * the name is withheld: the relative path is a suffix of the path, so a key the
- * path carries can end inside it, and no other label stands in for one that
- * was withheld.
- */
-function rowFileName(
-  record: UpstreamCandidate,
-  known: readonly string[],
-  withhold: ConfiguredKeyCheck,
-): string | undefined {
-  if (
-    [record.path, record.relativePath, record.name].some(
-      (value) => typeof value === "string" && withhold(value),
-    )
-  ) {
-    return withheldTextMarker;
-  }
-  return (
-    fileNameOf(record.relativePath, known, withhold) ??
-    fileNameOf(record.path, known, withhold) ??
-    scrubLabel(record.name, known, withhold)
-  );
+  return scrubLabel(cut < 0 ? raw : raw.slice(cut + 1), known);
 }
 
 const rejectionSchema = z.object({
@@ -491,6 +455,8 @@ function candidateRejections(
 ): readonly ImportRejection[] {
   const known = knownLiterals(context, record);
 
+  // A reason quoting a configured API key is withheld whole, and still stands
+  // as the rejection's reason.
   const scrub = (value: string | null | undefined): string | undefined =>
     publishableText(value, withhold, (reason) => safeText(safeReason(reason, known)));
 
@@ -539,13 +505,12 @@ function proper(version: number | undefined): boolean | undefined {
 function candidateQuality(
   record: UpstreamCandidate,
   known: readonly string[],
-  withhold: ConfiguredKeyCheck,
 ): ImportQuality | undefined {
   const quality = record.quality?.quality;
   const revision = record.quality?.revision;
   return present({
-    name: scrubLabel(quality?.name, known, withhold),
-    source: scrubLabel(quality?.source, known, withhold),
+    name: scrubLabel(quality?.name, known),
+    source: scrubLabel(quality?.source, known),
     resolution: count(quality?.resolution),
     // A revision above the first is what both applications call a proper. The
     // count is read once and tested for absence rather than for falsiness,
@@ -639,18 +604,20 @@ export function mapCandidate(
   // every other value here is: two derivations of one fact are two things that
   // can disagree, and a context disagreeing with what was displayed would bind
   // a reference to a mapping nobody was shown.
-  const quality = candidateQuality(record, known, withhold);
+  const quality = candidateQuality(record, known);
   const languages = safeLabelList(
     (record.languages ?? []).map((language) => language.name),
     known,
-    withhold,
   );
-  const releaseGroup = scrubLabel(record.releaseGroup, known, withhold);
+  const releaseGroup = scrubLabel(record.releaseGroup, known);
 
   return {
     application,
     sourceKind: context.sourceKind,
-    fileName: rowFileName(record, known, withhold),
+    fileName:
+      fileNameOf(record.relativePath, known) ??
+      fileNameOf(record.path, known) ??
+      scrubLabel(record.name, known),
     fileIdentity: identity,
     sizeBytes,
     media: mediaId === undefined ? undefined : mediaRef(application, profile.record.kind, mediaId),
@@ -665,7 +632,7 @@ export function mapCandidate(
     quality,
     languages,
     releaseGroup,
-    releaseType: scrubLabel(record.releaseType, known, withhold),
+    releaseType: scrubLabel(record.releaseType, known),
     // The same concept the acquisition surface publishes, and held to the same
     // rule: a custom format is the one operator-authored name whose values carry
     // a separator by design, so scrubbing it strictly here while publishing it
@@ -673,10 +640,9 @@ export function mapCandidate(
     customFormats: safeTaxonomyList(
       (record.customFormats ?? []).map((format) => format.name),
       known,
-      withhold,
     ),
     customFormatScore: count(record.customFormatScore),
-    indexerFlags: safeLabelList(indexerFlagStrings(record.indexerFlags), known, withhold),
+    indexerFlags: safeLabelList(indexerFlagStrings(record.indexerFlags), known),
     decision: { importable, rejections },
     // A candidate the instance already associates with a library file is a file
     // the library holds, not a new import, and a positive file identifier on
@@ -772,13 +738,15 @@ export function isContextRow(record: UpstreamCandidate): boolean {
 export function contextRows(
   context: ImportScanContext,
   records: readonly UpstreamCandidate[],
-  withhold: ConfiguredKeyCheck,
 ): readonly ImportContextRow[] {
   return records.filter(isContextRow).map((record) => {
     const known = knownLiterals(context, record);
     const resource = mediaApplicationProfiles[context.application].record.resource;
     return {
-      fileName: rowFileName(record, known, withhold),
+      fileName:
+        fileNameOf(record.relativePath, known) ??
+        fileNameOf(record.path, known) ??
+        scrubLabel(record.name, known),
       mediaId: recordId(count(record[resource]?.id)),
       ...albumMapping(context.application, record),
     };
@@ -973,8 +941,7 @@ async function readCandidates(
     ? mapAlbumCandidates(context, examined, client.carriesConfiguredKey)
     : undefined;
   const cut = byAlbum && examined.length < records.length;
-  const held =
-    grouped === undefined ? [] : contextRows(context, examined, client.carriesConfiguredKey);
+  const held = grouped === undefined ? [] : contextRows(context, examined);
   const groups = grouped === undefined ? [] : summarizeAlbumGroups(grouped, held);
   const page: AdapterPage<ImportCandidate> & {
     readonly albums?: readonly ImportAlbumGroup[];
