@@ -598,18 +598,28 @@ async function readDependencies(
   return { ok: true, value: results };
 }
 
+/**
+ * The read-set entries of a mutation's configuration dependencies.
+ *
+ * A metadata profile is sent and disclosed by its id alone, so its display
+ * name is nothing a plan rests on, and renaming it leaves the plan valid. With
+ * `namedByPathOnly`, the same holds for every dependency but a root folder,
+ * whose path is what the write sends.
+ */
 function dependencyObservations(
   results: readonly DependencyResult[],
+  namedByPathOnly = false,
 ): readonly ReadSetObservation[] {
-  return results.map((result) => ({
-    key: `${result.request.property}:${result.request.token}`,
-    // A metadata profile is sent and disclosed by its id alone, so its display
-    // name is nothing a plan rests on, and renaming it leaves the plan valid.
-    value:
-      result.request.kind === "metadata_profile"
-        ? { kind: result.request.kind, id: result.record.id }
-        : { kind: result.request.kind, id: result.record.id, name: result.record.name },
-  }));
+  return results.map((result) => {
+    const kind = result.request.kind;
+    const byId = kind === "metadata_profile" || (namedByPathOnly && kind !== "root_folder");
+    return {
+      key: `${result.request.property}:${result.request.token}`,
+      value: byId
+        ? { kind, id: result.record.id }
+        : { kind, id: result.record.id, name: result.record.name },
+    };
+  });
 }
 
 function parseIntent(invocation: OperationInvocation): Resolved<LibraryChangeIntent> {
@@ -1023,7 +1033,10 @@ async function readAddPreconditions(
         },
       },
       ...childObservations,
-      ...dependencyObservations(resolved),
+      // A Lidarr add sends and discloses its profiles and tags by id, and its
+      // root folder by path. Sonarr's and Radarr's adds keep the read sets
+      // their plans have always had.
+      ...dependencyObservations(resolved, profile.rootFoldersByPath),
     ],
     claims,
   };

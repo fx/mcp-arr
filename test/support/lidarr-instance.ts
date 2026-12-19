@@ -71,11 +71,12 @@ export interface LidarrInstance {
    */
   queueAlbumCandidates(sets: readonly (readonly Json[])[]): void;
   /**
-   * Makes the lookups find a held record only by the exact spelling it is
-   * stored under, as Lidarr's `FindById` does, rather than by any spelling of
-   * its id.
+   * Runs an artist's first scan as Lidarr's `ArtistScannedHandler` does: a
+   * non-empty `albumsToMonitor` monitors exactly the albums whose stored ids
+   * it names, compared exactly, and unmonitors every other; `none` unmonitors
+   * every album; then the add options are cleared.
    */
-  matchLookupsExactly(exact: boolean): void;
+  scan(artistId: number): void;
   /** The command records `command` and `command/{id}` answer with. */
   replaceCommands(commands: readonly Json[]): void;
   /** Patches one album, as a change made behind a caller's back. */
@@ -166,18 +167,13 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let nextCommandId = 95_001;
 
   const artistById = (id: number) => artists.find((artist) => artist.id === id);
+  /** A MusicBrainz id as Lidarr normalizes a requested one, and stores one: trimmed, lower case. */
+  const canonical = (id: unknown) => String(id).trim().toLowerCase();
   /** Two spellings of one MusicBrainz id: the same id whatever its case or padding. */
   const sameId = (left: unknown, right: unknown) =>
-    typeof left === "string" &&
-    typeof right === "string" &&
-    left.trim().toLowerCase() === right.trim().toLowerCase();
-  let exactLookups = false;
-  /** Whether a lookup finds a record stored under `stored` when asked for `asked`. */
-  const lookupMatches = (stored: unknown, asked: unknown) =>
-    exactLookups ? stored === asked : sameId(stored, asked);
-  /** The held artist a lookup finds. */
-  const lookupHeldArtist = (id: unknown) =>
-    artists.find((artist) => lookupMatches(artist.foreignArtistId, id));
+    typeof left === "string" && typeof right === "string" && canonical(left) === canonical(right);
+  /** The held artist stored under exactly this id, as `ArtistRepository.FindById` finds it. */
+  const heldArtistUnder = (id: unknown) => artists.find((artist) => artist.foreignArtistId === id);
   const albumById = (id: number) => albums.find((album) => album.id === id);
 
   /** An album as Lidarr answers it: with its artist nested. */
@@ -192,18 +188,19 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
 
   /**
    * The artist candidates a term finds. Lidarr answers `lidarr:<id>` with the
-   * library's own record when it holds that artist, and with the metadata
-   * source's otherwise — the recorded candidates, and the artists the recorded
-   * album candidates nest.
+   * library's own record when it holds that artist under the requested id,
+   * normalized, and with the metadata source's otherwise — the recorded
+   * candidates, and the artists the recorded album candidates nest. A name
+   * search marks each candidate held under its own id.
    */
   const artistLookup = (term: string | null): Json[] => {
     const id = lookupId(term);
     if (id === undefined) {
       return artistCandidates.map(
-        (candidate) => lookupHeldArtist(candidate.foreignArtistId) ?? candidate,
+        (candidate) => heldArtistUnder(candidate.foreignArtistId) ?? candidate,
       );
     }
-    const held = lookupHeldArtist(id);
+    const held = heldArtistUnder(canonical(id));
     if (held !== undefined) {
       return [held];
     }
@@ -222,8 +219,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
 
   /**
    * The album candidates a term finds, with the library's own record for an
-   * album it holds and, for one it does not, the library's own artist nested
-   * where it holds that.
+   * album it holds — under the requested id, normalized, for `lidarr:<id>`,
+   * and under the candidate's own id for a name search — and, for one it does
+   * not, the library's own artist nested where it holds that.
    */
   const albumLookup = (term: string | null): Json[] => {
     const id = lookupId(term);
@@ -232,14 +230,13 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         ? albumCandidates
         : albumCandidates.filter((candidate) => sameId(candidate.foreignAlbumId, id));
     return matching.map((candidate) => {
-      const held = albums.find((album) =>
-        lookupMatches(album.foreignAlbumId, candidate.foreignAlbumId),
-      );
+      const wanted = id === undefined ? candidate.foreignAlbumId : canonical(id);
+      const held = albums.find((album) => album.foreignAlbumId === wanted);
       if (held !== undefined) {
         return albumResource(held);
       }
       const nested = isRecord(candidate.artist) ? candidate.artist : {};
-      const heldArtist = lookupHeldArtist(nested.foreignArtistId);
+      const heldArtist = heldArtistUnder(nested.foreignArtistId);
       const { id: _id, ...unheld } = candidate;
       const { id: _artistId, ...unheldArtist } = nested;
       return heldArtist === undefined
@@ -330,7 +327,10 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         refuse(response, "An album must carry its foreignAlbumId and artist");
         return;
       }
-      if (albums.some((album) => album.foreignAlbumId === body.foreignAlbumId)) {
+      // Lidarr re-reads the album from its metadata service, and stores the
+      // id that service returns.
+      const foreignAlbumId = canonical(body.foreignAlbumId);
+      if (albums.some((album) => album.foreignAlbumId === foreignAlbumId)) {
         refuse(response, "This album has already been added");
         return;
       }
@@ -347,7 +347,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         artist = createArtist(nested);
       }
       const { artist: _artist, addOptions: _options, ...album } = body;
-      const created: Json = { ...album, id: nextId, artistId: artist.id };
+      const created: Json = { ...album, foreignAlbumId, id: nextId, artistId: artist.id };
       nextId += 1;
       albums.push(created);
       writes.push(request);
@@ -606,8 +606,21 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     queueAlbumCandidates(sets) {
       queuedAlbumCandidates = sets.map((set) => set.map((candidate) => structuredClone(candidate)));
     },
-    matchLookupsExactly(exact) {
-      exactLookups = exact;
+    scan(artistId) {
+      const artist = artistById(artistId);
+      const options = isRecord(artist?.addOptions) ? artist.addOptions : undefined;
+      if (artist === undefined || options === undefined) {
+        return;
+      }
+      const listed = Array.isArray(options.albumsToMonitor) ? options.albumsToMonitor : [];
+      for (const album of albums.filter((record) => record.artistId === artistId)) {
+        if (listed.length > 0) {
+          album.monitored = listed.includes(album.foreignAlbumId);
+        } else if (options.monitor === "none") {
+          album.monitored = false;
+        }
+      }
+      delete artist.addOptions;
     },
     replaceCommands(records) {
       commands = records.map((record) => structuredClone(record));

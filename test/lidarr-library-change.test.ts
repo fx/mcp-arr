@@ -1549,6 +1549,28 @@ describe("adding a Lidarr album of a new artist", () => {
     }
   });
 
+  it("names the album in albumsToMonitor as Lidarr stores it, so the first scan leaves it monitored", async () => {
+    // The album's id written padded and upper-cased by the metadata source:
+    // an unobserved state built from the recorded candidate.
+    await editAlbumCandidate(newAlbum, (record) => ({
+      ...record,
+      foreignAlbumId: ` ${newAlbum.toUpperCase()} `,
+    }));
+
+    const result = await change(await addArgs(newAlbum, "album"));
+
+    expect(result.status).toBe("ok");
+    expect(bodyOf(sent("POST", "album")[0]).artist).toMatchObject({
+      addOptions: { albumsToMonitor: [newAlbum] },
+    });
+    const artist = heldBy(newAlbumArtist);
+    lidarr.scan(Number(artist.id));
+    expect(artist.addOptions).toBeUndefined();
+    expect(lidarr.albums().find((album) => album.foreignAlbumId === newAlbum)?.monitored).toBe(
+      true,
+    );
+  });
+
   it("plans the artist it adds, the exclusion removal, and the metadata re-read", async () => {
     const planned = await change(
       await addArgs(newAlbum, "album", { mode: "plan", monitorNewItems: "all" }),
@@ -1569,21 +1591,23 @@ describe("adding a Lidarr album of a new artist", () => {
   });
 
   it("refuses an album the library already holds, wherever it is filed, pointing at its monitoring", async () => {
-    // A held album's id, offered by the lookup with a new artist nested and,
-    // to an exactly matching lookup, padded so it is not marked held: an
-    // unobserved state.
-    lidarr.matchLookupsExactly(true);
     const held = String(lidarr.albums().find((album) => album.id === albumOne)?.foreignAlbumId);
-    const newArtistOf = (await recordedAlbumCandidates()).find(
+    const args = await addArgs(held, "album");
+    // The lookup offering the held album's id without the library's marker,
+    // padded and with a new artist nested: an unobserved state, built from a
+    // recorded candidate.
+    const recorded = (await recordedAlbumCandidates()).find(
       (record) => record.foreignAlbumId === newAlbum,
-    )?.artist;
-    await editAlbumCandidate(newAlbum, (record) => ({
-      ...record,
-      foreignAlbumId: ` ${held} `,
-      artist: newArtistOf,
-    }));
+    );
+    const { id: _id, ...unmarked } = recorded ?? {};
+    lidarr.fail({
+      method: "GET",
+      route: "album/lookup",
+      status: 200,
+      body: [{ ...unmarked, foreignAlbumId: ` ${held} `, artistId: 0 }],
+    });
 
-    const result = await change(await addArgs(held, "album"));
+    const result = await change(args);
 
     expect(errorCode(result)).toBe("conflict");
     expect(outcome(result).error?.remediation).toContain("set_monitoring");
@@ -1617,6 +1641,58 @@ describe("adding a Lidarr album of a new artist", () => {
       times: 1,
     });
     expect(errorCode(await change(other))).toBe("unexpected_response");
+  });
+});
+
+describe("what a Lidarr add that creates an artist rests on", () => {
+  it("keeps the plan valid when its quality profile or tags are only renamed", async () => {
+    // A tag on the instance, which the recorded one held none of: an
+    // unobserved state.
+    lidarr.replaceConfiguration("tag", [{ id: 1, label: "example-tag" }]);
+    const observed = await call(observeTool, { domain: "tags", applications: ["lidarr"] });
+    const tag = (outcome(observed).data as { records?: { reference: string }[] }).records?.[0];
+    const profiles = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "qualityprofile")))
+      .body as Record<string, unknown>[];
+
+    for (const [lookup, kind] of [
+      [newArtist, "artist"],
+      [newAlbum, "album"],
+    ] as const) {
+      lidarr.replaceConfiguration("qualityprofile", profiles);
+      lidarr.replaceConfiguration("tag", [{ id: 1, label: "example-tag" }]);
+      const planned = await change(
+        await addArgs(lookup, kind, { mode: "plan", tags: [tag?.reference] }),
+      );
+      expect(planned.status, kind).toBe("ok");
+
+      // Both renamed, neither disclosed nor sent by name.
+      lidarr.replaceConfiguration(
+        "qualityprofile",
+        profiles.map((profile) => ({ ...profile, name: `${String(profile.name)} renamed` })),
+      );
+      lidarr.replaceConfiguration("tag", [{ id: 1, label: "example-tag-renamed" }]);
+
+      const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+      expect(applied.status, kind).toBe("ok");
+    }
+    expect(bodyOf(sent("POST", "artist")[0])).toMatchObject({ qualityProfileId: 1, tags: [1] });
+    expect(bodyOf(sent("POST", "album")[0]).artist).toMatchObject({ tags: [1] });
+  });
+
+  it("makes the plan stale when its root folder's path changes", async () => {
+    const planned = await change(await addArgs(newArtist, "artist", { mode: "plan" }));
+    const folders = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "rootfolder")))
+      .body as Record<string, unknown>[];
+    // The same root folder at another path: an unobserved state.
+    lidarr.replaceConfiguration(
+      "rootfolder",
+      folders.map((folder) => ({ ...folder, path: "/media/example/moved" })),
+    );
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+
+    expect(errorCode(applied)).not.toBeUndefined();
+    expect(sent("POST", "artist")).toEqual([]);
   });
 });
 
@@ -1693,10 +1769,9 @@ describe("adding an album under an artist the library holds", () => {
   });
 
   it("refuses an album the artist holds under another spelling of its id", async () => {
-    // An instance whose lookups match ids exactly, holding the recorded album
-    // under a padded id, and a candidate for it nesting its held artist: an
+    // The recorded album held under a padded id, which a lookup of its id
+    // does not mark held, and a candidate for it nesting its held artist: an
     // unobserved state.
-    lidarr.matchLookupsExactly(true);
     const id = String(lidarr.albums().find((record) => record.id === albumOne)?.foreignAlbumId);
     lidarr.patchAlbum(albumOne, { foreignAlbumId: `  ${id} ` });
     await editAlbumCandidate(newAlbum, (record) => ({

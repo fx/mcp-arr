@@ -58,11 +58,12 @@ export async function readAlbums(
  * Where the artist is new, it is nested with the caller's profiles, root
  * folder, and tags, monitored, and with add options that name exactly this
  * album: Lidarr applies them after the artist's first scan, and a non-empty
- * `albumsToMonitor` then monitors exactly those albums and unmonitors every
- * other album the artist has. `monitor` is `all` rather than `none` because
- * `AddArtistService` creates the artist unmonitored whenever it is `none`; the
- * list overrides it for every album, so `all` monitors nothing beyond the list.
- * Neither is a caller input.
+ * `albumsToMonitor` then monitors exactly the albums whose stored ids it names,
+ * compared exactly, and unmonitors every other album the artist has; so it
+ * names the album in the canonical form Lidarr stores. `monitor` is `all`
+ * rather than `none` because `AddArtistService` creates the artist unmonitored
+ * whenever it is `none`; the list overrides it for every album, so `all`
+ * monitors nothing beyond the list. Neither is a caller input.
  *
  * Where the artist is already in the library, it is nested exactly as its own
  * record reads, without add options — it carries none, or the add would have
@@ -100,7 +101,7 @@ export function albumAddPayload(
             monitorNewItems: request.monitorNewItems ?? "none",
             addOptions: {
               monitor: "all",
-              albumsToMonitor: [candidate.metadataId],
+              albumsToMonitor: [canonicalMetadataId(candidate.metadataId)],
               monitored: true,
               searchForMissingAlbums: false,
             },
