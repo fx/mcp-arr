@@ -196,7 +196,7 @@ function itemObservations(items: readonly ItemValidation[]): readonly ReadSetObs
  * What each download a selected row belongs to covers, for the read set.
  *
  * The download's salted digest, and its rows by queue id, album, and artist,
- * sorted, so an apply whose fresh walk finds any row added to or gone from the
+ * sorted, so an apply whose fresh read finds any row added to or gone from the
  * download — or moved to another album or artist — is refused as a stale plan,
  * and so is one whose row now belongs to another download, though every row it
  * reads names what the plan's did. The digest is only ever compared, inside
@@ -280,11 +280,10 @@ function downloadEffects(
  * Reads the whole download each selected row belongs to, where the application
  * acts on whole downloads.
  *
- * One walk of the paged queue answers every selected row at once. A row whose
- * download cannot be identified, or a walk the scan bound cut short or the
- * queue changed under, cannot establish what a delete acts on: the first
- * refuses that row and the others the whole plan, as a conflict that proves no
- * effect.
+ * One read of the queue answers every selected row at once. A row whose
+ * download cannot be identified, or a queue longer than the scan bound, cannot
+ * establish what a delete acts on: the first refuses that row and the second
+ * the whole plan, as a conflict that proves no effect.
  */
 async function withDownloads(
   invocation: OperationInvocation,
@@ -306,24 +305,22 @@ async function withDownloads(
     return { items };
   }
 
-  let walked: DownloadRows;
+  let read: DownloadRows;
   try {
-    walked = await readDownloadRows(invocation.adapter.client, profile, selected);
+    read = await readDownloadRows(invocation.adapter.client, profile, selected);
   } catch (error) {
     return { blocked: toolErrorForThrown(error, application) };
   }
-  if (walked.status !== "complete") {
+  if (read.status === "cut_short") {
     return {
       blocked: toolError(
         "conflict",
         application,
-        walked.status === "cut_short"
-          ? "the download's full extent could not be read within this server's queue scan bound, so what resolving it acts on is not established; nothing was sent"
-          : "the queue changed while it was read, so the download's full extent and what resolving it acts on are not established; nothing was sent",
+        "the download's full extent could not be read within this server's queue scan bound, so what resolving it acts on is not established; nothing was sent",
       ),
     };
   }
-  const rows = walked.rows;
+  const rows = read.rows;
   // The first selected row of each download acts for all of its rows: one
   // delete resolves the whole download, and a second one for the same
   // download would act again on nothing, or on whatever replaced it.

@@ -238,15 +238,13 @@ export interface FixtureInstanceOptions {
   /**
    * Answers `queue` and `queue/details` from these rows instead of the recorded
    * queue, for a state no recorded instance holds — a download covering several
-   * albums, or a queue too long to walk. Called on every read, with the page a
-   * paged `queue` read asked for and `undefined` for any other, so a test can
-   * change the queue between reads, or between the pages of one walk. The paged
-   * route pages the rows as an instance does, and `queue/details` is scoped to
-   * the artist it names, as Lidarr's is. A resolved row is gone from both.
+   * albums, or a queue past the scan bound. Called on every read and every
+   * queue write, so a test can change the queue between a plan and its apply.
+   * The paged route pages the rows as an instance does, and `queue/details` is
+   * scoped to the artist it names, as Lidarr's is. A resolved row is gone from
+   * both.
    */
-  readonly queueRows?: (page: number | undefined) => readonly Record<string, unknown>[];
-  /** What the inline paged `queue` reports as its total, where it is not the rows' count. */
-  readonly queueTotal?: number;
+  readonly queueRows?: () => readonly Record<string, unknown>[];
 }
 
 export interface UpstreamSearch {
@@ -462,21 +460,21 @@ export async function startFixtureInstance(
   ): unknown => {
     if (route === "queue/details") {
       const artist = query.get("artistId");
-      return rows(undefined).filter(
+      return rows().filter(
         (record) =>
           !resolvedQueue.includes(Number(record.id)) &&
           (artist === null || String(record.artistId) === artist),
       );
     }
     const page = Number(query.get("page") ?? "1");
-    const held = rows(page).filter((record) => !resolvedQueue.includes(Number(record.id)));
+    const held = rows().filter((record) => !resolvedQueue.includes(Number(record.id)));
     const pageSize = Number(query.get("pageSize") ?? String(held.length));
     return {
       page,
       pageSize,
       ...(query.has("sortKey") ? { sortKey: query.get("sortKey") } : {}),
       ...(query.has("sortDirection") ? { sortDirection: query.get("sortDirection") } : {}),
-      totalRecords: options.queueTotal ?? held.length,
+      totalRecords: held.length,
       records: held.slice((page - 1) * pageSize, page * pageSize),
     };
   };
@@ -715,7 +713,7 @@ export async function startFixtureInstance(
       const held =
         options.queueRows === undefined
           ? pagedHasId(bodies.get("queue"), id)
-          : options.queueRows(undefined).some((record) => record.id === id);
+          : options.queueRows().some((record) => record.id === id);
       if (!held || resolvedQueue.includes(id)) {
         send(response, 404, { message: "unknown queue item" });
         return;

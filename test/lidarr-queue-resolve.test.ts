@@ -125,7 +125,7 @@ describe("Lidarr queue resolution against the recorded queue", () => {
     ]);
   });
 
-  it("establishes the download's extent from the paged queue walk and discloses it", async () => {
+  it("establishes the download's extent from one read of the queue and discloses it", async () => {
     const { context, lidarr } = await lidarrContext();
     const reference = await queueReference(context, 1077270294);
     const before = lidarr.searches.length;
@@ -143,18 +143,18 @@ describe("Lidarr queue resolution against the recorded queue", () => {
         "the replacement search may search each artist this download covers: artist 17",
       ]),
     );
-    const walk = lidarr.searches
+    const read = lidarr.searches
       .slice(before)
       .filter((search) => search.route === "queue")
       .map((search) => Object.fromEntries(search.query));
-    expect(walk).toEqual([
+    expect(read).toEqual([
       {
         includeUnknownArtistItems: "true",
         includeArtist: "true",
         includeAlbum: "true",
         page: "1",
-        pageSize: "500",
-        sortKey: "added",
+        pageSize: "5000",
+        sortKey: "timeleft",
         sortDirection: "ascending",
       },
     ]);
@@ -206,7 +206,7 @@ function queueWrites(lidarr: FixtureInstance): readonly string[] {
   return lidarr.requests.filter((route) => /^queue\/(grab\/)?\d+$/u.test(route));
 }
 
-/** The pages a paged `queue` read asked for since some point, with their size. */
+/** The pages paged `queue` reads asked for since some point, with their size. */
 function queuePages(lidarr: FixtureInstance, since: number) {
   return lidarr.searches
     .slice(since)
@@ -231,25 +231,18 @@ describe("Lidarr downloads of several albums", () => {
     return { ...queueRecord, id, artistId, albumId, downloadId };
   }
 
-  /** Rows of other downloads, enough to push a walk past its first page. */
+  /** Rows of other downloads, enough to fill a queue to its bound. */
   function filler(length: number): Row[] {
     return Array.from({ length }, (_, index) =>
       row(10_000 + index, 30, 118, `example-download-${String(100 + index)}`),
     );
   }
 
-  /**
-   * The loopback stand-in answering these rows for its queue, with the page a
-   * paged read asked for, and a context pointed at it.
-   */
+  /** The loopback stand-in answering these rows for its queue, and a context pointed at it. */
   async function stub(
-    rows: (page: number | undefined) => readonly Row[],
-    queueTotal?: number,
+    rows: () => readonly Row[],
   ): Promise<{ context: ToolContext; lidarr: FixtureInstance }> {
-    const lidarr = await startFixtureInstance("lidarr", {
-      queueRows: rows,
-      ...(queueTotal === undefined ? {} : { queueTotal }),
-    });
+    const lidarr = await startFixtureInstance("lidarr", { queueRows: rows });
     started.push(lidarr);
     return {
       lidarr,
@@ -434,10 +427,10 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(lidarr)).toEqual([]);
   });
 
-  it("finds the download's rows on every page of the walk", async () => {
+  it("reads a download's rows anywhere in a queue up to its bound, in one request", async () => {
     const rows = [
       row(501, 7, 32, "example-download-9"),
-      ...filler(600),
+      ...filler(4_998),
       row(502, 9, 41, "example-download-9"),
     ];
     const { context, lidarr } = await stub(() => rows);
@@ -452,64 +445,14 @@ describe("Lidarr downloads of several albums", () => {
     expect(summaries(planned)).toContain(
       "act on the whole download this queue item belongs to, which covers 2 queue row(s): album 32 of artist 7, album 41 of artist 9",
     );
-    expect(queuePages(lidarr, before)).toEqual([
-      ["1", "500"],
-      ["2", "500"],
-    ]);
+    expect(queuePages(lidarr, before)).toEqual([["1", "5000"]]);
   });
 
-  /**
-   * Queues that change under a walk, each answered page by page: the walk can
-   * only report rows it read from one queue, so each is refused rather than
-   * disclosed from rows that never stood together.
-   */
-  const unsettled: readonly (readonly [string, (page: number | undefined) => Row[], number?])[] = [
-    [
-      "a row shifts onto a page already read",
-      (page) => {
-        const own = row(501, 7, 32, "example-download-9");
-        const other = row(502, 9, 41, "example-download-9");
-        // By the second page the download's other row has sorted to the
-        // front, so the page the walk reads next never shows it.
-        return page === 2 ? [other, own, ...filler(600)] : [own, ...filler(600), other];
-      },
-    ],
-    [
-      "a page comes back short while rows remain",
-      () => [row(501, 7, 32, "example-download-9"), ...filler(600)],
-      602,
-    ],
-    [
-      "the total changes between pages",
-      (page) => [
-        row(501, 7, 32, "example-download-9"),
-        ...filler(600),
-        ...(page === 2 ? [row(502, 9, 41, "example-download-9")] : []),
-      ],
-    ],
-  ];
-
-  for (const [name, rows, total] of unsettled) {
-    it(`refuses as a conflict, sending nothing, when ${name}`, async () => {
-      const { context, lidarr } = await stub(rows, total);
-      const reference = await queueReference(context, 501);
-
-      const planned = await call(queueResolve, context, {
-        intent: "ignore_tracking",
-        mode: "plan",
-        items: [reference],
-      });
-      const error = onlyOutcome(planned).error;
-      expect(error?.code).toBe("conflict");
-      expect(error?.message).toContain("changed while it was read");
-      expect(queueWrites(lidarr)).toEqual([]);
-    });
-  }
-
-  it("refuses as a conflict, sending nothing, when the walk reaches its bound first", async () => {
+  it("refuses as a conflict after one read, sending nothing, when the queue is past its bound", async () => {
     const rows = [...filler(5_000), row(501, 7, 32, "example-download-9")];
     const { context, lidarr } = await stub(() => rows);
     const reference = await queueReference(context, 10_000);
+    const before = lidarr.searches.length;
 
     for (const mode of ["plan", "apply"] as const) {
       const result = await call(queueResolve, context, {
@@ -521,6 +464,11 @@ describe("Lidarr downloads of several albums", () => {
       expect(error?.code, mode).toBe("conflict");
       expect(error?.message).toContain("full extent could not be read");
     }
+    // One read for the plan and one for the apply, each of the whole bound.
+    expect(queuePages(lidarr, before)).toEqual([
+      ["1", "5000"],
+      ["1", "5000"],
+    ]);
     expect(queueWrites(lidarr)).toEqual([]);
   });
 
