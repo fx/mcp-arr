@@ -727,10 +727,21 @@ async function readChildParent(
     };
   }
 
-  const held = await profile.findTitle(invocation.adapter.client, application, nested.id);
-  const parentTitle =
-    textOf(nested.resource, titleField) ??
-    (held === undefined ? undefined : textOf(held, titleField));
+  // Found by its metadata identifier, then read by its own id: the record the
+  // settled-artist guard reads, and the one sent.
+  const found = await profile.findTitle(invocation.adapter.client, application, nested.id);
+  const held =
+    found === undefined
+      ? undefined
+      : await readRecordResource(
+          invocation.adapter.client,
+          application,
+          profile.record.kind,
+          found.id,
+        );
+  // A held title is disclosed by its own record's name, which is what the
+  // plan rests on; a new one by the name the lookup gives it.
+  const parentTitle = textOf(held ?? nested.resource, titleField);
   if (parentTitle === undefined) {
     return {
       ok: false,

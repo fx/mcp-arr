@@ -1635,6 +1635,63 @@ describe("adding an album under an artist the library holds", () => {
     expect(sent("POST", "artist")).toEqual([]);
   });
 
+  it("guards and sends the artist's own record, read by its id, not the record found by its MusicBrainz id", async () => {
+    const held = heldBy(heldArtistId);
+    const args = await addArgs(heldArtistAlbum, "album");
+    // `artist/{id}` answering differently from `artist?mbId=`: first with add
+    // options pending, then settled and carrying a field the other lacks. An
+    // unobserved state built from the recorded record.
+    const own = { ...held, cleanName: "own-record" };
+    lidarr.fail({
+      method: "GET",
+      route: `artist/${String(held.id)}`,
+      status: 200,
+      body: { ...own, addOptions: { monitor: "all", albumsToMonitor: [], monitored: true } },
+      times: 1,
+    });
+    const before = lidarr.requests.length;
+    const refused = await change(args);
+    expect(outcome(refused).error?.message).toContain("still applying");
+    expect(writesSince(before)).toEqual([]);
+
+    lidarr.fail({
+      method: "GET",
+      route: `artist/${String(held.id)}`,
+      status: 200,
+      body: own,
+      times: 1,
+    });
+    const added = await change(args);
+    expect(added.status).toBe("ok");
+    expect(bodyOf(sent("POST", "album")[0]).artist).toEqual(own);
+  });
+
+  it("discloses and fingerprints the held artist's own name, so renaming it makes the plan stale", async () => {
+    const held = heldBy(heldArtistId);
+    const lookupName = "Example Lookup Name";
+    // The album lookup naming the held artist differently from its own
+    // record, and answering the same once the record is renamed: an
+    // unobserved state built from the recorded records.
+    const recorded = (await recordedAlbumCandidates()).find(
+      (record) => record.foreignAlbumId === heldArtistAlbum,
+    );
+    const answered = [
+      { ...recorded, artistId: held.id, artist: { ...held, artistName: lookupName } },
+    ];
+    const args = await addArgs(heldArtistAlbum, "album", { mode: "plan" });
+    lidarr.fail({ method: "GET", route: "album/lookup", status: 200, body: answered });
+
+    const planned = await change(args);
+    expect(planned.status).toBe("ok");
+    expect(disclosure(planned)).toContain(`“${String(held.artistName)}” is already in the library`);
+    expect(disclosure(planned)).not.toContain(lookupName);
+
+    held.artistName = "Example Renamed Artist";
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(errorCode(applied)).toBe("stale_plan");
+    expect(sent("POST", "album")).toEqual([]);
+  });
+
   it("refuses an album the artist holds under another spelling of its id", async () => {
     // An instance whose lookups match ids exactly, holding the recorded album
     // under a padded id, and a candidate for it nesting its held artist: an
@@ -1704,9 +1761,15 @@ describe("adding an album under an artist the library holds", () => {
     ];
     for (const { label, record } of cases) {
       const before = lidarr.requests.length;
-      // The artist as `artist?mbId=` answers it, merged from another id or
-      // with its id taken off: an unobserved state.
-      lidarr.fail({ method: "GET", route: "artist", status: 200, body: [record], times: 1 });
+      // The artist's own record, merged from another id or with its id taken
+      // off: an unobserved state.
+      lidarr.fail({
+        method: "GET",
+        route: `artist/${String(held.id)}`,
+        status: 200,
+        body: record,
+        times: 1,
+      });
 
       const result = await change(args);
 
@@ -1716,9 +1779,9 @@ describe("adding an album under an artist the library holds", () => {
     // The same id padded is the same artist.
     lidarr.fail({
       method: "GET",
-      route: "artist",
+      route: `artist/${String(held.id)}`,
       status: 200,
-      body: [{ ...held, foreignArtistId: ` ${heldArtistId} ` }],
+      body: { ...held, foreignArtistId: ` ${heldArtistId} ` },
       times: 1,
     });
     expect((await change({ ...args, mode: "plan" })).status).toBe("ok");
