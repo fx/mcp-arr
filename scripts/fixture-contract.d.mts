@@ -222,6 +222,10 @@ export declare function validateSanitizedValue(
     readonly classified?: boolean;
     /** The application the body is recorded from; with none, no listed word is admitted. */
     readonly application?: string;
+    /** The route the body answers, which decides what a record at its top holds. */
+    readonly route?: string;
+    /** Marks the value as the body itself, whose direct items are its route's records. */
+    readonly body?: boolean;
   },
 ): void;
 

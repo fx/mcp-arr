@@ -604,7 +604,8 @@ describe("fixture capture procedure", () => {
       originals: ["Another World", "/data/downloads"],
       expected: [
         {
-          id: 9,
+          // The row's number is a digest of its file's path.
+          id: 900_001,
           name: "example-1",
           folderName: "example-2",
           path: "/media/example/example-3/example-4/example-2/example-1.mkv",
@@ -1274,31 +1275,42 @@ describe("capture of a music library", () => {
   });
 
   it("replaces a manual-import row's number, a digest of its file's path, and refuses it raw", () => {
-    const row = (id: number) => ({
-      id,
-      artist: { id: 7 },
-      album: { id: 32 },
-      albumReleaseId: 105,
-      additionalFile: false,
-    });
-    const body = [row(1_829_018_327), row(204_431_552), row(1_829_018_327)];
+    // Known by the route that returned it, whatever sits beside it: the second
+    // row carries neither the album release nor the context flag a scan row
+    // usually does.
+    const body = [
+      { id: 1_829_018_327, artist: { id: 7 }, album: { id: 32 }, albumReleaseId: 105 },
+      { id: 204_431_552, additionalFile: false },
+      { id: 1_829_018_327 },
+    ];
+    const screened = { application: "lidarr", route: "manualimport", body: true };
 
-    // Left as the instance numbered it, the screen refuses it.
-    expect(() =>
-      validateSanitizedValue(body, "body", undefined, { application: "lidarr" }),
-    ).toThrow(/is not neutralized at body\[0\]\.id/u);
+    // Left as the instance numbered it, the screen refuses each row's number.
+    expect(() => validateSanitizedValue(body, "body", undefined, screened)).toThrow(
+      /is not neutralized at body\[0\]\.id/u,
+    );
+    expect(() => validateSanitizedValue([body[1]], "body", undefined, screened)).toThrow(
+      /is not neutralized at body\[0\]\.id/u,
+    );
 
-    const written = sanitizeLidarr(body);
+    const written = createSanitizer(
+      validateSanitizedValue,
+      (message) => {
+        throw new Error(message);
+      },
+      "lidarr",
+      "manualimport",
+    ).sanitize(body);
     // One stand-in per distinct row, the same wherever it recurs; the library
-    // ids beside it are the application's own and stay.
-    expect(written).toMatchObject([
+    // ids nested in a row are the application's own and stay.
+    expect(written).toEqual([
       { id: 900_001, artist: { id: 7 }, album: { id: 32 }, albumReleaseId: 105 },
-      { id: 900_002 },
+      { id: 900_002, additionalFile: false },
       { id: 900_001 },
     ]);
-    expect(() =>
-      validateSanitizedValue(written, "body", undefined, { application: "lidarr" }),
-    ).not.toThrow();
+    expect(() => validateSanitizedValue(written, "body", undefined, screened)).not.toThrow();
+    // Another route's record keeps its number: it names a library record.
+    expect(sanitizeLidarr([{ id: 1_829_018_327 }])).toEqual([{ id: 1_829_018_327 }]);
   });
 
   it("keeps Lidarr's two built-in protocol names wherever a route writes one, and no other", () => {

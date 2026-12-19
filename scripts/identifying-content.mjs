@@ -409,11 +409,6 @@ export function identifyingFieldOf(key, parent, container) {
   if (key === "reason" && container === "rejections") {
     return "message";
   }
-  // Lidarr numbers a manual-import row by a digest of its file's path, so the
-  // row's number stands for where the file is.
-  if (key === "id" && "additionalFile" in parent && "albumReleaseId" in parent) {
-    return "externalId:importRowId";
-  }
   if (!Object.hasOwn(fieldsByKey, key)) {
     return undefined;
   }
@@ -423,6 +418,27 @@ export function identifyingFieldOf(key, parent, container) {
     return undefined;
   }
   return fieldsByKey[key];
+}
+
+/**
+ * The fields a route's own records carry that identify something whatever
+ * else sits beside them, keyed by route and then by key.
+ *
+ * Every application numbers a manual-import row by a digest of its file's
+ * path, so the row's number stands for where the file is. A row is known by
+ * the route that returned it rather than by the fields beside its number,
+ * which a row may lack; only a record at the top of the route's body is one,
+ * never an object nested in it, where `id` is a library's own.
+ */
+const routeRecordFields = {
+  manualimport: { id: "externalId:importRowId" },
+};
+
+/** The field a record a route returns at the top of its body holds under `key`. */
+export function routeRecordFieldOf(route, key) {
+  return route === undefined || !Object.hasOwn(routeRecordFields, route)
+    ? undefined
+    : routeRecordFields[route][key];
 }
 
 /** What a `name` names, which depends on what it is the name of. */
@@ -2100,11 +2116,6 @@ export const contextualFieldProbes = [
   { field: "texts", key: "required", parent: { indexerId: 0, enabled: true } },
   { field: "texts", key: "ignored", parent: { indexerId: 0, enabled: true } },
   { field: "path", key: "name", parent: { albumReleaseId: 0 } },
-  {
-    field: "externalId:importRowId",
-    key: "id",
-    parent: { additionalFile: false, albumReleaseId: 1 },
-  },
   { field: "text", key: "name", parent: { defaultQualityProfileId: 0 } },
   { field: "text", key: "name", parent: { bypassIfHighestQuality: false } },
 ];
