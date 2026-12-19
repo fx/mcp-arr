@@ -1207,9 +1207,11 @@ async function readTargetRow(
  * on whole downloads.
  *
  * Absent only when the read holds the whole queue and none of the download's
- * rows — or, for a row of no download, the row itself — is in it: a row a read
- * could not hold, beyond the bound or in an answer that does not add up, is
- * never shown gone. A row of the download still queued is reported present.
+ * rows is in it — neither a row the plan read nor any other row carrying the
+ * same download's digest, which a download queued again after the request
+ * would: a row a read could not hold, beyond the bound or in an answer that
+ * does not add up, is never shown gone. A row of the download still queued is
+ * reported present.
  */
 async function readFromSnapshot(
   snapshot: () => Promise<QueueSnapshot | undefined>,
@@ -1222,7 +1224,12 @@ async function readFromSnapshot(
     return { status: "unreadable" };
   }
   const ids = new Set(target.downloadRows ?? [target.queueItemId]);
-  const held = read.rows.find((row) => ids.has(row.context.queueItemId));
+  const identity = target.downloadIdentity;
+  const held = read.rows.find(
+    (row) =>
+      ids.has(row.context.queueItemId) ||
+      (identity !== undefined && row.origin?.downloadIdentity === identity),
+  );
   return held === undefined ? { status: "absent" } : { status: "present", item: held };
 }
 
@@ -1358,8 +1365,11 @@ async function reconcileTarget(
   target: QueueReconciliationTarget,
   snapshot: () => Promise<QueueSnapshot | undefined>,
 ): Promise<TargetVerdict> {
+  // A row of a whole download is read with the rest of its download; any
+  // other row — a pending release, or a row of an application that acts on
+  // rows — is read on its own, as it always was.
   const row =
-    profileFor(options.application).downloadScope.kind === "download"
+    target.downloadRows !== undefined
       ? await readFromSnapshot(snapshot, target)
       : await readTargetRow(options, target);
   if (row.status === "unreadable") {

@@ -220,6 +220,29 @@ function queuePages(lidarr: FixtureInstance, since: number) {
     .map((search) => [search.query.get("page"), search.query.get("pageSize")]);
 }
 
+/**
+ * The operations with queue resolution's handler watched, and what it was last
+ * handed, so a reconciliation compares against what an apply was compiled from.
+ */
+function watchValidated(): {
+  watched: readonly OperationDefinition[];
+  validated: () => unknown;
+} {
+  let validated: unknown;
+  const watched: readonly OperationDefinition[] = operationDefinitions.map((operation) =>
+    operation.tool === "arr_queue_resolve"
+      ? {
+          ...operation,
+          handler: async (invocation) => {
+            validated = invocation.validated;
+            return await queueResolveHandler(invocation);
+          },
+        }
+      : operation,
+  );
+  return { watched, validated: () => validated };
+}
+
 describe("Lidarr downloads of several albums", () => {
   let queueRecord: Row;
 
@@ -616,18 +639,7 @@ describe("Lidarr downloads of several albums", () => {
 
   it("reconciles a lost answer for two rows of one download into both rows' outcomes", async () => {
     let rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
-    let validated: unknown;
-    const watched: readonly OperationDefinition[] = operationDefinitions.map((operation) =>
-      operation.tool === "arr_queue_resolve"
-        ? {
-            ...operation,
-            handler: async (invocation) => {
-              validated = invocation.validated;
-              return await queueResolveHandler(invocation);
-            },
-          }
-        : operation,
-    );
+    const { watched, validated } = watchValidated();
     const { context, lidarr, state } = await stub(() => rows, { loseQueueAnswers: true }, watched);
     const first = await queueReference(context, 501);
     const second = await queueReference(context, 502);
@@ -653,7 +665,7 @@ describe("Lidarr downloads of several albums", () => {
         client: context.registry.adapter("lidarr")?.client as never,
         application: "lidarr",
         intent: "ignore_tracking",
-        targets: reconciliationTargetsFor(validated),
+        targets: reconciliationTargetsFor(validated()),
       }),
     );
     expect(reconciled.status).toBe("reconciled");
@@ -742,18 +754,7 @@ describe("Lidarr downloads of several albums", () => {
   it("reconciles a lost answer as applied only once every row of the download is gone from a complete read", async () => {
     let rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
     let total: number | null | undefined;
-    let validated: unknown;
-    const watched: readonly OperationDefinition[] = operationDefinitions.map((operation) =>
-      operation.tool === "arr_queue_resolve"
-        ? {
-            ...operation,
-            handler: async (invocation) => {
-              validated = invocation.validated;
-              return await queueResolveHandler(invocation);
-            },
-          }
-        : operation,
-    );
+    const { watched, validated } = watchValidated();
     const { context, state } = await stub(
       () => rows,
       { loseQueueAnswers: true, queueTotal: () => total },
@@ -773,12 +774,16 @@ describe("Lidarr downloads of several albums", () => {
           client: context.registry.adapter("lidarr")?.client as never,
           application: "lidarr",
           intent: "ignore_tracking",
-          targets: reconciliationTargetsFor(validated),
+          targets: reconciliationTargetsFor(validated()),
         }),
       );
 
     // The selected row is gone but another row of its download is not.
     rows = [row(502, 9, 41, "example-download-9")];
+    expect((await reconcile()).status).toBe("indeterminate");
+    // Every row the plan read is gone, but the download is queued again under
+    // a row it did not read.
+    rows = [row(503, 9, 42, "example-download-9")];
     expect((await reconcile()).status).toBe("indeterminate");
     // Every row is gone, but the read cannot show the queue was read whole.
     rows = [];
@@ -787,6 +792,34 @@ describe("Lidarr downloads of several albums", () => {
     total = undefined;
     const settled = await reconcile();
     expect(settled.status === "reconciled" && settled.record.state).toBe("succeeded");
+  });
+
+  it("reconciles a lost pending removal from the row's own read, however long the queue", async () => {
+    const held = pending(501, 7, 32);
+    let rows = [held, ...filler(5_000)];
+    const { watched, validated } = watchValidated();
+    const { context, state } = await stub(() => rows, { loseQueueAnswers: true }, watched);
+    const reference = await queueReference(context, 501);
+    const lost = await call(queueResolve, context, {
+      intent: "remove_pending",
+      mode: "apply",
+      items: [reference],
+    });
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+
+    // The release was discarded after all. A pending release is one row, read
+    // on its own, so a queue past the bound does not leave it undecided.
+    rows = filler(5_001);
+    const reconciled = await state.applies.reconcile(
+      lost.mutation?.receipt?.reference as string,
+      createQueueReconciliationReader({
+        client: context.registry.adapter("lidarr")?.client as never,
+        application: "lidarr",
+        intent: "remove_pending",
+        targets: reconciliationTargetsFor(validated()),
+      }),
+    );
+    expect(reconciled.status === "reconciled" && reconciled.record.state).toBe("succeeded");
   });
 
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
