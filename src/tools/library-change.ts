@@ -1119,12 +1119,21 @@ function itemObservations(
   application: MediaApplication,
   items: readonly ItemValidation[],
 ): readonly ReadSetObservation[] {
+  const profile = mediaApplicationProfiles[application];
   return items.map((item) => ({
     key: `media:${item.reference}`,
     value:
-      item.status === "ok"
-        ? recordState(application, item.resource, item.seasonNumber)
-        : { unreadable: item.error.code },
+      item.status !== "ok"
+        ? { unreadable: item.error.code }
+        : // Where the pending-add guard reads a record's title, the title it is
+          // filed under is part of what the plan rests on: one filed under
+          // another since was guarded against a different title.
+          profile.pendingAddOptions && item.kind !== profile.record.kind
+          ? {
+              ...recordState(application, item.resource, item.seasonNumber),
+              [profile.record.field]: titleIdOf(item.resource, profile) ?? null,
+            }
+          : recordState(application, item.resource, item.seasonNumber),
   }));
 }
 
@@ -2206,13 +2215,17 @@ async function applyItems(
       try {
         const reread = await write.confirm(invocation.adapter.client);
         confirmed.set(write.path, reread);
-        // A re-read finding none of the records changed does not prove the
-        // answered request did nothing: another client may have put them back
-        // before it ran. So the receipt stays open rather than retryable.
-        if (reread.size === 0) {
+        // A re-read finding a record unchanged does not prove the answered
+        // request left it alone: another client may have put it back before
+        // the re-read ran. So any record it names and does not find changed
+        // leaves the receipt open, whatever the others show.
+        const named = context.items.filter(
+          (item) => item.status === "ok" && item.changed && item.resourcePath === write.path,
+        );
+        if (named.some((item) => item.status === "ok" && !reread.has(item.id))) {
           unresolved ??= conflict(
             invocation,
-            "the application answered the change, but a re-read shows none of it in effect, so what it did is not known",
+            "the application answered the change, but a re-read shows some of it not in effect, so what it did is not known",
           );
         }
       } catch (error) {

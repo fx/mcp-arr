@@ -375,10 +375,11 @@ describe("Lidarr monitoring", () => {
       albumIds: [albumOne, albumTwo],
       monitored: false,
     });
-    expect(applied.status).toBe("partial");
     expect(applied.applications[0]?.items?.map((item) => item.status)).toEqual(["ok", "error"]);
-    // One album did change, so the receipt is not one a repeat may re-send.
-    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    // The unchanged album may have been changed and put back before the
+    // re-read, so what the request did to it is not known, and the receipt
+    // stays open rather than settling as a success.
+    expect(applied.mutation?.receipt?.state).toBe("outcome_unknown");
     expect(lidarr.albums().find((album) => album.id === albumTwo)?.monitored).toBe(true);
   });
 
@@ -831,6 +832,32 @@ describe("what a Lidarr monitoring change or edit rests on", () => {
     expect(bodyOf(sent("PUT", `artist/${recordedArtist}`)[0])).toMatchObject({
       metadataProfileId: requested,
     });
+  });
+
+  it("refuses a monitoring plan once an album moves between two of the artists it touches", async () => {
+    const artist = await artistRecord();
+    // A third recorded album filed under another recorded artist, so the
+    // selection touches two artists that both stay touched whichever of them
+    // the first album is under: an unobserved state.
+    lidarr.patchAlbum(65, { artistId: 1 });
+    const moving = await albumRecord(albumOne, artist.reference);
+    const staying = await albumRecord(albumTwo, artist.reference);
+    const elsewhere = await albumRecord(65, (await artistRecord("1")).reference);
+    const planned = await change({
+      intent: "set_monitoring",
+      mode: "plan",
+      items: [moving.reference, staying.reference, elsewhere.reference],
+      monitored: false,
+    });
+    expect(planned.status).toBe("ok");
+    // The first album filed under the other selected artist since.
+    lidarr.patchAlbum(albumOne, { artistId: 1 });
+    const before = lidarr.requests.length;
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+
+    expect(errorCode(applied)).toBe("stale_plan");
+    expect(writesSince(before)).toEqual([]);
   });
 
   it("refuses an album that names no usable artist, and still changes the album beside it", async () => {
