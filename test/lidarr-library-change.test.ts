@@ -1265,6 +1265,48 @@ describe("the Lidarr deletion matrix", () => {
     expect(outcome(timedOut).error).toMatchObject({ code: "timeout", recoverable: true });
     expect(lidarr.writes).toEqual([]);
   });
+
+  it("refuses a mixed deletion with the artist read's own error, not as the overlap", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const args = {
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference, artist.reference],
+      deleteFiles: false,
+      addImportListExclusion: true,
+    };
+
+    lidarr.fail({
+      method: "GET",
+      route: `artist/${recordedArtist}`,
+      status: 503,
+      body: {},
+      times: 1,
+    });
+    const unavailable = await change(args);
+    // The read's own failure, not the overlap the selection would otherwise be.
+    expect(outcome(unavailable).error?.code).toBe("unexpected_response");
+    expect(outcome(unavailable).error?.message).not.toContain("name one or the other");
+
+    // A client whose deadline the artist's read outlasts, on the same workflow
+    // state so the references still resolve.
+    context = createTestToolContext({
+      environment: { ...lidarrInstanceEnvironment(lidarr), ARR_UPSTREAM_TIMEOUT_MS: "200" },
+      state: context.state,
+    });
+    lidarr.fail({
+      method: "GET",
+      route: `artist/${recordedArtist}`,
+      status: 200,
+      body: {},
+      times: 1,
+      delayMs: 1_000,
+    });
+    const timedOut = await change(args);
+    expect(outcome(timedOut).error).toMatchObject({ code: "timeout", recoverable: true });
+    expect(lidarr.writes).toEqual([]);
+  });
 });
 
 describe("Lidarr paths kept as written", () => {

@@ -1468,6 +1468,8 @@ async function readDeletePreconditions(
   // reference, before it is read, so one whose read fails still counts.
   const selectedTitles = new Set<number>();
   const childTitles = new Set<number>();
+  // The selected titles whose own read failed, by that read's failure.
+  const unreadTitles = new Map<number, ToolError>();
   // A record below a title whose own record names no title, and one whose read
   // established neither its title nor that it is gone.
   let unfiledChild = false;
@@ -1504,6 +1506,9 @@ async function readDeletePreconditions(
       // A 404 establishes that the record is gone, and so under no title.
       if (child && !(isUpstreamError(error) && error.kind === "not-found")) {
         unreadChild ??= failure;
+      }
+      if (checked.value === profile.record.kind) {
+        unreadTitles.set(identity.value.id, failure);
       }
       items.push({ reference, error: failure, observation: unreadable(failure) });
       continue;
@@ -1590,8 +1595,14 @@ async function readDeletePreconditions(
   // would depend on which request went first: the title's would remove the
   // record under it, and that record's own deletion — with whatever exclusion
   // it asked for — would then fail. It is refused whole, nothing sent, for the
-  // caller to name one or the other.
-  if ([...childTitles].some((id) => selectedTitles.has(id))) {
+  // caller to name one or the other. A title whose own read failed refuses it
+  // with that failure instead, so whether retrying can help is kept.
+  const overlap = [...childTitles].find((id) => selectedTitles.has(id));
+  if (overlap !== undefined) {
+    const unread = unreadTitles.get(overlap);
+    if (unread !== undefined) {
+      return blocked(unread);
+    }
     return blocked(
       invalid(
         invocation,
