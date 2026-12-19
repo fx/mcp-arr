@@ -75,7 +75,7 @@ function configuredDefaults(defaults: MediaDefaults, kind: DeclaredKind): MediaK
 
 /** Warned when an existing-title add sends a record under a title the application does not monitor. */
 const unmonitoredParentWarning =
-  "its artist is not monitored, so it will not be searched for again until the artist is";
+  "its artist is not monitored, so no search for it runs until the artist is, and it has to be searched for again then";
 
 /** Warned when a record was monitored but the search for it could not be started. */
 const searchNotStartedWarning =
@@ -101,7 +101,7 @@ function succeeded(
   return {
     kind: request.kind,
     id: request.id,
-    title: candidate.title,
+    title: declaredKindProfiles[request.kind].identity.titleOfCandidate(candidate),
     outcome,
     ...(resolution === undefined ? {} : { resolution }),
     warnings: [...warnings],
@@ -664,17 +664,20 @@ async function decideChild(
   const parentKind = route.add.parent;
   const client = adapter.client;
 
-  const record = await attempt(kind, () => route.library.read(client, request.id));
+  const record = await attempt(kind, () => readChild(adapter, request, candidate));
   if (!record.ok) {
     return failed(record.error);
   }
-  if (record.value !== undefined && route.library.held(record.value)) {
-    return succeeded(request, candidate, "already_in_library", undefined);
+  const stored = record.value;
+  if (stored === undefined && candidate.existingId !== undefined) {
+    // The lookup holds a record the library cannot be read for: nothing is
+    // created beside it.
+    return failed(mediaError(kind, "unexpected_response"));
   }
-  if (record.value !== undefined) {
-    // Held unmonitored: monitored under the title it is filed under, whose
-    // claim and settled state decide it, not the one the lookup names.
-    const filed = record.value.parent;
+  if (stored !== undefined) {
+    // A held record is decided under the title it is filed under, whose claim
+    // and settled state decide it, not the one the lookup names.
+    const filed = stored.record.parent;
     if (filed?.externalId === undefined) {
       return failed(mediaError(kind, "unexpected_response"));
     }
@@ -682,10 +685,13 @@ async function decideChild(
     if (missing !== undefined) {
       return missing;
     }
+    if (stored.held) {
+      return succeeded(request, candidate, "already_in_library", undefined);
+    }
     const title = await settledTitle(adapter, kind, parentKind, filed.id, filed.externalId);
     return "error" in title
       ? failed(title.error)
-      : monitorChild(adapter, request, candidate, record.value, title.warnings);
+      : monitorChild(adapter, request, candidate, stored.record, title.warnings);
   }
 
   const found = await attempt(kind, () => findTitle(client, route.application, parentId));
@@ -741,6 +747,22 @@ async function settledTitle(
     resource: title.value,
     warnings: title.value.monitored === false ? [unmonitoredParentWarning] : [],
   };
+}
+
+/**
+ * The record of a child title the library holds, read under its id as the
+ * source spells it, which the read asks for in its canonical form too, and
+ * whether the kind counts it as held, which a record that does not say
+ * refuses.
+ */
+async function readChild(
+  adapter: ApplicationAdapter,
+  request: AddRequest,
+  candidate: LookupCandidate,
+): Promise<{ readonly record: LibraryTitle; readonly held: boolean } | undefined> {
+  const { library } = declaredKindProfiles[request.kind];
+  const record = await library.read(adapter.client, String(candidate.metadataId));
+  return record === undefined ? undefined : { record, held: library.held(record) };
 }
 
 /** Where an added record is filed: under a title the library holds, or with a new one. */
@@ -826,9 +848,8 @@ async function settleChild(
   failure: MediaError | undefined,
   warnings: readonly string[],
 ): Promise<DeclaredAddResult> {
-  const route = declaredKindProfiles[request.kind];
-  const reread = await attempt(request.kind, () => route.library.read(adapter.client, request.id));
-  const held = reread.ok && reread.value !== undefined && route.library.held(reread.value);
+  const reread = await attempt(request.kind, () => readChild(adapter, request, candidate));
+  const held = reread.ok && reread.value?.held === true;
   if (!held) {
     return failed(failure ?? mediaError(request.kind, "unexpected_response"));
   }
@@ -858,18 +879,39 @@ async function monitorChild(
   if (monitoring === undefined || name === undefined) {
     return failed(mediaError(kind, "unsupported_capability"));
   }
+  // An answer that proves the write was refused is final; any other answer,
+  // accepted or lost, is confirmed by reading the record again.
+  let failure: MediaError | undefined;
   try {
     await adapter.client.put(monitoring.route, monitoring.body([record.id], true));
   } catch (error) {
-    return failed(mediaErrorFor(kind, error));
+    failure = mediaErrorFor(kind, error);
+    if (toolErrorProvesNoEffect(failure.code)) {
+      return failed(failure);
+    }
   }
+  const confirmed = await attempt(kind, () => readChild(adapter, request, candidate));
+  if (confirmed.ok && confirmed.value?.held !== true) {
+    return failed(failure ?? mediaError(kind, "unexpected_response"));
+  }
+  // Monitored, or perhaps monitored: either way it is searched for now, since
+  // a retry finding it monitored would report it in the library and start
+  // nothing.
   try {
     await startSearchCommand(adapter.client, route.application, search, name);
   } catch {
-    return {
-      ...succeeded(request, candidate, "added", undefined, [...warnings, searchNotStartedWarning]),
-      errors: [mediaError(kind, "partial_failure")],
-    };
+    return confirmed.ok
+      ? {
+          ...succeeded(request, candidate, "added", undefined, [
+            ...warnings,
+            searchNotStartedWarning,
+          ]),
+          errors: [mediaError(kind, "partial_failure")],
+        }
+      : failed(failure ?? confirmed.error);
+  }
+  if (!confirmed.ok) {
+    return failed(failure ?? confirmed.error);
   }
   return succeeded(request, candidate, "added", undefined, warnings);
 }

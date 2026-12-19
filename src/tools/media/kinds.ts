@@ -3,6 +3,7 @@ import type { SearchStartRequest } from "../../adapters/acquisition/requests.js"
 import type { QueueItem } from "../../adapters/activity/model.js";
 import {
   type ConfigurationRecord,
+  type LookupCandidate,
   lookupApplications,
   lookupProfiles,
   recordApplications,
@@ -47,6 +48,7 @@ import {
   titleKinds,
 } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
+import { UpstreamError } from "../../http/errors.js";
 import type { MonitorSelection, NewItemMonitorSelection } from "../schemas/library.js";
 import { profileResolution, type QualityAxis } from "./resolution.js";
 import type { AddInput, SearchAgainInput } from "./schemas.js";
@@ -96,6 +98,8 @@ export interface KindIdentity<TId extends TitleId = TitleId> {
   of(result: LookupResult): TId | undefined;
   /** How a result names a lookup result, as upstream text: an album names its artist too. */
   titleOf(result: LookupResult): string;
+  /** The same, for the candidate an add re-reads from the lookup. */
+  titleOfCandidate(candidate: LookupCandidate): string;
 }
 
 /** How a kind's titles are read from the library, and which of them it holds. */
@@ -109,6 +113,13 @@ export interface KindLibrary<TId extends TitleId = TitleId> {
   held(title: LibraryTitle): boolean;
   /** Of the records some lookup results already are, by library identifier, those it holds. */
   heldOf(client: UpstreamClient, ids: readonly number[]): Promise<ReadonlySet<number>>;
+  /**
+   * Of some lookup results the lookup did not mark as library records, by
+   * metadata identifier, those the library holds: for a kind whose lookup
+   * marks a record only under the spelling of its id it was asked with, or
+   * only under the title it now names. Absent where the lookup's mark decides.
+   */
+  heldUnmarked?(client: UpstreamClient, ids: readonly TId[]): Promise<ReadonlySet<TId>>;
 }
 
 /** What a title of a kind is counted, searched, and claimed by. */
@@ -338,6 +349,9 @@ function titleRecordLibrary<TId extends TitleId>(record: TitleRecordKind): KindL
 /** The title a lookup result is, as it names itself. */
 const ownTitle = (result: LookupResult) => result.title;
 
+/** The title a lookup candidate is, as it names itself. */
+const ownCandidateTitle = (candidate: LookupCandidate) => candidate.title;
+
 /** The application's episodes, which a kind counted by episode cannot be served without. */
 function requireEpisodes(profile: MediaApplicationProfile): MediaRecordKind {
   const episodes = episodesOf(profile);
@@ -368,6 +382,7 @@ const movie: PublishedKindProfile = declareKind("movie", "radarr", ({ served }) 
     schema: titleIdSchema,
     of: (result) => (served(result) ? result.radarr.tmdbId : undefined),
     titleOf: ownTitle,
+    titleOfCandidate: ownCandidateTitle,
   },
   library: titleRecordLibrary(movieRecord),
   units: {
@@ -426,6 +441,7 @@ const series: PublishedKindProfile = declareKind("series", "sonarr", ({ served, 
       schema: titleIdSchema,
       of: (result) => (served(result) ? result.sonarr.tvdbId : undefined),
       titleOf: ownTitle,
+      titleOfCandidate: ownCandidateTitle,
     },
     library: titleRecordLibrary("series"),
     units: {
@@ -538,6 +554,40 @@ function musicUnits(application: MediaApplication): Omit<KindUnits, "claimKey" |
   };
 }
 
+/**
+ * The album library. The application keeps an unmonitored record of every
+ * album its metadata profile admits for an artist it holds, so holding a
+ * record is not having the album; being after it is, and a record that does
+ * not say whether it is monitored is an answer this server cannot read.
+ */
+function albumLibrary(application: MediaApplication): KindLibrary<string> {
+  const held = (title: LibraryTitle): boolean => {
+    if (typeof title.monitored !== "boolean") {
+      throw new UpstreamError("unexpected-response", { application, operation: "album" });
+    }
+    return title.monitored;
+  };
+  const read = async (client: UpstreamClient, id: string) =>
+    (await readAlbumTitles(client, { foreignAlbumId: id }))[0];
+  return {
+    read,
+    held,
+    heldOf: async (client, ids) =>
+      new Set(
+        (await readAlbumTitles(client, { albumIds: ids })).filter(held).map((title) => title.id),
+      ),
+    heldUnmarked: async (client, ids) => {
+      const found = await Promise.all(
+        ids.map(async (id) => {
+          const title = await read(client, id);
+          return title !== undefined && held(title) ? [id] : [];
+        }),
+      );
+      return new Set(found.flat());
+    },
+  };
+}
+
 /** A music kind narrows its title by nothing: an artist or an album is searched whole. */
 const wholeTitle = (): UnitScope => ({
   fields: {},
@@ -558,8 +608,24 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
           ? musicBrainzIdOf(result.lidarr.musicBrainzId)
           : undefined,
       titleOf: ownTitle,
+      titleOfCandidate: ownCandidateTitle,
     },
-    library: titleRecordLibrary(record),
+    library: {
+      ...titleRecordLibrary(record),
+      // Asked for by its id, bounded, as its lookup can leave it unmarked.
+      heldUnmarked: async (client, ids) => {
+        const findTitle = profile.findTitle;
+        const found = await Promise.all(
+          ids.map(async (id) =>
+            findTitle !== undefined &&
+            (await findTitle(client, profile.application, id)) !== undefined
+              ? [id]
+              : [],
+          ),
+        );
+        return new Set(found.flat());
+      },
+    },
     units: {
       ...musicUnits(profile.application),
       read: async (client, title) =>
@@ -605,20 +671,18 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
       served(result) && result.lidarr.kind === "album"
         ? (albumTitle(result.lidarr.artistName, result.title) ?? result.title)
         : result.title,
+    titleOfCandidate: (candidate) => {
+      const artist = candidate.resource.artist;
+      const name =
+        typeof artist === "object" && artist !== null && "artistName" in artist
+          ? artist.artistName
+          : undefined;
+      return (
+        albumTitle(typeof name === "string" ? name : undefined, candidate.title) ?? candidate.title
+      );
+    },
   },
-  library: {
-    read: async (client, id) => (await readAlbumTitles(client, { foreignAlbumId: id }))[0],
-    // The application keeps an unmonitored record of every album its
-    // metadata profile admits for an artist it holds, so holding a record is
-    // not having the album; being after it is.
-    held: (title) => title.monitored === true,
-    heldOf: async (client, ids) =>
-      new Set(
-        (await readAlbumTitles(client, { albumIds: ids }))
-          .filter((title) => title.monitored === true)
-          .map((title) => title.id),
-      ),
-  },
+  library: albumLibrary(profile.application),
   units: {
     ...musicUnits(profile.application),
     read: async (_client, title) => [albumUnit(title, title.parent?.monitored)],

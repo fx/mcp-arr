@@ -263,6 +263,8 @@ describe("adding an album", () => {
 
     expect(codes(result)).toEqual([]);
     expect(result).toMatchObject({ kind: "album", id: newAlbum, outcome: "added" });
+    // Named with its artist, as a find names it.
+    expect(result.title).toBe("Example Title 4 – Example Title 3");
     const [posted, ...more] = sent("POST", "album");
     expect(more).toEqual([]);
     expect(sent("POST", "artist")).toEqual([]);
@@ -356,7 +358,7 @@ describe("adding an album", () => {
     expect(codes(result)).toEqual([]);
     expect(result.outcome).toBe("added");
     expect(result.warnings).toEqual([
-      "its artist is not monitored, so it will not be searched for again until the artist is",
+      "its artist is not monitored, so no search for it runs until the artist is, and it has to be searched for again then",
     ]);
     expect(writesSince(0).map((write) => [write.method, write.route, write.body])).toEqual([
       ["PUT", "album/monitor", { albumIds: [heldAlbumId], monitored: true }],
@@ -503,7 +505,7 @@ describe("music adds of one artist, one at a time", () => {
     expect(codes(added)).toEqual([]);
     expect(added.outcome).toBe("added");
     expect(added.warnings).toEqual([
-      "its artist is not monitored, so it will not be searched for again until the artist is",
+      "its artist is not monitored, so no search for it runs until the artist is, and it has to be searched for again then",
     ]);
     expect(lidarr.writes.map((write) => `${write.method} ${write.route}`)).toEqual([
       `PUT artist/${heldArtistId}`,
@@ -561,6 +563,11 @@ describe("a music find whose membership read fails", () => {
       { status: 503, body: {}, code: "unexpected_response" },
       { status: 200, body: [{ id: "not-an-id" }], code: "unexpected_response" },
     ]) {
+      // A fresh instance each time, so no read still in flight from the
+      // last search meets this failure.
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      context = mediaContext();
       lidarr.fail({
         method: "GET",
         route: "album",
@@ -573,5 +580,214 @@ describe("a music find whose membership read fails", () => {
       expect(result.titles).toEqual([]);
       expect(result.errors.map((error) => error.code)).toEqual([failure.code]);
     }
+  });
+});
+
+describe("what a music find and add rest on", () => {
+  /** The recorded candidate of an album id, as an album lookup would answer it. */
+  async function albumCandidate(id: string): Promise<Row> {
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", "album/lookup")))
+      .body as Row[];
+    const found = recorded.find((record) => record.foreignAlbumId === id);
+    if (found === undefined) {
+      throw new Error(`No recorded candidate ${id}`);
+    }
+    return found;
+  }
+
+  it("decides a monitored album under the artist it is filed under, after an arr write to that artist", async () => {
+    // Album 63, filed under artist 17, offered by a lookup nesting artist 18:
+    // an unobserved state built from recorded records.
+    const other = lidarr.artists().find((record) => record.id === 18);
+    lidarr.fail({
+      method: "GET",
+      route: "album/lookup",
+      status: 200,
+      body: [
+        { ...(await albumCandidate(heldAlbum)), id: heldAlbumId, artistId: 18, artist: other },
+      ],
+    });
+    const arr = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr), state });
+    const query = findToolDefinition("arr_library_query") as ToolDefinition;
+    const change = findToolDefinition("arr_library_change") as ToolDefinition;
+    const artists = await query.handle(
+      arr,
+      query.inputSchema.parse({ view: "artists", applications: ["lidarr"] }),
+    );
+    const artist = (
+      artists.applications[0]?.data as { items: { id: string; reference: string }[] }
+    ).items.find((item) => item.id === String(heldArtistId));
+    const albums = await query.handle(
+      arr,
+      query.inputSchema.parse({
+        view: "albums",
+        artist: artist?.reference,
+        applications: ["lidarr"],
+      }),
+    );
+    const album = (
+      albums.applications[0]?.data as { items: { id: string; reference: string }[] }
+    ).items.find((item) => item.id === String(heldAlbumId));
+    lidarr.delayWrites(40);
+
+    const unmonitoring = change.handle(
+      arr,
+      change.inputSchema.parse({
+        intent: "set_monitoring",
+        mode: "apply",
+        items: [album?.reference],
+        monitored: false,
+      }),
+    );
+    for (let tries = 0; tries < 200 && sent("PUT", "album/monitor").length === 0; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const added = await add("album", heldAlbum);
+    expect((await unmonitoring).status).toBe("ok");
+
+    // The add waited on artist 17's claim, found the album the write left
+    // unmonitored, and monitored it again rather than calling it held.
+    expect(added.outcome).toBe("added");
+    expect(
+      lidarr.writes.map((write) => [
+        write.route,
+        (write.body as Row).monitored ?? (write.body as Row).name,
+      ]),
+    ).toEqual([
+      ["album/monitor", false],
+      ["album/monitor", true],
+      ["command", "AlbumSearch"],
+    ]);
+  });
+
+  it("publishes no candidate whose id is not one its kind admits", async () => {
+    // An album candidate whose id is a credential URL: an unobserved state.
+    lidarr.queueAlbumCandidates([
+      [
+        {
+          ...(await albumCandidate(newAlbum)),
+          foreignAlbumId: "http://user:secret-token@lidarr.example.invalid",
+        },
+      ],
+    ]);
+    const result = await findTitles(context, { text: "Example", kind: "album" });
+
+    expect(result.titles).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain("secret-token");
+  });
+
+  it("finds a held album the lookup leaves unmarked, and an unmarked held artist, in the library", async () => {
+    // Lookups answering a held album and a held artist without the library's
+    // id: unobserved states built from recorded records.
+    const { id: _id, ...unmarked } = await albumCandidate(heldAlbum);
+    lidarr.fail({ method: "GET", route: "album/lookup", status: 200, body: [unmarked] });
+    const albums = await findTitles(context, { text: heldAlbum, kind: "album" });
+    expect(albums.titles).toEqual([expect.objectContaining({ id: heldAlbum, in_library: true })]);
+
+    const artist = lidarr.artists().find((record) => record.id === heldArtistId);
+    const { id: _artistId, ...unmarkedArtist } = artist ?? {};
+    lidarr.fail({ method: "GET", route: "artist/lookup", status: 200, body: [unmarkedArtist] });
+    const artists = await findTitles(context, {
+      text: String(artist?.foreignArtistId),
+      kind: "artist",
+    });
+    expect(artists.titles).toEqual([
+      expect.objectContaining({ id: artist?.foreignArtistId, in_library: true }),
+    ]);
+  });
+
+  it("reads a held album under the id as the source spells it, and creates nothing the lookup says is held", async () => {
+    // Album 63 stored under an upper-cased id, which a lookup of its id
+    // answers in that spelling: an unobserved state.
+    const lettered = "00000000-0000-4000-800a-00000000000a";
+    lidarr.patchAlbum(heldAlbumId, { foreignAlbumId: lettered.toUpperCase() });
+    lidarr.fail({
+      method: "GET",
+      route: "album/lookup",
+      status: 200,
+      body: [
+        {
+          ...(await albumCandidate(heldAlbum)),
+          foreignAlbumId: lettered.toUpperCase(),
+          id: heldAlbumId,
+          artistId: heldArtistId,
+          artist: lidarr.artists().find((record) => record.id === heldArtistId),
+        },
+      ],
+      times: 2,
+    });
+    expect((await add("album", lettered)).outcome).toBe("already_in_library");
+    expect(writesSince(0)).toEqual([]);
+
+    // A lookup marking an album held that no read of the library finds.
+    lidarr.fail({
+      method: "GET",
+      route: "album/lookup",
+      status: 200,
+      body: [{ ...(await albumCandidate(newAlbum)), id: 999_999 }],
+      times: 2,
+    });
+    expect(codes(await add("album", newAlbum))).toEqual(["unexpected_response"]);
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it("refuses an album whose record does not say whether it is monitored, in an add and a find", async () => {
+    // Album 63 answered with no monitored flag: an unobserved state.
+    lidarr.patchAlbum(heldAlbumId, { monitored: null });
+
+    expect(codes(await add("album", heldAlbum))).toEqual(["unexpected_response"]);
+    const found = await findTitles(context, { text: heldAlbum, kind: "album" });
+    expect(found.errors.map((error) => error.code)).toEqual(["unexpected_response"]);
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it("monitors an album only once a read confirms it, searching only then", async () => {
+    lidarr.patchAlbum(heldAlbumId, { monitored: false });
+    // The monitoring write answered but applied to nothing: an unobserved state.
+    lidarr.monitorOnly([]);
+
+    const unapplied = await add("album", heldAlbum);
+    expect(codes(unapplied)).toEqual(["unexpected_response"]);
+    expect(sent("POST", "command")).toEqual([]);
+    lidarr.monitorOnly(undefined);
+
+    // The write applied and its answer lost: confirmed by the read, and
+    // searched for.
+    lidarr.onRequest((request) => {
+      if (request.method === "PUT" && request.route === "album/monitor") {
+        lidarr.loseWriteAnswers(true);
+      } else if (request.method === "POST") {
+        lidarr.loseWriteAnswers(false);
+      }
+      return undefined;
+    });
+    const lost = await add("album", heldAlbum);
+    expect(codes(lost)).toEqual([]);
+    expect(lost.outcome).toBe("added");
+    expect(sent("POST", "command")).toHaveLength(1);
+  });
+
+  it("searches for an album whose monitoring cannot be confirmed, so a retry that finds it held has searched", async () => {
+    lidarr.patchAlbum(heldAlbumId, { monitored: false });
+    // The monitoring write's answer lost, and the read that would confirm it
+    // failing once: an unobserved state.
+    lidarr.onRequest((request) => {
+      if (request.method === "PUT" && request.route === "album/monitor") {
+        lidarr.loseWriteAnswers(true);
+        lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 1 });
+      } else if (request.method === "POST") {
+        lidarr.loseWriteAnswers(false);
+      }
+      return undefined;
+    });
+
+    const unknown = await add("album", heldAlbum);
+    expect(unknown.outcome).toBeUndefined();
+    expect(unknown.errors.length).toBe(1);
+    expect(sent("POST", "command")).toHaveLength(1);
+
+    const before = lidarr.requests.length;
+    expect((await add("album", heldAlbum)).outcome).toBe("already_in_library");
+    expect(writesSince(before)).toEqual([]);
   });
 });

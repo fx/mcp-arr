@@ -35,12 +35,15 @@ type KindSearch =
   | { readonly ok: true; readonly titles: readonly DeclaredFoundTitle[] }
   | { readonly ok: false; readonly error: MediaError };
 
-/** The metadata identifier a lookup result carries for its kind, where it is a usable one. */
+/**
+ * The metadata identifier a lookup result carries for its kind, where the
+ * kind's own identity admits it: anything else — a value that is no id, or
+ * text that is not one, a credential among them — is never published.
+ */
 function metadataId(kind: DeclaredKind, result: LookupResult): TitleId | undefined {
-  const id = declaredKindProfiles[kind].identity.of(result);
-  return typeof id === "string" || (id !== undefined && Number.isSafeInteger(id) && id > 0)
-    ? id
-    : undefined;
+  const { identity } = declaredKindProfiles[kind];
+  const id = identity.schema.safeParse(identity.of(result));
+  return id.success ? id.data : undefined;
 }
 
 /**
@@ -68,21 +71,24 @@ function foundTitle(
   context: MediaContext,
   kind: DeclaredKind,
   result: LookupResult,
-  held: ReadonlySet<number>,
-): DeclaredFoundTitle | undefined {
+):
+  | { readonly result: LookupResult; readonly found: Omit<DeclaredFoundTitle, "in_library"> }
+  | undefined {
   const id = metadataId(kind, result);
   const title = publishedText(context, declaredKindProfiles[kind].identity.titleOf(result));
   if (id === undefined || title === undefined) {
     return undefined;
   }
   return {
-    kind,
-    id,
-    title,
-    ...(result.year !== undefined && Number.isSafeInteger(result.year) && result.year > 0
-      ? { year: result.year }
-      : {}),
-    in_library: result.existing !== undefined && held.has(Number(result.existing.id)),
+    result,
+    found: {
+      kind,
+      id,
+      title,
+      ...(result.year !== undefined && Number.isSafeInteger(result.year) && result.year > 0
+        ? { year: result.year }
+        : {}),
+    },
   };
 }
 
@@ -116,22 +122,39 @@ async function searchKind(
   if (outcome.data.view !== "lookup") {
     return { ok: false, error: mediaError(kind, "unexpected_response") };
   }
+  const found = outcome.data.items
+    .map((result) => foundTitle(context, kind, result))
+    .filter((entry) => entry !== undefined)
+    .slice(0, maxFoundTitlesPerKind);
   // A result the library already has a record of is in it only where the kind
-  // counts that record as held.
-  const existing = outcome.data.items.flatMap((result) =>
+  // counts that record as held; one the lookup left unmarked is asked for by
+  // its id, where the kind's lookup can leave a held one so. Either read fails
+  // this kind alone, as its lookup would.
+  const existing = found.flatMap(({ result }) =>
     result.existing === undefined ? [] : [Number(result.existing.id)],
   );
-  // The membership read fails this kind alone, as its lookup would.
+  const unmarked = found.flatMap(({ result, found }) =>
+    result.existing === undefined ? [found.id] : [],
+  );
   let held: ReadonlySet<number>;
+  let heldUnmarked: ReadonlySet<TitleId>;
   try {
-    held = await declared.library.heldOf(served.adapter.client, existing);
+    [held, heldUnmarked] = await Promise.all([
+      declared.library.heldOf(served.adapter.client, existing),
+      declared.library.heldUnmarked === undefined || unmarked.length === 0
+        ? new Set<TitleId>()
+        : declared.library.heldUnmarked(served.adapter.client, unmarked),
+    ]);
   } catch (error) {
     return { ok: false, error: mediaErrorFor(kind, error) };
   }
-  const titles = outcome.data.items
-    .map((result) => foundTitle(context, kind, result, held))
-    .filter((title): title is DeclaredFoundTitle => title !== undefined)
-    .slice(0, maxFoundTitlesPerKind);
+  const titles = found.map(({ result, found }) => ({
+    ...found,
+    in_library:
+      result.existing === undefined
+        ? heldUnmarked.has(found.id)
+        : held.has(Number(result.existing.id)),
+  }));
   return { ok: true, titles };
 }
 
