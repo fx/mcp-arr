@@ -230,6 +230,19 @@ export function scrubLabel(
 }
 
 /**
+ * {@link scrubLabel} for a label that is shown and nothing else — never
+ * matched, translated, or sent back upstream — withheld whole where it quotes a
+ * configured API key.
+ */
+export function scrubShownLabel(
+  value: string | null | undefined,
+  known: readonly string[],
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  return publishableText(value, withhold, (label) => scrubLabel(label, known));
+}
+
+/**
  * The same, for the two fields whose values carry a path separator by design.
  *
  * A Prowlarr category is `TV/HD` and a custom format can be `Repack/Proper`, so
@@ -467,24 +480,20 @@ function releaseDetail(
   });
 }
 
-export type ReleaseBaseOptions = {
+export interface ReleaseBaseOptions {
   readonly detail: ReleaseDetailLevel;
+  /**
+   * Whether this application judges a release. Passed rather than inferred so
+   * that an application which reports no decision publishes none, instead of an
+   * empty rejection list that would read as an approval.
+   */
+  readonly decided: boolean;
+  /** Whether a rejection's reason or a shown label quotes a configured API key. */
+  readonly withhold: ConfiguredKeyCheck;
   readonly categories?: readonly string[] | undefined;
   /** The application's own protocol words, where it does not write the normalized ones. */
   readonly protocols?: MediaProtocolWords;
-} & (
-  | {
-      /**
-       * Whether this application judges a release. Passed rather than inferred
-       * so that an application which reports no decision publishes none,
-       * instead of an empty rejection list that would read as an approval.
-       */
-      readonly decided: true;
-      /** Whether a rejection's reason quotes a configured API key. */
-      readonly withhold: ConfiguredKeyCheck;
-    }
-  | { readonly decided: false }
-);
+}
 
 /**
  * Maps the half of a release every application describes the same way.
@@ -512,7 +521,10 @@ export function mapReleaseBase(
   const known = [record.guid];
   return {
     title: record.title,
-    indexer: { id: count(record.indexerId), name: scrubLabel(record.indexer, known) },
+    indexer: {
+      id: count(record.indexerId),
+      name: scrubShownLabel(record.indexer, known, options.withhold),
+    },
     protocol: releaseProtocol(record.protocol, options.protocols),
     quality: releaseQuality(record.quality, known),
     languages: safeLabelList(

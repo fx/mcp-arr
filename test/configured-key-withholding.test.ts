@@ -1,12 +1,18 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { mapReleaseBase } from "../src/adapters/acquisition/parse.js";
+import type { ReleaseSearchRequest } from "../src/adapters/acquisition/requests.js";
+import { runReleaseSearch } from "../src/adapters/acquisition/service.js";
 import { maxMessageLength, safeUpstreamText } from "../src/adapters/activity/parse.js";
+import type { ActivityQueryRequest } from "../src/adapters/activity/requests.js";
+import { runActivityQuery } from "../src/adapters/activity/service.js";
 import { mapCandidate } from "../src/adapters/import/candidates.js";
+import type { ApplicationId } from "../src/applications.js";
 import { createUpstreamClient } from "../src/http/client.js";
 import { carriesSecret, withheldTextMarker } from "../src/http/secrets.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { activityFixture } from "./support/activity.js";
+import { libraryHarness } from "./support/library.js";
 import { createTestToolContext, jsonResponse, testApiKeys } from "./support/tool-context.js";
 
 /**
@@ -206,6 +212,9 @@ describe("withholding a message that carries a configured key", () => {
     expect(carriesSecret("refused: \u03bf\u03c3\u03b1", ["\u039f\u03a3"])).toBe(true);
     expect(carriesSecret("refused: RADARR-SECRET-KEY", [key])).toBe(true);
     expect(carriesSecret("refused: nothing", ["\u039f\u03a3"])).toBe(false);
+    // A capital sharp s lowercases to a sharp s on its own, though it
+    // uppercases no further, and the whole string's casings disagree with it.
+    expect(carriesSecret("\u1e9e\u03bf\u03c3\u03b1", ["\u00df\u039f\u03a3"])).toBe(true);
   });
 
   it("always withholds the client's own key, with no other key configured", () => {
@@ -232,5 +241,235 @@ describe("withholding a message that carries a configured key", () => {
         );
       }
     }
+  });
+});
+
+/**
+ * The labels an instance writes that are shown and nothing else: never
+ * matched, translated, or sent back upstream. Each one is planted with the
+ * application's own configured key — a short one no credential shape would
+ * catch — and the whole answer must not carry it.
+ */
+describe("display-only labels", () => {
+  /** Answers each route with its recorded body, changed by `plant`. */
+  async function respondWith(
+    application: ApplicationId,
+    routes: readonly string[],
+    plant: (route: string, body: unknown) => unknown,
+  ) {
+    const bodies = new Map<string, unknown>();
+    for (const route of routes) {
+      bodies.set(route, plant(route, await activityFixture(application, route)));
+    }
+    return (call: { url: URL }) => {
+      const route = call.url.pathname.replace(/^\/api\/v\d\//u, "");
+      const body = bodies.get(route);
+      return body === undefined ? jsonResponse({ message: "not found" }, 404) : jsonResponse(body);
+    };
+  }
+
+  /** Every record of a paged or bare-array body, changed by `change`. */
+  function eachRecord(body: unknown, change: (record: Record<string, unknown>) => unknown) {
+    if (Array.isArray(body)) {
+      return body.map((record) => change(record as Record<string, unknown>));
+    }
+    const paged = body as { records: Record<string, unknown>[] };
+    return { ...paged, records: paged.records.map(change) };
+  }
+
+  async function activityOf(
+    application: ApplicationId,
+    request: ActivityQueryRequest,
+    routes: readonly string[],
+    plant: (route: string, body: unknown) => unknown,
+  ): Promise<string> {
+    const harness = libraryHarness(application, await respondWith(application, routes, plant));
+    return JSON.stringify(await runActivityQuery(application, harness.client, request));
+  }
+
+  async function releasesOf(
+    application: ApplicationId,
+    request: ReleaseSearchRequest,
+    routes: readonly string[],
+    plant: (route: string, body: unknown) => unknown,
+  ): Promise<string> {
+    const harness = libraryHarness(application, await respondWith(application, routes, plant));
+    return JSON.stringify(await runReleaseSearch(application, harness.client, request));
+  }
+
+  const page = { pageSize: 25 };
+  const sonarrKey = testApiKeys.sonarr;
+
+  it("withholds a queue row's status title, indexer, and download client", async () => {
+    const published = await activityOf(
+      "sonarr",
+      { view: "queue", detail: "full", paging: page },
+      ["queue"],
+      (_, body) =>
+        eachRecord(body, (record) => ({
+          ...record,
+          statusMessages: [{ title: `Import failed ${sonarrKey}`, messages: [] }],
+          indexer: `Indexer ${sonarrKey}`,
+          downloadClient: `Client ${sonarrKey}`,
+        })),
+    );
+    expect(published).not.toContain(sonarrKey);
+    expect(published).toContain(withheldTextMarker);
+  });
+
+  it("withholds a history record's reason, indexer, and download client", async () => {
+    const published = await activityOf(
+      "sonarr",
+      { view: "history", detail: "full", paging: page },
+      ["history"],
+      (_, body) =>
+        eachRecord(body, (record) => ({
+          ...record,
+          data: {
+            ...(record.data as Record<string, unknown>),
+            reason: `Refused with ${sonarrKey}`,
+            indexer: `Indexer ${sonarrKey}`,
+            downloadClient: `Client ${sonarrKey}`,
+          },
+        })),
+    );
+    expect(published).not.toContain(sonarrKey);
+  });
+
+  it("withholds a blocklist record's indexer", async () => {
+    const published = await activityOf(
+      "sonarr",
+      { view: "blocklist", detail: "full", paging: page },
+      ["blocklist"],
+      (_, body) => eachRecord(body, (record) => ({ ...record, indexer: `Indexer ${sonarrKey}` })),
+    );
+    expect(published).not.toContain(sonarrKey);
+  });
+
+  it("withholds a health check's source", async () => {
+    const published = await activityOf(
+      "sonarr",
+      { view: "health", detail: "full", paging: page },
+      ["health"],
+      (_, body) => eachRecord(body, (record) => ({ ...record, source: `Source ${sonarrKey}` })),
+    );
+    expect(published).not.toContain(sonarrKey);
+  });
+
+  it("withholds a command's trigger", async () => {
+    const published = await activityOf(
+      "sonarr",
+      { view: "commands", detail: "full", paging: page },
+      ["command"],
+      (_, body) => eachRecord(body, (record) => ({ ...record, trigger: `by ${sonarrKey}` })),
+    );
+    expect(published).not.toContain(sonarrKey);
+  });
+
+  it("withholds a volume's label when its label or its path carries a key, falling back to neither", async () => {
+    for (const volume of [
+      { path: "/media/example", label: `Media ${sonarrKey}` },
+      { path: `/media/${sonarrKey}`, label: "Media" },
+      { path: `/media/${sonarrKey}`, label: "" },
+    ]) {
+      const published = await activityOf(
+        "sonarr",
+        { view: "disk_space", detail: "full", paging: page },
+        ["diskspace"],
+        () => [{ ...volume, freeSpace: 1, totalSpace: 2 }],
+      );
+      expect(published, volume.path).not.toContain(sonarrKey);
+      expect(published, volume.path).toContain(withheldTextMarker);
+    }
+  });
+
+  it("withholds a Prowlarr indexer's name in its statistics and a query's type in its history", async () => {
+    const prowlarrKey = testApiKeys.prowlarr;
+    const statistics = await activityOf(
+      "prowlarr",
+      { view: "indexer_statistics", detail: "full", paging: page },
+      ["indexerstats"],
+      (_, body) => {
+        const stats = body as { indexers: Record<string, unknown>[] };
+        return {
+          ...stats,
+          indexers: stats.indexers.map((indexer) => ({
+            ...indexer,
+            indexerName: `Indexer ${prowlarrKey}`,
+          })),
+        };
+      },
+    );
+    expect(statistics).not.toContain(prowlarrKey);
+
+    const history = await activityOf(
+      "prowlarr",
+      { view: "history", detail: "full", paging: page },
+      ["history"],
+      (_, body) =>
+        eachRecord(body, (record) => ({
+          ...record,
+          data: { ...(record.data as Record<string, unknown>), queryType: `q ${prowlarrKey}` },
+        })),
+    );
+    expect(history).not.toContain(prowlarrKey);
+  });
+
+  it("withholds a release's indexer name", async () => {
+    const published = await releasesOf(
+      "sonarr",
+      { target: "sonarr_episode", detail: "full", episodeId: 42, paging: page },
+      ["release"],
+      (_, body) => eachRecord(body, (record) => ({ ...record, indexer: `Indexer ${sonarrKey}` })),
+    );
+    expect(published).not.toContain(sonarrKey);
+    expect(published).toContain(withheldTextMarker);
+  });
+
+  it("withholds a Radarr release's edition", async () => {
+    const radarrKey = testApiKeys.radarr;
+    const published = await releasesOf(
+      "radarr",
+      { target: "radarr_movie", detail: "full", movieId: 8, paging: page },
+      ["release"],
+      (_, body) => eachRecord(body, (record) => ({ ...record, edition: `Cut ${radarrKey}` })),
+    );
+    expect(published).not.toContain(radarrKey);
+  });
+
+  it("withholds a Lidarr release's parsed artist and album", async () => {
+    const lidarrKey = testApiKeys.lidarr;
+    const published = await releasesOf(
+      "lidarr",
+      { target: "lidarr_album", detail: "full", albumId: 64, paging: page },
+      ["release", "indexerflag"],
+      (route, body) =>
+        route === "release"
+          ? eachRecord(body, (record) => ({
+              ...record,
+              artistName: `Artist ${lidarrKey}`,
+              albumTitle: `Album ${lidarrKey}`,
+            }))
+          : body,
+    );
+    expect(published).not.toContain(lidarrKey);
+  });
+
+  it("withholds the indexer names of a Prowlarr search, on its releases and its outcomes", async () => {
+    const prowlarrKey = testApiKeys.prowlarr;
+    const published = await releasesOf(
+      "prowlarr",
+      { target: "prowlarr_aggregate", detail: "full", term: "example", paging: page },
+      ["indexer", "indexerstatus", "search"],
+      (route, body) =>
+        route === "indexerstatus"
+          ? body
+          : eachRecord(body, (record) => ({
+              ...record,
+              ...(route === "indexer" ? { name: `Indexer ${prowlarrKey}` } : {}),
+              ...(route === "search" ? { indexer: `Indexer ${prowlarrKey}` } : {}),
+            })),
+    );
+    expect(published).not.toContain(prowlarrKey);
   });
 });

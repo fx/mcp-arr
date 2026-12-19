@@ -5,7 +5,7 @@ import { type AdapterPage, type PageWindow, projectPage } from "../library/pagin
 import { flag, parseUpstream, upstreamFlag, upstreamText } from "../library/parse.js";
 import { mediaApplicationProfiles } from "../media-application.js";
 import type { LidarrReleaseFields, ReleaseCandidate, ReleaseSearchItem } from "./model.js";
-import { cacheIdentity, mapReleaseBase, releaseSchema, scrubLabel } from "./parse.js";
+import { cacheIdentity, mapReleaseBase, releaseSchema, scrubShownLabel } from "./parse.js";
 import type { ReleaseDetailLevel, ReleaseRequestFor } from "./requests.js";
 
 /**
@@ -102,8 +102,8 @@ function mapRelease(
       searched,
       // Parsed out of the indexer's release name, so they are labels of the
       // same provenance as the release group and are scrubbed with it.
-      artistName: scrubLabel(record.artistName, [record.guid]),
-      albumTitle: scrubLabel(record.albumTitle, [record.guid]),
+      artistName: scrubShownLabel(record.artistName, [record.guid], withhold),
+      albumTitle: scrubShownLabel(record.albumTitle, [record.guid], withhold),
       discography: flag(record.discography),
     },
   };

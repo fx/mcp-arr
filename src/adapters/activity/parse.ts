@@ -186,6 +186,19 @@ export function safeLabel(value: string | null | undefined): string | undefined 
 }
 
 /**
+ * {@link safeLabel} for a name an instance writes that is shown and nothing
+ * else — never matched, translated, or sent back upstream — which may quote a
+ * configured API key no credential shape would match: withheld whole where it
+ * does, as `publishableText` does, and otherwise exactly as {@link safeLabel}.
+ */
+export function safeUpstreamLabel(
+  value: string | null | undefined,
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  return publishableText(value, withhold, safeLabel);
+}
+
+/**
  * The longest a segment may be and still read as a name rather than a folder.
  *
  * The taxonomies {@link safeTaxonomyLabel} spares are terse by construction —

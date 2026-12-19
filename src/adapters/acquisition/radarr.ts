@@ -4,7 +4,7 @@ import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import { count, parseUpstream, textList, upstreamNumber, upstreamText } from "../library/parse.js";
 import type { ReleaseCandidate, ReleaseSearchItem } from "./model.js";
-import { cacheIdentity, mapReleaseBase, releaseSchema, scrubLabel } from "./parse.js";
+import { cacheIdentity, mapReleaseBase, releaseSchema, scrubShownLabel } from "./parse.js";
 import type { ReleaseDetailLevel, ReleaseRequestFor } from "./requests.js";
 
 /**
@@ -53,7 +53,7 @@ function mapRelease(
       // scrubbed with it.
       movieTitles: movieTitles(record),
       year: count(record.year),
-      edition: scrubLabel(record.edition, [record.guid]),
+      edition: scrubShownLabel(record.edition, [record.guid], withhold),
     },
   };
 }

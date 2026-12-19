@@ -84,17 +84,33 @@ function comparable(value: string): string {
 }
 
 /**
- * Whether `text` holds `secret` exactly, or once both are lowercased, or once
- * both are uppercased: an upstream source may well have changed a key's case,
- * and no one casing of a whole string finds every key — a Greek capital sigma
- * lowercases differently at the end of a word than inside one.
+ * A string with each character lowercased on its own, and the final sigma
+ * written as the medial one: a casing that does not depend on a character's
+ * neighbours, so a key compares the same wherever it sits in the text.
+ */
+function folded(value: string): string {
+  let fold = "";
+  for (const character of value) {
+    fold += character.toLowerCase();
+  }
+  return fold.replaceAll("\u03c2", "\u03c3");
+}
+
+/**
+ * Whether `text` holds `secret` exactly, or once both are lowercased, once both
+ * are uppercased, or once both are {@link folded}: an upstream source may well
+ * have changed a key's case, and no one casing of a whole string finds every
+ * key — a Greek capital sigma lowercases differently at the end of a word than
+ * inside one, and a capital sharp s lowercases to a letter that uppercases to
+ * two.
  */
 function holds(text: string, secret: string): boolean {
   return (
     secret.trim() !== "" &&
     (text.includes(secret) ||
       text.toLowerCase().includes(secret.toLowerCase()) ||
-      text.toUpperCase().includes(secret.toUpperCase()))
+      text.toUpperCase().includes(secret.toUpperCase()) ||
+      folded(text).includes(folded(secret)))
   );
 }
 

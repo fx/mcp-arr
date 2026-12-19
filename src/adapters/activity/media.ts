@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import type { ConfiguredKeyCheck } from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, withheldTextMarker } from "../../http/secrets.js";
 import type { MediaApplication, MediaRef } from "../library/model.js";
 import { mediaRef } from "../library/model.js";
 import {
@@ -57,6 +57,7 @@ import {
   qualitySchema,
   safeLabel,
   safeText,
+  safeUpstreamLabel,
   safeUpstreamText,
 } from "./parse.js";
 import { type ActivityRequestFor, withinWindow } from "./requests.js";
@@ -310,7 +311,7 @@ function statusMessages(
     return [];
   }
   return groups.slice(0, maxStatusMessageGroups).map((group) => ({
-    title: safeText(group.title, maxTitleLength),
+    title: safeUpstreamText(group.title, withhold, maxTitleLength),
     messages: (group.messages ?? [])
       .slice(0, maxStatusMessages)
       .map((message) => safeUpstreamText(message, withhold))
@@ -367,8 +368,8 @@ export function mapQueueItem(
     // in a history record and nothing more.
     origin: present({
       protocol: protocolWord(profile, record.protocol),
-      indexer: safeLabel(record.indexer),
-      downloadClient: safeLabel(record.downloadClient),
+      indexer: safeUpstreamLabel(record.indexer, withhold),
+      downloadClient: safeUpstreamLabel(record.downloadClient, withhold),
       downloadIdentity: downloadIdentity(record.downloadId),
     }),
     languages: detail === "full" ? safeLanguages(record.languages) : undefined,
@@ -588,7 +589,7 @@ export function mapBlocklistRecord(
     ),
     quality: qualityName(record.quality),
     protocol: protocolWord(profile, record.protocol),
-    indexer: safeLabel(record.indexer),
+    indexer: safeUpstreamLabel(record.indexer, withhold),
     message: safeUpstreamText(record.message, withhold),
   };
 }
@@ -641,6 +642,22 @@ export async function readBlocklist(
 }
 
 /**
+ * A volume's label, or its path's last segment where it has none — withheld
+ * where either the label or the whole path quotes a configured API key, before
+ * either is chosen: a key in the path could otherwise end in the segment, and
+ * a withheld label falls back to nothing.
+ */
+function volumeLabel(
+  volume: { readonly label?: string | null | undefined; readonly path?: string | null | undefined },
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  if ([volume.label, volume.path].some((value) => typeof value === "string" && withhold(value))) {
+    return withheldTextMarker;
+  }
+  return safeLabel(volume.label) ?? safeLabel(volume.path?.split(/[\\/]/u).at(-1));
+}
+
+/**
  * Free space per volume.
  *
  * The mount's canonical path is not mapped. The upstream label names the volume
@@ -664,7 +681,7 @@ export async function readDiskSpace(
     window,
     map: (volume): DiskCondition => ({
       application: profile.application,
-      label: safeLabel(volume.label) ?? safeLabel(volume.path?.split(/[\\/]/u).at(-1)),
+      label: volumeLabel(volume, client.carriesConfiguredKey),
       freeBytes: count(volume.freeSpace),
       totalBytes: count(volume.totalSpace),
     }),
