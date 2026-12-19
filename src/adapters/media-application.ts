@@ -189,10 +189,14 @@ export interface MediaActivityProfile {
    *
    * Lidarr lists one queue row per album of a download, and deleting one row
    * acts on the whole download — every album it covers, whatever artist each
-   * names. So a Lidarr plan reads the download's every row. Sonarr and Radarr
-   * plans are established from the selected row, as they were specified.
+   * names. So a Lidarr plan reads its selected rows and their downloads from
+   * one read of the whole queue, sent with `include` alone: rows of unknown
+   * records, and none of the nested records a plan does not use. Sonarr and
+   * Radarr plans are established from the selected row, as they were specified.
    */
-  readonly downloadScope: { readonly kind: "row" } | { readonly kind: "download" };
+  readonly downloadScope:
+    | { readonly kind: "row" }
+    | { readonly kind: "download"; readonly include: UpstreamQuery };
 }
 
 /** What a library title record itself reports, rather than its children. */
@@ -535,7 +539,7 @@ const lidarrProfile = {
     blocklistMediaFilter: false,
     // The two built-in `IDownloadProtocol` classes, serialized by class name.
     protocols: { UsenetDownloadProtocol: "usenet", TorrentDownloadProtocol: "torrent" },
-    downloadScope: { kind: "download" },
+    downloadScope: { kind: "download", include: { includeUnknownArtistItems: true } },
   },
   library: {
     calendar: (client, window, request) => lidarr.listCalendar(client, window, request),

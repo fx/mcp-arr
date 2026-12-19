@@ -251,10 +251,10 @@ export interface FixtureInstanceOptions {
    */
   readonly queueRows?: (route: "queue" | "queue/details") => readonly Record<string, unknown>[];
   /**
-   * What the inline paged `queue` reports as its total, where it is not the
-   * rows' count; `null` leaves the total out of the answer.
+   * What the inline paged `queue` reports as its total, asked on every read:
+   * `undefined` reports the rows' count, and `null` leaves the total out.
    */
-  readonly queueTotal?: number | null;
+  readonly queueTotal?: () => number | null | undefined;
   /**
    * Drops the connection instead of answering a queue transition, and does not
    * perform it — so a test can produce a lost answer and decide for itself,
@@ -494,6 +494,10 @@ export async function startFixtureInstance(
     );
   };
 
+  /** The total an inline queue read reports, or none, as a test asked. */
+  const totalOf = (total: number | null | undefined, count: number) =>
+    total === null ? {} : { totalRecords: total ?? count };
+
   /** One read of the inline queue rows, paged or scoped as the route is. */
   const inlineQueue = (
     rows: NonNullable<FixtureInstanceOptions["queueRows"]>,
@@ -516,7 +520,7 @@ export async function startFixtureInstance(
       pageSize,
       ...(query.has("sortKey") ? { sortKey: query.get("sortKey") } : {}),
       ...(query.has("sortDirection") ? { sortDirection: query.get("sortDirection") } : {}),
-      ...(options.queueTotal === null ? {} : { totalRecords: options.queueTotal ?? held.length }),
+      ...totalOf(options.queueTotal?.(), held.length),
       records: held.slice((page - 1) * pageSize, page * pageSize),
     };
   };

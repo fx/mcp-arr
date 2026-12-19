@@ -498,28 +498,19 @@ async function findOnQueuePage(
 }
 
 /**
- * What reading the queue for the downloads of some rows established.
+ * What one read of the whole queue established.
  *
- * `cut_short` is its own answer rather than a smaller one: a queue longer than
- * the scan bound has rows the read did not return, so it has not seen every
- * row of any download, and a plan disclosing the rows it did see would
- * understate what a delete acts on.
+ * `incomplete` is its own answer rather than a smaller one: a read that cannot
+ * show it holds every row — a queue longer than the scan bound, or an answer
+ * whose total is missing or disagrees with the rows it carries — has not seen
+ * every row of any download, and a row it does not hold is not shown absent.
  */
-export type DownloadRows =
-  | {
-      readonly status: "complete";
-      /**
-       * Every row of the download each asked-about row belongs to, keyed by
-       * that row's queue id. A row the read did not find, or one naming no
-       * download, has no entry.
-       */
-      readonly rows: ReadonlyMap<number, readonly QueueItem[]>;
-    }
-  | { readonly status: "cut_short" };
+export type QueueSnapshot =
+  | { readonly status: "complete"; readonly rows: readonly QueueItem[] }
+  | { readonly status: "incomplete" };
 
 /**
- * Every queue row of the download each of some rows belongs to, whatever
- * record each names.
+ * The whole queue of an application that acts on whole downloads, read once.
  *
  * One download can carry rows for several albums and several artists — a
  * compilation, a split release — and the queue route offers no download
@@ -533,17 +524,17 @@ export type DownloadRows =
  * and its total — from one read of the queue it holds in memory, so one page
  * is one consistent queue. Pages read one after another are not: the queue is
  * re-read for each, and a row can move from a page not yet read onto one
- * already read. A total past the bound means rows the page could not hold, and
- * a missing total cannot rule that out, so both are cut short.
+ * already read. The read is complete only when its total is a count the page
+ * could hold and the page holds exactly that many rows.
  */
-export async function readDownloadRows(
+export async function readQueueSnapshot(
   client: UpstreamClient,
   profile: MediaProfile,
-  queueItemIds: ReadonlySet<number>,
   scanLimit = defaultScanLimit,
-): Promise<DownloadRows> {
+): Promise<QueueSnapshot> {
+  const scope = profile.downloadScope;
   const body = await client.get(mediaRoutes.queue, {
-    ...profile.queueInclude,
+    ...(scope.kind === "download" ? scope.include : profile.queueInclude),
     page: 1,
     pageSize: scanLimit,
     sortKey: "timeleft",
@@ -556,28 +547,18 @@ export async function readDownloadRows(
     mediaRoutes.queue,
   );
   const total = count(envelope.totalRecords);
-  if (total === undefined || total > scanLimit || envelope.records.length < total) {
-    return { status: "cut_short" };
-  }
-  const byDownload = new Map<string, QueueItem[]>();
-  const selected = new Map<number, string>();
-  for (const record of envelope.records) {
-    const identity = downloadIdentity(record.downloadId);
-    if (identity === undefined) {
-      continue;
-    }
-    if (queueItemIds.has(record.id)) {
-      selected.set(record.id, identity);
-    }
-    const rows = byDownload.get(identity) ?? [];
-    rows.push(mapQueueItem(profile, record, "summary"));
-    byDownload.set(identity, rows);
+  if (
+    total === undefined ||
+    !Number.isInteger(total) ||
+    total < 0 ||
+    total > scanLimit ||
+    envelope.records.length !== total
+  ) {
+    return { status: "incomplete" };
   }
   return {
     status: "complete",
-    rows: new Map(
-      [...selected].map(([queueItemId, identity]) => [queueItemId, byDownload.get(identity) ?? []]),
-    ),
+    rows: envelope.records.map((record) => mapQueueItem(profile, record, "summary")),
   };
 }
 

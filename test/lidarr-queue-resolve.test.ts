@@ -158,8 +158,6 @@ describe("Lidarr queue resolution against the recorded queue", () => {
     expect(read).toEqual([
       {
         includeUnknownArtistItems: "true",
-        includeArtist: "true",
-        includeAlbum: "true",
         page: "1",
         pageSize: "5000",
         sortKey: "timeleft",
@@ -276,7 +274,7 @@ describe("Lidarr downloads of several albums", () => {
     return { ...held, status: "delay" };
   }
 
-  it("lists every album and artist of the download, though one artist's details show one row", async () => {
+  it("lists every album and artist of the download from one read of the whole queue", async () => {
     const rows = [
       row(501, 7, 32, "example-download-9"),
       row(502, 9, 41, "example-download-9"),
@@ -298,13 +296,9 @@ describe("Lidarr downloads of several albums", () => {
         "the replacement search may search each artist this download covers: artist 7, artist 9",
       ]),
     );
-    // The row's own state was read scoped to its artist; its download's extent
-    // was not taken from that read, which answered one row of the two.
-    expect(
-      lidarr.searches
-        .filter((search) => search.route === "queue/details")
-        .map((search) => search.query.get("artistId")),
-    ).toEqual(["7"]);
+    // Nothing was read scoped to an artist, which would answer one row of the
+    // download's two: the row and its download come from the one read.
+    expect(lidarr.searches.filter((search) => search.route === "queue/details")).toEqual([]);
 
     const applied = await call(queueResolve, context, {
       mode: "apply",
@@ -671,24 +665,129 @@ describe("Lidarr downloads of several albums", () => {
     ]);
   });
 
-  for (const [name, total] of [
-    ["the queue reports no total", null],
-    ["the queue returns fewer rows than its total", 3],
+  for (const [name, reported, code] of [
+    ["the queue reports no total", null, "conflict"],
+    ["the queue returns fewer rows than its total", 3, "conflict"],
+    ["the queue returns more rows than its total", 1, "conflict"],
+    // A total that is not a count at all is a malformed answer, refused as one.
+    ["the queue reports a fractional total", 2.5, "unexpected_response"],
   ] as const) {
-    it(`refuses as a conflict, sending nothing, when ${name}`, async () => {
+    it(`refuses the plan, sending nothing, when ${name}`, async () => {
       const rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
-      const { context, lidarr } = await stub(() => rows, { queueTotal: total });
+      let total: number | null | undefined;
+      const { context, lidarr } = await stub(() => rows, { queueTotal: () => total });
       const reference = await queueReference(context, 501);
 
+      total = reported;
       const result = await call(queueResolve, context, {
         intent: "ignore_tracking",
         mode: "apply",
         items: [reference],
       });
-      expect(onlyOutcome(result).error?.code).toBe("conflict");
+      expect(onlyOutcome(result).error?.code).toBe(code);
       expect(queueWrites(lidarr)).toEqual([]);
     });
   }
+
+  /** Rows the selected row 501 becomes after its reference was taken, and what that is. */
+  const changed: readonly (readonly [string, Row[], string])[] = [
+    ["gone from the queue", [row(502, 9, 41, "example-download-9")], "stale_reference"],
+    [
+      "naming no download",
+      [{ ...row(501, 7, 32, "example-download-9"), downloadId: null }],
+      "conflict",
+    ],
+    ["filed under another artist", [row(501, 9, 32, "example-download-9")], "stale_reference"],
+  ];
+
+  for (const [name, after, code] of changed) {
+    it(`refuses a selected row ${name} in the whole-queue read, sending nothing`, async () => {
+      let rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+      const { context, lidarr } = await stub(() => rows);
+      const reference = await queueReference(context, 501);
+
+      rows = after;
+      const applied = await call(queueResolve, context, {
+        intent: "ignore_tracking",
+        mode: "apply",
+        items: [reference],
+      });
+      const outcome = onlyOutcome(applied);
+      expect(outcome.items?.[0]?.error?.code ?? outcome.error?.code).toBe(code);
+      expect(queueWrites(lidarr)).toEqual([]);
+    });
+  }
+
+  it("refuses a whole download when one of its selected rows cannot be validated", async () => {
+    let rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+
+    // The second row is now filed under another artist: its reference is stale,
+    // and the download it still belongs to is not acted on through the first.
+    rows = [row(501, 7, 32, "example-download-9"), row(502, 13, 41, "example-download-9")];
+    const applied = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [first, second],
+    });
+    expect(onlyOutcome(applied).items?.map((item) => [item.reference, item.error?.code])).toEqual([
+      [first, "conflict"],
+      [second, "stale_reference"],
+    ]);
+    expect(queueWrites(lidarr)).toEqual([]);
+  });
+
+  it("reconciles a lost answer as applied only once every row of the download is gone from a complete read", async () => {
+    let rows = [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-9")];
+    let total: number | null | undefined;
+    let validated: unknown;
+    const watched: readonly OperationDefinition[] = operationDefinitions.map((operation) =>
+      operation.tool === "arr_queue_resolve"
+        ? {
+            ...operation,
+            handler: async (invocation) => {
+              validated = invocation.validated;
+              return await queueResolveHandler(invocation);
+            },
+          }
+        : operation,
+    );
+    const { context, state } = await stub(
+      () => rows,
+      { loseQueueAnswers: true, queueTotal: () => total },
+      watched,
+    );
+    const reference = await queueReference(context, 501);
+    const lost = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference],
+    });
+    const receipt = lost.mutation?.receipt?.reference as string;
+    const reconcile = () =>
+      state.applies.reconcile(
+        receipt,
+        createQueueReconciliationReader({
+          client: context.registry.adapter("lidarr")?.client as never,
+          application: "lidarr",
+          intent: "ignore_tracking",
+          targets: reconciliationTargetsFor(validated),
+        }),
+      );
+
+    // The selected row is gone but another row of its download is not.
+    rows = [row(502, 9, 41, "example-download-9")];
+    expect((await reconcile()).status).toBe("indeterminate");
+    // Every row is gone, but the read cannot show the queue was read whole.
+    rows = [];
+    total = null;
+    expect((await reconcile()).status).toBe("indeterminate");
+    total = undefined;
+    const settled = await reconcile();
+    expect(settled.status === "reconciled" && settled.record.state).toBe("succeeded");
+  });
 
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
     const secret = "canary-lidarr-queue-77ab";
