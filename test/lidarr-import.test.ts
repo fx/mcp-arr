@@ -1,0 +1,468 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { describeApplication } from "../src/applications.js";
+import type { FetchLike } from "../src/http/client.js";
+import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
+import type { ToolContext } from "../src/tools/dispatch.js";
+import type { ToolResult } from "../src/tools/results.js";
+import type { ActivityViewResult } from "../src/tools/schemas/activity-results.js";
+import type { LibraryViewResult } from "../src/tools/schemas/library-results.js";
+import { fixtureBody } from "./support/library.js";
+import {
+  createTestToolContext,
+  jsonResponse,
+  lidarrEnvironment,
+  loadStatusFixtures,
+} from "./support/tool-context.js";
+
+/**
+ * Lidarr's manual-import inspection through `arr_import_inspect`.
+ *
+ * Lidarr judges and imports an album as one group, adds the album's tracks
+ * already in the library to a scan as context rows, and defaults its scan's
+ * `replaceExistingFiles` to the value that would delete every existing file
+ * of the album. So inspection here is about the album group: every scan sends
+ * the replace flag explicitly false, candidates are presented one group per
+ * album with each one's release, a group naming two releases is marked mixed,
+ * and context rows are shown under their album and never as candidates.
+ *
+ * Reprocessing and importing stay refused for Lidarr: both are later changes.
+ *
+ * The artist and album references are obtained the way a caller obtains them,
+ * from the recorded library reads. The scans are inline rows shaped like a
+ * Lidarr 3.1.6.5079 manual-import row, answered by a stub that records every
+ * request; nothing here reaches a live instance.
+ */
+
+const library = findToolDefinition("arr_library_query") as ToolDefinition;
+const activity = findToolDefinition("arr_activity_query") as ToolDefinition;
+const inspect = findToolDefinition("arr_import_inspect") as ToolDefinition;
+const execute = findToolDefinition("arr_import_execute") as ToolDefinition;
+
+type Row = Record<string, unknown>;
+
+let statuses: Awaited<ReturnType<typeof loadStatusFixtures>>;
+let artists: readonly Row[];
+let albums: readonly Row[];
+
+beforeAll(async () => {
+  statuses = await loadStatusFixtures();
+  artists = await fixtureBody<readonly Row[]>("lidarr", "artist");
+  albums = await fixtureBody<readonly Row[]>("lidarr", "album");
+});
+
+/** The recorded artist and one of its recorded albums. */
+const artistId = 17;
+const albumId = 64;
+
+/** The file a source holds for one track, as a Lidarr manual-import row. */
+function row(
+  track: number,
+  options: {
+    readonly download?: string;
+    readonly release?: number;
+    readonly album?: number;
+    readonly context?: boolean;
+  } = {},
+): Row {
+  const download = options.download ?? "example-download-1";
+  const held = options.context === true;
+  return {
+    id: 800_100 + track,
+    path: `/media/example/${held ? "example-artist" : download}/example-${String(track)}.flac`,
+    name: `example-${String(track)}.flac`,
+    size: 1_000 * track,
+    artist: { id: artistId },
+    album: { id: options.album ?? albumId },
+    albumReleaseId: options.release ?? 105,
+    tracks: [{ id: 1070 + track }],
+    quality: { quality: { id: 6, name: "FLAC" }, revision: { version: 1, isRepack: false } },
+    downloadId: held ? null : download,
+    rejections: [],
+    additionalFile: held,
+    replaceExistingFiles: false,
+    disableReleaseSwitching: false,
+  };
+}
+
+interface Stub {
+  readonly context: ToolContext;
+  /** Every request the stub received, as `METHOD route?query`. */
+  readonly requests: string[];
+  /** The query of every scan. */
+  readonly scans: Record<string, string>[];
+}
+
+/** One download's queue row per album it covers, and one row naming no artist. */
+const queueRows = [
+  { id: 501, artistId, albumId, downloadId: "example-download-1" },
+  { id: 502, artistId: undefined, albumId: undefined, downloadId: "example-download-2" },
+].map((entry) => ({
+  ...entry,
+  outputPath: `/media/example/${entry.downloadId}`,
+  status: "completed",
+  trackedDownloadStatus: "warning",
+  trackedDownloadState: "importBlocked",
+  title: `Example Title ${String(entry.id)}`,
+  protocol: "UsenetDownloadProtocol",
+}));
+
+function stub(scan: (query: URLSearchParams) => readonly Row[]): Stub {
+  const requests: string[] = [];
+  const scans: Record<string, string>[] = [];
+  const prefix = `${describeApplication("lidarr").apiBasePath}/`;
+  const fetch: FetchLike = async (input, init) => {
+    const url = new URL(input);
+    const route = url.pathname.slice(url.pathname.indexOf(prefix) + prefix.length);
+    const query = url.searchParams;
+    requests.push(`${String(init.method)} ${route}${url.search}`);
+    if (init.method !== "GET") {
+      return jsonResponse({ message: "not found" }, 404);
+    }
+    switch (route) {
+      case "system/status":
+        return jsonResponse(statuses.get("lidarr")?.body);
+      case "artist":
+        return jsonResponse(artists);
+      case `artist/${String(artistId)}`:
+        return jsonResponse(artists.find((artist) => artist.id === artistId));
+      case "album":
+        return jsonResponse(albums);
+      case "queue":
+        return jsonResponse({
+          page: 1,
+          pageSize: 5_000,
+          totalRecords: queueRows.length,
+          records: queueRows,
+        });
+      case "queue/details":
+        return jsonResponse(
+          queueRows.filter((entry) => String(entry.artistId) === query.get("artistId")),
+        );
+      case "manualimport":
+        scans.push(Object.fromEntries(query));
+        return jsonResponse(scan(query));
+      default:
+        return jsonResponse({ message: "not found" }, 404);
+    }
+  };
+  return {
+    context: createTestToolContext({ environment: lidarrEnvironment, fetch }),
+    requests,
+    scans,
+  };
+}
+
+/** Scans by download, and an artist's folder by its library context. */
+function byDownload(sources: Readonly<Record<string, readonly Row[]>>) {
+  return (query: URLSearchParams): readonly Row[] =>
+    sources[query.get("downloadId") ?? "library"] ?? [];
+}
+
+async function call(
+  definition: ToolDefinition,
+  context: ToolContext,
+  args: Record<string, unknown>,
+): Promise<ToolResult<unknown>> {
+  // An import names no application: its candidates' references do.
+  const scoped = definition === execute ? args : { ...args, applications: ["lidarr"] };
+  const parsed = definition.inputSchema.safeParse(scoped);
+  if (!parsed.success) {
+    throw new Error(`Arguments rejected by the published schema: ${parsed.error.message}`);
+  }
+  const result = await definition.handle(context, parsed.data);
+  expect(definition.outputSchema.safeParse(result).success).toBe(true);
+  return result;
+}
+
+function onlyOutcome(result: ToolResult<unknown>) {
+  const [outcome, ...rest] = result.applications;
+  if (outcome === undefined || rest.length > 0) {
+    throw new Error("Expected exactly one outcome");
+  }
+  return outcome;
+}
+
+interface Identity {
+  readonly reference: string;
+  readonly kind: string;
+  readonly id: string;
+}
+
+interface Inspection {
+  readonly candidates: readonly {
+    readonly reference: string;
+    readonly fileName?: string;
+    readonly media?: Identity;
+    readonly album?: Identity;
+    readonly release?: string;
+    readonly tracks?: readonly string[];
+    readonly decision: { readonly importable: boolean };
+  }[];
+  readonly albums?: readonly {
+    readonly album?: Identity;
+    readonly media?: Identity;
+    readonly releases: readonly string[];
+    readonly mixed: boolean;
+    readonly members: number;
+    readonly candidates: readonly string[];
+    readonly context: readonly {
+      readonly fileName?: string;
+      readonly release?: string;
+      readonly tracks?: readonly string[];
+    }[];
+  }[];
+}
+
+function inspection(result: ToolResult<unknown>): Inspection {
+  const outcome = onlyOutcome(result);
+  if (outcome.status !== "ok") {
+    throw new Error(`lidarr did not succeed: ${outcome.error?.code ?? "unknown"}`);
+  }
+  return outcome.data as Inspection;
+}
+
+async function queueReference(context: ToolContext, queueItemId: number): Promise<string> {
+  const queue = onlyOutcome(await call(activity, context, { view: "queue" }))
+    .data as ActivityViewResult;
+  const found =
+    queue.view === "queue"
+      ? queue.items.find((item) => item.id === String(queueItemId))
+      : undefined;
+  if (found === undefined) {
+    throw new Error(`Expected queue row ${String(queueItemId)}`);
+  }
+  return found.reference;
+}
+
+async function libraryReference(
+  context: ToolContext,
+  args: Record<string, unknown>,
+  id: number,
+): Promise<string> {
+  const outcome = onlyOutcome(await call(library, context, args));
+  const data = outcome.data as LibraryViewResult;
+  const items: readonly { readonly id?: string; readonly reference?: string }[] =
+    data.view === "artists" || data.view === "albums" ? data.items : [];
+  const found = items.find((item) => item.id === String(id));
+  if (found?.reference === undefined) {
+    throw new Error(`Expected record ${String(id)}`);
+  }
+  return found.reference;
+}
+
+async function inspectDownload(target: Stub, queueItemId: number, pageSize?: number) {
+  return inspection(
+    await call(inspect, target.context, {
+      source: "queue_item",
+      queue: await queueReference(target.context, queueItemId),
+      ...(pageSize === undefined ? {} : { pageSize }),
+    }),
+  );
+}
+
+describe("Lidarr import inspection", () => {
+  it("inspects a download as one album group, never asking for the destructive replace default", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2), row(3)] }));
+    const result = await inspectDownload(target, 501);
+
+    expect(target.scans).toEqual([
+      {
+        folder: "/media/example/example-download-1",
+        downloadId: "example-download-1",
+        filterExistingFiles: "false",
+        replaceExistingFiles: "false",
+      },
+    ]);
+    expect(result.candidates.map((candidate) => candidate.tracks)).toEqual([
+      ["1071"],
+      ["1072"],
+      ["1073"],
+    ]);
+    for (const candidate of result.candidates) {
+      expect(candidate).toMatchObject({
+        media: { kind: "artist", id: String(artistId) },
+        album: { kind: "album", id: String(albumId) },
+        release: "105",
+        decision: { importable: true },
+      });
+    }
+    // One reference per identity, however many candidates name it.
+    expect(new Set(result.candidates.map((candidate) => candidate.album?.reference)).size).toBe(1);
+    expect(result.albums).toEqual([
+      {
+        album: expect.objectContaining({ kind: "album", id: String(albumId) }),
+        media: expect.objectContaining({ kind: "artist", id: String(artistId) }),
+        releases: ["105"],
+        mixed: false,
+        members: 3,
+        candidates: result.candidates.map((candidate) => candidate.reference),
+        context: [],
+      },
+    ]);
+    // Neither the download's folder nor its id leaves the adapter.
+    expect(JSON.stringify(result)).not.toMatch(/\/media\/example|example-download/u);
+  });
+
+  it("scans an artist's library context by the folder the library holds, never a caller path", async () => {
+    const target = stub(byDownload({ library: [row(1, { download: "example-artist" })] }));
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const result = inspection(
+      await call(inspect, target.context, { source: "library_context", media: artist }),
+    );
+
+    expect(result.candidates).toHaveLength(1);
+    expect(target.scans).toEqual([
+      {
+        folder: artists.find((record) => record.id === artistId)?.path,
+        artistId: String(artistId),
+        filterExistingFiles: "false",
+        replaceExistingFiles: "false",
+      },
+    ]);
+  });
+
+  it("refuses an album reference as a library context, reading nothing", async () => {
+    const target = stub(byDownload({}));
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const album = await libraryReference(target.context, { view: "albums", artist }, albumId);
+    const before = target.requests.length;
+
+    const outcome = onlyOutcome(
+      await call(inspect, target.context, { source: "library_context", media: album }),
+    );
+    expect(outcome.error).toMatchObject({
+      code: "invalid_input",
+      message: "lidarr: media must name a record of kind artist",
+    });
+    expect(
+      target.requests.slice(before).filter((request) => !request.includes("system/status")),
+    ).toEqual([]);
+  });
+
+  it("refuses a season on an artist's library context, reading nothing", async () => {
+    const target = stub(byDownload({}));
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const before = target.requests.length;
+
+    const outcome = onlyOutcome(
+      await call(inspect, target.context, {
+        source: "library_context",
+        media: artist,
+        seasonNumber: 1,
+      }),
+    );
+    expect(outcome.error?.code).toBe("invalid_input");
+    expect(
+      target.requests.slice(before).filter((request) => !request.includes("system/status")),
+    ).toEqual([]);
+  });
+
+  it("shows the library's tracks as context under their album, never as candidates", async () => {
+    const download = [row(3), row(4), row(5)];
+    const held = [row(1, { context: true }), row(2, { context: true })];
+    const target = stub(byDownload({ "example-download-1": [...download, ...held] }));
+    const result = await inspectDownload(target, 501);
+
+    expect(result.candidates.map((candidate) => candidate.tracks)).toEqual([
+      ["1073"],
+      ["1074"],
+      ["1075"],
+    ]);
+    expect(result.albums).toHaveLength(1);
+    expect(result.albums?.[0]).toMatchObject({
+      members: 3,
+      context: [
+        { fileName: "example-1.flac", release: "105", tracks: ["1071"] },
+        { fileName: "example-2.flac", release: "105", tracks: ["1072"] },
+      ],
+    });
+    expect(result.albums?.[0]?.candidates).toHaveLength(3);
+  });
+
+  it("marks a group whose candidates name two releases as mixed, showing each one's release", async () => {
+    const target = stub(
+      byDownload({ "example-download-1": [row(1), row(2, { release: 106 }), row(3)] }),
+    );
+    const result = await inspectDownload(target, 501);
+
+    expect(result.candidates.map((candidate) => candidate.release)).toEqual(["105", "106", "105"]);
+    expect(result.albums).toEqual([
+      expect.objectContaining({ releases: ["105", "106"], mixed: true, members: 3 }),
+    ]);
+  });
+
+  it("presents one group per album, each a fact about the whole scan on every page", async () => {
+    const target = stub(
+      byDownload({
+        "example-download-1": [
+          row(1),
+          row(2, { album: 65, release: 205 }),
+          row(3),
+          row(4, { album: 65, release: 206 }),
+        ],
+      }),
+    );
+    const first = await inspectDownload(target, 501, 2);
+
+    expect(first.candidates).toHaveLength(2);
+    expect(first.albums).toEqual([
+      expect.objectContaining({
+        album: expect.objectContaining({ id: String(albumId) }),
+        releases: ["105"],
+        mixed: false,
+        members: 2,
+        candidates: [first.candidates[0]?.reference],
+      }),
+      expect.objectContaining({
+        album: expect.objectContaining({ id: "65" }),
+        releases: ["205", "206"],
+        mixed: true,
+        members: 2,
+        candidates: [first.candidates[1]?.reference],
+      }),
+    ]);
+  });
+
+  it("finds a row that names no artist on the paged queue, never the unscoped queue details", async () => {
+    const target = stub(
+      byDownload({ "example-download-2": [row(1, { download: "example-download-2" })] }),
+    );
+    const result = await inspectDownload(target, 502);
+
+    expect(result.candidates).toHaveLength(1);
+    expect(target.requests.some((request) => request.startsWith("GET queue/details"))).toBe(false);
+    expect(target.scans[0]).toMatchObject({
+      downloadId: "example-download-2",
+      replaceExistingFiles: "false",
+    });
+  });
+});
+
+describe("Lidarr reprocessing and import", () => {
+  it("are refused as unsupported before any request", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1)] }));
+    const [candidate] = (await inspectDownload(target, 501)).candidates;
+    const before = target.requests.length;
+
+    const reprocessed = onlyOutcome(
+      await call(inspect, target.context, {
+        source: "candidate_reprocess",
+        candidate: candidate?.reference,
+        mapping: { releaseGroup: "EXAMPLEGRP1" },
+      }),
+    );
+    const imported = onlyOutcome(
+      await call(execute, target.context, {
+        mode: "apply",
+        importMode: "auto",
+        candidates: [candidate?.reference],
+      }),
+    );
+
+    expect(reprocessed.error?.code).toBe("unsupported_capability");
+    expect(imported.error?.code).toBe("unsupported_capability");
+    expect(
+      target.requests.slice(before).filter((request) => !request.includes("system/status")),
+    ).toEqual([]);
+  });
+});

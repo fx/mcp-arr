@@ -395,6 +395,14 @@ const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
  */
 const jobApplications = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
 
+/**
+ * The media applications the acquisition operations below that name
+ * `acquisition` serve: the two `media` serves, and Lidarr, which they are
+ * extended to deliberately. Written out apart from the library writes, so
+ * extending acquisition to an application never extends a library write.
+ */
+const acquisition: readonly MediaApplication[] = ["sonarr", "radarr", "lidarr"];
+
 const media = mediaOperationApplications;
 const mediaReads = mediaReadApplications;
 const sonarr = ["sonarr"] as const;
@@ -621,7 +629,7 @@ const definitions = [
     "import.inspect.queue_item",
     "arr_import_inspect",
     "queue_item",
-    media,
+    acquisition,
     "read",
     importInspect,
   ),
@@ -629,7 +637,7 @@ const definitions = [
     "import.inspect.library_context",
     "arr_import_inspect",
     "library_context",
-    media,
+    acquisition,
     "read",
     importInspect,
   ),
@@ -637,6 +645,8 @@ const definitions = [
     "import.inspect.candidate_reprocess",
     "arr_import_inspect",
     "candidate_reprocess",
+    // Not Lidarr's yet: a Lidarr reprocess re-decides a whole album group,
+    // which is its own change.
     media,
     "read",
     importInspect,

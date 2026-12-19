@@ -6,7 +6,12 @@ import { createToolError, type ToolError } from "../../tools/errors.js";
 import { safeLabelList, safeReason, safeTaxonomyList, scrubLabel } from "../acquisition/parse.js";
 import { safeText } from "../activity/parse.js";
 import { type MediaApplication, mediaRef } from "../library/model.js";
-import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
+import {
+  type AdapterPage,
+  defaultScanLimit,
+  type PageWindow,
+  projectPage,
+} from "../library/paging.js";
 import {
   count,
   customFormatList,
@@ -14,15 +19,18 @@ import {
   indexerFlagStrings,
   indexerFlagValue,
   optionalUpstreamId,
+  pagedEnvelope,
   parseUpstream,
   present,
   text,
   upstreamId,
   upstreamText,
 } from "../library/parse.js";
-import { episodesOf, mediaApplicationProfiles } from "../media-application.js";
+import { episodesOf, levelOf, mediaApplicationProfiles } from "../media-application.js";
 import {
+  type ImportAlbumGroup,
   type ImportCandidate,
+  type ImportContextRow,
   type ImportQuality,
   type ImportRejection,
   type ImportRejectionType,
@@ -34,7 +42,7 @@ import {
 } from "./model.js";
 
 /**
- * The Sonarr and Radarr manual-import candidate scanners.
+ * The manual-import candidate scanners.
  *
  * This module is the only place in the project that reads a canonical
  * filesystem path on purpose, and the discipline that makes that safe is worth
@@ -50,6 +58,7 @@ import {
 
 const manualImportRoute = "manualimport";
 const queueDetailsRoute = "queue/details";
+const queueRoute = "queue";
 
 /**
  * Salts the file-identity digest for this process only.
@@ -152,6 +161,13 @@ const candidateSchema = z.object({
   movieId: optionalUpstreamId,
   artistId: optionalUpstreamId,
   episodes: z.array(z.object({ id: optionalUpstreamId })).nullish(),
+  // Lidarr's mapping: the album nested as the artist is, the album release by
+  // its number, and the tracks the file covers. A row Lidarr added as context
+  // for the album's group says so, and carries no download.
+  album: z.object({ id: optionalUpstreamId }).nullish(),
+  albumReleaseId: optionalUpstreamId,
+  tracks: z.array(z.object({ id: optionalUpstreamId })).nullish(),
+  additionalFile: z.boolean().nullish(),
   episodeFileId: optionalUpstreamId,
   movieFileId: optionalUpstreamId,
   trackFileId: optionalUpstreamId,
@@ -249,7 +265,9 @@ async function readRecord<TValue>(
  * The download identifier and the output path are read straight off the raw
  * payload rather than off the mapped queue model, because the mapped model
  * deliberately drops both, and both are needed to ask the instance what is
- * importable.
+ * importable. A row that retained no media association is looked for where
+ * the queue surface looks for it: the unscoped `queue/details`, or for Lidarr,
+ * whose unscoped `queue/details` is never read, the paged `queue`.
  *
  * `unmapped` is a distinct answer from `absent`: a row that exists but reports
  * neither an output path nor a download identifier cannot be scanned, and
@@ -268,15 +286,20 @@ async function readTrackedScanContext(
     return { ok: false, reason: "absent" };
   }
 
-  const parameter = mediaApplicationProfiles[application].record.field;
-  const query: UpstreamQuery =
-    request.mediaId === undefined ? {} : { [parameter]: request.mediaId };
-  const rows = parseUpstream(
-    z.array(queueRowSchema),
-    await client.get(queueDetailsRoute, query),
-    application,
-    queueDetailsRoute,
-  );
+  const profile = mediaApplicationProfiles[application];
+  const parameter = profile.record.field;
+  const rows =
+    request.mediaId === undefined && profile.activity.unscopedDetail === "paged_queue"
+      ? await readQueuePage(client, application)
+      : parseUpstream(
+          z.array(queueRowSchema),
+          await client.get(
+            queueDetailsRoute,
+            request.mediaId === undefined ? {} : { [parameter]: request.mediaId },
+          ),
+          application,
+          queueDetailsRoute,
+        );
 
   const row = rows.find((candidate) => candidate.id === request.queueItemId);
   if (row === undefined) {
@@ -300,6 +323,33 @@ async function readTrackedScanContext(
       queueItemId: request.queueItemId,
     },
   };
+}
+
+/**
+ * The rows of the paged queue's first page, under the scan bound.
+ *
+ * Where an application's unscoped `queue/details` is not read — Lidarr answers
+ * it with the whole queue — a row that names no record is looked for here, as
+ * the queue surface looks for it, since the paged `queue` carries rows of
+ * unknown records too.
+ */
+async function readQueuePage(
+  client: UpstreamClient,
+  application: MediaApplication,
+): Promise<readonly z.infer<typeof queueRowSchema>[]> {
+  const envelope = parseUpstream(
+    pagedEnvelope(queueRowSchema),
+    await client.get(queueRoute, {
+      ...mediaApplicationProfiles[application].activity.queueInclude,
+      page: 1,
+      pageSize: defaultScanLimit,
+      sortKey: "timeleft",
+      sortDirection: "ascending",
+    }),
+    application,
+    queueRoute,
+  );
+  return envelope.records;
 }
 
 /**
@@ -527,6 +577,7 @@ export function mapCandidate(
           .map((episode) => recordId(count(episode.id)))
           .filter((id): id is number => id !== undefined);
   const existingFileId = recordId(count(record[profile.file.field]));
+  const music = albumMapping(application, record);
   const candidateId = recordId(count(record.id));
   const sizeBytes = retained(count(record.size), isFileSize);
   const seasonNumber =
@@ -561,6 +612,9 @@ export function mapCandidate(
       child === undefined || episodeIds.length === 0
         ? undefined
         : episodeIds.map((id) => mediaRef(application, child.kind, id)),
+    album: music.albumId === undefined ? undefined : mediaRef(application, "album", music.albumId),
+    release: music.releaseId,
+    tracks: music.trackIds?.map((id) => mediaRef(application, "track", id)),
     quality,
     languages,
     releaseGroup,
@@ -603,6 +657,9 @@ export function mapCandidate(
         context.sourceKind === "tracked_download" ? recordId(context.mediaId) : undefined,
       seasonNumber,
       episodeIds: episodeIds.length === 0 ? undefined : episodeIds,
+      albumId: music.albumId,
+      releaseId: music.releaseId,
+      trackIds: music.trackIds,
       fileIdentity: identity,
       sizeBytes,
       existingFileId,
@@ -624,6 +681,97 @@ export function mapCandidate(
 }
 
 /**
+ * The album, album release, and tracks a row maps its file to, where the
+ * application has albums and tracks; nothing at all where it does not.
+ *
+ * The tracks keep the order the instance gave them, because that is the order
+ * an import command carries them in.
+ */
+function albumMapping(
+  application: MediaApplication,
+  record: UpstreamCandidate,
+): {
+  readonly albumId?: number | undefined;
+  readonly releaseId?: number | undefined;
+  readonly trackIds?: readonly number[] | undefined;
+} {
+  const profile = mediaApplicationProfiles[application];
+  if (levelOf(profile, "album") === undefined) {
+    return {};
+  }
+  const trackIds =
+    levelOf(profile, "track") === undefined
+      ? []
+      : (record.tracks ?? []).flatMap((track) => {
+          const id = recordId(count(track.id));
+          return id === undefined ? [] : [id];
+        });
+  return {
+    albumId: recordId(count(record.album?.id)),
+    releaseId: recordId(count(record.albumReleaseId)),
+    trackIds: trackIds.length === 0 ? undefined : trackIds,
+  };
+}
+
+/** Whether a row is one the application added only as context for its group. */
+function isContextRow(record: UpstreamCandidate): boolean {
+  return record.additionalFile === true;
+}
+
+/**
+ * The context rows a scan answered with, named and mapped but never located.
+ */
+function contextRows(
+  context: ImportScanContext,
+  records: readonly UpstreamCandidate[],
+): readonly ImportContextRow[] {
+  return records.filter(isContextRow).map((record) => {
+    const known = knownLiterals(context, record);
+    return {
+      fileName:
+        fileNameOf(record.relativePath, known) ??
+        fileNameOf(record.path, known) ??
+        scrubLabel(record.name, known),
+      ...albumMapping(context.application, record),
+    };
+  });
+}
+
+/**
+ * The album groups a set of mapped candidates falls into, in first-seen order.
+ *
+ * Read over every candidate of a scan rather than over one page of them, so
+ * whether a group names two releases, and how many candidates it has, are facts
+ * about the whole group wherever its candidates are shown. Candidates naming no
+ * album share one group.
+ */
+function summarizeAlbumGroups(candidates: readonly ImportCandidate[]): readonly ImportAlbumGroup[] {
+  const groups = new Map<
+    number | undefined,
+    { mediaId?: number | undefined; releases: Set<number>; members: number }
+  >();
+  for (const candidate of candidates) {
+    const key = candidate.context.albumId;
+    const group = groups.get(key) ?? {
+      mediaId: candidate.context.mediaId,
+      releases: new Set(),
+      members: 0,
+    };
+    if (candidate.context.releaseId !== undefined) {
+      group.releases.add(candidate.context.releaseId);
+    }
+    group.members += 1;
+    groups.set(key, group);
+  }
+  return [...groups].map(([albumId, group]) => ({
+    albumId,
+    mediaId: group.mediaId,
+    releases: [...group.releases].sort((left, right) => left - right),
+    members: group.members,
+  }));
+}
+
+/**
  * One bounded page of the candidates a scan found.
  *
  * The upstream endpoint is unpaged and answers a whole folder, which is not a
@@ -640,6 +788,13 @@ export function mapCandidate(
 export interface CandidateScan extends AdapterPage<ImportCandidate> {
   /** Rows the instance returned that carried no path to fingerprint. */
   readonly unmappable: number;
+  /**
+   * The rows the application added only as context for its album groups,
+   * where it imports by album. Never candidates; shown beside them.
+   */
+  readonly context: readonly ImportContextRow[];
+  /** The album groups over the whole scan, where the application imports by album. */
+  readonly albums: readonly ImportAlbumGroup[];
 }
 
 async function readCandidates(
@@ -663,12 +818,28 @@ async function readCandidates(
   // A row carrying no path cannot be fingerprinted, so it is not a candidate at
   // all: it is excluded rather than mapped, which also keeps it from occupying
   // a slot the caller asked to be filled.
-  const page = projectPage({
-    source: records,
-    window,
-    include: (record) => identifiablePath(record) !== undefined,
-    map: (record) => mapCandidate(context, record) as ImportCandidate,
-  });
+  //
+  // An application that imports by album has every candidate of the scan
+  // mapped first, because its album groups are facts about the whole scan
+  // rather than about one page of it, and its context rows set aside rather
+  // than offered; the page is then taken over the mapped candidates, which
+  // are bounded by the rows the instance returned.
+  const grouped =
+    mediaApplicationProfiles[context.application].importUnit === "album"
+      ? records.flatMap((record) => {
+          const candidate = isContextRow(record) ? undefined : mapCandidate(context, record);
+          return candidate === undefined ? [] : [candidate];
+        })
+      : undefined;
+  const page =
+    grouped === undefined
+      ? projectPage({
+          source: records,
+          window,
+          include: (record) => identifiablePath(record) !== undefined,
+          map: (record) => mapCandidate(context, record) as ImportCandidate,
+        })
+      : projectPage({ source: grouped, window, map: (candidate) => candidate });
 
   // Counted over everything the instance returned, and worded as such. An
   // earlier version claimed to count only what the projection examined, which
@@ -676,10 +847,14 @@ async function readCandidates(
   // one row past it, so a narrow page would have reported rows it never looked
   // at. The parsing has already visited every row, so counting them costs
   // nothing beyond what was spent.
-  const unmappable = records.filter((record) => identifiablePath(record) === undefined).length;
+  const unmappable = records.filter(
+    (record) => identifiablePath(record) === undefined && !isContextRow(record),
+  ).length;
   return {
     ...page,
     unmappable,
+    context: grouped === undefined ? [] : contextRows(context, records),
+    albums: grouped === undefined ? [] : summarizeAlbumGroups(grouped),
     warnings: [
       ...(page.warnings ?? []),
       ...(unmappable === 0

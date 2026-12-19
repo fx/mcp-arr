@@ -184,6 +184,14 @@ export interface ImportCandidateContext {
    * corrected to one quality must not be importable as another.
    */
   readonly selected?: SelectedMapping | undefined;
+  /**
+   * The album, album release, and tracks the mapping names, where the
+   * application imports by album. The tracks keep the order the instance gave
+   * them, because that order is what an import command carries.
+   */
+  readonly albumId?: number | undefined;
+  readonly releaseId?: number | undefined;
+  readonly trackIds?: readonly number[] | undefined;
 }
 
 /** The corrected mapping fields a candidate reference carries with it. */
@@ -191,6 +199,35 @@ export interface SelectedMapping {
   readonly quality?: string | undefined;
   readonly languages?: readonly string[] | undefined;
   readonly releaseGroup?: string | undefined;
+}
+
+/**
+ * A row an application added to a scan only as context for judging a group: a
+ * track the library already holds, which Lidarr adds to an album group so it
+ * can tell whether the album is complete. It is shown and never acted on — not
+ * a candidate, not selectable, and not a source — and it names no location.
+ */
+export interface ImportContextRow {
+  readonly fileName?: string | undefined;
+  readonly albumId?: number | undefined;
+  readonly releaseId?: number | undefined;
+  readonly trackIds?: readonly number[] | undefined;
+}
+
+/**
+ * One album's candidates as a whole scan returned them: the group an
+ * application that imports by album validates and imports together. A group
+ * naming more than one release is mixed and cannot be executed until a
+ * reprocess maps every file of it to one.
+ */
+export interface ImportAlbumGroup {
+  readonly albumId?: number | undefined;
+  /** The artist the group's candidates are filed under, where one is named. */
+  readonly mediaId?: number | undefined;
+  /** Every release the group's candidates name, ascending. */
+  readonly releases: readonly number[];
+  /** How many candidates the group has. */
+  readonly members: number;
 }
 
 /**
@@ -224,11 +261,17 @@ export interface ImportCandidate {
    */
   readonly fileIdentity: string;
   readonly sizeBytes?: number | undefined;
-  /** The series or movie the application proposes, where it proposes one. */
+  /** The series, movie, or artist the application proposes, where it proposes one. */
   readonly media?: MediaRef | undefined;
   readonly seasonNumber?: number | undefined;
   /** The episodes the proposed mapping covers; several for a season pack. */
   readonly episodes?: readonly MediaRef[] | undefined;
+  /** The album the proposed mapping names, where the application has albums. */
+  readonly album?: MediaRef | undefined;
+  /** The album release the proposed mapping names, as the application numbers it. */
+  readonly release?: number | undefined;
+  /** The tracks the proposed mapping covers, in the order the application gave them. */
+  readonly tracks?: readonly MediaRef[] | undefined;
   readonly quality?: ImportQuality | undefined;
   readonly languages?: readonly string[] | undefined;
   readonly releaseGroup?: string | undefined;
