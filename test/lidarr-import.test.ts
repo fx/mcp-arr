@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { describeApplication } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
@@ -462,6 +463,85 @@ describe("Lidarr import inspection", () => {
         members: 2,
         candidates: [first.candidates[1]?.reference],
       }),
+    ]);
+  });
+
+  it("publishes on each page only the groups its candidates belong to", async () => {
+    const target = stub(
+      byDownload({
+        "example-download-1": [row(1), row(2, { album: 65 }), row(3, { album: 66 })],
+      }),
+    );
+    const queue = await queueReference(target.context, 501);
+    const page = async (cursor?: string) =>
+      onlyOutcome(
+        await call(inspect, target.context, {
+          source: "queue_item",
+          queue,
+          pageSize: 1,
+          ...(cursor === undefined ? {} : { cursor }),
+        }),
+      );
+
+    const first = await page();
+    const firstData = first.data as Inspection;
+    expect(firstData.albums?.map((group) => group.album?.id)).toEqual([String(albumId)]);
+    const second = await page(first.continuation?.cursor);
+    expect((second.data as Inspection).albums?.map((group) => group.album?.id)).toEqual(["65"]);
+  });
+
+  it("bounds the candidates, groups, and context it reads by the scan limit, and says so", async () => {
+    // One album each, past the scan limit, with the library's tracks of the
+    // last album beyond it as context.
+    const scan = [
+      ...Array.from({ length: defaultScanLimit + 2 }, (_, index) =>
+        row(index + 1, { album: 1_000 + index }),
+      ),
+      row(1, { album: 1_000 + defaultScanLimit + 1, context: true }),
+    ];
+    const target = stub(byDownload({ "example-download-1": scan }));
+    const queue = await queueReference(target.context, 501);
+    const outcome = onlyOutcome(
+      await call(inspect, target.context, { source: "queue_item", queue, pageSize: 1 }),
+    );
+    const data = outcome.data as Inspection;
+
+    expect(data.candidates).toHaveLength(1);
+    expect(data.albums).toHaveLength(1);
+    expect(outcome.warnings).toContain(
+      `only the first ${String(defaultScanLimit)} records were examined; narrow the query to see the rest`,
+    );
+    // Nothing past the bound is read into a group, a context row, or a page.
+    expect(outcome.continuation?.hasMore).toBe(true);
+  });
+
+  it("shows an album the scan names only by its library tracks, as context with no candidate", async () => {
+    const target = stub(
+      byDownload({
+        "example-download-1": [
+          row(1),
+          row(2, { album: 65, context: true }),
+          row(3, { album: 65, context: true }),
+        ],
+      }),
+    );
+    const result = await inspectDownload(target, 501);
+
+    expect(result.candidates).toHaveLength(1);
+    expect(result.albums).toEqual([
+      expect.objectContaining({ album: expect.objectContaining({ id: String(albumId) }) }),
+      {
+        album: expect.objectContaining({ kind: "album", id: "65" }),
+        media: expect.objectContaining({ kind: "artist", id: String(artistId) }),
+        releases: [],
+        mixed: false,
+        members: 0,
+        candidates: [],
+        context: [
+          { fileName: "example-2.flac", release: "105", tracks: ["1072"] },
+          { fileName: "example-3.flac", release: "105", tracks: ["1073"] },
+        ],
+      },
     ]);
   });
 

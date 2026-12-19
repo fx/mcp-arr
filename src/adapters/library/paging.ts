@@ -117,6 +117,11 @@ export function decodePageCursor(token: string, digest: string): CursorDecoding 
   return { ok: true, offset };
 }
 
+/** What a page that stopped at the scan limit says about the records past it. */
+export function scanLimitWarning(scanLimit: number): string {
+  return `only the first ${scanLimit} records were examined; narrow the query to see the rest`;
+}
+
 export interface ProjectionInput<TSource, TItem> {
   readonly source: readonly TSource[];
   readonly window: PageWindow;
@@ -179,13 +184,7 @@ export function projectPage<TSource, TItem>(
   return {
     items,
     hasMore,
-    ...(truncated
-      ? {
-          warnings: [
-            `only the first ${scanLimit} records were examined; narrow the query to see the rest`,
-          ],
-        }
-      : {}),
+    ...(truncated ? { warnings: [scanLimitWarning(scanLimit)] } : {}),
   };
 }
 

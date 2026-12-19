@@ -131,22 +131,28 @@ function publishCandidate(
 }
 
 /**
- * Publishes the album groups a scan returned, each with the references of its
- * candidates shown on this page and the library's context rows for it.
+ * Publishes the album groups this page's candidates belong to, each with the
+ * references of its candidates shown here and the library's context rows for
+ * it; the last page adds the albums the scan named only by context rows.
  *
  * A group is a fact about the whole scan, so its releases, its mixed mark, and
- * its member count are the same on every page; only the references listed are
- * this page's.
+ * its member count are the same on every page that shows it, while what one
+ * page publishes, and mints references for, is bounded by that page.
  */
 function publishAlbums(
   application: MediaApplication,
   groups: readonly ImportAlbumGroup[],
   shown: readonly { readonly candidate: ImportCandidate; readonly reference: string }[],
   context: readonly ImportContextRow[],
+  last: boolean,
   mint: MediaMinter,
 ) {
   const profile = mediaApplicationProfiles[application];
-  return groups.map((group) => ({
+  const onPage = new Set(shown.map((entry) => entry.candidate.context.albumId));
+  const published = groups.filter((group) =>
+    group.members === 0 ? last : onPage.has(group.albumId),
+  );
+  return published.map((group) => ({
     album:
       group.albumId === undefined
         ? undefined
@@ -386,6 +392,7 @@ async function scan(
               result.scan.albums,
               shown,
               result.scan.context,
+              !result.scan.hasMore,
               mint,
             ),
           }),

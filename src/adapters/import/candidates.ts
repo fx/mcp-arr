@@ -11,6 +11,7 @@ import {
   defaultScanLimit,
   type PageWindow,
   projectPage,
+  scanLimitWarning,
 } from "../library/paging.js";
 import {
   count,
@@ -727,25 +728,32 @@ function contextRows(
 ): readonly ImportContextRow[] {
   return records.filter(isContextRow).map((record) => {
     const known = knownLiterals(context, record);
+    const resource = mediaApplicationProfiles[context.application].record.resource;
     return {
       fileName:
         fileNameOf(record.relativePath, known) ??
         fileNameOf(record.path, known) ??
         scrubLabel(record.name, known),
+      mediaId: recordId(count(record[resource]?.id)),
       ...albumMapping(context.application, record),
     };
   });
 }
 
 /**
- * The album groups a set of mapped candidates falls into, in first-seen order.
+ * The album groups a set of mapped candidates falls into, in first-seen order,
+ * then the albums the context rows name that no candidate does.
  *
  * Read over every candidate of a scan rather than over one page of them, so
  * whether a group names two releases, and how many candidates it has, are facts
  * about the whole group wherever its candidates are shown. Candidates naming no
- * album share one group.
+ * album share one group. An album named only by context rows is a group of no
+ * candidates, so the library's tracks of it are still shown.
  */
-function summarizeAlbumGroups(candidates: readonly ImportCandidate[]): readonly ImportAlbumGroup[] {
+function summarizeAlbumGroups(
+  candidates: readonly ImportCandidate[],
+  context: readonly ImportContextRow[],
+): readonly ImportAlbumGroup[] {
   const groups = new Map<
     number | undefined,
     { mediaId?: number | undefined; releases: Set<number>; members: number }
@@ -762,6 +770,11 @@ function summarizeAlbumGroups(candidates: readonly ImportCandidate[]): readonly 
     }
     group.members += 1;
     groups.set(key, group);
+  }
+  for (const row of context) {
+    if (!groups.has(row.albumId)) {
+      groups.set(row.albumId, { mediaId: row.mediaId, releases: new Set(), members: 0 });
+    }
   }
   return [...groups].map(([albumId, group]) => ({
     albumId,
@@ -819,18 +832,21 @@ async function readCandidates(
   // all: it is excluded rather than mapped, which also keeps it from occupying
   // a slot the caller asked to be filled.
   //
-  // An application that imports by album has every candidate of the scan
-  // mapped first, because its album groups are facts about the whole scan
-  // rather than about one page of it, and its context rows set aside rather
-  // than offered; the page is then taken over the mapped candidates, which
-  // are bounded by the rows the instance returned.
-  const grouped =
-    mediaApplicationProfiles[context.application].importUnit === "album"
-      ? records.flatMap((record) => {
-          const candidate = isContextRow(record) ? undefined : mapCandidate(context, record);
-          return candidate === undefined ? [] : [candidate];
-        })
-      : undefined;
+  // An application that imports by album has every candidate within the scan
+  // limit mapped first, because its album groups are facts about the whole
+  // scan rather than about one page of it, and its context rows set aside
+  // rather than offered; the page is then taken over the mapped candidates.
+  // The groups and the context rows cover exactly the rows the candidates
+  // were read from, and a scan cut short by the limit says so, as a page is.
+  const byAlbum = mediaApplicationProfiles[context.application].importUnit === "album";
+  const examined = byAlbum ? records.slice(0, defaultScanLimit) : records;
+  const grouped = byAlbum
+    ? examined.flatMap((record) => {
+        const candidate = isContextRow(record) ? undefined : mapCandidate(context, record);
+        return candidate === undefined ? [] : [candidate];
+      })
+    : undefined;
+  const cut = byAlbum && examined.length < records.length;
   const page =
     grouped === undefined
       ? projectPage({
@@ -850,13 +866,15 @@ async function readCandidates(
   const unmappable = records.filter(
     (record) => identifiablePath(record) === undefined && !isContextRow(record),
   ).length;
+  const held = grouped === undefined ? [] : contextRows(context, examined);
   return {
     ...page,
     unmappable,
-    context: grouped === undefined ? [] : contextRows(context, records),
-    albums: grouped === undefined ? [] : summarizeAlbumGroups(grouped),
+    context: held,
+    albums: grouped === undefined ? [] : summarizeAlbumGroups(grouped, held),
     warnings: [
       ...(page.warnings ?? []),
+      ...(cut ? [scanLimitWarning(defaultScanLimit)] : []),
       ...(unmappable === 0
         ? []
         : [

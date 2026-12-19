@@ -209,6 +209,8 @@ export interface SelectedMapping {
  */
 export interface ImportContextRow {
   readonly fileName?: string | undefined;
+  /** The artist the row is filed under, where one is named. */
+  readonly mediaId?: number | undefined;
   readonly albumId?: number | undefined;
   readonly releaseId?: number | undefined;
   readonly trackIds?: readonly number[] | undefined;
@@ -218,7 +220,8 @@ export interface ImportContextRow {
  * One album's candidates as a whole scan returned them: the group an
  * application that imports by album validates and imports together. A group
  * naming more than one release is mixed and cannot be executed until a
- * reprocess maps every file of it to one.
+ * reprocess maps every file of it to one. An album the scan names only by
+ * the library's own tracks is a group of no candidates, there to show them.
  */
 export interface ImportAlbumGroup {
   readonly albumId?: number | undefined;
