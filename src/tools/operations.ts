@@ -388,6 +388,15 @@ export const mediaReadApplications: readonly MediaApplication[] = ["sonarr", "ra
 const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
 
 /**
+ * The media applications the library writes below that name `libraryWrites`
+ * serve: Sonarr, Radarr, and Lidarr. Written out for the same reason, so a
+ * library write extended to Lidarr is one named here, and one that is not — an
+ * add, a deletion, a file deletion, a rename, a move, a file-metadata edit —
+ * still refuses it.
+ */
+const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
+
+/**
  * The applications whose jobs the job tools follow and cancel. Lidarr is one
  * because its renames and moves run as commands, and a job is read back from
  * its own application's `command/{id}` whichever application minted it.
@@ -978,7 +987,7 @@ const definitions = [
   // operator's filesystem and, for a tracked download in any mode but `copy`,
   // may consume the source. The handler discloses which of those this
   // particular call reaches; the declaration is about what the operation is.
-  define("import.execute", "arr_import_execute", undefined, media, "destructive", {
+  define("import.execute", "arr_import_execute", undefined, acquisition, "destructive", {
     handler: importExecuteHandler,
     readPreconditions: importExecutePreconditions,
   }),
@@ -996,7 +1005,7 @@ const definitions = [
     "library.change.set_monitoring",
     "arr_library_change",
     "set_monitoring",
-    media,
+    libraryWrites,
     "mutate",
     libraryChange,
   ),
@@ -1004,7 +1013,7 @@ const definitions = [
     "library.change.edit_media",
     "arr_library_change",
     "edit_media",
-    media,
+    libraryWrites,
     "mutate",
     libraryChange,
   ),

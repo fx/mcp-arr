@@ -577,7 +577,10 @@ async function reprocessAlbum(
   if (retained.groupMembers === undefined) {
     return {
       status: "error",
-      error: invalid(invocation, "that candidate's album group is too large to reprocess as one"),
+      error: invalid(
+        invocation,
+        "that candidate's album group could not be read whole — it is too large, or its scan was cut short — so it cannot be reprocessed as one",
+      ),
     };
   }
 
@@ -659,6 +662,7 @@ async function reprocessAlbum(
       albumId,
       releaseId,
     },
+    retained.downloadIdentity,
   );
   if (decided.status !== "ok") {
     return { status: "error", error: decided.error };

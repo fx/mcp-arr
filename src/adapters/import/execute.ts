@@ -3,6 +3,7 @@ import { createToolError, type ToolError } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import type { MediaApplication } from "../library/model.js";
 import { manualImportCommandName, mediaApplicationProfiles } from "../media-application.js";
+import { UnservedOperationError } from "../unserved.js";
 import {
   type CandidateOrigin,
   type ImportScanContext,
@@ -158,6 +159,11 @@ export async function submitManualImport(
   importMode: ImportMode,
   options: ImportSubmissionOptions = {},
 ): Promise<ImportSubmission> {
+  // An application that imports by album is sent its command by the album
+  // sender alone, which validates each whole album exactly as it is sent.
+  if (mediaApplicationProfiles[application].importUnit !== "file") {
+    throw new UnservedOperationError(application, "a file-by-file manual import");
+  }
   const prepared: PreparedFile[] = [];
   for (const file of files) {
     const found = await recoverCandidateRow(client, application, file.origin, file.identity);

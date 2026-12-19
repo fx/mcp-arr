@@ -161,6 +161,22 @@ export const monitorSelectionSchema = z.enum(["none", "all", "future", "missing"
 /** One normalized monitor selection; each application's profile names the ones it models. */
 export type MonitorSelection = z.infer<typeof monitorSelectionSchema>;
 
+/**
+ * Whether a title monitors the records its metadata source reports for it
+ * later: a Lidarr artist's new albums. No other application is offered it.
+ */
+export const newItemMonitorSelectionSchema = z
+  .enum(["all", "none", "new"])
+  .describe("Accepted only for Lidarr.");
+
+export type NewItemMonitorSelection = z.infer<typeof newItemMonitorSelectionSchema>;
+
+/**
+ * A metadata profile, which decides the album types and release statuses a
+ * Lidarr artist's library holds. No other application has one.
+ */
+const metadataProfileSchema = configurationReferenceSchema.describe("Accepted only for Lidarr.");
+
 const tagSelection = z.array(configurationReferenceSchema).max(maxBulkItems);
 
 /**
@@ -169,8 +185,10 @@ const tagSelection = z.array(configurationReferenceSchema).max(maxBulkItems);
  */
 const mediaChangesSchema = z.strictObject({
   qualityProfile: configurationReferenceSchema.optional(),
+  metadataProfile: metadataProfileSchema.optional(),
   rootFolder: configurationReferenceSchema.optional(),
   monitored: z.boolean().optional(),
+  monitorNewItems: newItemMonitorSelectionSchema.optional(),
   seriesType: z.enum(["standard", "daily", "anime"]).optional(),
   minimumAvailability: z.enum(["tba", "announced", "in_cinemas", "released"]).optional(),
   tags: z

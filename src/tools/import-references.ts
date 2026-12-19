@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { downloadIdentityLength } from "../adapters/activity/parse.js";
 import { fileIdentityLength, maxAlbumGroupMembers } from "../adapters/import/candidates.js";
 import type { ImportCandidate, ImportCandidateContext } from "../adapters/import/model.js";
 import {
@@ -148,6 +149,19 @@ const candidateDetailSchema = z
      * the reason the file identity above is held to it.
      */
     groupMembers: z.array(fileIdentitySchema).min(1).max(maxAlbumGroupMembers).optional(),
+    /** The revision of the quality an album candidate's scan reported. */
+    revision: z
+      .strictObject({
+        version: z.number().optional(),
+        real: z.number().optional(),
+        isRepack: z.boolean().optional(),
+      })
+      .optional(),
+    /** The salted digest of the download a tracked album candidate's scan read. */
+    downloadIdentity: z
+      .string()
+      .regex(new RegExp(`^[0-9a-f]{${String(downloadIdentityLength)}}$`, "u"))
+      .optional(),
     /** The corrections the album group was reprocessed with, applied again next time. */
     groupCorrection: z
       .strictObject({
@@ -266,6 +280,8 @@ function detailFor(candidate: ImportCandidate): Record<string, unknown> | undefi
     releaseId: candidate.release,
     trackIds: candidate.tracks === undefined ? undefined : trackIds,
     groupMembers: context.groupMembers,
+    downloadIdentity: context.downloadIdentity,
+    revision: context.revision,
     groupCorrection: context.groupCorrection,
   };
 }
@@ -364,6 +380,8 @@ export function fingerprintFor(detail: CandidateDetail): string {
           detail.releaseId,
           `tracks:${(detail.trackIds ?? []).join(",")}`,
           `group:${(detail.groupMembers ?? []).join(",")}`,
+          detail.downloadIdentity,
+          JSON.stringify(detail.revision ?? null),
           detail.groupCorrection?.mediaId,
           detail.groupCorrection?.albumId,
           detail.groupCorrection?.releaseId,
@@ -554,6 +572,8 @@ function contextFrom(
     releaseId: detail.releaseId,
     trackIds: detail.trackIds,
     groupMembers: detail.groupMembers,
+    downloadIdentity: detail.downloadIdentity,
+    revision: detail.revision,
     groupCorrection: detail.groupCorrection,
   };
 }
