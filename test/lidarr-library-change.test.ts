@@ -3337,6 +3337,32 @@ describe("Lidarr deletions resting on a read that fails or a row the server cann
     return { first, second, held };
   }
 
+  it("groups a track file by its album even when another of its fields cannot be read, deleting neither file of two albums", async () => {
+    for (const [field, value] of [
+      ["path", 42],
+      ["relativePath", 42],
+      ["quality", "not-a-quality"],
+    ] as const) {
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
+      const { first, second, held } = await filesOfTwoAlbums();
+      // A track file row with one field the server cannot read: an unobserved state.
+      held[field] = value;
+
+      for (const mode of ["plan", "apply"]) {
+        const result = await change({
+          intent: "delete_file",
+          mode,
+          files: [first.reference, second.reference],
+        });
+        expect(errorCode(result), `${field} ${mode}`).toBe("invalid_input");
+        expect(outcome(result).error?.message, `${field} ${mode}`).toContain("same album");
+      }
+      expect(writesSince(0), field).toEqual([]);
+    }
+  });
+
   it("fails an album deletion with its files whose files cannot be read, sending nothing and planning nothing as empty", async () => {
     const album = await albumRecord(albumOne);
     const args = {

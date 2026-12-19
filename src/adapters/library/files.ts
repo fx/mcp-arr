@@ -108,8 +108,17 @@ export async function readFileResource(
   kind: MediaFileKind,
   id: number,
 ): Promise<FileResource> {
-  const route = fileResourcePath(kind, id);
-  return parseUpstream(fileResourceSchema, await client.get(route), application, route);
+  return parseFileResource(await client.get(fileResourcePath(kind, id)), application, kind, id);
+}
+
+/** One file's answer, read as a file the way {@link readFileResource} reads it. */
+export function parseFileResource(
+  body: unknown,
+  application: MediaApplication,
+  kind: MediaFileKind,
+  id: number,
+): FileResource {
+  return parseUpstream(fileResourceSchema, body, application, fileResourcePath(kind, id));
 }
 
 /**
@@ -132,11 +141,16 @@ export async function readParentFiles(
  *
  * It is read from the file rather than carried on the reference, so a file that
  * was moved to another record between the query that published it and the call
- * that names it groups under where it actually is now.
+ * that names it groups under where it actually is now. It is read from any
+ * answer, even one whose other fields cannot be read as a file.
  */
-export function fileParentId(kind: MediaFileKind, resource: FileResource): number | undefined {
+export function fileParentId(kind: MediaFileKind, resource: unknown): number | undefined {
+  if (typeof resource !== "object" || resource === null) {
+    return undefined;
+  }
   const parent = mediaApplicationProfiles[fileApplications[kind]].file.parent.field;
-  const id = count(resource[parent]);
+  const value = (resource as Readonly<Record<string, unknown>>)[parent];
+  const id = typeof value === "number" ? count(value) : undefined;
   return id === undefined || id <= 0 ? undefined : id;
 }
 

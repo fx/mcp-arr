@@ -41,6 +41,7 @@ import {
   matchOption,
   moveCommandPayload,
   type NamedOption,
+  parseFileResource,
   type RenameProposal,
   readFileResource,
   readLanguageOptions,
@@ -2340,24 +2341,25 @@ async function readFiles(
       continue;
     }
 
+    const { kind, id } = identity.value;
     let resource: FileResource;
     try {
-      resource = await readFileResource(
-        invocation.adapter.client,
-        application,
-        identity.value.kind,
-        identity.value.id,
-      );
+      const body = await invocation.adapter.client.get(fileResourcePath(kind, id));
+      // Grouped by the record the answer names before anything else in it is
+      // read, so a file refused for any other field still counts toward the
+      // records the selection spans.
+      const named = fileParentId(kind, body);
+      if (named !== undefined) {
+        grouped.push({ kind, parentId: named });
+      }
+      resource = parseFileResource(body, application, kind, id);
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       items.push({ reference, error: failure, observation: unreadable(failure) });
       continue;
     }
 
-    const parentId = fileParentId(identity.value.kind, resource);
-    if (parentId !== undefined) {
-      grouped.push({ kind: identity.value.kind, parentId });
-    }
+    const parentId = fileParentId(kind, resource);
 
     if (
       depends === "identity" &&
