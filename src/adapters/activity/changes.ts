@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import type { Effect } from "../../tools/results.js";
 import { maxPageSize } from "../../tools/schemas/common.js";
 import type { MediaApplication } from "../library/model.js";
@@ -209,7 +210,7 @@ export async function readHistoryRecord(
         : { [history.parameter]: request.mediaId },
     );
     return found.status === "found"
-      ? foundHistory(profile, found.record, found.page)
+      ? foundHistory(profile, found.record, found.page, client.carriesConfiguredKey)
       : { status: found.status };
   }
 
@@ -217,7 +218,9 @@ export async function readHistoryRecord(
   const body = await client.get(route, { [parameter]: request.mediaId });
   const records = parseActivity(z.array(historyRecordSchema), body, application, route);
   const match = records.find((record) => record.id === request.historyRecordId);
-  return match === undefined ? { status: "absent" } : foundHistory(profile, match, records);
+  return match === undefined
+    ? { status: "absent" }
+    : foundHistory(profile, match, records, client.carriesConfiguredKey);
 }
 
 /**
@@ -230,12 +233,13 @@ function foundHistory(
   profile: MediaProfile,
   match: HistoryUpstream,
   alongside: readonly HistoryUpstream[],
+  withhold: ConfiguredKeyCheck,
 ): HistoryRecordLookup {
-  const record = mapMediaHistoryRecord(profile, match, "full");
+  const record = mapMediaHistoryRecord(profile, match, "full", withhold);
   return {
     status: "found",
     record,
-    priorFailureIds: failureIdsFor(profile, alongside, record.downloadIdentity),
+    priorFailureIds: failureIdsFor(profile, alongside, record.downloadIdentity, withhold),
     downloadId: verbatim(match.downloadId),
   };
 }
@@ -292,7 +296,7 @@ export async function readDownloadHistory(
   }
   const records = envelope.records.map((record) => ({
     downloadId: record.downloadId,
-    mapped: mapMediaHistoryRecord(profile, record, "summary"),
+    mapped: mapMediaHistoryRecord(profile, record, "summary", client.carriesConfiguredKey),
   }));
   return records.every(
     (record) => record.downloadId === downloadId && record.mapped.eventType === eventType.name,
@@ -335,12 +339,13 @@ function failureIdsFor(
   profile: MediaProfile,
   records: readonly HistoryUpstream[],
   identity: string | undefined,
+  withhold: ConfiguredKeyCheck,
 ): readonly number[] {
   if (identity === undefined) {
     return [];
   }
   return records
-    .map((entry) => mapMediaHistoryRecord(profile, entry, "summary"))
+    .map((entry) => mapMediaHistoryRecord(profile, entry, "summary", withhold))
     .filter((entry) => entry.eventType === "download_failed" && entry.downloadIdentity === identity)
     .map((entry) => entry.context.historyRecordId);
 }
@@ -358,7 +363,9 @@ export async function readBlocklistRecord(
     blocklistRecordSchema,
     blocklistRecordId,
   );
-  return mapLookup(found, (record: BlocklistUpstream) => mapBlocklistRecord(profile, record));
+  return mapLookup(found, (record: BlocklistUpstream) =>
+    mapBlocklistRecord(profile, record, client.carriesConfiguredKey),
+  );
 }
 
 function mapLookup<TUpstream, TRecord>(
@@ -432,7 +439,9 @@ export async function reconcileHistoryFailure(
   // landed look like one that did, which is the direction a receipt must never
   // round in.
   const known = new Set(priorFailureIds);
-  const appeared = failureIdsFor(profile, records, identity).some((id) => !known.has(id));
+  const appeared = failureIdsFor(profile, records, identity, client.carriesConfiguredKey).some(
+    (id) => !known.has(id),
+  );
   return appeared ? { status: "confirmed" } : { status: "unconfirmed" };
 }
 

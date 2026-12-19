@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { readDownloadHistory, reconcileDownloadFailure } from "../src/adapters/activity/changes.js";
 import { profileFor } from "../src/adapters/activity/media.js";
+import { withheldTextMarker } from "../src/http/secrets.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -93,6 +94,16 @@ async function recordedHistory(): Promise<readonly Record<string, unknown>[]> {
   return body.records;
 }
 
+/** A history record with `key` planted in every text its instance writes for it. */
+function quotingKey(record: Record<string, unknown>, key: string): Record<string, unknown> {
+  const data = (record.data ?? {}) as Record<string, unknown>;
+  const quoted = `refused for ${key}`;
+  return {
+    ...record,
+    data: { ...data, message: quoted, reason: quoted, indexer: quoted, downloadClient: quoted },
+  };
+}
+
 describe("marking a Lidarr grab failed", () => {
   it("does not take the recorded history page, 10 of 19 records, as a download's whole history", async () => {
     const { lidarr, context } = await lidarrContext();
@@ -151,6 +162,45 @@ describe("marking a Lidarr grab failed", () => {
     });
     expect(onlyOutcome(applied).status).toBe("ok");
     expect(lidarr.failedHistory).toEqual([grab]);
+  });
+
+  it("keeps a configured key the download's records quote out of the view, the plan, and the apply", async () => {
+    // Every record, the grab and its download's reads included, quotes the key.
+    const records = await recordedHistory();
+    let key = "";
+    const { lidarr, context } = await lidarrContext({
+      historyRows: () => records.map((record) => quotingKey(record, key)),
+    });
+    key = lidarr.apiKey;
+    const view = await call(activity, context, {
+      view: "history",
+      detail: "full",
+      applications: ["lidarr"],
+    });
+    const reference = await referenceOf(context, "history", grab);
+
+    const planned = await call(activityChange, context, {
+      intent: "mark_history_failed",
+      mode: "plan",
+      records: [reference],
+    });
+    expect(onlyOutcome(planned).status).toBe("ok");
+    const applied = await call(activityChange, context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+    expect(onlyOutcome(applied).status).toBe("ok");
+    expect(lidarr.failedHistory).toEqual([grab]);
+    // The download's grabs and failures were read through the planted records.
+    expect(
+      lidarr.searches.filter(
+        (search) => search.route === "history" && search.query.has("downloadId"),
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(view)).toContain(withheldTextMarker);
+    for (const result of [view, planned, applied]) {
+      expect(JSON.stringify(result)).not.toContain(key);
+    }
   });
 
   it("refuses a grab whose download names another album, sending nothing", async () => {
@@ -477,6 +527,55 @@ describe("a Lidarr blocklist removal of several records", () => {
     expect(result.status).toBe("partial");
     expect(onlyOutcome(result).items?.map((item) => item.status)).toEqual(["ok", "error"]);
     expect(lidarr.removedBlocklist).toEqual([84, 85]);
+  });
+});
+
+describe("a Lidarr blocklist removal of a record quoting a configured key", () => {
+  it("keeps the key out of the view, the plan, and the apply", async () => {
+    const lidarr = await startFixtureInstance("lidarr");
+    started.push(lidarr);
+    const key = lidarr.apiKey;
+    // Every blocklist read answers its records quoting the key.
+    const plant = (record: Record<string, unknown>) => ({
+      ...record,
+      message: `refused for ${key}`,
+      indexer: `refused for ${key}`,
+    });
+    const context = createTestToolContext({
+      environment: instanceEnvironment([lidarr]),
+      fetch: async (input, init) => {
+        const response = await fetch(input, init);
+        if (init.method !== "GET" || !new URL(input).pathname.includes("/blocklist")) {
+          return response;
+        }
+        const body = (await response.json()) as Record<string, unknown>;
+        const records = body.records as Record<string, unknown>[];
+        return jsonResponse({ ...body, records: records.map(plant) }, response.status);
+      },
+    });
+    const view = await call(activity, context, {
+      view: "blocklist",
+      detail: "full",
+      applications: ["lidarr"],
+    });
+    const reference = await referenceOf(context, "blocklist", 85);
+
+    const planned = await call(activityChange, context, {
+      intent: "remove_blocklist_record",
+      mode: "plan",
+      records: [reference],
+    });
+    expect(onlyOutcome(planned).status).toBe("ok");
+    const applied = await call(activityChange, context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+    expect(onlyOutcome(applied).status).toBe("ok");
+    expect(lidarr.removedBlocklist).toEqual([85]);
+    expect(JSON.stringify(view)).toContain(withheldTextMarker);
+    for (const result of [view, planned, applied]) {
+      expect(JSON.stringify(result)).not.toContain(key);
+    }
   });
 });
 

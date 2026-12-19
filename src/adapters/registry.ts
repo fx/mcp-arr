@@ -202,6 +202,9 @@ export function createAdapterRegistry(
 ): AdapterRegistry {
   const adapters: ApplicationAdapter[] = [];
   const byApplication = new Map<ApplicationId, ApplicationAdapter>();
+  // Every configured key, held only so text can be checked against them. They
+  // leave this closure as markers and never as values.
+  const secrets = configuration.instances.map((instance) => instance.apiKey);
   const createClient = (
     descriptor: ApplicationDescriptor,
     instance: InstanceConfiguration,
@@ -217,11 +220,10 @@ export function createAdapterRegistry(
       metadataFailure: isMediaApplication(descriptor.id)
         ? mediaApplicationProfiles[descriptor.id].metadataFailure
         : undefined,
+      // Every application's key, not only this one's: an instance can quote
+      // another's, and none of them may be published.
+      withheldSecrets: secrets,
     });
-
-  // Every configured key, held only so text can be checked against them. They
-  // leave this closure as markers and never as values.
-  const secrets = configuration.instances.map((instance) => instance.apiKey);
 
   for (const descriptor of applicationDescriptors) {
     const instance = findInstance(configuration, descriptor.id);

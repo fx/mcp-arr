@@ -214,7 +214,7 @@ export async function reprocessAlbumGroup(
     const scanned = members.find((member) => member.path === row.path);
     return isContextRow(row) || scanned === undefined ? row : decidedAlbumRow(scanned.row, row);
   });
-  const candidates = mapAlbumCandidates(found.context, decided);
+  const candidates = mapAlbumCandidates(found.context, decided, client.carriesConfiguredKey);
   const context = contextRows(found.context, decided);
   return {
     status: "ok",
@@ -457,7 +457,7 @@ export async function validateAlbumImport(
           "a file of this album no longer comes from the download it was inspected from; inspect it again",
         );
       }
-      const fresh = mapCandidate(found.context, found.row)?.context;
+      const fresh = mapCandidate(found.context, found.row, client.carriesConfiguredKey)?.context;
       if (fresh?.existingFileId !== undefined) {
         return refusal(
           application,
@@ -628,6 +628,7 @@ export async function submitAlbumImport(
     ),
     application,
     route,
+    client.carriesConfiguredKey,
   );
   return {
     status: "ok",

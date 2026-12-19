@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
+import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import {
   type AdapterPage,
   type PageWindow,
@@ -24,7 +25,14 @@ import type {
   HistoryRecord,
 } from "./model.js";
 import { commandStatuses, healthSeverities, historyEventTypes } from "./model.js";
-import { closedWord, parseActivity, qualitySchema, safeLabel, safeText } from "./parse.js";
+import {
+  closedWord,
+  parseActivity,
+  qualitySchema,
+  safeLabel,
+  safeUpstreamLabel,
+  safeUpstreamText,
+} from "./parse.js";
 import { type ActivityRequestFor, withinWindow } from "./requests.js";
 
 /**
@@ -85,6 +93,19 @@ export function dataText(data: HistoryDataBag, key: string): string | undefined 
 }
 
 /**
+ * {@link dataText} for a member that is shown and nothing else, withheld whole
+ * where it quotes a configured API key.
+ */
+export function dataLabel(
+  data: HistoryDataBag,
+  key: string,
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  const value = data?.[key];
+  return typeof value === "string" ? safeUpstreamLabel(value, withhold) : undefined;
+}
+
+/**
  * Reads one allowlisted member as a number.
  *
  * The *arr APIs serialize every member of the bag as a string, so a numeric
@@ -127,16 +148,22 @@ export function historyEventType(value: string | null | undefined): HistoryEvent
  * adding a key should assume the allowlist is the whole defence and add nothing
  * that names a location on the operator's disk.
  */
-export function mediaHistoryData(data: HistoryDataBag): HistoryData | undefined {
+export function mediaHistoryData(
+  data: HistoryDataBag,
+  withhold: ConfiguredKeyCheck,
+): HistoryData | undefined {
   return present({
-    reason: dataText(data, "reason"),
-    indexer: dataText(data, "indexer"),
+    reason: dataLabel(data, "reason", withhold),
+    indexer: dataLabel(data, "indexer", withhold),
     releaseGroup: dataText(data, "releaseGroup"),
     sizeBytes: dataNumber(data, "size"),
     publishedDate: dataText(data, "publishedDate"),
     protocol: dataText(data, "protocol"),
-    downloadClient: dataText(data, "downloadClient"),
-    message: safeText(typeof data?.message === "string" ? data.message : undefined),
+    downloadClient: dataLabel(data, "downloadClient", withhold),
+    message: safeUpstreamText(
+      typeof data?.message === "string" ? data.message : undefined,
+      withhold,
+    ),
   });
 }
 
@@ -289,8 +316,10 @@ export async function readHealth(
     map: (check): HealthCheck => ({
       application,
       severity: closedWord(check.type, healthSeverities, "unknown"),
-      source: safeLabel(check.source),
-      message: safeText(check.message) ?? "the instance reported a health check with no message",
+      source: safeUpstreamLabel(check.source, client.carriesConfiguredKey),
+      message:
+        safeUpstreamText(check.message, client.carriesConfiguredKey) ??
+        "the instance reported a health check with no message",
     }),
   });
 }
@@ -337,8 +366,8 @@ export async function readCommands(
       queued: safeLabel(command.queued),
       started: safeLabel(command.started),
       ended: safeLabel(command.ended),
-      trigger: safeLabel(command.trigger),
-      message: safeText(command.message),
+      trigger: safeUpstreamLabel(command.trigger, client.carriesConfiguredKey),
+      message: safeUpstreamText(command.message, client.carriesConfiguredKey),
     }),
   });
 }
