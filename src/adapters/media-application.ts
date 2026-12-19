@@ -2,7 +2,7 @@ import { type MediaApplication, mediaApplicationIds } from "../applications.js";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../http/client.js";
 import type { MetadataFailure } from "../http/errors.js";
 import type { MonitorSelection, NewItemMonitorSelection } from "../tools/schemas/library.js";
-import type { AddMediaRequest, UpstreamResource } from "./library/changes.js";
+import type { AddMediaRequest, LookupCandidate, UpstreamResource } from "./library/changes.js";
 import type {
   CommandWorkflow,
   DeletionChoices,
@@ -102,8 +102,51 @@ export interface MediaLookupProfile {
    * integer TVDB or TMDB id, or a MusicBrainz id written as text.
    */
   readonly metadataIdField: "tvdbId" | "tmdbId" | "foreignArtistId" | "foreignAlbumId";
+  /** The field a candidate names its title in. */
+  readonly titleField: "title" | "artistName";
   /** The reader that answers a term with this lookup's candidates alone. */
   readonly read: MediaLibraryReaders["lookup"];
+}
+
+/**
+ * The title an album add is filed under, as the precondition read found it: a
+ * new artist, carried as the album lookup nests it, or one already in the
+ * library, as its own record reads.
+ */
+export type ChildAddParent =
+  | { readonly status: "new"; readonly resource: Readonly<Record<string, unknown>> }
+  | { readonly status: "existing"; readonly resource: UpstreamResource };
+
+/**
+ * How a record below the title — a Lidarr album — is added on its own, with
+ * its title nested in the request.
+ */
+export interface MediaChildAddProfile {
+  /** The record kind created, whose route the add is sent to. */
+  readonly kind: MediaRecordKind;
+  /** The field of the lookup candidate that nests its title's resource. */
+  readonly parentResource: "artist";
+  /** The field of that nested resource that names the title in its metadata source. */
+  readonly parentMetadataIdField: "foreignArtistId";
+  /** The field a record of the added kind names itself in its metadata source by. */
+  readonly metadataIdField: "foreignAlbumId";
+  /** The record of the added kind the library holds under a metadata id, wherever it is filed. */
+  readonly findHeld: (
+    client: UpstreamClient,
+    application: MediaApplication,
+    metadataId: MetadataId,
+  ) => Promise<UpstreamResource | undefined>;
+  /** The records of the added kind the library holds under one title. */
+  readonly readHeld: (
+    client: UpstreamClient,
+    application: MediaApplication,
+    titleId: number,
+  ) => Promise<readonly UpstreamResource[]>;
+  readonly payload: (
+    candidate: LookupCandidate,
+    parent: ChildAddParent,
+    request: AddMediaRequest,
+  ) => UpstreamBody;
 }
 
 /**
@@ -297,7 +340,10 @@ export interface MediaApplicationProfile {
    * is refused.
    */
   readonly newItemMonitorSelections: readonly NewItemMonitorSelection[];
-  /** Whether a title carries a metadata profile, which an edit may change. */
+  /**
+   * Whether a title carries a metadata profile, which then every add has to
+   * name and an edit may change.
+   */
   readonly metadataProfiles: boolean;
   /**
    * Whether a root folder is matched and sent by its path even where it also
@@ -315,6 +361,27 @@ export interface MediaApplicationProfile {
   readonly wantedSearch: "filterable" | "monitored_only";
   /** The `addOptions` an add payload carries. Search-on-add is never defaulted. */
   readonly addOptions: (request: AddMediaRequest) => UpstreamBody;
+  /**
+   * The title the library holds under a metadata id, read bounded, where an add
+   * has to ask the library itself whether a title exists; `undefined` where the
+   * lookup's own existing-record marker decides.
+   */
+  readonly findTitle:
+    | ((
+        client: UpstreamClient,
+        application: MediaApplication,
+        metadataId: MetadataId,
+      ) => Promise<UpstreamResource | undefined>)
+    | undefined;
+  /** How a record below the title is added on its own, where one can be. */
+  readonly childAdd: MediaChildAddProfile | undefined;
+  /** Whether an add re-reads the title from the metadata service, and fails when that does. */
+  readonly addRefetchesMetadata: boolean;
+  /**
+   * Whether an add whose monitor selection is `none` creates the title
+   * unmonitored whatever else it asks, which its plan then says.
+   */
+  readonly noneMonitorsNothing: boolean;
   /** How the monitoring of a level below the title is set, where it is set in bulk. */
   readonly childMonitoring: MediaChildMonitoringProfile | undefined;
   /**
@@ -322,9 +389,11 @@ export interface MediaApplicationProfile {
    * record until the application has applied them, after its first scan.
    *
    * Lidarr does, as `addOptions`, and applying them overwrites the monitoring
-   * of the title's albums: a monitoring change or a record write made in
-   * between is undone or re-armed after it reported success. So those writes
-   * read the title first and are refused while the options are still there.
+   * of the title's albums: an album add, a monitoring change, or a record write
+   * made in between is undone or re-armed after it reported success. So those
+   * writes read the title first and are refused while the options are still
+   * there, and every add, which decides whether the title exists, runs under
+   * one claim per title.
    */
   readonly pendingAddOptions: boolean;
   /** Whether writing a title's record queues the application's move job, whatever changed. */
@@ -414,6 +483,7 @@ const seriesLookup: MediaLookupProfile = {
   route: sonarr.sonarrRoutes.seriesLookup,
   term: (metadataId) => `tvdb:${metadataId}`,
   metadataIdField: "tvdbId",
+  titleField: "title",
   read: (client, window, request) => sonarr.lookupSeries(client, window, request),
 };
 
@@ -460,6 +530,10 @@ const sonarrProfile = {
     searchForMissingEpisodes: request.searchOnAdd,
     searchForCutoffUnmetEpisodes: false,
   }),
+  findTitle: undefined,
+  childAdd: undefined,
+  addRefetchesMetadata: false,
+  noneMonitorsNothing: false,
   childMonitoring: undefined,
   pendingAddOptions: false,
   recordWriteQueuesMove: false,
@@ -488,6 +562,7 @@ const movieLookup: MediaLookupProfile = {
   route: radarr.radarrRoutes.movieLookup,
   term: (metadataId) => `tmdb:${metadataId}`,
   metadataIdField: "tmdbId",
+  titleField: "title",
   read: (client, window, request) => radarr.lookupMovies(client, window, request),
 };
 
@@ -525,6 +600,10 @@ const radarrProfile = {
     monitor: request.monitor !== "none" ? "movieOnly" : "none",
     searchForMovie: request.searchOnAdd,
   }),
+  findTitle: undefined,
+  childAdd: undefined,
+  addRefetchesMetadata: false,
+  noneMonitorsNothing: false,
   childMonitoring: undefined,
   pendingAddOptions: false,
   recordWriteQueuesMove: false,
@@ -575,6 +654,7 @@ const artistLookup: MediaLookupProfile = {
   route: lidarr.lidarrRoutes.artistLookup,
   term: lidarr.lidarrLookupTerm,
   metadataIdField: "foreignArtistId",
+  titleField: "artistName",
   read: (client, window, request) => lidarr.lookupArtists(client, window, request),
 };
 
@@ -584,17 +664,17 @@ const albumLookup: MediaLookupProfile = {
   route: lidarr.lidarrRoutes.albumLookup,
   term: lidarr.lidarrLookupTerm,
   metadataIdField: "foreignAlbumId",
+  titleField: "title",
   read: (client, window, request) => lidarr.lookupAlbums(client, window, request),
 };
 
 /**
  * Lidarr 3.1.6.5079.
  *
- * Every member that builds a write it does not yet serve — an add, a deletion,
- * a rename, a move, a manual import — or starts a command, or chooses a monitor
- * selection, states that it is not served rather than borrowing another
- * application's shape: the changes that extend those operations to Lidarr
- * replace each such entry.
+ * Every member that builds a write it does not yet serve — a deletion, a
+ * rename, a move — or starts a command states that it is not served rather
+ * than borrowing another application's shape: the changes that extend those
+ * operations to Lidarr replace each such entry.
  */
 const lidarrProfile = {
   application: "lidarr",
@@ -628,14 +708,40 @@ const lidarrProfile = {
     lookup: (client, window, request) => lidarr.lookupMusic(client, window, request),
   },
   commands: null,
-  monitorSelections: [],
+  monitorSelections: ["none", "all", "future", "missing", "existing", "latest", "first"],
   newItemMonitorSelections: ["all", "none", "new"],
   metadataProfiles: true,
   rootFoldersByPath: true,
   // `AlbumSearchService` filters both commands to monitored albums of monitored
   // artists in Lidarr 3.1.6.5079 and reads no filter from the command body.
   wantedSearch: "monitored_only",
-  addOptions: () => notServed("lidarr", "adding a title"),
+  // An artist add. `AddArtistService` creates the artist unmonitored whenever
+  // `monitor` is `none`, whatever `monitored` says, and an empty
+  // `albumsToMonitor` leaves the album selection to `monitor`.
+  addOptions: (request) => ({
+    monitor: request.monitor,
+    albumsToMonitor: [],
+    monitored: request.monitor !== "none",
+    searchForMissingAlbums: request.searchOnAdd,
+  }),
+  findTitle: (client, application, metadataId) =>
+    lidarrWrites.findArtist(client, application, metadataId),
+  childAdd: {
+    kind: album.kind,
+    parentResource: "artist",
+    parentMetadataIdField: "foreignArtistId",
+    metadataIdField: "foreignAlbumId",
+    findHeld: (client, application, metadataId) =>
+      lidarrWrites.findAlbum(client, application, metadataId),
+    readHeld: (client, application, titleId) =>
+      lidarrWrites.readArtistAlbums(client, application, titleId),
+    payload: (candidate, parent, request) =>
+      lidarrWrites.albumAddPayload(candidate, parent, request),
+  },
+  // `AddArtistService` and `AddAlbumService` re-read what they add from the
+  // metadata service, and the add fails when it does.
+  addRefetchesMetadata: true,
+  noneMonitorsNothing: true,
   childMonitoring: {
     kind: album.kind,
     route: lidarrWrites.lidarrWriteRoutes.albumMonitor,

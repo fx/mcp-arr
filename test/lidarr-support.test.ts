@@ -17,11 +17,12 @@ import {
  * Lidarr is served for reads — import inspection and reprocessing of a download
  * or an artist's folder among them — for release searches, grabs, and automatic
  * searches, for queue resolution, for history and blocklist changes, for the
- * guarded album import, for monitoring and editing the library records it
- * already holds, and for the job tools that follow and cancel the commands it
- * runs. Every operation that adds, deletes, renames, or moves a record, or
- * deletes or edits a file, leaves it off its list, so a caller naming Lidarr
- * for one is refused as an unsupported capability before anything is read.
+ * guarded album import, for adds of an artist or one album, for monitoring and
+ * editing the library records it already holds, and for the job tools that
+ * follow and cancel the commands it runs. Every operation that deletes,
+ * renames, or moves a record, or deletes or edits a file, leaves it off its
+ * list, so a caller naming Lidarr for one is refused as an unsupported
+ * capability before anything is read.
  */
 
 let statusFixtures: ReadonlyMap<ApplicationId, VersionedFixture<Record<string, unknown>>>;
@@ -58,6 +59,7 @@ const servedWrites = [
   "activity.change.mark_history_failed",
   "activity.change.remove_blocklist_record",
   "import.execute",
+  "library.change.add_media",
   "library.change.set_monitoring",
   "library.change.edit_media",
   "job.cancel",
@@ -127,6 +129,7 @@ describe("the operations Lidarr is served by", () => {
       "activity.change.mark_history_failed",
       "activity.change.remove_blocklist_record",
       "import.execute",
+      "library.change.add_media",
       "library.change.set_monitoring",
       "library.change.edit_media",
       "job.cancel",
@@ -143,7 +146,6 @@ describe("the operations Lidarr is served by", () => {
       }
     }
     for (const id of [
-      "library.change.add_media",
       "library.change.delete_media",
       "library.change.update_file_metadata",
       "library.change.delete_file",
@@ -192,13 +194,14 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "arr_import_execute",
       "arr_library_change",
       "arr_library_change",
+      "arr_library_change",
       "arr_job_cancel",
     ]);
     expect(report?.supportedOperations.map((operation) => operation.variant)).toContain(
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no add, deletion, rename, move, or file write.
+    // no deletion, rename, move, or file write.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",
