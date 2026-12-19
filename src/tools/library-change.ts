@@ -41,6 +41,7 @@ import {
   matchOption,
   moveCommandPayload,
   type NamedOption,
+  parseDeletionFile,
   parseFileResource,
   type RenameProposal,
   readFileResource,
@@ -1651,10 +1652,15 @@ function itemObservationsFor(
   return items.map((item) => ({ key: `${prefix}:${item.reference}`, value: item.observation }));
 }
 
-/** Counts each request once, however many references name the thing it acts on. */
-function describeSelection(items: readonly SelectedItem[], noun: string): string {
+/**
+ * Counts each deletion once, however many references name the thing it acts
+ * on; a file-metadata edit counts its references, as it always has.
+ */
+function describeSelection(items: readonly SelectedItem[], noun: string, deletion = true): string {
   const selected = items.filter((item) => item.error === undefined);
-  const count = new Set(selected.map((item) => item.requestPath ?? item.reference)).size;
+  const count = deletion
+    ? new Set(selected.map((item) => item.requestPath ?? item.reference)).size
+    : selected.length;
   return `${count} ${noun}(s)`;
 }
 
@@ -2352,7 +2358,12 @@ async function readFiles(
       if (named !== undefined) {
         grouped.push({ kind, parentId: named });
       }
-      resource = parseFileResource(body, application, kind, id);
+      // A Lidarr track-file deletion reads only what it depends on; every
+      // other file operation reads the file whole, as it always has.
+      resource =
+        depends === "identity" && mediaApplicationProfiles[application].deletionObservesPath
+          ? parseDeletionFile(body, application, kind, id)
+          : parseFileResource(body, application, kind, id);
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       items.push({ reference, error: failure, observation: unreadable(failure) });
@@ -2586,7 +2597,7 @@ async function readFilePreconditions(
     return { ...item, requestPath: path };
   });
 
-  const scope = describeSelection(items, "file");
+  const scope = describeSelection(items, "file", intent.intent === "delete_file");
   const context: RequestsContext = {
     kind: contextKind,
     form: "requests",

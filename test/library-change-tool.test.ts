@@ -1697,6 +1697,28 @@ describe("arr_library_change update_file_metadata", () => {
     });
   });
 
+  it("counts a file named twice as two in its effects, and writes it once", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const named = async () =>
+      (await episodeFileRecords(series.reference)).find((file) => file.id === "2001")?.reference;
+    const files = [await named(), await named()];
+
+    const applied = await change({
+      intent: "update_file_metadata",
+      mode: "apply",
+      files,
+      changes: { releaseGroup: "EXAMPLEALT" },
+    });
+
+    expect(outcomeFor(applied, "sonarr").items?.map((item) => item.status)).toEqual(["ok", "ok"]);
+    expect(applied.mutation?.requestedEffects).toEqual([
+      expect.objectContaining({ summary: "set the recorded release group of 2 file(s)" }),
+    ]);
+    expect(writes("sonarr")).toEqual([
+      expect.objectContaining({ method: "PUT", route: "episodefile/2001" }),
+    ]);
+  });
+
   it("refuses a quality this instance does not define, before writing anything", async () => {
     const series = seriesByTitle(await seriesRecords(), "Example Series");
     const files = await episodeFileRecords(series.reference);

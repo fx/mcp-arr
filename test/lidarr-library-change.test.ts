@@ -723,6 +723,27 @@ describe("Lidarr edits", () => {
 });
 
 describe("Lidarr deletions", () => {
+  it("deletes an album with its files when one file carries a field the deletion does not read", async () => {
+    const album = await albumRecord(albumOne);
+    const file = lidarr.trackFiles().find((held) => held.albumId === albumOne);
+    if (file === undefined) {
+      throw new Error("Expected a track file of the album");
+    }
+    // A quality this server cannot read, on a file the deletion only locates:
+    // an unobserved state.
+    file.quality = "not-a-quality";
+    const args = {
+      intent: "delete_media",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: true,
+    };
+
+    expect((await change({ ...args, mode: "plan" })).status).toBe("ok");
+    expect((await change({ ...args, mode: "apply" })).status).toBe("ok");
+    expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
+  });
+
   it("reports an artist's file deletion as requested and unconfirmed, in the plan, the result, and the receipt", async () => {
     const artist = await artistRecord();
     const planned = await change({
@@ -1205,6 +1226,40 @@ describe("Lidarr track files", () => {
 });
 
 describe("Lidarr renames and moves", () => {
+  it("names the artist or album a rename acts on, and refuses its plan once that name changes", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    for (const [media, record, field] of [
+      [artist.reference, heldArtist(), "artistName"],
+      [album.reference, lidarr.albums().find((held) => held.id === albumOne), "title"],
+    ] as const) {
+      if (record === undefined) {
+        throw new Error("Expected the recorded album");
+      }
+      const files = lidarr.trackFiles().filter((file) => file.albumId === albumOne);
+      // A preview that proposes something, built from recorded track files:
+      // an unobserved state.
+      lidarr.proposeRenames(
+        files.slice(0, 1).map((file) => ({
+          artistId: file.artistId,
+          albumId: file.albumId,
+          trackNumbers: [1],
+          trackFileId: file.id,
+          existingPath: file.path,
+          newPath: `${String(file.path)}.renamed`,
+        })),
+      );
+      const planned = await change({ intent: "rename", mode: "plan", media });
+      expect(summaries(planned).join("\n"), field).toContain(`“${String(record[field])}”`);
+
+      // Renamed upstream between the plan and its apply: an unobserved state.
+      record[field] = "Example Renamed";
+      const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+      expect(errorCode(applied), field).toBe("stale_plan");
+    }
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
   it("previews an artist's renames and starts RenameFiles with exactly the previewed files", async () => {
     const artist = await artistRecord();
     const files = lidarr.trackFiles().filter((file) => String(file.artistId) === recordedArtist);

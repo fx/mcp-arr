@@ -98,6 +98,22 @@ const fileResourceSchema = z.looseObject({
 
 export type FileResource = z.infer<typeof fileResourceSchema>;
 
+/**
+ * What a file deletion depends on, and nothing else: the file, where it is,
+ * and the record it is filed under. A field it does not read, malformed, must
+ * not stop it, as the architecture's field-shape tolerance requires.
+ */
+const deletionFileSchema = fileResourceSchema.pick({
+  id: true,
+  seriesId: true,
+  movieId: true,
+  artistId: true,
+  albumId: true,
+  path: true,
+});
+
+export type DeletionFile = z.infer<typeof deletionFileSchema>;
+
 export function fileResourcePath(kind: MediaFileKind, id: number): string {
   return `${fileRoutes[kind]}/${id}`;
 }
@@ -121,6 +137,16 @@ export function parseFileResource(
   return parseUpstream(fileResourceSchema, body, application, fileResourcePath(kind, id));
 }
 
+/** One file's answer, read only for what deleting it depends on. */
+export function parseDeletionFile(
+  body: unknown,
+  application: MediaApplication,
+  kind: MediaFileKind,
+  id: number,
+): DeletionFile {
+  return parseUpstream(deletionFileSchema, body, application, fileResourcePath(kind, id));
+}
+
 /**
  * The files the library holds under one record of the level files are grouped
  * by — a Lidarr album's track files — read bounded by naming that record.
@@ -129,11 +155,11 @@ export async function readParentFiles(
   client: UpstreamClient,
   application: MediaApplication,
   parentId: number,
-): Promise<readonly FileResource[]> {
+): Promise<readonly DeletionFile[]> {
   const profile = mediaApplicationProfiles[application];
   const route = profile.file.route;
   const body = await client.get(route, { [profile.file.parent.field]: parentId });
-  return parseUpstream(z.array(fileResourceSchema), body, application, route);
+  return parseUpstream(z.array(deletionFileSchema), body, application, route);
 }
 
 /**
