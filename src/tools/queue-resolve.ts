@@ -331,7 +331,12 @@ async function readFromQueue(
   for (const row of snapshot.rows) {
     const identity = row.origin?.downloadIdentity;
     if (identity !== undefined) {
-      byDownload.set(identity, [...(byDownload.get(identity) ?? []), row]);
+      const rows = byDownload.get(identity);
+      if (rows === undefined) {
+        byDownload.set(identity, [row]);
+      } else {
+        rows.push(row);
+      }
     }
   }
 
@@ -455,17 +460,37 @@ async function readItem(
 
   let current: QueueItem | undefined;
   try {
-    current = await readQueueDetails(
-      invocation.adapter.client,
-      {
-        view: "queue_details",
-        detail: "summary",
-        paging: { pageSize: 1 },
-        queueItemId: resolved.value.queueItemId,
-        mediaId: resolved.value.mediaId,
-      },
-      profile,
-    );
+    // A row naming no record, where the application acts on whole downloads,
+    // is looked for in one read of the whole queue: no scoped read can find
+    // it, and a miss in a read that did not hold the whole queue is not the
+    // row gone.
+    if (profile.downloadScope.kind === "download" && resolved.value.mediaId === undefined) {
+      const snapshot = await readQueueSnapshot(invocation.adapter.client, profile);
+      if (snapshot.status !== "complete") {
+        return {
+          status: "error",
+          reference,
+          error: toolError(
+            "conflict",
+            application,
+            "that queue item names no record, and the queue did not answer whole within this server's queue scan bound, so whether it is still queued is not established; nothing was sent",
+          ),
+        };
+      }
+      current = snapshot.rows.find((row) => row.context.queueItemId === resolved.value.queueItemId);
+    } else {
+      current = await readQueueDetails(
+        invocation.adapter.client,
+        {
+          view: "queue_details",
+          detail: "summary",
+          paging: { pageSize: 1 },
+          queueItemId: resolved.value.queueItemId,
+          mediaId: resolved.value.mediaId,
+        },
+        profile,
+      );
+    }
   } catch (error) {
     return { status: "error", reference, error: toolErrorForThrown(error, application) };
   }
@@ -569,8 +594,12 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
   ) {
     scoped = await readFromQueue(invocation, application, profile, capability.version, intent);
   } else {
+    // Where the application acts on whole downloads, a row selected twice is
+    // acted on once here too; Sonarr and Radarr keep the selection as given.
+    const references =
+      profile.downloadScope.kind === "download" ? [...new Set(intent.items)] : intent.items;
     const read: ItemValidation[] = [];
-    for (const reference of intent.items) {
+    for (const reference of references) {
       read.push(
         await readItem(invocation, application, profile, capability.version, intent, reference),
       );

@@ -139,18 +139,16 @@ const queueRecordSchema = z.object({
 type QueueUpstream = z.infer<typeof queueRecordSchema>;
 
 /**
- * The fields of a queue row a resolution acts on, and nothing else: a row it
- * does not act on whose other fields are malformed must not stop the read.
+ * The fields of a queue row a whole-download resolution acts on, and nothing
+ * else: a row it does not act on whose other fields are malformed must not
+ * stop the read. Only an application that acts on whole downloads — Lidarr,
+ * whose rows name an artist and an album — reads its queue this way.
  */
 const queueRowSchema = queueRecordSchema.pick({
   id: true,
   status: true,
-  trackedDownloadStatus: true,
   trackedDownloadState: true,
   downloadId: true,
-  seriesId: true,
-  episodeId: true,
-  movieId: true,
   artistId: true,
   albumId: true,
 });

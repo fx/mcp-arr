@@ -953,6 +953,62 @@ describe("Lidarr downloads of several albums", () => {
     expect(reconciled.status).toBe("indeterminate");
   });
 
+  it("reads the whole queue past a malformed tracked status of a row it does not act on", async () => {
+    let rows: Row[] = [row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    rows = [...rows, { ...row(601, 30, 118, "example-download-30"), trackedDownloadStatus: 5 }];
+    const applied = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference],
+    });
+    expect(onlyOutcome(applied).status).toBe("ok");
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("acts once on a pending release selected twice, under the call's own receipt", async () => {
+    for (const [intent, route] of [
+      ["remove_pending", "queue/501"],
+      ["blocklist_pending", "queue/501"],
+      ["force_pending_grab", "queue/grab/501"],
+    ] as const) {
+      const { context, lidarr } = await stub(() => [pending(501, 7, 32)]);
+      const reference = await queueReference(context, 501);
+
+      const applied = await call(queueResolve, context, {
+        intent,
+        mode: "apply",
+        items: [reference, reference],
+      });
+      expect(
+        onlyOutcome(applied).items?.map((item) => [item.reference, item.status]),
+        intent,
+      ).toEqual([[reference, "ok"]]);
+      expect(applied.mutation?.receipt?.state, intent).toBe("succeeded");
+      expect(queueWrites(lidarr), intent).toEqual([route]);
+    }
+  });
+
+  it("refuses a pending release naming no artist that a read of the queue's first page cannot find", async () => {
+    const held: Row = { ...pending(501, 7, 32), artistId: null, albumId: null };
+    let rows = [held];
+    const { context, lidarr } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    // Still queued, past the first page: not shown gone, and not acted on.
+    rows = [...filler(5_000), held];
+    const applied = await call(queueResolve, context, {
+      intent: "remove_pending",
+      mode: "apply",
+      items: [reference],
+    });
+    const outcome = onlyOutcome(applied);
+    expect(outcome.items?.[0]?.error?.code ?? outcome.error?.code).toBe("conflict");
+    expect(queueWrites(lidarr)).toEqual([]);
+  });
+
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
     const secret = "canary-lidarr-queue-77ab";
     const rows = [
