@@ -139,19 +139,23 @@ const queueRecordSchema = z.object({
 type QueueUpstream = z.infer<typeof queueRecordSchema>;
 
 /**
- * The fields of a queue row a whole-download resolution acts on, and nothing
- * else: a row it does not act on whose other fields are malformed must not
- * stop the read. Only an application that acts on whole downloads — Lidarr,
+ * What a whole-queue read establishes for every row: which row it is, which
+ * record it is filed under, and which download it belongs to, and nothing
+ * else, so a row the resolution does not act on cannot stop the read with a
+ * malformed field. Only an application that acts on whole downloads — Lidarr,
  * whose rows name an artist and an album — reads its queue this way.
  */
-const queueRowSchema = queueRecordSchema.pick({
+const queueIdentitySchema = queueRecordSchema.pick({
   id: true,
-  status: true,
-  trackedDownloadState: true,
   downloadId: true,
   artistId: true,
   albumId: true,
 });
+
+/** What a row the resolution acts on is also read for: the state it is resolved from. */
+const queueRowSchema = queueIdentitySchema.extend(
+  queueRecordSchema.pick({ status: true, trackedDownloadState: true }).shape,
+);
 
 const queueStatusSchema = z.object({
   totalCount: z.number().int(),
@@ -521,8 +525,22 @@ async function findOnQueuePage(
  * every row of any download, and a row it does not hold is not shown absent.
  */
 export type QueueSnapshot =
-  | { readonly status: "complete"; readonly rows: readonly QueueItem[] }
+  | { readonly status: "complete"; readonly rows: readonly QueueSnapshotRow[] }
   | { readonly status: "incomplete" };
+
+/** One row of a whole-queue read. */
+export interface QueueSnapshotRow {
+  readonly queueItemId: number;
+  /** The record the row is filed under, where it names one. */
+  readonly mediaId?: number | undefined;
+  /** The salted digest of the download the row belongs to, where it names one. */
+  readonly downloadIdentity?: string | undefined;
+  /**
+   * The row mapped whole, its state read and checked only now, for a row the
+   * resolution acts on: a malformed state refuses this row, not the read.
+   */
+  readonly item: () => QueueItem;
+}
 
 /**
  * The whole queue of an application that acts on whole downloads, read once.
@@ -556,7 +574,7 @@ export async function readQueueSnapshot(
     sortDirection: "ascending",
   });
   const envelope = parseActivity(
-    pagedEnvelope(queueRowSchema),
+    pagedEnvelope(z.unknown()),
     body,
     profile.application,
     mediaRoutes.queue,
@@ -571,9 +589,23 @@ export async function readQueueSnapshot(
   ) {
     return { status: "incomplete" };
   }
+  const route = mediaRoutes.queue;
   return {
     status: "complete",
-    rows: envelope.records.map((record) => mapQueueItem(profile, record, "summary")),
+    rows: envelope.records.map((record): QueueSnapshotRow => {
+      const identity = parseActivity(queueIdentitySchema, record, profile.application, route);
+      return {
+        queueItemId: identity.id,
+        mediaId: mediaIdOf(profile, identity),
+        downloadIdentity: downloadIdentity(identity.downloadId),
+        item: () =>
+          mapQueueItem(
+            profile,
+            parseActivity(queueRowSchema, record, profile.application, route),
+            "summary",
+          ),
+      };
+    }),
   };
 }
 

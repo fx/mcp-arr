@@ -2,6 +2,7 @@ import {
   type MediaProfile,
   profileFor,
   type QueueSnapshot,
+  type QueueSnapshotRow,
   readMediaHistory,
   readQueueDetails,
   readQueueSnapshot,
@@ -366,11 +367,11 @@ async function readFromQueue(
     };
   }
 
-  const withId = new Map<number, QueueItem[]>();
+  const withId = new Map<number, QueueSnapshotRow[]>();
   const ofDownload = new Map<string, number>();
   for (const row of snapshot.rows) {
-    withId.set(row.context.queueItemId, [...(withId.get(row.context.queueItemId) ?? []), row]);
-    const identity = row.origin?.downloadIdentity;
+    withId.set(row.queueItemId, [...(withId.get(row.queueItemId) ?? []), row]);
+    const identity = row.downloadIdentity;
     if (identity !== undefined) {
       ofDownload.set(identity, (ofDownload.get(identity) ?? 0) + 1);
     }
@@ -400,10 +401,10 @@ async function readFromQueue(
       const row = rows[0];
       if (
         row === undefined ||
-        row.context.mediaId !== resolved.value.mediaId ||
+        row.mediaId !== resolved.value.mediaId ||
         // A row that now names no download is the conflict below, not this.
-        (row.origin?.downloadIdentity !== undefined &&
-          queueDownloadCheck(row.origin.downloadIdentity) !== resolved.value.downloadCheck)
+        (row.downloadIdentity !== undefined &&
+          queueDownloadCheck(row.downloadIdentity) !== resolved.value.downloadCheck)
       ) {
         return refuse(
           reference,
@@ -413,7 +414,7 @@ async function readFromQueue(
             : "that queue item now names another record or download than its reference does",
         );
       }
-      const identity = row.origin?.downloadIdentity;
+      const identity = row.downloadIdentity;
       if (identity === undefined) {
         return refuse(
           reference,
@@ -428,9 +429,16 @@ async function readFromQueue(
           "this download spans several queue items (albums or artists); resolve it in Lidarr directly",
         );
       }
-      const compiled = compileItem(application, version, intent, reference, row);
+      // Only the row acted on has its state read and checked.
+      let current: QueueItem;
+      try {
+        current = row.item();
+      } catch (error) {
+        return { status: "error", reference, error: toolErrorForThrown(error, application) };
+      }
+      const compiled = compileItem(application, version, intent, reference, current);
       return compiled.status === "ok" && compiled.transition.action.kind === "upstream"
-        ? { ...compiled, download: [row] }
+        ? { ...compiled, download: [current] }
         : compiled;
     }),
   };
@@ -482,9 +490,7 @@ async function readItem(
           ),
         };
       }
-      const rows = read.rows.filter(
-        (row) => row.context.queueItemId === resolved.value.queueItemId,
-      );
+      const rows = read.rows.filter((row) => row.queueItemId === resolved.value.queueItemId);
       if (rows.length > 1) {
         return {
           status: "error",
@@ -498,7 +504,7 @@ async function readItem(
       }
       // Filed under another record than the reference names is a row that
       // moved, as the scoped read this replaces would have found it gone.
-      current = rows.find((row) => row.context.mediaId === resolved.value.mediaId);
+      current = rows.find((row) => row.mediaId === resolved.value.mediaId)?.item();
     } else {
       current = await readQueueDetails(
         invocation.adapter.client,
@@ -1273,10 +1279,17 @@ async function readFromSnapshot(
   const identity = target.downloadIdentity;
   const held = read.rows.find(
     (row) =>
-      row.context.queueItemId === target.queueItemId ||
-      (identity !== undefined && row.origin?.downloadIdentity === identity),
+      row.queueItemId === target.queueItemId ||
+      (identity !== undefined && row.downloadIdentity === identity),
   );
-  return held === undefined ? { status: "absent" } : { status: "present", item: held };
+  if (held === undefined) {
+    return { status: "absent" };
+  }
+  try {
+    return { status: "present", item: held.item() };
+  } catch {
+    return { status: "unreadable" };
+  }
 }
 
 /**
@@ -1463,13 +1476,28 @@ export function createQueueReconciliationReader(
   options: QueueReconciliationOptions,
 ): (record: ApplyRecord) => Promise<ApplyReconciliation> {
   return async (record: ApplyRecord): Promise<ApplyReconciliation> => {
-    if (options.targets.length === 0) {
+    // A row the instance refused — or this server refused before sending — has
+    // no lost outcome: its refusal stands, whatever the queue has since
+    // become, and a later read finding the row gone must not rewrite it as a
+    // success. A row replayed from a receipt is not such a refusal, even when
+    // it reads as a conflict: its own request may still be in flight.
+    const refused = new Set(
+      (record.items ?? []).flatMap((outcome) =>
+        outcome.error !== undefined &&
+        toolErrorProvesNoEffect(outcome.error.code) &&
+        !outcome.warnings.includes(replayedNote)
+          ? [outcome.reference]
+          : [],
+      ),
+    );
+    const targets = options.targets.filter((target) => !refused.has(target.reference));
+    if (targets.length === 0) {
       return { status: "indeterminate" };
     }
 
     const snapshot = queueSnapshotReader(options.client, options.application);
     const verdicts: TargetVerdict[] = [];
-    for (const target of options.targets) {
+    for (const target of targets) {
       verdicts.push(await reconcileTarget(options, target, snapshot));
     }
 
@@ -1482,7 +1510,7 @@ export function createQueueReconciliationReader(
       // outcomes for selections that never reached an upstream request, and
       // those are still true.
       const reconciled = new Map(
-        options.targets.map((target) => [
+        targets.map((target) => [
           target.reference,
           itemOutcome(target.reference, undefined, [
             "the outcome of this request was lost and upstream state has since confirmed it was applied",

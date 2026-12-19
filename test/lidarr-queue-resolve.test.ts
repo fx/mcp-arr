@@ -531,27 +531,28 @@ describe("Lidarr downloads of several albums", () => {
     }
   });
 
-  it("compiles a row from the whole-queue read, refusing one it finds unfinished, sending nothing", async () => {
-    // The focused read says the download finished; the whole-queue read, moments
-    // later, says it is still downloading. The category change is compiled for
-    // a finished download, so neither read is trusted to act on.
-    const finished = {
-      ...row(501, 7, 32, "example-download-9"),
-      status: "completed",
-      trackedDownloadState: "importPending",
-    };
-    const running = { ...row(501, 7, 32, "example-download-9"), status: "downloading" };
-    const { context, lidarr } = await stub((route) =>
-      route === "queue/details" ? [finished] : [running],
-    );
+  it("compiles a row from the queue as it stands at apply, refusing one no longer finished", async () => {
+    // The reference is taken from a finished row; by the apply, the same row
+    // is downloading again. The category change needs a finished download, and
+    // the row is read only from the whole queue, never from its own details.
+    let rows: Row[] = [
+      {
+        ...row(501, 7, 32, "example-download-9"),
+        status: "completed",
+        trackedDownloadState: "importPending",
+      },
+    ];
+    const { context, lidarr } = await stub(() => rows);
     const reference = await queueReference(context, 501);
 
+    rows = [{ ...row(501, 7, 32, "example-download-9"), status: "downloading" }];
     const applied = await call(queueResolve, context, {
       intent: "change_category_mark_imported",
       mode: "apply",
       items: [reference],
     });
     expect(onlyOutcome(applied).items?.[0]?.error?.message).toContain("has not finished");
+    expect(lidarr.searches.filter((search) => search.route === "queue/details")).toEqual([]);
     expect(queueWrites(lidarr)).toEqual([]);
   });
 
@@ -853,7 +854,9 @@ describe("Lidarr downloads of several albums", () => {
     const inFlight = {
       reference,
       status: "error",
-      warnings: [],
+      warnings: [
+        "this item was already applied by this server; its existing receipt is repeated and nothing was sent again",
+      ],
       error: {
         code: "conflict",
         message: "another apply of this exact queue item is still in flight",
@@ -922,6 +925,101 @@ describe("Lidarr downloads of several albums", () => {
     });
     expect(onlyOutcome(applied).status).toBe("ok");
     expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("reads the whole queue past a malformed tracked state of a row it does not act on", async () => {
+    let rows: Row[] = [row(501, 7, 32, "example-download-9")];
+    const { context, lidarr } = await stub(() => rows);
+    const reference = await queueReference(context, 501);
+
+    rows = [...rows, { ...row(601, 30, 118, "example-download-30"), trackedDownloadState: 5 }];
+    const applied = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference],
+    });
+    expect(onlyOutcome(applied).status).toBe("ok");
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("applies a recorded plan for one row, and a direct retry sends nothing more", async () => {
+    const { context, lidarr } = await stub(() => [row(501, 7, 32, "example-download-9")]);
+    const reference = await queueReference(context, 501);
+    const intent = {
+      intent: "blocklist_and_remove",
+      replacementSearch: "suppress",
+      items: [reference],
+    };
+
+    const planned = await call(queueResolve, context, { ...intent, mode: "plan" });
+    const applied = await call(queueResolve, context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+    expect(onlyOutcome(applied).status).toBe("ok");
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    expect(deletes(lidarr)).toEqual([
+      {
+        route: "queue/501",
+        method: "DELETE",
+        query: {
+          removeFromClient: "true",
+          blocklist: "true",
+          skipRedownload: "true",
+          changeCategory: "false",
+        },
+      },
+    ]);
+
+    await call(queueResolve, context, { ...intent, mode: "apply" });
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+  });
+
+  it("keeps a row the instance refused refused when a lost answer beside it is reconciled", async () => {
+    // Row 501 is gone by the time its delete arrives, so the instance refuses
+    // it as not found; row 502's delete is taken and its answer lost.
+    const own = row(501, 7, 32, "example-download-9");
+    const other = row(502, 9, 41, "example-download-10");
+    let rows: Row[] = [own, other];
+    let reads = 0;
+    const { watched, validated } = watchValidated();
+    const { context, state } = await stub(
+      () => {
+        reads += 1;
+        // Two reads mint the references and one is the apply's queue read;
+        // every read after that is a delete checking the row is still there.
+        return reads > 3 && rows.length === 2 ? [other] : rows;
+      },
+      { loseQueueAnswers: true },
+      watched,
+    );
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+    const lost = await call(queueResolve, context, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [first, second],
+    });
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    const refusal = onlyOutcome(lost).items?.[0]?.error?.code;
+    expect(refusal).toBeDefined();
+
+    rows = [];
+    const reconciled = await state.applies.reconcile(
+      lost.mutation?.receipt?.reference as string,
+      createQueueReconciliationReader({
+        client: context.registry.adapter("lidarr")?.client as never,
+        application: "lidarr",
+        intent: "ignore_tracking",
+        targets: reconciliationTargetsFor(validated()),
+      }),
+    );
+    const record = reconciled.status === "reconciled" ? reconciled.record : undefined;
+    expect(record?.state).toBe("succeeded");
+    expect(record?.items?.map((item) => [item.reference, item.status])).toEqual([
+      [first, "error"],
+      [second, "ok"],
+    ]);
   });
 
   it("keeps a planted secret in a queue row's messages out of the plan", async () => {
