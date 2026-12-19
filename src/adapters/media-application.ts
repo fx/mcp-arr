@@ -296,6 +296,11 @@ export interface MediaApplicationProfile {
    * alike — names its mapping with.
    */
   readonly importRowRecord: (mapping: ImportRowMapping) => UpstreamBody;
+  /**
+   * The flags every manual-import row is sent with, whatever its mapping
+   * names — a row that names no record carries them too.
+   */
+  readonly importRowFlags: UpstreamBody;
   /** The flags a manual-import scan is sent with beyond the scan's own target. */
   readonly importScanQuery: UpstreamQuery;
   /** The `ManualImport` command's body around the files it carries. */
@@ -409,6 +414,7 @@ const sonarrProfile = {
   }),
   importUnit: "file",
   importRowRecord: (mapping) => ({ seriesId: mapping.mediaId }),
+  importRowFlags: {},
   importScanQuery: {},
   importCommand: fileImportCommand,
   metadataFailure: undefined,
@@ -467,6 +473,7 @@ const radarrProfile = {
   }),
   importUnit: "file",
   importRowRecord: (mapping) => ({ movieId: mapping.mediaId }),
+  importRowFlags: {},
   importScanQuery: {},
   importCommand: fileImportCommand,
   metadataFailure: undefined,
@@ -556,7 +563,25 @@ const lidarrProfile = {
   bulkFileBody: () => notServed("lidarr", "a bulk file command"),
   moveBody: () => notServed("lidarr", "moving a title"),
   importUnit: "album",
-  importRowRecord: () => notServed("lidarr", "a manual import"),
+  importRowRecord: (mapping) => ({
+    artistId: mapping.mediaId,
+    ...(mapping.albumId === undefined ? {} : { albumId: mapping.albumId }),
+    ...(mapping.releaseId === undefined ? {} : { albumReleaseId: mapping.releaseId }),
+    trackIds: [...(mapping.trackIds ?? [])],
+  }),
+  // Every Lidarr row is sent with the three flags its resource defaults
+  // otherwise, whatever its mapping names. `replaceExistingFiles` true would
+  // make the reprocess drop the album's tracks already in the library from
+  // matching and make a command delete every existing file of the album; it is
+  // never sent. `disableReleaseSwitching` true would permanently pin the album
+  // to the imported release; it is never sent either. `additionalFile` marks a
+  // row Lidarr itself added as library context, which no row this server sends
+  // is.
+  importRowFlags: {
+    replaceExistingFiles: false,
+    disableReleaseSwitching: false,
+    additionalFile: false,
+  },
   // `replaceExistingFiles` defaults to true on Lidarr's scan, which both
   // leaves the album's tracks already in the library out of matching and,
   // carried into a command, deletes every existing file of the album. It is

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { fileIdentityLength } from "../adapters/import/candidates.js";
+import { fileIdentityLength, maxAlbumGroupMembers } from "../adapters/import/candidates.js";
 import type { ImportCandidate, ImportCandidateContext } from "../adapters/import/model.js";
 import {
   importSourceKinds,
@@ -82,6 +82,9 @@ const recordIdSchema = z.number().refine(isRecordIdentifier);
 const seasonNumberSchema = z.number().refine(isSeasonNumber);
 const sizeSchema = z.number().refine(isFileSize);
 const labelSchema = z.string().refine(isRetainedLabel);
+const fileIdentitySchema = z
+  .string()
+  .regex(new RegExp(`^[0-9a-f]{${String(fileIdentityLength)}}$`, "u"));
 
 const candidateDetailSchema = z
   .strictObject({
@@ -103,7 +106,7 @@ const candidateDetailSchema = z
      * identifier, and a reference that stored one would have defeated this
      * boundary at its last step.
      */
-    fileIdentity: z.string().regex(new RegExp(`^[0-9a-f]{${String(fileIdentityLength)}}$`, "u")),
+    fileIdentity: fileIdentitySchema,
     sizeBytes: sizeSchema.optional(),
     existingFileId: recordIdSchema.optional(),
     /**
@@ -129,6 +132,29 @@ const candidateDetailSchema = z
       .strictObject({
         quality: labelSchema.optional(),
         languages: z.array(labelSchema).optional(),
+        releaseGroup: labelSchema.optional(),
+      })
+      .optional(),
+    /**
+     * The album, release, and tracks the mapping names, where the application
+     * imports by album; the tracks in the order the instance gave them.
+     */
+    albumId: recordIdSchema.optional(),
+    releaseId: recordIdSchema.optional(),
+    trackIds: z.array(recordIdSchema).optional(),
+    /**
+     * Every candidate of the album its scan returned, by file digest, sorted:
+     * the group a reprocess sends. Each is the shape a file digest takes, for
+     * the reason the file identity above is held to it.
+     */
+    groupMembers: z.array(fileIdentitySchema).min(1).max(maxAlbumGroupMembers).optional(),
+    /** The corrections the album group was reprocessed with, applied again next time. */
+    groupCorrection: z
+      .strictObject({
+        mediaId: recordIdSchema.optional(),
+        albumId: recordIdSchema.optional(),
+        releaseId: recordIdSchema.optional(),
+        quality: labelSchema.optional(),
         releaseGroup: labelSchema.optional(),
       })
       .optional(),
@@ -206,6 +232,13 @@ function detailFor(candidate: ImportCandidate): Record<string, unknown> | undefi
   if (episodeIds.some((id) => id === undefined)) {
     return undefined;
   }
+  const albumId = mappedId(candidate.album, candidate.application, ["album"]);
+  const trackIds = (candidate.tracks ?? []).map((track) =>
+    mappedId(track, candidate.application, ["track"]),
+  );
+  if ((candidate.album !== undefined && albumId === undefined) || trackIds.includes(undefined)) {
+    return undefined;
+  }
 
   return {
     kind: detailKind,
@@ -228,6 +261,12 @@ function detailFor(candidate: ImportCandidate): Record<string, unknown> | undefi
     // library file.
     existingFileId: candidate.existingLibraryFile ? context.existingFileId : undefined,
     importable: candidate.decision.importable,
+    // Read off the candidate as presented, for the reason the media above is.
+    albumId,
+    releaseId: candidate.release,
+    trackIds: candidate.tracks === undefined ? undefined : trackIds,
+    groupMembers: context.groupMembers,
+    groupCorrection: context.groupCorrection,
   };
 }
 
@@ -314,6 +353,23 @@ export function fingerprintFor(detail: CandidateDetail): string {
     // would expire plans the other called equal.
     ...[...(detail.selected?.languages ?? [])].sort(),
     detail.selected?.releaseGroup,
+    // The album mapping, its tracks in order because an import carries them in
+    // that order, and the group a reprocess sends, each part tagged so two
+    // lists cannot run into each other. Only where the application imports by
+    // album, so every other candidate's digest is the one it always had.
+    ...(detail.albumId === undefined && detail.groupMembers === undefined
+      ? []
+      : [
+          detail.albumId,
+          detail.releaseId,
+          `tracks:${(detail.trackIds ?? []).join(",")}`,
+          `group:${(detail.groupMembers ?? []).join(",")}`,
+          detail.groupCorrection?.mediaId,
+          detail.groupCorrection?.albumId,
+          detail.groupCorrection?.releaseId,
+          detail.groupCorrection?.quality,
+          detail.groupCorrection?.releaseGroup,
+        ]),
   ]);
 }
 
@@ -494,5 +550,10 @@ function contextFrom(
     importable: detail.importable,
     queueMediaId: detail.queueMediaId,
     selected: detail.selected,
+    albumId: detail.albumId,
+    releaseId: detail.releaseId,
+    trackIds: detail.trackIds,
+    groupMembers: detail.groupMembers,
+    groupCorrection: detail.groupCorrection,
   };
 }

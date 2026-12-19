@@ -154,7 +154,9 @@ const propertyKeyPattern = /^[a-zA-Z0-9_.-]{1,64}$/u;
  * at 62,825 bytes, up 553, every byte of it in `arr_import_inspect`'s output
  * schema: each candidate's artist, album, release, and tracks, and the album
  * groups with their mixed mark and context rows. The ceiling is 63,400: that
- * measurement plus 575 bytes.
+ * measurement plus 575 bytes. Lidarr's album reprocess then added 236 in
+ * `arr_import_inspect`'s input — the album, release, and track corrections —
+ * for 63,061 bytes, which the ceiling still covers.
  *
  * The margin is sized against what it has to catch. The cheapest way for the
  * bulk to come back is one tool publishing its payload schema again, and the

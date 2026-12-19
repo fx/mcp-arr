@@ -663,9 +663,7 @@ const definitions = [
     "import.inspect.candidate_reprocess",
     "arr_import_inspect",
     "candidate_reprocess",
-    // Not Lidarr's yet: a Lidarr reprocess re-decides a whole album group,
-    // which is its own change.
-    media,
+    acquisition,
     "read",
     importInspect,
   ),

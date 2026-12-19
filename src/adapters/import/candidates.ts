@@ -57,7 +57,8 @@ import {
  * work.
  */
 
-const manualImportRoute = "manualimport";
+/** The route a scan and a reprocess are both sent to. */
+export const manualImportRoute = "manualimport";
 const queueDetailsRoute = "queue/details";
 const queueRoute = "queue";
 
@@ -180,6 +181,9 @@ const candidateSchema = z.object({
 });
 
 export type UpstreamCandidate = z.infer<typeof candidateSchema>;
+
+/** The answer a scan or a reprocess gives: every row, candidates and context alike. */
+export const candidateRowsSchema = z.array(candidateSchema);
 
 const queueRowSchema = z.object({
   id: upstreamId,
@@ -719,14 +723,14 @@ function albumMapping(
 }
 
 /** Whether a row is one the application added only as context for its group. */
-function isContextRow(record: UpstreamCandidate): boolean {
+export function isContextRow(record: UpstreamCandidate): boolean {
   return record.additionalFile === true;
 }
 
 /**
  * The context rows a scan answered with, named and mapped but never located.
  */
-function contextRows(
+export function contextRows(
   context: ImportScanContext,
   records: readonly UpstreamCandidate[],
 ): readonly ImportContextRow[] {
@@ -745,6 +749,52 @@ function contextRows(
 }
 
 /**
+ * The most candidates one album group may have for it to be reprocessed, and
+ * for its candidates to retain the group they belong to.
+ *
+ * Each candidate a reprocess answers with is published with a reference of its
+ * own, and each retains every member's digest; well under the reference
+ * store's bound, so one album never evicts the references a caller holds.
+ */
+export const maxAlbumGroupMembers = 1_000;
+
+/**
+ * Maps every candidate row of one album-unit scan or reprocess, each carrying
+ * the digests of every candidate of its album, sorted. Context rows are not
+ * candidates and are left out; a row with no path to fingerprint is too. An
+ * album of more than {@link maxAlbumGroupMembers} candidates retains none.
+ */
+export function mapAlbumCandidates(
+  context: ImportScanContext,
+  records: readonly UpstreamCandidate[],
+): readonly ImportCandidate[] {
+  const candidates = records.flatMap((record) => {
+    const candidate = isContextRow(record) ? undefined : mapCandidate(context, record);
+    return candidate === undefined ? [] : [candidate];
+  });
+  const members = new Map<number | undefined, string[]>();
+  for (const candidate of candidates) {
+    const key = candidate.context.albumId;
+    const group = members.get(key);
+    if (group === undefined) {
+      members.set(key, [candidate.fileIdentity]);
+    } else {
+      group.push(candidate.fileIdentity);
+    }
+  }
+  // Each album's list is sorted once and shared by every candidate of it.
+  for (const group of members.values()) {
+    group.sort();
+  }
+  return candidates.map((candidate) => {
+    const group = members.get(candidate.context.albumId) ?? [];
+    return group.length > maxAlbumGroupMembers
+      ? candidate
+      : { ...candidate, context: { ...candidate.context, groupMembers: group } };
+  });
+}
+
+/**
  * The album groups a set of mapped candidates falls into, in first-seen order,
  * then the albums the context rows name that no candidate does.
  *
@@ -754,7 +804,7 @@ function contextRows(
  * album share one group. An album named only by context rows is a group of no
  * candidates, so the library's tracks of it are still shown.
  */
-function summarizeAlbumGroups(
+export function summarizeAlbumGroups(
   candidates: readonly ImportCandidate[],
   context: readonly ImportContextRow[],
 ): readonly ImportAlbumGroup[] {
@@ -881,12 +931,7 @@ async function readCandidates(
   // a page is.
   const byAlbum = mediaApplicationProfiles[context.application].importUnit === "album";
   const examined = byAlbum ? records.slice(0, defaultScanLimit) : records;
-  const grouped = byAlbum
-    ? examined.flatMap((record) => {
-        const candidate = isContextRow(record) ? undefined : mapCandidate(context, record);
-        return candidate === undefined ? [] : [candidate];
-      })
-    : undefined;
+  const grouped = byAlbum ? mapAlbumCandidates(context, examined) : undefined;
   const cut = byAlbum && examined.length < records.length;
   const held = grouped === undefined ? [] : contextRows(context, examined);
   const groups = grouped === undefined ? [] : summarizeAlbumGroups(grouped, held);
@@ -1006,6 +1051,10 @@ export interface CandidateOrigin {
 export interface UpstreamMappingPatch {
   readonly mediaId?: number | undefined;
   readonly episodeIds?: readonly number[] | undefined;
+  /** The album, its release, and its tracks, where the application has albums. */
+  readonly albumId?: number | undefined;
+  readonly releaseId?: number | undefined;
+  readonly trackIds?: readonly number[] | undefined;
   readonly quality?: unknown;
   readonly languages?: readonly unknown[] | undefined;
   readonly releaseGroup?: string | undefined;
@@ -1081,12 +1130,82 @@ export type RecoverResult =
   | { readonly status: "absent"; readonly error: ToolError }
   | { readonly status: "unmapped"; readonly error: ToolError };
 
+/** Several rows of one origin, found again by one scan. */
+export type RecoverRowsResult =
+  | {
+      readonly status: "ok";
+      readonly context: ImportScanContext;
+      /** Every identity asked for that the scan still holds as a candidate. */
+      readonly rows: ReadonlyMap<
+        string,
+        { readonly row: UpstreamCandidate; readonly path: string }
+      >;
+    }
+  | { readonly status: "absent"; readonly error: ToolError }
+  | { readonly status: "unmapped"; readonly error: ToolError };
+
+/**
+ * The rows several retained candidates of one origin stand for, found again by
+ * one re-scan of that origin — the recovery {@link recoverCandidateRow}
+ * performs, for a group of files an application judges together, so the group
+ * is read from one view of the folder. A context row is never one of them, and
+ * a candidate the scan no longer holds is simply absent from the answer.
+ */
+export async function recoverCandidateRows(
+  client: UpstreamClient,
+  application: MediaApplication,
+  origin: CandidateOrigin,
+  identities: ReadonlySet<string>,
+): Promise<RecoverRowsResult> {
+  const scanned = await rescan(client, application, origin);
+  if (scanned.status !== "ok") {
+    return scanned;
+  }
+  const rows = new Map<string, { row: UpstreamCandidate; path: string }>();
+  for (const row of scanned.rows) {
+    const path = identifiablePath(row);
+    if (path !== undefined && !isContextRow(row) && identities.has(fileIdentity(path))) {
+      rows.set(fileIdentity(path), { row, path });
+    }
+  }
+  return { status: "ok", context: scanned.context, rows };
+}
+
 export async function recoverCandidateRow(
   client: UpstreamClient,
   application: MediaApplication,
   origin: CandidateOrigin,
   identity: string,
 ): Promise<RecoverResult> {
+  const scanned = await rescan(client, application, origin);
+  if (scanned.status !== "ok") {
+    return scanned;
+  }
+  const { context, rows } = scanned;
+  for (const row of rows) {
+    const path = identifiablePath(row);
+    if (path !== undefined && fileIdentity(path) === identity) {
+      return { status: "ok", recovered: { context, row, path } };
+    }
+  }
+  // The folder still answers and this file is not in it, which is the file
+  // having gone rather than the scan having failed.
+  return { status: "absent", error: scanRefusal(application, "absent") };
+}
+
+/** Re-runs the scan an origin names, from the upstream state it was resolved from. */
+async function rescan(
+  client: UpstreamClient,
+  application: MediaApplication,
+  origin: CandidateOrigin,
+): Promise<
+  | {
+      readonly status: "ok";
+      readonly context: ImportScanContext;
+      readonly rows: readonly UpstreamCandidate[];
+    }
+  | { readonly status: "absent" | "unmapped"; readonly error: ToolError }
+> {
   // An origin whose own identifier is missing names nothing, and there is no
   // number that stands in for one: substituting a default would turn an absent
   // identifier into a real-looking one and send it to the instance, where it
@@ -1113,22 +1232,13 @@ export async function recoverCandidateRow(
     return { status: resolved.reason, error: scanRefusal(application, resolved.reason) };
   }
   const context = resolved.context;
-
   const rows = parseUpstream(
     z.array(candidateSchema),
     await client.get(manualImportRoute, scanQuery(context)),
     application,
     manualImportRoute,
   );
-  for (const row of rows) {
-    const path = identifiablePath(row);
-    if (path !== undefined && fileIdentity(path) === identity) {
-      return { status: "ok", recovered: { context, row, path } };
-    }
-  }
-  // The folder still answers and this file is not in it, which is the file
-  // having gone rather than the scan having failed.
-  return { status: "absent", error: scanRefusal(application, "absent") };
+  return { status: "ok", context, rows };
 }
 
 export async function reprocessCandidate(
@@ -1233,6 +1343,32 @@ function decidedRow(
   };
 }
 
+/**
+ * A re-decided album row, read over the scan row it re-decides.
+ *
+ * Lidarr's reprocess answers with the whole resource, so its mapping — the
+ * artist, the album, the release, the tracks — and its decision are taken from
+ * the answer, and anything the answer does not state keeps the value the scan
+ * reported moments ago, as {@link decidedRow} does for the other applications.
+ */
+export function decidedAlbumRow(
+  scanned: UpstreamCandidate,
+  decided: UpstreamCandidate,
+): UpstreamCandidate {
+  return {
+    ...scanned,
+    ...stated({
+      artist: decided.artist,
+      album: decided.album,
+      albumReleaseId: decided.albumReleaseId,
+      tracks: decided.tracks,
+      quality: decided.quality,
+      releaseGroup: decided.releaseGroup,
+      rejections: decided.rejections,
+    }),
+  };
+}
+
 /** The members an answer actually stated, where `undefined` is "did not say". */
 function stated<TFields extends Record<string, unknown>>(fields: TFields): Partial<TFields> {
   return Object.fromEntries(
@@ -1317,12 +1453,24 @@ export function importFileFields(
       : { ...(isRecord(row.quality) ? row.quality : {}), quality: patch.quality };
   const languages = patch.languages ?? row.languages;
   const releaseGroup = patch.releaseGroup ?? row.releaseGroup ?? undefined;
+  // An album the correction moves the file to does not carry the scanned
+  // album's release or tracks with it, for the reason a moved series does not
+  // carry its episodes: they belong to the album they were scanned under.
+  const scanned = albumMapping(context.application, row);
+  const movedAlbum = patch.albumId !== undefined && patch.albumId !== scanned.albumId;
 
   return {
+    // The flags every row carries, before and whatever the mapping names.
+    ...mediaApplicationProfiles[context.application].importRowFlags,
     path,
     ...(mediaId === undefined
       ? {}
-      : mediaApplicationProfiles[context.application].importRowRecord({ mediaId })),
+      : mediaApplicationProfiles[context.application].importRowRecord({
+          mediaId,
+          albumId: patch.albumId ?? scanned.albumId,
+          releaseId: patch.releaseId ?? (movedAlbum ? undefined : scanned.releaseId),
+          trackIds: patch.trackIds ?? (movedAlbum ? undefined : scanned.trackIds),
+        })),
     ...(episodeIds.length === 0 ? {} : { episodeIds: [...episodeIds] }),
     ...(quality === undefined || quality === null ? {} : { quality }),
     ...(languages === undefined || languages === null ? {} : { languages: [...languages] }),
