@@ -67,6 +67,8 @@ export function readOnlyClient(
   return {
     application,
     apiBaseUrl,
+    // No key is configured for a stub, so none is withheld.
+    carriesConfiguredKey: () => false,
     get,
     post: refuse,
     put: refuse,

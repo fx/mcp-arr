@@ -77,6 +77,7 @@ const allowedFiles = [
   "dist/config/media-kinds.js",
   "dist/http/client.js",
   "dist/http/errors.js",
+  "dist/http/secrets.js",
   "dist/http-transport.js",
   "dist/process.js",
   "dist/server.js",

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/client.js";
 import { isUpstreamError } from "../../http/errors.js";
+import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { safeLabelList, safeReason, safeTaxonomyList, scrubLabel } from "../acquisition/parse.js";
 import { downloadIdentity, safeText } from "../activity/parse.js";
@@ -451,11 +452,14 @@ function rejectionType(value: string | null | undefined): ImportRejectionType {
 function candidateRejections(
   context: ImportScanContext,
   record: UpstreamCandidate,
+  withhold: ConfiguredKeyCheck,
 ): readonly ImportRejection[] {
   const known = knownLiterals(context, record);
 
+  // A reason quoting a configured API key is withheld whole, and still stands
+  // as the rejection's reason.
   const scrub = (value: string | null | undefined): string | undefined =>
-    safeText(safeReason(value, known));
+    publishableText(value, withhold, (reason) => safeText(safeReason(reason, known)));
 
   return (record.rejections ?? []).map((rejection) => ({
     reason:
@@ -561,6 +565,7 @@ function identifiablePath(record: UpstreamCandidate): string | undefined {
 export function mapCandidate(
   context: ImportScanContext,
   record: UpstreamCandidate,
+  withhold: ConfiguredKeyCheck,
 ): ImportCandidate | undefined {
   const application = context.application;
   const path = identifiablePath(record);
@@ -594,7 +599,7 @@ export function mapCandidate(
     retained(count(record.seasonNumber), isSeasonNumber) ??
     retained(context.seasonNumber, isSeasonNumber);
   const known = knownLiterals(context, record);
-  const rejections = candidateRejections(context, record);
+  const rejections = candidateRejections(context, record, withhold);
   const importable = rejections.length === 0;
   // Derived once and used by both the candidate and its context, for the reason
   // every other value here is: two derivations of one fact are two things that
@@ -787,10 +792,11 @@ export const maxAlbumGroupMembers = 1_000;
 export function mapAlbumCandidates(
   context: ImportScanContext,
   records: readonly UpstreamCandidate[],
+  withhold: ConfiguredKeyCheck,
   complete = true,
 ): readonly ImportCandidate[] {
   const candidates = records.flatMap((record) => {
-    const candidate = isContextRow(record) ? undefined : mapCandidate(context, record);
+    const candidate = isContextRow(record) ? undefined : mapCandidate(context, record, withhold);
     return candidate === undefined ? [] : [candidate];
   });
   const incomplete = pathlessAlbums(context.application, records);
@@ -972,7 +978,12 @@ async function readCandidates(
   const byAlbum = mediaApplicationProfiles[context.application].importUnit === "album";
   const examined = byAlbum ? records.slice(0, defaultScanLimit) : records;
   const grouped = byAlbum
-    ? mapAlbumCandidates(context, examined, examined.length === records.length)
+    ? mapAlbumCandidates(
+        context,
+        examined,
+        client.carriesConfiguredKey,
+        examined.length === records.length,
+      )
     : undefined;
   const cut = byAlbum && examined.length < records.length;
   const held = grouped === undefined ? [] : contextRows(context, examined);
@@ -985,7 +996,8 @@ async function readCandidates(
           source: records,
           window,
           include: (record) => identifiablePath(record) !== undefined,
-          map: (record) => mapCandidate(context, record) as ImportCandidate,
+          map: (record) =>
+            mapCandidate(context, record, client.carriesConfiguredKey) as ImportCandidate,
         })
       : albumPage(grouped, groups, window);
 
@@ -1331,7 +1343,11 @@ export async function reprocessCandidate(
   if (decided === undefined) {
     return { status: "absent", error: scanRefusal(application, "absent") };
   }
-  const candidate = mapCandidate(context, decidedRow(context.application, row, decided));
+  const candidate = mapCandidate(
+    context,
+    decidedRow(context.application, row, decided),
+    client.carriesConfiguredKey,
+  );
   return candidate === undefined
     ? { status: "absent", error: scanRefusal(application, "absent") }
     : { status: "ok", candidate };
