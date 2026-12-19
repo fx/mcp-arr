@@ -4,14 +4,24 @@ import type { ReleaseSearchRequest } from "../src/adapters/acquisition/requests.
 import { runReleaseSearch } from "../src/adapters/acquisition/service.js";
 import { maxMessageLength, safeUpstreamText } from "../src/adapters/activity/parse.js";
 import type { ActivityQueryRequest } from "../src/adapters/activity/requests.js";
-import { runActivityQuery } from "../src/adapters/activity/service.js";
+import { type ActivityViewData, runActivityQuery } from "../src/adapters/activity/service.js";
 import { mapCandidate } from "../src/adapters/import/candidates.js";
 import type { ApplicationId } from "../src/applications.js";
 import { createUpstreamClient } from "../src/http/client.js";
 import { carriesSecret, withheldTextMarker } from "../src/http/secrets.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolResult } from "../src/tools/results.js";
-import { activityFixture } from "./support/activity.js";
+import {
+  activityFixture,
+  blocklistRecords,
+  commandActivity,
+  diskConditions,
+  expectOk as expectActivityOk,
+  healthChecks,
+  historyRecords,
+  indexerStatistics,
+  queueItems,
+} from "./support/activity.js";
 import { libraryHarness } from "./support/library.js";
 import { createTestToolContext, jsonResponse, testApiKeys } from "./support/tool-context.js";
 
@@ -248,7 +258,8 @@ describe("withholding a message that carries a configured key", () => {
  * The labels an instance writes that are shown and nothing else: never
  * matched, translated, or sent back upstream. Each one is planted with the
  * application's own configured key — a short one no credential shape would
- * catch — and the whole answer must not carry it.
+ * catch — and every field it was planted in must come back as the marker, on a
+ * record that was mapped, while the key appears nowhere in the answer.
  */
 describe("display-only labels", () => {
   /** Answers each route with its recorded body, changed by `plant`. */
@@ -277,31 +288,48 @@ describe("display-only labels", () => {
     return { ...paged, records: paged.records.map(change) };
   }
 
+  /** The view's data, after asserting the key appears nowhere in the answer. */
   async function activityOf(
     application: ApplicationId,
     request: ActivityQueryRequest,
     routes: readonly string[],
     plant: (route: string, body: unknown) => unknown,
-  ): Promise<string> {
+  ): Promise<ActivityViewData> {
     const harness = libraryHarness(application, await respondWith(application, routes, plant));
-    return JSON.stringify(await runActivityQuery(application, harness.client, request));
+    const outcome = await runActivityQuery(application, harness.client, request);
+    expect(JSON.stringify(outcome)).not.toContain(testApiKeys[application]);
+    return expectActivityOk(outcome).data;
   }
 
+  /** The search's data, after asserting the key appears nowhere in the answer. */
   async function releasesOf(
     application: ApplicationId,
     request: ReleaseSearchRequest,
     routes: readonly string[],
     plant: (route: string, body: unknown) => unknown,
-  ): Promise<string> {
+  ) {
     const harness = libraryHarness(application, await respondWith(application, routes, plant));
-    return JSON.stringify(await runReleaseSearch(application, harness.client, request));
+    const outcome = await runReleaseSearch(application, harness.client, request);
+    expect(JSON.stringify(outcome)).not.toContain(testApiKeys[application]);
+    if (outcome.status !== "ok") {
+      throw new Error(`Expected an ok search, got ${outcome.error.code}`);
+    }
+    expect(outcome.data.items.length).toBeGreaterThan(0);
+    return outcome.data;
+  }
+
+  /** The mapped records, after asserting there is at least one. */
+  function some<TRecord>(records: readonly TRecord[]): readonly TRecord[] {
+    expect(records.length).toBeGreaterThan(0);
+    return records;
   }
 
   const page = { pageSize: 25 };
   const sonarrKey = testApiKeys.sonarr;
+  const marker = withheldTextMarker;
 
   it("withholds a queue row's status title, indexer, and download client", async () => {
-    const published = await activityOf(
+    const data = await activityOf(
       "sonarr",
       { view: "queue", detail: "full", paging: page },
       ["queue"],
@@ -313,12 +341,15 @@ describe("display-only labels", () => {
           downloadClient: `Client ${sonarrKey}`,
         })),
     );
-    expect(published).not.toContain(sonarrKey);
-    expect(published).toContain(withheldTextMarker);
+    for (const item of some(queueItems(data))) {
+      expect(item.evidence.statusMessages[0]?.title).toBe(marker);
+      expect(item.origin?.indexer).toBe(marker);
+      expect(item.origin?.downloadClient).toBe(marker);
+    }
   });
 
   it("withholds a history record's reason, indexer, and download client", async () => {
-    const published = await activityOf(
+    const data = await activityOf(
       "sonarr",
       { view: "history", detail: "full", paging: page },
       ["history"],
@@ -333,37 +364,47 @@ describe("display-only labels", () => {
           },
         })),
     );
-    expect(published).not.toContain(sonarrKey);
+    for (const record of some(historyRecords(data))) {
+      expect(record.data?.reason).toBe(marker);
+      expect(record.data?.indexer).toBe(marker);
+      expect(record.data?.downloadClient).toBe(marker);
+    }
   });
 
   it("withholds a blocklist record's indexer", async () => {
-    const published = await activityOf(
+    const data = await activityOf(
       "sonarr",
       { view: "blocklist", detail: "full", paging: page },
       ["blocklist"],
       (_, body) => eachRecord(body, (record) => ({ ...record, indexer: `Indexer ${sonarrKey}` })),
     );
-    expect(published).not.toContain(sonarrKey);
+    for (const record of some(blocklistRecords(data))) {
+      expect(record.indexer).toBe(marker);
+    }
   });
 
   it("withholds a health check's source", async () => {
-    const published = await activityOf(
+    const data = await activityOf(
       "sonarr",
       { view: "health", detail: "full", paging: page },
       ["health"],
       (_, body) => eachRecord(body, (record) => ({ ...record, source: `Source ${sonarrKey}` })),
     );
-    expect(published).not.toContain(sonarrKey);
+    for (const check of some(healthChecks(data))) {
+      expect(check.source).toBe(marker);
+    }
   });
 
   it("withholds a command's trigger", async () => {
-    const published = await activityOf(
+    const data = await activityOf(
       "sonarr",
       { view: "commands", detail: "full", paging: page },
       ["command"],
       (_, body) => eachRecord(body, (record) => ({ ...record, trigger: `by ${sonarrKey}` })),
     );
-    expect(published).not.toContain(sonarrKey);
+    for (const command of some(commandActivity(data))) {
+      expect(command.trigger).toBe(marker);
+    }
   });
 
   it("withholds a volume's label when its label or its path carries a key, falling back to neither", async () => {
@@ -372,14 +413,13 @@ describe("display-only labels", () => {
       { path: `/media/${sonarrKey}`, label: "Media" },
       { path: `/media/${sonarrKey}`, label: "" },
     ]) {
-      const published = await activityOf(
+      const data = await activityOf(
         "sonarr",
         { view: "disk_space", detail: "full", paging: page },
         ["diskspace"],
         () => [{ ...volume, freeSpace: 1, totalSpace: 2 }],
       );
-      expect(published, volume.path).not.toContain(sonarrKey);
-      expect(published, volume.path).toContain(withheldTextMarker);
+      expect(some(diskConditions(data))[0]?.label, volume.path).toBe(marker);
     }
   });
 
@@ -400,7 +440,9 @@ describe("display-only labels", () => {
         };
       },
     );
-    expect(statistics).not.toContain(prowlarrKey);
+    for (const statistic of some(indexerStatistics(statistics))) {
+      expect(statistic.indexer.name).toBe(marker);
+    }
 
     const history = await activityOf(
       "prowlarr",
@@ -412,34 +454,39 @@ describe("display-only labels", () => {
           data: { ...(record.data as Record<string, unknown>), queryType: `q ${prowlarrKey}` },
         })),
     );
-    expect(history).not.toContain(prowlarrKey);
+    for (const record of some(historyRecords(history))) {
+      expect(record.data?.queryType).toBe(marker);
+    }
   });
 
   it("withholds a release's indexer name", async () => {
-    const published = await releasesOf(
+    const data = await releasesOf(
       "sonarr",
       { target: "sonarr_episode", detail: "full", episodeId: 42, paging: page },
       ["release"],
       (_, body) => eachRecord(body, (record) => ({ ...record, indexer: `Indexer ${sonarrKey}` })),
     );
-    expect(published).not.toContain(sonarrKey);
-    expect(published).toContain(withheldTextMarker);
+    for (const item of data.items) {
+      expect(item.release.indexer.name).toBe(marker);
+    }
   });
 
   it("withholds a Radarr release's edition", async () => {
     const radarrKey = testApiKeys.radarr;
-    const published = await releasesOf(
+    const data = await releasesOf(
       "radarr",
       { target: "radarr_movie", detail: "full", movieId: 8, paging: page },
       ["release"],
       (_, body) => eachRecord(body, (record) => ({ ...record, edition: `Cut ${radarrKey}` })),
     );
-    expect(published).not.toContain(radarrKey);
+    for (const item of data.items) {
+      expect(item.release.application === "radarr" && item.release.radarr.edition).toBe(marker);
+    }
   });
 
   it("withholds a Lidarr release's parsed artist and album", async () => {
     const lidarrKey = testApiKeys.lidarr;
-    const published = await releasesOf(
+    const data = await releasesOf(
       "lidarr",
       { target: "lidarr_album", detail: "full", albumId: 64, paging: page },
       ["release", "indexerflag"],
@@ -452,12 +499,16 @@ describe("display-only labels", () => {
             }))
           : body,
     );
-    expect(published).not.toContain(lidarrKey);
+    for (const item of data.items) {
+      const lidarr = item.release.application === "lidarr" ? item.release.lidarr : undefined;
+      expect(lidarr?.artistName).toBe(marker);
+      expect(lidarr?.albumTitle).toBe(marker);
+    }
   });
 
   it("withholds the indexer names of a Prowlarr search, on its releases and its outcomes", async () => {
     const prowlarrKey = testApiKeys.prowlarr;
-    const published = await releasesOf(
+    const data = await releasesOf(
       "prowlarr",
       { target: "prowlarr_aggregate", detail: "full", term: "example", paging: page },
       ["indexer", "indexerstatus", "search"],
@@ -470,6 +521,11 @@ describe("display-only labels", () => {
               ...(route === "search" ? { indexer: `Indexer ${prowlarrKey}` } : {}),
             })),
     );
-    expect(published).not.toContain(prowlarrKey);
+    for (const item of data.items) {
+      expect(item.release.indexer.name).toBe(marker);
+    }
+    for (const outcome of some(data.completeness?.indexers ?? [])) {
+      expect(outcome.indexer.name).toBe(marker);
+    }
   });
 });
