@@ -128,6 +128,8 @@ interface StubOptions {
   readonly queue?: readonly Row[];
   /** The release the album has selected, where not 105. */
   readonly selectedRelease?: number;
+  /** Each release's `monitored`, where not whether it is the selected one. */
+  readonly monitored?: Readonly<Record<number, unknown>>;
 }
 
 /** The tracks of each release of the album: 105's are 1071 on, 106's 1171 on. */
@@ -241,7 +243,10 @@ function stub(
           id: albumId,
           releases: [105, 106].map((id) => ({
             id,
-            monitored: id === (options.selectedRelease ?? 105),
+            monitored:
+              options.monitored === undefined
+                ? id === (options.selectedRelease ?? 105)
+                : options.monitored[id],
           })),
         });
       case "track":
@@ -1783,6 +1788,36 @@ describe("Lidarr album import", () => {
     // The precondition and the sender each read both releases again.
     expect(reads(before).filter((request) => request.endsWith("=106"))).toHaveLength(2);
     expect(reads(before).filter((request) => request.endsWith("=105"))).toHaveLength(2);
+  });
+
+  it("refuses, sending no command, an album whose releases do not all say whether they are selected", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      monitored: { 105: true, 106: null },
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    expect(onlyOutcome(await importAll(target, references(scanned))).error?.code).toBe("conflict");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("discloses a file both releases share, which the import replaces, only as replaced", async () => {
+    const files = [
+      row(1, { release: 106, tracks: [1171] }),
+      row(2, { release: 106, tracks: [1172] }),
+    ];
+    const target = stub(byDownload({ "example-download-1": files }), undefined, {
+      held: [1071, 1072, 1171],
+      trackFiles: { 1071: 7_000, 1171: 7_000 },
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const planned = await importAll(target, references(scanned), "plan");
+    const summaries = (planned.mutation?.requestedEffects ?? []).map((effect) => effect.summary);
+    const replaced = summaries.find((summary) => summary.startsWith("replaces"));
+    const switched = summaries.find((summary) => summary.startsWith("switches"));
+    expect(replaced).toContain("track(s) 1071, 1171 of album");
+    // Track 1's file is replaced, so it is not also said to stay.
+    expect(switched).toContain("back track(s) 1072;");
   });
 
   it("refuses, sending no command, when the named release's tracks change before the command", async () => {

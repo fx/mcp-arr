@@ -335,7 +335,9 @@ export async function albumImportPreconditions(
       .map(([track]) => track)
       .sort((a, b) => a - b),
     selected: reading.selected,
-    switched: reading.switched,
+    // A selected release's file the import replaces is disclosed as replaced,
+    // not as one that stays.
+    switched: reading.switched.filter((track) => !files.has(reading.held.get(track) ?? 0)),
     held: heldKey(reading),
   };
   // The sender reads the held tracks again immediately before its command.

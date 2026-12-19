@@ -636,7 +636,8 @@ export interface HeldTracks {
  * answers through `GetTracksByRelease`. An import replaces the file of any
  * track it maps a file to that already has one — `replaceExistingFiles: false`
  * keeps only the album's other files — and with it every other track that
- * file backs. An album that does not name exactly one selected release, a
+ * file backs. An album with a release that does not say plainly whether it is
+ * selected, or that does not name exactly one selected release, a
  * track that does not say plainly whether it has a file, or a held one that
  * names no file, leaves the answer unknown.
  */
@@ -659,9 +660,16 @@ export async function readHeldTracks(
     application,
     route,
   ).releases;
-  const selected = (releases ?? []).filter((release) => release.monitored === true);
+  // Every release must say whether it is selected before one can be called
+  // the only one that is.
+  const listed = releases ?? [];
+  const selected = listed.filter((release) => release.monitored === true);
   const [current] = selected;
-  if (current === undefined || selected.length !== 1) {
+  if (
+    current === undefined ||
+    selected.length !== 1 ||
+    listed.some((release) => typeof release.monitored !== "boolean")
+  ) {
     return undefined;
   }
   const held = new Map<number, number>();
