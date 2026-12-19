@@ -219,6 +219,28 @@ describe("withholding a configured key around a sanitizer", () => {
     expect(JSON.stringify(result)).not.toContain("abcdefgh");
   });
 
+  it("withholds a key with consecutive spaces whole, as the sanitizer would collapse it", () => {
+    const spaced = "abc  def";
+    expect(safeUpstreamText(`refused: ${spaced} was wrong`, withholding(spaced))).toBeUndefined();
+    expect(safeUpstreamText(`refused: abc def was wrong`, withholding(spaced))).toBeUndefined();
+  });
+
+  it("leaves no prefix of a key carrying a tab near the length bound", () => {
+    const tabbed = "radarr\tsecret-key-of-length";
+    for (let offset = 0; offset < tabbed.length; offset += 1) {
+      const filler = "ab ".repeat(maxMessageLength).slice(0, maxMessageLength - offset);
+      const published = safeUpstreamText(`${filler}${tabbed}`, withholding(tabbed)) ?? "";
+      expect(published, String(offset)).not.toContain("rad");
+    }
+  });
+
+  it("takes a key carrying a tab and a separator out of the whole path before naming a file", () => {
+    const tabbed = "abc\tdefgh/ijklmnop";
+    const name = fileNameOf(`/downloads/example/${tabbed}`, [], withholding(tabbed));
+    expect(name ?? "").not.toContain("ijklmnop");
+    expect(name ?? "").not.toContain("defgh");
+  });
+
   it("publishes key-free text exactly as the sanitizer does, whatever its markers spell", () => {
     // Keys that the sanitizer's own markers happen to contain.
     for (const short of ["url", "key", "redacted"]) {

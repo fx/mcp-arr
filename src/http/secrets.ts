@@ -39,6 +39,12 @@ function escapePattern(value: string): string {
  * shorter one, anywhere, is withheld whole and answers `undefined`, for the
  * reason that constant gives. Longer secrets are taken first, so one that
  * contains another is not left half-replaced.
+ *
+ * Each secret is looked for as configured and in its {@link comparable} form
+ * too: text is compared in that form before it is sanitized, so a key holding
+ * a tab or a run of spaces has to be found as the sanitizer will have written
+ * it. The length that decides between marking and withholding is the form's
+ * own.
  */
 export function withholdSecrets(
   text: string,
@@ -46,9 +52,11 @@ export function withholdSecrets(
   marker: string = redactedSecretMarker,
 ): string | undefined {
   let withheld = text;
-  const ordered = [...new Set(secrets.filter((secret) => secret !== ""))].sort(
-    (left, right) => right.length - left.length,
-  );
+  const ordered = [
+    ...new Set(
+      secrets.flatMap((secret) => [secret, comparable(secret)]).filter((secret) => secret !== ""),
+    ),
+  ].sort((left, right) => right.length - left.length);
   for (const secret of ordered) {
     const pattern = new RegExp(escapePattern(secret), "giu");
     if (!pattern.test(withheld)) {
