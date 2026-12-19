@@ -16,10 +16,11 @@ import {
  *
  * Lidarr is served for reads — import inspection and reprocessing of a download
  * or an artist's folder among them — for release searches, grabs, and automatic
- * searches, for the guarded album import, for the writes to existing library
- * records its profile has builders for, and for the job tools that follow and
- * cancel the commands it runs. Every operation that adds or moves a record,
- * edits a file's metadata, resolves a queue row, or changes activity leaves it
+ * searches, for queue resolution apart from routing a download to manual
+ * import, for the guarded album import, for adding an artist or one album, for
+ * the writes to existing library records its profile has builders for, and for
+ * the job tools that follow and cancel the commands it runs. Every operation
+ * that moves a record, edits a file's metadata, or changes activity leaves it
  * off its list, so a caller naming Lidarr for one is refused as an unsupported
  * capability before anything is read.
  */
@@ -34,6 +35,17 @@ const served = operationDefinitions.filter((operation) =>
   operation.applications.includes("lidarr"),
 );
 
+/** The queue transitions Lidarr is served by that send something. */
+const queueWrites = [
+  "queue.resolve.ignore_tracking",
+  "queue.resolve.remove_from_client_and_delete_data",
+  "queue.resolve.blocklist_and_remove",
+  "queue.resolve.change_category_mark_imported",
+  "queue.resolve.force_pending_grab",
+  "queue.resolve.remove_pending",
+  "queue.resolve.blocklist_pending",
+];
+
 /** The operations Lidarr is served by that are not reads, each named by the change that extends it. */
 const servedWrites = [
   "release.search.lidarr_album",
@@ -43,7 +55,9 @@ const servedWrites = [
   "search.start.missing",
   "search.start.cutoff_unmet",
   "release.grab",
+  ...queueWrites,
   "import.execute",
+  "library.change.add_media",
   "library.change.set_monitoring",
   "library.change.edit_media",
   "library.change.delete_media",
@@ -53,7 +67,7 @@ const servedWrites = [
 ];
 
 describe("the operations Lidarr is served by", () => {
-  it("are reads, apart from the searches, the grab, the import, the record writes, and the job cancellation", () => {
+  it("are reads, apart from the searches, the grab, the queue transitions, the import, the record writes, and the job cancellation", () => {
     expect(served.length).toBeGreaterThan(0);
     for (const operation of served) {
       if (!servedWrites.includes(operation.id)) {
@@ -62,7 +76,7 @@ describe("the operations Lidarr is served by", () => {
     }
   });
 
-  it("are exactly the reads, imports, searches, grab, record writes, and job operations the changes name", () => {
+  it("are exactly the reads, imports, searches, grab, queue, record writes, and job operations the changes name", () => {
     expect(served.map((operation) => operation.id)).toEqual([
       "library.query.artists",
       "library.query.albums",
@@ -105,7 +119,9 @@ describe("the operations Lidarr is served by", () => {
       "search.start.missing",
       "search.start.cutoff_unmet",
       "release.grab",
+      ...queueWrites,
       "import.execute",
+      "library.change.add_media",
       "library.change.set_monitoring",
       "library.change.edit_media",
       "library.change.delete_media",
@@ -125,9 +141,10 @@ describe("the operations Lidarr is served by", () => {
       }
     }
     for (const id of [
-      "library.change.add_media",
       "library.change.update_file_metadata",
       "library.change.move_media",
+      // Routing a download to manual import is a read, and still not Lidarr's.
+      "queue.resolve.route_to_manual_import",
     ]) {
       expect(
         refused.map((operation) => operation.id),
@@ -165,7 +182,9 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "arr_search_start",
       "arr_search_start",
       "arr_release_grab",
+      ...queueWrites.map(() => "arr_queue_resolve"),
       "arr_import_execute",
+      "arr_library_change",
       "arr_library_change",
       "arr_library_change",
       "arr_library_change",
@@ -177,7 +196,7 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no add, move, file-metadata edit, queue resolution, or activity change.
+    // no move, file-metadata edit, or activity change.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",
@@ -189,6 +208,7 @@ describe("arr_capabilities for a configured Lidarr", () => {
         "arr_release_grab",
         "arr_import_execute",
         "arr_job_get",
+        "arr_queue_resolve",
         "arr_library_change",
         "arr_job_cancel",
       ]),

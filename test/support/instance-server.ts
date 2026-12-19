@@ -239,6 +239,28 @@ export interface FixtureInstanceOptions {
    * record it as one that certainly did not.
    */
   readonly loseWriteAnswers?: boolean;
+  /**
+   * Answers `queue` and `queue/details` from these rows instead of the recorded
+   * queue, for a state no recorded instance holds — a download covering several
+   * albums, or a queue past the scan bound. Called on every read and every
+   * queue write with the route it is for — a write is checked against `queue` —
+   * so a test can change the queue between a plan and its apply, or between the
+   * two routes. The paged route pages the rows as an instance does, and
+   * `queue/details` is scoped to the artist it names, as Lidarr's is. A resolved
+   * row is gone from both.
+   */
+  readonly queueRows?: (route: "queue" | "queue/details") => readonly Record<string, unknown>[];
+  /**
+   * What the inline paged `queue` reports as its total, asked on every read:
+   * `undefined` reports the rows' count, and `null` leaves the total out.
+   */
+  readonly queueTotal?: () => number | null | undefined;
+  /**
+   * Drops the connection instead of answering a queue transition, and does not
+   * perform it — so a test can produce a lost answer and decide for itself,
+   * through {@link queueRows}, whether the instance acted on it later.
+   */
+  readonly loseQueueAnswers?: boolean;
 }
 
 export interface UpstreamSearch {
@@ -444,6 +466,37 @@ export async function startFixtureInstance(
       (record) => !(isRecord(record) && removed.includes(Number(record.id))),
     );
     return { ...body, records: kept, totalRecords: kept.length };
+  };
+
+  /** The total an inline queue read reports, or none, as a test asked. */
+  const totalOf = (total: number | null | undefined, count: number) =>
+    total === null ? {} : { totalRecords: total ?? count };
+
+  /** One read of the inline queue rows, paged or scoped as the route is. */
+  const inlineQueue = (
+    rows: NonNullable<FixtureInstanceOptions["queueRows"]>,
+    route: string,
+    query: URLSearchParams,
+  ): unknown => {
+    if (route === "queue/details") {
+      const artist = query.get("artistId");
+      return rows("queue/details").filter(
+        (record) =>
+          !resolvedQueue.includes(Number(record.id)) &&
+          (artist === null || String(record.artistId) === artist),
+      );
+    }
+    const page = Number(query.get("page") ?? "1");
+    const held = rows("queue").filter((record) => !resolvedQueue.includes(Number(record.id)));
+    const pageSize = Number(query.get("pageSize") ?? String(held.length));
+    return {
+      page,
+      pageSize,
+      ...(query.has("sortKey") ? { sortKey: query.get("sortKey") } : {}),
+      ...(query.has("sortDirection") ? { sortDirection: query.get("sortDirection") } : {}),
+      ...totalOf(options.queueTotal?.(), held.length),
+      records: held.slice((page - 1) * pageSize, page * pageSize),
+    };
   };
 
   const send = (response: ServerResponse, status: number, body: unknown): void => {
@@ -677,8 +730,16 @@ export async function startFixtureInstance(
     const queueGrab = request.method === "POST" ? queueGrabRoute.exec(route) : null;
     if ((queueItem !== null || queueGrab !== null) && answers("queue")) {
       const id = Number((queueItem ?? queueGrab)?.[1]);
-      if (!pagedHasId(bodies.get("queue"), id) || resolvedQueue.includes(id)) {
+      const held =
+        options.queueRows === undefined
+          ? pagedHasId(bodies.get("queue"), id)
+          : options.queueRows("queue").some((record) => record.id === id);
+      if (!held || resolvedQueue.includes(id)) {
         send(response, 404, { message: "unknown queue item" });
+        return;
+      }
+      if (options.loseQueueAnswers === true) {
+        request.socket.destroy();
         return;
       }
       resolvedQueue.push(id);
@@ -903,6 +964,11 @@ export async function startFixtureInstance(
       }
       const record = recordById(bodies.get(collection), recordId);
       send(response, record === undefined ? 404 : 200, record ?? { message: "not found" });
+      return;
+    }
+
+    if (options.queueRows !== undefined && (route === "queue" || route === "queue/details")) {
+      send(response, 200, inlineQueue(options.queueRows, route, url.searchParams));
       return;
     }
 

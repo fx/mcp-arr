@@ -1,8 +1,11 @@
 import {
   type MediaProfile,
   profileFor,
+  type QueueSnapshot,
+  type QueueSnapshotRow,
   readMediaHistory,
   readQueueDetails,
+  readQueueSnapshot,
 } from "../adapters/activity/media.js";
 import type {
   HistoryEventType,
@@ -28,7 +31,7 @@ import type {
   BeginApplyInput,
 } from "../state/apply-records.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { resolveQueueReference } from "./activity-references.js";
+import { queueDownloadCheck, resolveQueueReference } from "./activity-references.js";
 import {
   createToolError,
   type ToolError,
@@ -81,6 +84,13 @@ interface ValidatedItem {
    * lost outcome can be tied to the download it was about.
    */
   readonly downloadIdentity?: string | undefined;
+  /**
+   * Every row of the download this row belongs to, where the application acts
+   * on a whole download and the transition sends something: what the plan
+   * discloses and fingerprints as the delete's extent. Only a download of this
+   * one row is resolved, so it is this row alone.
+   */
+  readonly download?: readonly QueueItem[] | undefined;
 }
 
 type ItemValidation =
@@ -179,6 +189,283 @@ function itemObservations(items: readonly ItemValidation[]): readonly ReadSetObs
 }
 
 /**
+ * What each download a selected row belongs to covers, for the read set.
+ *
+ * The download's salted digest, and its rows by queue id, album, and artist,
+ * sorted, so an apply whose fresh read finds any row added to or gone from the
+ * download — or moved to another album or artist — is refused as a stale plan,
+ * and so is one whose row now belongs to another download, though every row it
+ * reads names what the plan's did. The digest is only ever compared, inside
+ * the fingerprint the read set is kept as.
+ */
+function downloadObservations(items: readonly ItemValidation[]): readonly ReadSetObservation[] {
+  return items.flatMap((item) =>
+    item.status === "ok" && item.download !== undefined
+      ? [
+          {
+            key: `download:${item.reference}`,
+            value: {
+              download: item.download[0]?.origin?.downloadIdentity ?? null,
+              rows: downloadExtent(item.download),
+            },
+          },
+        ]
+      : [],
+  );
+}
+
+function downloadExtent(rows: readonly QueueItem[]) {
+  return rows
+    .map((row) => ({
+      queueItemId: row.context.queueItemId,
+      album: row.album?.id ?? null,
+      media: row.media?.id ?? null,
+    }))
+    .sort((left, right) => left.queueItemId - right.queueItemId);
+}
+
+/** Distinct values in first-seen order. */
+function distinct(values: readonly string[]): readonly string[] {
+  return [...new Set(values)];
+}
+
+/**
+ * What resolving one row of a whole download acts on, named by library record.
+ *
+ * Every album the download covers is listed with the artist it is filed
+ * under, because the delete removes every one of them from the queue, not
+ * only the row that was selected. Where the intent lets a replacement search
+ * follow, that search may cover each artist the download names. Records are
+ * named by the identifiers a caller's references carry, never by upstream text.
+ */
+function downloadEffects(
+  application: MediaApplication,
+  intent: QueueResolveIntent,
+  replacementSearch: ReplacementSearch | undefined,
+  rows: readonly QueueItem[],
+): readonly Effect[] {
+  const recordKind = profileFor(application).record.kind;
+  const albums = distinct(
+    rows.map((row) =>
+      row.album === undefined
+        ? `a row naming no album${row.media === undefined ? "" : ` of ${recordKind} ${row.media.id}`}`
+        : `album ${row.album.id}${row.media === undefined ? "" : ` of ${recordKind} ${row.media.id}`}`,
+    ),
+  );
+  const artists = distinct(
+    rows.flatMap((row) => (row.media === undefined ? [] : [`${recordKind} ${row.media.id}`])),
+  );
+  const effects: Effect[] = [
+    {
+      application,
+      severity: "consequential",
+      summary: `act on the whole download this queue item belongs to, which covers ${String(rows.length)} queue row(s): ${albums.join(", ")}`,
+    },
+  ];
+  if (intent === "blocklist_and_remove" && replacementSearch !== "suppress") {
+    effects.push({
+      application,
+      severity: "consequential",
+      summary: `the replacement search may search each ${recordKind} this download covers: ${artists.length === 0 ? `no ${recordKind} is named` : artists.join(", ")}`,
+    });
+  }
+  return effects;
+}
+
+/**
+ * The selected references, each once, or the refusal of a selection that names
+ * one row by two different references.
+ *
+ * A reference repeated is acted on once, under the call's own receipt, as a
+ * selection of it alone would be. Two different references to one row — minted
+ * by separate reads — are refused outright, with nothing sent: which of them
+ * the row's outcome is reported under, and which of them a later apply of one
+ * alone would find a receipt for, would otherwise depend on their order. A
+ * reference that does not resolve keeps its place and its own error.
+ */
+function distinctReferences(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  intent: QueueResolveIntentInput,
+):
+  | {
+      readonly selected: readonly {
+        reference: string;
+        resolved: ReturnType<typeof resolveQueueReference>;
+      }[];
+    }
+  | { readonly blocked: ToolError } {
+  const selected = [...new Set(intent.items)].map((reference) => ({
+    reference,
+    resolved: resolveQueueReference(invocation.state.references, reference, application, {
+      requireKind: queueIntentItemKind(intent.intent),
+      property: "items",
+    }),
+  }));
+  const rows = selected.flatMap(({ resolved }) =>
+    resolved.ok ? [resolved.value.queueItemId] : [],
+  );
+  return new Set(rows).size < rows.length
+    ? {
+        blocked: toolError(
+          "invalid_input",
+          application,
+          "two of the selected references name the same queue item; name each queue item once",
+        ),
+      }
+    : { selected };
+}
+
+/**
+ * Reads and compiles every selected row from one read of the whole queue, where
+ * the application acts on whole downloads.
+ *
+ * The rows, their state, and their downloads all come from that one read, so
+ * what is compiled, disclosed, fingerprinted, and later reconciled against is
+ * one queue rather than several reads moments apart that may disagree. A read
+ * that cannot show it holds the whole queue refuses the plan, as a conflict
+ * that proves no effect. In a complete read, a selected row that is gone, or
+ * that now names another record or download than its reference does, is a
+ * stale reference; one that names no download, or whose id another row of the
+ * read also carries, is a conflict, since what resolving it acts on is not
+ * established.
+ *
+ * One call resolves one tracked download, and only a download of exactly one
+ * row. Deleting one row of a
+ * download acts on every album and artist it covers, and resolving several
+ * rows of one download through one request — sharing its outcome, its claim,
+ * and its reconciliation — is deferred to a change of its own; such a row is
+ * refused, with nothing sent.
+ */
+async function readFromQueue(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  profile: MediaProfile,
+  version: string,
+  intent: QueueResolveIntentInput,
+): Promise<{ items: readonly ItemValidation[] } | { blocked: ToolError }> {
+  const distinct = distinctReferences(invocation, application, intent);
+  if ("blocked" in distinct) {
+    return distinct;
+  }
+  const selected = distinct.selected;
+  // One call resolves one download. Several in one call would each need their
+  // own claim, outcome, and reconciliation beside the others', and a refusal
+  // of one would have to be weighed against the rest; that is not this
+  // change's to define, so the selection is refused whole.
+  if (selected.filter(({ resolved }) => resolved.ok).length > 1) {
+    return {
+      blocked: toolError(
+        "invalid_input",
+        application,
+        "this selection names more than one tracked queue item; resolve one Lidarr download per call",
+      ),
+    };
+  }
+
+  let snapshot: QueueSnapshot = { status: "complete", rows: [] };
+  if (selected.some((entry) => entry.resolved.ok)) {
+    try {
+      snapshot = await readQueueSnapshot(invocation.adapter.client, profile);
+    } catch (error) {
+      return { blocked: toolErrorForThrown(error, application) };
+    }
+  }
+  if (snapshot.status !== "complete") {
+    return {
+      blocked: toolError(
+        "conflict",
+        application,
+        "the download's full extent could not be read: the queue did not answer whole within this server's queue scan bound, so what resolving it acts on is not established; nothing was sent",
+      ),
+    };
+  }
+
+  const withId = new Map<number, QueueSnapshotRow[]>();
+  const ofDownload = new Map<string, number>();
+  for (const row of snapshot.rows) {
+    withId.set(row.queueItemId, [...(withId.get(row.queueItemId) ?? []), row]);
+    const identity = row.downloadIdentity;
+    if (identity !== undefined) {
+      ofDownload.set(identity, (ofDownload.get(identity) ?? 0) + 1);
+    }
+  }
+
+  const refuse = (reference: string, code: "conflict" | "stale_reference", message: string) => ({
+    status: "error" as const,
+    reference,
+    error: toolError(code, application, message),
+  });
+
+  return {
+    items: selected.map(({ reference, resolved }): ItemValidation => {
+      if (!resolved.ok) {
+        return { status: "error", reference, error: resolved.error };
+      }
+      const rows = withId.get(resolved.value.queueItemId) ?? [];
+      // A queue id is a hash, so two rows can carry one; which of them a
+      // request for that id acts on is not established.
+      if (rows.length > 1) {
+        return refuse(
+          reference,
+          "conflict",
+          "more than one queue item carries this queue item's id, so which one resolving it acts on is not established; nothing was sent",
+        );
+      }
+      const row = rows[0];
+      // Only the row acted on has its associations read and checked.
+      let mediaId: number | undefined;
+      try {
+        mediaId = row?.mediaId();
+      } catch (error) {
+        return { status: "error", reference, error: toolErrorForThrown(error, application) };
+      }
+      if (
+        row === undefined ||
+        mediaId !== resolved.value.mediaId ||
+        // A row that now names no download is the conflict below, not this.
+        (row.downloadIdentity !== undefined &&
+          queueDownloadCheck(row.downloadIdentity) !== resolved.value.downloadCheck)
+      ) {
+        return refuse(
+          reference,
+          "stale_reference",
+          row === undefined
+            ? "that queue item is no longer in this instance's queue"
+            : "that queue item now names another record or download than its reference does",
+        );
+      }
+      const identity = row.downloadIdentity;
+      if (identity === undefined) {
+        return refuse(
+          reference,
+          "conflict",
+          "the download this queue item belongs to could not be identified, so what resolving it acts on is not established",
+        );
+      }
+      if ((ofDownload.get(identity) ?? 0) > 1) {
+        return refuse(
+          reference,
+          "conflict",
+          "this download spans several queue items (albums or artists); resolve it in Lidarr directly",
+        );
+      }
+      // Only the row acted on has its state read and checked.
+      let current: QueueItem;
+      try {
+        current = row.item();
+      } catch (error) {
+        return { status: "error", reference, error: toolErrorForThrown(error, application) };
+      }
+      const compiled = compileItem(application, version, intent, reference, current);
+      return compiled.status === "ok" && compiled.transition.action.kind === "upstream"
+        ? { ...compiled, download: [current] }
+        : compiled;
+    }),
+  };
+}
+
+/**
  * Reads one selected row's current state and compiles its transition.
  *
  * The read is the focused one: `queue/details` scoped to the media record the
@@ -193,6 +480,7 @@ async function readItem(
   version: string,
   intent: QueueResolveIntentInput,
   reference: string,
+  snapshot: () => Promise<QueueSnapshot>,
 ): Promise<ItemValidation> {
   const resolved = resolveQueueReference(invocation.state.references, reference, application, {
     requireKind: queueIntentItemKind(intent.intent),
@@ -204,17 +492,53 @@ async function readItem(
 
   let current: QueueItem | undefined;
   try {
-    current = await readQueueDetails(
-      invocation.adapter.client,
-      {
-        view: "queue_details",
-        detail: "summary",
-        paging: { pageSize: 1 },
-        queueItemId: resolved.value.queueItemId,
-        mediaId: resolved.value.mediaId,
-      },
-      profile,
-    );
+    // Where the application acts on whole downloads, the row is found in one
+    // read of the whole queue, shared by the selection: a queue id is a hash,
+    // so only that read can show no other row — filed under another artist,
+    // which a scoped read would miss — carries the same one, and a row naming
+    // no record no scoped read can find at all. A read that did not hold the
+    // whole queue shows neither.
+    if (profile.downloadScope.kind === "download") {
+      const read = await snapshot();
+      if (read.status !== "complete") {
+        return {
+          status: "error",
+          reference,
+          error: toolError(
+            "conflict",
+            application,
+            "the queue did not answer whole within this server's queue scan bound, so whether this queue item is still queued, and its id its own, is not established; nothing was sent",
+          ),
+        };
+      }
+      const rows = read.rows.filter((row) => row.queueItemId === resolved.value.queueItemId);
+      if (rows.length > 1) {
+        return {
+          status: "error",
+          reference,
+          error: toolError(
+            "conflict",
+            application,
+            "more than one queue item carries this queue item's id, so which one resolving it acts on is not established; nothing was sent",
+          ),
+        };
+      }
+      // Filed under another record than the reference names is a row that
+      // moved, as the scoped read this replaces would have found it gone.
+      current = rows.find((row) => row.mediaId() === resolved.value.mediaId)?.item();
+    } else {
+      current = await readQueueDetails(
+        invocation.adapter.client,
+        {
+          view: "queue_details",
+          detail: "summary",
+          paging: { pageSize: 1 },
+          queueItemId: resolved.value.queueItemId,
+          mediaId: resolved.value.mediaId,
+        },
+        profile,
+      );
+    }
   } catch (error) {
     return { status: "error", reference, error: toolErrorForThrown(error, application) };
   }
@@ -231,6 +555,17 @@ async function readItem(
     };
   }
 
+  return compileItem(application, version, intent, reference, current);
+}
+
+/** Compiles one selected row's transition from a read of that row. */
+function compileItem(
+  application: MediaApplication,
+  version: string,
+  intent: QueueResolveIntentInput,
+  reference: string,
+  current: QueueItem,
+): ItemValidation {
   const observed = observedFrom(current);
   const compilation = compileQueueTransition({
     application,
@@ -298,12 +633,47 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
   }
 
   const profile = profileFor(application);
-  const items: ItemValidation[] = [];
-  for (const reference of intent.items) {
-    items.push(
-      await readItem(invocation, application, profile, capability.version, intent, reference),
-    );
+  // A tracked download, where the application acts on whole downloads, is read
+  // whole; every other row is read on its own.
+  let scoped: { items: readonly ItemValidation[] } | { blocked: ToolError };
+  if (
+    profile.downloadScope.kind === "download" &&
+    queueIntentItemKind(intent.intent) === "tracked_download"
+  ) {
+    scoped = await readFromQueue(invocation, application, profile, capability.version, intent);
+  } else {
+    // Where the application acts on whole downloads, a selection is held to
+    // the same rule here too; Sonarr and Radarr keep the selection as given.
+    const distinct =
+      profile.downloadScope.kind === "download"
+        ? distinctReferences(invocation, application, intent)
+        : { selected: intent.items.map((reference) => ({ reference })) };
+    if ("blocked" in distinct) {
+      return blocked(distinct.blocked);
+    }
+    const references = distinct.selected.map(({ reference }) => reference);
+    const snapshot = queueSnapshotReader(invocation.adapter.client, application);
+    const read: ItemValidation[] = [];
+    for (const reference of references) {
+      read.push(
+        await readItem(
+          invocation,
+          application,
+          profile,
+          capability.version,
+          intent,
+          reference,
+          snapshot,
+        ),
+      );
+    }
+    scoped = { items: read };
   }
+  if ("blocked" in scoped) {
+    return blocked(scoped.blocked);
+  }
+  const items = scoped.items;
+  const replacementSearch = "replacementSearch" in intent ? intent.replacementSearch : undefined;
 
   const compiled = items.filter(
     (item): item is { status: "ok" } & ValidatedItem => item.status === "ok",
@@ -316,8 +686,16 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
     items,
     // Every selected row compiles the same intent, so the effects are the
     // intent's rather than each row's; the count of rows they apply to is said
-    // separately instead of repeating one sentence per item.
-    effects: compiled[0]?.transition.effects ?? [],
+    // separately instead of repeating one sentence per item. What each row's
+    // whole download covers is the row's own, and follows.
+    effects: [
+      ...(compiled[0]?.transition.effects ?? []),
+      ...compiled.flatMap((item) =>
+        item.download === undefined
+          ? []
+          : downloadEffects(application, intent.intent, replacementSearch, item.download),
+      ),
+    ],
     warnings: [
       ...(compiled.length === 0
         ? []
@@ -344,6 +722,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
       // version string.
       { key: "instance:version", value: capability.version },
       ...itemObservations(items),
+      ...downloadObservations(items),
     ],
   };
 };
@@ -560,6 +939,7 @@ async function reconcileLostItem(
       observedTrackedState: item.observed.trackedState,
       downloadIdentity: item.downloadIdentity,
     },
+    queueSnapshotReader(invocation.adapter.client, context.application),
   );
 
   if (verdict === "succeeded") {
@@ -892,6 +1272,48 @@ async function readTargetRow(
 }
 
 /**
+ * Reads a target from one read of the whole queue, where the application acts
+ * on whole downloads.
+ *
+ * Absent only when the read holds the whole queue and none of the download's
+ * rows is in it — neither a row the plan read nor any other row carrying the
+ * same download's digest, which a download queued again after the request
+ * would: a row a read could not hold, beyond the bound or in an answer that
+ * does not add up, is never shown gone. A row of the download still queued is
+ * reported present.
+ */
+async function readFromSnapshot(
+  snapshot: () => Promise<QueueSnapshot>,
+  target: QueueReconciliationTarget,
+): Promise<
+  { status: "present"; item: QueueItem } | { status: "absent" } | { status: "unreadable" }
+> {
+  let read: QueueSnapshot;
+  try {
+    read = await snapshot();
+  } catch {
+    return { status: "unreadable" };
+  }
+  if (read.status !== "complete") {
+    return { status: "unreadable" };
+  }
+  const identity = target.downloadIdentity;
+  const held = read.rows.find(
+    (row) =>
+      row.queueItemId === target.queueItemId ||
+      (identity !== undefined && row.downloadIdentity === identity),
+  );
+  if (held === undefined) {
+    return { status: "absent" };
+  }
+  try {
+    return { status: "present", item: held.item() };
+  } catch {
+    return { status: "unreadable" };
+  }
+}
+
+/**
  * Whether the application recorded an event naming *this* download.
  *
  * Attribution is the whole difficulty, and the download identity is what
@@ -1011,17 +1433,38 @@ async function corroborate(
  * **Still there but moved** is the ambiguous case, and only it reaches
  * {@link corroborate}, which can raise the verdict to succeeded and can never
  * lower it.
+ *
+ * Where the application acts on whole downloads, the row is looked for in one
+ * read of the whole queue, **gone** means every row of its download is gone
+ * from a read that holds the whole queue, and a download any row of which is
+ * still queued stays undecided: one request resolves all of them, so a row
+ * still there says the request was not seen to apply.
  */
 async function reconcileTarget(
   options: QueueReconciliationOptions,
   target: QueueReconciliationTarget,
+  snapshot: () => Promise<QueueSnapshot>,
 ): Promise<TargetVerdict> {
-  const row = await readTargetRow(options, target);
+  // Where the application acts on whole downloads, every row — a tracked one,
+  // with the rest of its download, and a pending release alike — is read from
+  // one read of the whole queue: a scoped read can miss a row it does not
+  // reach, and a miss there is not the row gone. Any other application's row
+  // is read on its own, as it always was.
+  const wholeQueue = profileFor(options.application).downloadScope.kind === "download";
+  const wholeDownload = wholeQueue && target.downloadIdentity !== undefined;
+  const row = wholeQueue
+    ? await readFromSnapshot(snapshot, target)
+    : await readTargetRow(options, target);
   if (row.status === "unreadable") {
     return "indeterminate";
   }
   if (row.status === "absent") {
     return "succeeded";
+  }
+  // The row itself, or a row of its download queued again since, says the
+  // download was not seen resolved, and nothing here can say it was not.
+  if (wholeDownload) {
+    return "indeterminate";
   }
 
   const observed = observedFrom(row.item);
@@ -1050,13 +1493,46 @@ export function createQueueReconciliationReader(
   options: QueueReconciliationOptions,
 ): (record: ApplyRecord) => Promise<ApplyReconciliation> {
   return async (record: ApplyRecord): Promise<ApplyReconciliation> => {
-    if (options.targets.length === 0) {
+    // A row the instance refused — or this server refused before sending — has
+    // no lost outcome: its refusal stands, whatever the queue has since
+    // become, and a later read finding the row gone must not rewrite it as a
+    // success. A row replayed from a receipt is not such a refusal, even when
+    // it reads as a conflict: its own request may still be in flight.
+    //
+    // Only where the application acts on whole downloads: Sonarr and Radarr
+    // weigh every row they targeted, as they always have.
+    const filtered = profileFor(options.application).downloadScope.kind === "download";
+    const refused = new Set(
+      (filtered ? (record.items ?? []) : []).flatMap((outcome) =>
+        outcome.error !== undefined &&
+        toolErrorProvesNoEffect(outcome.error.code) &&
+        !outcome.warnings.includes(replayedNote)
+          ? [outcome.reference]
+          : [],
+      ),
+    );
+    // A row whose request was answered as applied has no lost outcome either:
+    // it is a success as answered, counted toward the call's verdict and kept
+    // as it was reported, never read again — a release queued since under the
+    // same id says nothing about the request that removed the last one.
+    const acknowledged = new Set(
+      (filtered ? (record.items ?? []) : []).flatMap((outcome) =>
+        outcome.status === "ok" ? [outcome.reference] : [],
+      ),
+    );
+    const targets = options.targets.filter(
+      (target) => !refused.has(target.reference) && !acknowledged.has(target.reference),
+    );
+    if (targets.length === 0) {
       return { status: "indeterminate" };
     }
 
-    const verdicts: TargetVerdict[] = [];
-    for (const target of options.targets) {
-      verdicts.push(await reconcileTarget(options, target));
+    const snapshot = queueSnapshotReader(options.client, options.application);
+    const verdicts: TargetVerdict[] = options.targets
+      .filter((target) => acknowledged.has(target.reference))
+      .map(() => "succeeded");
+    for (const target of targets) {
+      verdicts.push(await reconcileTarget(options, target, snapshot));
     }
 
     if (verdicts.every((verdict) => verdict === "succeeded")) {
@@ -1068,7 +1544,7 @@ export function createQueueReconciliationReader(
       // outcomes for selections that never reached an upstream request, and
       // those are still true.
       const reconciled = new Map(
-        options.targets.map((target) => [
+        targets.map((target) => [
           target.reference,
           itemOutcome(target.reference, undefined, [
             "the outcome of this request was lost and upstream state has since confirmed it was applied",
@@ -1103,7 +1579,10 @@ export function createQueueReconciliationReader(
  *
  * Only rows whose transition sends something are targets. A routed manual
  * import makes no upstream request, so there is no lost outcome to reconcile
- * for it — the same reason it claims no apply record of its own.
+ * for it — the same reason it claims no apply record of its own. A row resolved
+ * by another row's request for the same download is a target all the same: it
+ * sent nothing of its own, but its outcome is that request's, and what upstream
+ * now holds for it is what reconciles it.
  */
 export function reconciliationTargetsFor(validated: unknown): readonly QueueReconciliationTarget[] {
   if (!isQueueResolveContext(validated)) {
@@ -1120,4 +1599,21 @@ export function reconciliationTargetsFor(validated: unknown): readonly QueueReco
       observedTrackedState: item.observed.trackedState,
       downloadIdentity: item.downloadIdentity,
     }));
+}
+
+/**
+ * One read of the whole queue, made the first time it is asked for and shared
+ * by every row one validation or reconciliation reads from it: a selection of
+ * many rows is one read, not one per row. A read that failed fails each row
+ * that asks for it.
+ */
+function queueSnapshotReader(
+  client: UpstreamClient,
+  application: MediaApplication,
+): () => Promise<QueueSnapshot> {
+  let read: Promise<QueueSnapshot> | undefined;
+  return () => {
+    read ??= readQueueSnapshot(client, profileFor(application));
+    return read;
+  };
 }

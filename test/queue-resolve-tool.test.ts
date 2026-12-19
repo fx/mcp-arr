@@ -69,6 +69,8 @@ interface Instance {
   deleteBehavior: "accept" | "lose" | "lose_after_applying" | "refuse";
   /** Ids whose delete applies and then loses its answer, whatever the mode. */
   loseFor: Set<number>;
+  /** Ids whose delete is refused, whatever the mode. */
+  refuseFor: Set<number>;
   /** The version this instance reports, so a plan can be aged by an upgrade. */
   version: string;
   unreachable: boolean;
@@ -98,6 +100,7 @@ async function createInstance(): Promise<Instance> {
     commands: [],
     deleteBehavior: "accept",
     loseFor: new Set<number>(),
+    refuseFor: new Set<number>(),
     version: "4.0.19.2979",
     unreachable: false,
     fetch: async (input, init) => {
@@ -118,6 +121,9 @@ async function createInstance(): Promise<Instance> {
       if (method === "DELETE" || method === "POST") {
         const id = Number(route.split("/").at(-1));
         if (instance.deleteBehavior === "refuse") {
+          return jsonResponse({ message: "rejected" }, 400);
+        }
+        if (instance.refuseFor.has(id)) {
           return jsonResponse({ message: "rejected" }, 400);
         }
         if (instance.loseFor.has(id)) {
@@ -888,6 +894,55 @@ describe("queue resolution reconciliation", () => {
     );
 
     expect(reconciled.status).toBe("not_applicable");
+  });
+
+  it("weighs a refused row beside a lost answer as it always has, leaving the bulk unknown", async () => {
+    const refused = await referenceFor(blockedImport);
+    const lost = await referenceFor(importPending);
+    let validated: unknown;
+    const watched: readonly OperationDefinition[] = operations.map((operation) =>
+      operation.tool === "arr_queue_resolve"
+        ? {
+            ...operation,
+            handler: async (invocation) => {
+              validated = invocation.validated;
+              return await queueResolveHandler(invocation);
+            },
+          }
+        : operation,
+    );
+    context = createTestToolContext({
+      environment: { ...allApplicationsEnvironment },
+      fetch: instance.fetch,
+      state,
+      operations: watched,
+    });
+
+    // The first row's delete is refused; the second's answer is lost, and the
+    // instance acts on it only afterwards.
+    instance.refuseFor.add(blockedImport);
+    instance.deleteBehavior = "lose";
+    const result = await run(resolveTool, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [refused, lost],
+    });
+    instance.deleteBehavior = "accept";
+    expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+    instance.rows = instance.rows.filter((row) => row.id !== importPending);
+
+    // The refused row is still queued and the lost one is gone: one target
+    // failed and one succeeded, so a Sonarr bulk stays unknown, as it always has.
+    const reconciled = await state.applies.reconcile(
+      result.mutation?.receipt?.reference as string,
+      createQueueReconciliationReader({
+        client: context.registry.adapter("sonarr")?.client as never,
+        application: "sonarr",
+        intent: "ignore_tracking",
+        targets: reconciliationTargetsFor(validated),
+      }),
+    );
+    expect(reconciled.status).toBe("indeterminate");
   });
 });
 

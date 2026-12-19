@@ -40,9 +40,10 @@ function foundTitle(
   context: MediaContext,
   kind: TitleKind,
   result: LookupResult,
+  held: ReadonlySet<number>,
 ): FoundTitle | undefined {
   const id = metadataId(kind, result);
-  const title = publishedText(context, result.title);
+  const title = publishedText(context, kindProfiles[kind].identity.titleOf(result));
   if (id === undefined || title === undefined) {
     return undefined;
   }
@@ -53,7 +54,7 @@ function foundTitle(
     ...(result.year !== undefined && Number.isSafeInteger(result.year) && result.year > 0
       ? { year: result.year }
       : {}),
-    in_library: result.existing !== undefined,
+    in_library: result.existing !== undefined && held.has(Number(result.existing.id)),
   };
 }
 
@@ -86,8 +87,14 @@ async function searchKind(
   if (outcome.data.view !== "lookup") {
     return { ok: false, error: mediaError(kind, "unexpected_response") };
   }
+  // A result the library already has a record of is in it only where the kind
+  // counts that record as held.
+  const existing = outcome.data.items.flatMap((result) =>
+    result.existing === undefined ? [] : [Number(result.existing.id)],
+  );
+  const held = await kindProfiles[kind].library.heldOf(served.adapter.client, existing);
   const titles = outcome.data.items
-    .map((result) => foundTitle(context, kind, result))
+    .map((result) => foundTitle(context, kind, result, held))
     .filter((title): title is FoundTitle => title !== undefined)
     .slice(0, maxFoundTitlesPerKind);
   return { ok: true, titles };

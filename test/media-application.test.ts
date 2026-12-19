@@ -105,7 +105,7 @@ describe("mediaApplicationProfiles", () => {
     }
   });
 
-  it("builds Lidarr's writes with its own fields, and still serves no add or move", () => {
+  it("builds Lidarr's writes with its own fields, and still serves no move", () => {
     const profile = mediaApplicationProfiles.lidarr;
     expect(profile.bulkFileBody(7, [1, 2])).toEqual({ artistId: 7, files: [1, 2] });
     // A move is not served: the command never saves the artist's new path.
@@ -128,9 +128,71 @@ describe("mediaApplicationProfiles", () => {
       monitored: false,
     });
     expect(profile.file.parent).toEqual({ kind: "album", field: "albumId" });
-    expect(() => profile.addOptions({ monitor: "all", searchOnAdd: false })).toThrow(
-      "lidarr: adding a title is not available",
+  });
+
+  it("adds a Lidarr artist with its monitor selection, and an album with only that album monitored", () => {
+    const profile = mediaApplicationProfiles.lidarr;
+    // `none` creates the artist unmonitored whatever `monitored` says, so it
+    // is never sent as monitored.
+    expect(profile.addOptions({ monitor: "none", searchOnAdd: false })).toEqual({
+      monitor: "none",
+      albumsToMonitor: [],
+      monitored: false,
+      searchForMissingAlbums: false,
+    });
+    expect(profile.addOptions({ monitor: "latest", searchOnAdd: true })).toEqual({
+      monitor: "latest",
+      albumsToMonitor: [],
+      monitored: true,
+      searchForMissingAlbums: true,
+    });
+    const candidate = {
+      metadataId: "a-1",
+      title: "Album",
+      resource: { id: 0, foreignAlbumId: "a-1", monitored: false },
+    };
+    const request = {
+      rootFolderPath: "/music",
+      qualityProfileId: 1,
+      metadataProfileId: 2,
+      tagIds: [],
+      monitor: "none",
+      searchOnAdd: false,
+    };
+    const created = profile.childAdd?.payload(
+      candidate,
+      { status: "new", resource: { foreignArtistId: "r-1" } },
+      request,
     );
+    expect(created).toMatchObject({
+      id: 0,
+      foreignAlbumId: "a-1",
+      monitored: true,
+      addOptions: { searchForNewAlbum: false },
+      artist: {
+        foreignArtistId: "r-1",
+        rootFolderPath: "/music",
+        qualityProfileId: 1,
+        metadataProfileId: 2,
+        monitored: true,
+        monitorNewItems: "none",
+        addOptions: {
+          monitor: "all",
+          albumsToMonitor: ["a-1"],
+          monitored: true,
+          searchForMissingAlbums: false,
+        },
+      },
+    });
+    // An artist already in the library is sent as it reads, without the add's
+    // choices and without any add options.
+    const held = { id: 7, foreignArtistId: "r-1", qualityProfileId: 9, addOptions: null };
+    expect(
+      profile.childAdd?.payload(candidate, { status: "existing", resource: held }, request),
+    ).toMatchObject({ artist: { id: 7, foreignArtistId: "r-1", qualityProfileId: 9 } });
+    expect(
+      profile.childAdd?.payload(candidate, { status: "existing", resource: held }, request)?.artist,
+    ).not.toHaveProperty("addOptions");
   });
 
   it("imports into Lidarr by album, never scanning with the destructive replace default", () => {
