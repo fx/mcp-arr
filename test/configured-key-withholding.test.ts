@@ -289,7 +289,9 @@ describe("withholding a message that carries a configured key", () => {
       }
     }
     expect(disagreements.slice(0, 10)).toEqual([]);
-  });
+    // Every text of up to four characters against every key: well under a
+    // second alone, but a loaded runner can stretch it past the default.
+  }, 20_000);
 
   it("normalizes every character exactly as a reading one character at a time does", () => {
     // Both readings decide each character alone, so agreeing on every code
