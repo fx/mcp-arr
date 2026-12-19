@@ -1250,3 +1250,65 @@ describe("Lidarr paths kept as written", () => {
     expect(writesSince(before)).toEqual([]);
   });
 });
+
+describe("Lidarr disclosures over a selection naming one record twice", () => {
+  it("counts an artist named twice once, in every effect of an edit", async () => {
+    const artist = await artistRecord();
+    const { metadataProfile } = await configuration();
+    const requested = heldArtist().metadataProfileId;
+    // The artist on the other recorded metadata profile: an unobserved state.
+    heldArtist().metadataProfileId = requested === 1 ? 2 : 1;
+
+    const planned = await change({
+      intent: "edit_media",
+      mode: "plan",
+      items: [artist.reference, artist.reference],
+      changes: { metadataProfile },
+    });
+
+    const said = summaries(planned).join("\n");
+    expect(said).toContain("change the metadata profile of 1 record(s)");
+    expect(said).toContain("for 1 artist record(s)");
+    expect(said).toContain("refresh 1 artist record(s)");
+    expect(said).not.toMatch(/\b2 (artist )?record/u);
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(applied.status).toBe("ok");
+    expect(sent("PUT", `artist/${recordedArtist}`)).toHaveLength(1);
+  });
+
+  it("counts an album named twice once in a deletion", async () => {
+    const album = await albumRecord(albumOne);
+
+    const planned = await change({
+      intent: "delete_media",
+      mode: "plan",
+      items: [album.reference, album.reference],
+      deleteFiles: false,
+      addImportListExclusion: true,
+    });
+
+    expect(summaries(planned)).toEqual(
+      expect.arrayContaining(["remove 1 record(s) from the library"]),
+    );
+  });
+
+  it("fingerprints an album's files whatever order the instance lists them in", async () => {
+    const album = await albumRecord(albumOne);
+    const planned = await change({
+      intent: "delete_media",
+      mode: "plan",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: true,
+    });
+    // The same files listed in the other order: an unobserved state.
+    const files = lidarr.trackFiles() as Record<string, unknown>[];
+    files.reverse();
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+
+    expect(applied.status).toBe("ok");
+    expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
+  });
+});

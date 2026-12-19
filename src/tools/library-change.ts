@@ -1139,9 +1139,25 @@ function itemObservations(
   }));
 }
 
+/**
+ * How many distinct records a selection names: a record named twice is one
+ * record, changed once.
+ */
+function distinctRecords(items: readonly ItemValidation[]): readonly ValidatedItem[] {
+  const seen = new Set<string>();
+  return items.flatMap((item) => {
+    const key =
+      item.status === "ok" ? `${item.kind}:${item.id}:${item.seasonNumber ?? ""}` : undefined;
+    if (item.status !== "ok" || key === undefined || seen.has(key)) {
+      return [];
+    }
+    seen.add(key);
+    return [item];
+  });
+}
+
 function describeCount(items: readonly ItemValidation[]): string {
-  const count = items.filter((item) => item.status === "ok").length;
-  return `${count} record(s)`;
+  return `${distinctRecords(items).length} record(s)`;
 }
 
 /** What a failed selection contributes to the read set: that it could not be read. */
@@ -1161,8 +1177,11 @@ function itemObservationsFor(
   return items.map((item) => ({ key: `${prefix}:${item.reference}`, value: item.observation }));
 }
 
+/** Counts each request once, however many references name the thing it acts on. */
 function describeSelection(items: readonly SelectedItem[], noun: string): string {
-  return `${items.filter((item) => item.error === undefined).length} ${noun}(s)`;
+  const selected = items.filter((item) => item.error === undefined);
+  const count = new Set(selected.map((item) => item.requestPath ?? item.reference)).size;
+  return `${count} ${noun}(s)`;
 }
 
 /**
@@ -1314,8 +1333,8 @@ function describeEffects(
   const profile = mediaApplicationProfiles[application];
   // Every title record this call sends back queues the application's move job,
   // whatever changed on it, so the plan says so for exactly those it will send.
-  const titlesWritten = items.filter(
-    (item) => item.status === "ok" && item.changed && item.kind === profile.record.kind,
+  const titlesWritten = distinctRecords(items).filter(
+    (item) => item.changed && item.kind === profile.record.kind,
   ).length;
   const queuedMoves =
     profile.recordWriteQueuesMove && titlesWritten > 0
@@ -1348,11 +1367,9 @@ function describeEffects(
     // A title whose metadata profile changes is refreshed against its metadata
     // source under the new profile, which decides the records below it the
     // library holds: Lidarr's `ArtistEditedService` queues `RefreshArtist`.
-    const refreshed = items.filter(
+    const refreshed = distinctRecords(items).filter(
       (item) =>
-        item.status === "ok" &&
-        item.kind === profile.record.kind &&
-        item.resource.metadataProfileId !== metadataProfileId,
+        item.kind === profile.record.kind && item.resource.metadataProfileId !== metadataProfileId,
     ).length;
     const level = profile.children[0]?.kind;
     if (profile.metadataProfiles && refreshed > 0 && level !== undefined) {
@@ -1497,9 +1514,12 @@ async function readDeletePreconditions(
       checked.value === profile.file.parent.kind
     ) {
       try {
-        files = (
-          await readParentFiles(invocation.adapter.client, application, identity.value.id)
-        ).map((file) => [file.id, file.path ?? null]);
+        // By id, so the same files listed in another order are the same files.
+        files = [
+          ...(await readParentFiles(invocation.adapter.client, application, identity.value.id)),
+        ]
+          .sort((left, right) => left.id - right.id)
+          .map((file) => [file.id, file.path ?? null]);
       } catch (error) {
         const failure = toolErrorForThrown(error, application);
         items.push({ reference, error: failure, observation: unreadable(failure) });
