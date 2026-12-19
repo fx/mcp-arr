@@ -1614,7 +1614,7 @@ describe("a key that is not a field's name, wherever a capture meets it", () => 
 });
 
 describe("a manual-import row's number", () => {
-  const relativePath = "lidarr/v1/3.1.6.5079/manualimport.json";
+  const relativePath = fixturePathFor("lidarr", "manualimport");
 
   async function recordedWith(row: Record<string, unknown>) {
     const fixture = JSON.parse(await readFile(path.join(fixtureRoot, relativePath), "utf8")) as {
