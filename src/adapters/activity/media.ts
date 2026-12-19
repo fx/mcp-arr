@@ -639,7 +639,8 @@ export interface MediaQueueRows {
   /**
    * Each row's download identifier digested exactly as written, by queue item
    * id, where it names one and no other row of the title carries the same id:
-   * what tells two spellings of one identifier apart.
+   * what tells two spellings of one identifier apart. Read only where acting
+   * on one row acts on its whole download.
    */
   readonly verbatimIdentities?: ReadonlyMap<number, string> | undefined;
   /**
@@ -686,21 +687,43 @@ export async function readQueueForMedia(
   // A row that names no title may be one of this title's — a season pack's
   // sibling, say — so the read is incomplete rather than merely smaller.
   const unowned = records.some((record) => mediaIdOf(profile, record) === undefined);
-  // Kept only for an id this title's rows carry once: under a repeated id,
-  // which row's identifier a digest belongs to is not established.
-  const owned = records.filter((record) => mediaIdOf(profile, record) === mediaId);
-  const verbatim = new Map<number, string>();
-  for (const record of owned) {
-    const digest = verbatimOf(record.downloadId);
-    if (digest !== undefined && owned.filter((other) => other.id === record.id).length === 1) {
-      verbatim.set(record.id, digest);
-    }
-  }
   return {
     items: page.items,
     truncated: unowned || page.hasMore || (page.warnings?.length ?? 0) > 0,
-    verbatimIdentities: verbatim,
+    // Read only where acting on one row acts on its whole download, the one
+    // place a download is told from another spelled differently.
+    ...(profile.downloadScope.kind === "download"
+      ? {
+          verbatimIdentities: verbatimIdentitiesOf(
+            records.filter((record) => mediaIdOf(profile, record) === mediaId),
+          ),
+        }
+      : {}),
   };
+}
+
+/**
+ * Each row's download identifier digested exactly as written, by queue item
+ * id, kept only for an id the rows carry once: under a repeated id, which
+ * row's identifier a digest belongs to is not established. One pass counts
+ * the ids and one more keeps the digests.
+ */
+export function verbatimIdentitiesOf(
+  rows: readonly { readonly id: number; readonly downloadId?: string | null | undefined }[],
+): ReadonlyMap<number, string> {
+  const seen = new Map<number, number>();
+  for (const row of rows) {
+    seen.set(row.id, (seen.get(row.id) ?? 0) + 1);
+  }
+  const digests = new Map<number, string>();
+  for (const row of rows) {
+    const id = row.id;
+    const digest = seen.get(id) === 1 ? verbatimOf(row.downloadId) : undefined;
+    if (digest !== undefined) {
+      digests.set(id, digest);
+    }
+  }
+  return digests;
 }
 
 /** A download identifier's digest exactly as written, where it is one. */
