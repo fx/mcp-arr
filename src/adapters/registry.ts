@@ -9,7 +9,7 @@ import type { EnvironmentConfiguration, InstanceConfiguration } from "../config/
 import { findInstance } from "../config/environment.js";
 import { createUpstreamClient, type FetchLike, type UpstreamClient } from "../http/client.js";
 import { isUpstreamError, type UpstreamErrorKind } from "../http/errors.js";
-import { carriesSecret } from "../http/secrets.js";
+import { carriesSecret, comparable } from "../http/secrets.js";
 import { isMediaApplication } from "./library/model.js";
 import { mediaApplicationProfiles } from "./media-application.js";
 import { meetsMinimumVersion } from "./version.js";
@@ -80,9 +80,11 @@ export interface AdapterRegistry {
   probe(): Promise<readonly ApplicationCapability[]>;
   /**
    * The text with every configured API key taken out, or `undefined` where it
-   * cannot be published at all. See {@link withholdSecrets}.
+   * cannot be published at all. With normalization, hidden characters and
+   * whitespace are treated as the sanitizer reads them before any match.
+   * See {@link withholdSecrets}.
    */
-  withholdSecrets(text: string, marker?: string): string | undefined;
+  withholdSecrets(text: string, marker?: string, mode?: "normalized"): string | undefined;
   /** The clients' case-sensitive, normalized check against all configured keys. */
   carriesConfiguredKey(text: string): boolean;
   /** Whether a case-insensitive metadata id contains a configured key, even after normalization. */
@@ -117,29 +119,44 @@ function escapePattern(value: string): string {
  * characters is replaced by `marker`, {@link redactedSecretMarker} unless the
  * caller needs another; text that carries a
  * shorter one, anywhere, is withheld whole and answers `undefined`, for the
- * reason that constant gives. Longer secrets are taken first, so one that
- * contains another is not left half-replaced.
+ * reason that constant gives. Match on the untouched text, including starts
+ * inside another match. Replacing one occurrence before looking for the
+ * next would leave a readable fragment when two keys overlap.
  */
 export function withholdSecrets(
   text: string,
   secrets: readonly string[],
   marker: string = redactedSecretMarker,
 ): string | undefined {
-  let withheld = text;
-  const ordered = [...new Set(secrets.filter((secret) => secret !== ""))].sort(
-    (left, right) => right.length - left.length,
-  );
-  for (const secret of ordered) {
-    const pattern = new RegExp(escapePattern(secret), "giu");
-    if (!pattern.test(withheld)) {
-      continue;
-    }
-    if (secret.length < minimumMarkableSecretLength) {
+  const keys = [...new Set(secrets.filter((secret) => secret !== ""))];
+  if (keys.length === 0) {
+    return text;
+  }
+  for (const key of keys) {
+    if (
+      key.length < minimumMarkableSecretLength &&
+      new RegExp(escapePattern(key), "iu").test(text)
+    ) {
       return undefined;
     }
-    withheld = withheld.replace(pattern, () => marker);
   }
-  return withheld;
+  // At a shared start only the longest match matters. A zero-width
+  // lookahead lets the next match begin anywhere, even inside this one.
+  const alternatives = keys
+    .sort((a, b) => b.length - a.length)
+    .map(escapePattern)
+    .join("|");
+  const starts = new RegExp(`(?=(${alternatives}))`, "giu");
+  let end = 0;
+  let result = "";
+  for (const match of text.matchAll(starts)) {
+    const start = match.index;
+    if (start >= end) {
+      result += text.slice(end, start) + marker;
+    }
+    end = Math.max(end, start + (match[1]?.length ?? 0));
+  }
+  return result + text.slice(end);
 }
 
 /**
@@ -261,8 +278,26 @@ export function createAdapterRegistry(
       );
     },
 
-    withholdSecrets(text: string, marker?: string): string | undefined {
-      return withholdSecrets(text, secrets, marker);
+    withholdSecrets(text, marker, mode) {
+      if (mode !== "normalized") {
+        return withholdSecrets(text, secrets, marker);
+      }
+      // Normalize before marking so a split key and an overlapping intact
+      // one are visible in the same pass. A key whose own spelling changes
+      // may be marked only if present as configured. Otherwise apply the
+      // same case-sensitive withholding rule as the upstream clients.
+      const keys: string[] = [];
+      for (const key of secrets) {
+        const normalized = comparable(key);
+        if (normalized === key) {
+          keys.push(key);
+        } else if (normalized.trim() !== "" && new RegExp(escapePattern(key), "iu").test(text)) {
+          keys.push(normalized);
+        } else if (carriesSecret(text, [key])) {
+          return undefined;
+        }
+      }
+      return withholdSecrets(comparable(text), keys, marker);
     },
 
     carriesConfiguredKey(text) {

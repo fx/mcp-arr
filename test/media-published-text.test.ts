@@ -35,6 +35,22 @@ function publish(text: string): string | undefined {
 }
 
 describe("publishedText", () => {
+  it.each(["LeftPartSharedRightPart", "LeftPartSharedRight\u200bPart"])(
+    "never leaves a readable part of overlapping keys in %s",
+    (text) => {
+      const registry = createAdapterRegistry(
+        parseEnvironment({
+          RADARR_URL: "https://radarr.example.invalid",
+          RADARR_API_KEY: "LeftPartShared",
+          SONARR_URL: "https://sonarr.example.invalid",
+          SONARR_API_KEY: "SharedRightPart",
+        }),
+      );
+      const result = publishedText({ ...context, registry }, `Example ${text}`);
+      expect(result).toBe("Example [redacted key]");
+    },
+  );
+
   it("withholds a normalized key before the title length bound can expose a prefix", () => {
     const registry = createAdapterRegistry(
       parseEnvironment({

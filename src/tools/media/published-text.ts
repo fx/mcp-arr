@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { maxTitleLength, safeText } from "../../adapters/activity/parse.js";
 import { redactedSecretMarker } from "../../adapters/registry.js";
-import { maxCheckedTextLength, normalizeHidden } from "../../http/secrets.js";
+import { maxCheckedTextLength } from "../../http/secrets.js";
 import type { MediaContext } from "./context.js";
 
 /**
@@ -43,15 +43,7 @@ export function publishedText(context: MediaContext, value: string): string | un
     return undefined;
   }
   const { registry } = context;
-  const withheld = registry.withholdSecrets(value, keySentinel);
-  if (withheld === undefined) {
-    return undefined;
-  }
-  // A hidden character in the title can split an ordinary key. Mark it
-  // once it reads whole, before the length bound could leave only a prefix.
-  const normalized = normalizeHidden(withheld).replaceAll(/\s+/gu, " ");
-  const marked =
-    normalized === withheld ? withheld : registry.withholdSecrets(normalized, keySentinel);
+  const marked = registry.withholdSecrets(value, keySentinel, "normalized");
   if (marked === undefined || registry.carriesConfiguredKey(marked)) {
     return undefined;
   }

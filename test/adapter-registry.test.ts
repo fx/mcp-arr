@@ -403,6 +403,16 @@ describe("withholdSecrets", () => {
     expect(withholdSecrets("an ordinary title", ["key-123"])).toBe("an ordinary title");
   });
 
+  it("covers intersecting and repeated occurrences without leaving a fragment", () => {
+    for (const keys of [
+      ["abcdEFGH", "efghIJKL"],
+      ["efghIJKL", "abcdEFGH"],
+    ]) {
+      expect(withholdSecrets("x abcdefghijkl y", keys)).toBe("x [redacted key] y");
+    }
+    expect(withholdSecrets("x abcdabcdabcd y", ["abcdabcd"])).toBe("x [redacted key] y");
+  });
+
   it("takes the longer of two overlapping secrets whole", () => {
     expect(withholdSecrets("x abcdefgh-ijklmnop y", ["abcdefgh", "abcdefgh-ijklmnop"])).toBe(
       "x [redacted key] y",
