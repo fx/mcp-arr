@@ -536,13 +536,25 @@ const series: PublishedKindProfile = declareKind("series", "sonarr", ({ served, 
   };
 });
 
+/** Missing monitoring is an unreadable answer, never a decision to stop looking. */
+function musicMonitoring(
+  title: LibraryTitle,
+  operation: "artist" | "album",
+  flag: boolean | undefined,
+): boolean {
+  if (typeof flag !== "boolean") {
+    throw new UpstreamError("unexpected-response", { application: title.application, operation });
+  }
+  return flag;
+}
+
 /** An album is monitored only when it and its artist both are. */
-function albumMonitored(album: LibraryTitle, artistMonitored: boolean | undefined): boolean {
-  return album.monitored === true && artistMonitored === true;
+function albumMonitored(album: LibraryTitle, artistMonitored: boolean): boolean {
+  return musicMonitoring(album, "album", album.monitored) && artistMonitored;
 }
 
 /** One album as a unit: it has its file when every track of its selected release has one. */
-function albumUnit(album: LibraryTitle, artistMonitored: boolean | undefined): TitleUnit {
+function albumUnit(album: LibraryTitle, artistMonitored: boolean): TitleUnit {
   return {
     id: album.id,
     hasFile: album.hasFile,
@@ -595,19 +607,15 @@ export const ownRows = (title: LibraryTitle): QueueScope => ({
  * record is not having the album; being after it is, and a record that does
  * not say whether it is monitored is an answer this server cannot read.
  */
-function albumLibrary(application: MediaApplication): KindLibrary<string> {
-  const held = (title: LibraryTitle): boolean => {
-    if (typeof title.monitored !== "boolean") {
-      throw new UpstreamError("unexpected-response", { application, operation: "album" });
-    }
-    return title.monitored;
-  };
+function albumLibrary(): KindLibrary<string> {
+  const held = (title: LibraryTitle) => musicMonitoring(title, "album", title.monitored);
   const read = async (client: UpstreamClient, id: string) =>
     (await readAlbumTitles(client, { foreignAlbumId: id }))[0];
   return {
     read,
     held,
-    monitored: (title) => albumMonitored(title, title.parent?.monitored),
+    monitored: (title) =>
+      albumMonitored(title, musicMonitoring(title, "album", title.parent?.monitored)),
     heldOf: async (client, ids) =>
       new Set(
         (await readAlbumTitles(client, { albumIds: ids })).filter(held).map((title) => title.id),
@@ -664,10 +672,12 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     },
     units: {
       ...musicUnits(profile.application),
-      read: async (client, title) =>
-        (await readAlbumTitles(client, { artistId: title.id })).map((album) =>
-          albumUnit(album, title.monitored),
-        ),
+      read: async (client, title) => {
+        const monitored = musicMonitoring(title, "artist", title.monitored);
+        return (await readAlbumTitles(client, { artistId: title.id })).map((album) =>
+          albumUnit(album, monitored),
+        );
+      },
     },
     // Fixing an artist's downloads — each named by its own album — is served
     // by the change that serves importing them.
@@ -723,10 +733,12 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
       );
     },
   },
-  library: albumLibrary(profile.application),
+  library: albumLibrary(),
   units: {
     ...musicUnits(profile.application),
-    read: async (_client, title) => [albumUnit(title, title.parent?.monitored)],
+    read: async (_client, title) => [
+      albumUnit(title, musicMonitoring(title, "album", title.parent?.monitored)),
+    ],
   },
   // The queue files an album's rows under its artist.
   queueScope: (title) =>

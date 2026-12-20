@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
 import { downloadReasons } from "../src/tools/media/downloads.js";
-import { fixTitle } from "../src/tools/media/fix.js";
+import { fixReasons, fixTitle } from "../src/tools/media/fix.js";
 import { searchAgain } from "../src/tools/media/search-again.js";
 import { readStatus } from "../src/tools/media/status.js";
 import {
@@ -142,9 +142,13 @@ function missingAlbum(): void {
 }
 
 describe("media_status for an album", () => {
-  it.each([true, false])("refuses an id carrying a configured key (held: %s)", async (held) => {
-    const key = "deadbeef";
-    const id = `${key}-0000-4000-8000-000000000005`;
+  it.each([
+    [true, "deadbeef"],
+    [false, "deadbeef"],
+    [true, "dead\u200bbeef"],
+    [false, "DEAD\u200bBEEF"],
+  ] as const)("refuses an id carrying a configured key (held: %s, key: %s)", async (held, key) => {
+    const id = "deadbeef-0000-4000-8000-000000000005";
     if (held) {
       instance.patchAlbum(albumId, { foreignAlbumId: id });
       missingAlbum();
@@ -160,7 +164,7 @@ describe("media_status for an album", () => {
       await searchAgain(configured, request),
       await fixTitle(configured, request),
     ]) {
-      expect(JSON.stringify(result)).not.toContain(key);
+      expect(JSON.stringify(result)).not.toContain("deadbeef");
       expect(result.errors.map((error) => error.code)).toEqual(["invalid_input"]);
     }
     expect(instance.requests).toEqual([]);
@@ -180,6 +184,29 @@ describe("media_status for an album", () => {
       errors: [],
     });
     expect(await search()).toMatchObject({ searched: 0, errors: [] });
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([null, undefined])("refuses an unknown artist monitoring flag (%s)", async (value) => {
+    const artist = instance.artists().find((record) => record.id === artistId);
+    if (artist === undefined) {
+      throw new Error("missing recorded artist");
+    }
+    artist.monitored = value;
+    missingAlbum();
+    for (const result of [await status(), await search(), await search("artist")]) {
+      expect(result.errors.map((error) => error.code)).toEqual(["unexpected_response"]);
+      expect(result).not.toHaveProperty("monitored");
+      expect(result).not.toHaveProperty("missing");
+      expect(result).not.toHaveProperty("searched");
+    }
+    expect(writes()).toEqual([]);
+  });
+
+  it("refuses an artist search when one album's monitoring is unknown", async () => {
+    instance.patchAlbum(albumId, { monitored: null });
+    const result = await search("artist");
+    expect(result.errors.map((error) => error.code)).toEqual(["unexpected_response"]);
     expect(writes()).toEqual([]);
   });
 
@@ -284,6 +311,31 @@ describe("media_status for an album", () => {
     expect(fixed.downloads?.map((download) => download.action)).toEqual(["replaced"]);
     expect(writes()).toEqual(["DELETE queue/501"]);
     expect(claims.size).toBe(0);
+  });
+
+  it("reports the same refusals as a fix when a lost answer fills the claim map", async () => {
+    claims = createDownloadClaims(1);
+    staged.keep = true;
+    instance.loseWriteAnswers(true);
+    const request = { kind: "album", id: albumMbid } as const;
+    await fixTitle(context(), request);
+    instance.loseWriteAnswers(false);
+    staged.queue.push(
+      queueRow(502, { download: "example-download-2" }),
+      queueRow(503, { download: "example-download-3", state: "importBlocked" }),
+    );
+    const reported = await status();
+    const fixed = await fixTitle(context(), request);
+    expect(fixed.downloads?.map((download) => download.reason)).toEqual([
+      fixReasons.alreadyFixing,
+      fixReasons.tooManyFixes,
+      fixReasons.tooManyFixes,
+    ]);
+    expect(remedies(reported)).toEqual(
+      fixed.downloads?.map(({ reason }) => ({ state: "stuck", remedy: "none", reason })),
+    );
+    expect(claims.size).toBe(1);
+    expect(writes()).toEqual(["DELETE queue/501"]);
   });
 
   it("shares one complete queue across judgements and pending claims, only within status", async () => {

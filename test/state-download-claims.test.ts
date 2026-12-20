@@ -33,12 +33,12 @@ describe("download claims", () => {
   it("keeps a claim for the import it started until that very import is released", () => {
     const claims = createDownloadClaims();
     const first = started("7001");
-    expect(claims.acting("key")).toBe(false);
+    expect(claims.refusal("key")).toBeUndefined();
     claims.tryClaim("key");
-    expect(claims.acting("key")).toBe(true);
+    expect(claims.refusal("key")).toBe("held");
     claims.markPending("key", first);
 
-    expect(claims.acting("key")).toBe(false);
+    expect(claims.refusal("key")).toBe("held");
     expect(claims.pendingOf("key")).toBe(first);
     expect(claims.tryClaim("key")).toBe("held");
 
@@ -139,6 +139,10 @@ describe("download claims", () => {
       });
     }
 
+    expect(claims.refusal("lidarr\u0000id:a")).toBe("held");
+    expect(claims.refusal("lidarr\u0000id:c")).toBe("full");
+    expect(claims.refusal("sonarr\u0000id:a")).toBeUndefined();
+    expect(claims.size).toBe(2);
     expect(claims.tryClaim("lidarr\u0000id:c")).toBe("full");
     expect(claims.tryClaim("sonarr\u0000id:a")).toBe("claimed");
     expect(claims.tryClaim("radarr\u0000id:a")).toBe("claimed");

@@ -6,6 +6,7 @@ import type { UpstreamQuery } from "../../http/client.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
+  claimReasons,
   classifyDownload,
   type Download,
   downloadLabel,
@@ -14,7 +15,6 @@ import {
   importingOthers,
   judgeDownload,
   libraryFileProblem,
-  pendingAction,
   queueScopeOf,
   refreshPending,
 } from "./downloads.js";
@@ -37,8 +37,8 @@ import { partsOf, type TitleId, type UnitParts } from "./units.js";
 
 /** The one sentence each outcome of a fix that did nothing is explained with. */
 export const fixReasons = {
-  alreadyFixing: downloadReasons.alreadyFixing,
-  tooManyFixes: "Too many fixes are in progress; try again later.",
+  alreadyFixing: claimReasons.held,
+  tooManyFixes: claimReasons.full,
   noLongerStuck: "It is no longer stuck.",
   notReplaceable: "It cannot be replaced by this server.",
   requestFailed: "The change could not be made because a request failed.",
@@ -203,15 +203,9 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
   const key = download.key;
-  if (pendingAction(context, key) !== undefined) {
-    return none(fixReasons.alreadyFixing);
-  }
   const attempt = claims.tryClaim(key);
-  if (attempt === "held") {
-    return none(fixReasons.alreadyFixing);
-  }
-  if (attempt === "full") {
-    return none(fixReasons.tooManyFixes);
+  if (attempt !== "claimed") {
+    return none(claimReasons[attempt]);
   }
 
   const application = declaredKindProfiles[kind].application;

@@ -9,6 +9,7 @@ import type { EnvironmentConfiguration, InstanceConfiguration } from "../config/
 import { findInstance } from "../config/environment.js";
 import { createUpstreamClient, type FetchLike, type UpstreamClient } from "../http/client.js";
 import { isUpstreamError, type UpstreamErrorKind } from "../http/errors.js";
+import { carriesSecret } from "../http/secrets.js";
 import { isMediaApplication } from "./library/model.js";
 import { mediaApplicationProfiles } from "./media-application.js";
 import { meetsMinimumVersion } from "./version.js";
@@ -82,6 +83,8 @@ export interface AdapterRegistry {
    * cannot be published at all. See {@link withholdSecrets}.
    */
   withholdSecrets(text: string, marker?: string): string | undefined;
+  /** Whether a case-insensitive metadata id contains a configured key, even after normalization. */
+  idCarriesConfiguredKey(id: string): boolean;
 }
 
 /** What a configured secret becomes where it appeared in published text. */
@@ -205,6 +208,9 @@ export function createAdapterRegistry(
   // Every configured key, held only so text can be checked against them. They
   // leave this closure as markers and never as values.
   const secrets = configuration.instances.map((instance) => instance.apiKey);
+  // String metadata ids are matched and published in lower case. Compare
+  // keys in the same spelling, preserving the usual check for hidden text.
+  const idSecrets = secrets.map((secret) => secret.toLowerCase());
   const createClient = (
     descriptor: ApplicationDescriptor,
     instance: InstanceConfiguration,
@@ -255,6 +261,10 @@ export function createAdapterRegistry(
 
     withholdSecrets(text: string, marker?: string): string | undefined {
       return withholdSecrets(text, secrets, marker);
+    },
+
+    idCarriesConfiguredKey(id) {
+      return carriesSecret(id.toLowerCase(), idSecrets);
     },
   };
 }

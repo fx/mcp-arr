@@ -85,6 +85,17 @@ function byApplication(
 }
 
 describe("createAdapterRegistry", () => {
+  it("checks metadata ids against every configured key in their canonical spelling", () => {
+    const registry = createAdapterRegistry(
+      parseEnvironment({ ...allApplicationsEnvironment, RADARR_API_KEY: "dead\u200bBEEF" }),
+    );
+    expect(registry.idCarriesConfiguredKey("deadbeef-0000-4000-8000-000000000005")).toBe(true);
+    expect(registry.idCarriesConfiguredKey(apiKeys.sonarr)).toBe(true);
+    expect(registry.idCarriesConfiguredKey(apiKeys.prowlarr)).toBe(true);
+    expect(registry.idCarriesConfiguredKey(apiKeys.lidarr)).toBe(false);
+    expect(registry.idCarriesConfiguredKey("deadcafe-0000-4000-8000-000000000005")).toBe(false);
+  });
+
   it("builds one adapter per configured application and none for the rest", () => {
     const registry = createAdapterRegistry(
       parseEnvironment({

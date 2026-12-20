@@ -214,16 +214,16 @@ async function judgeForStatus(
   snapshot?: QueueSnapshotRead,
 ): Promise<Judgement> {
   const claimed = pendingAction(context, download.key);
-  // A fix that acts on a whole download may already own its entries. Asking
-  // only whether another download holds one would miss that fix.
+  // For whole downloads consult the download claim before the entry claims.
+  // The download itself may already be held, or its application at capacity.
   const whole =
     profileFor(declaredKindProfiles[kind].application).downloadScope.kind === "download";
   const guard: ImportGuard = {
     others: importingOthers(context, siblings.downloads, download),
     complete: siblings.complete,
+    claimRefusal: whole ? context.claims.refusal(download.key) : undefined,
     snapshot,
     reserve: (targets) =>
-      (!whole || !context.claims.acting(download.key)) &&
       targets.every((target) => !context.claims.targetHeldByOther(download.key, target)),
   };
   try {
@@ -765,11 +765,13 @@ async function titleStatus(
   // it is held is an answer this server cannot read. A kind whose downloads
   // are not served yet says so from its declaration. Both before any read.
   let queue: QueueScope | undefined;
+  let monitored: boolean | undefined;
   try {
     if (record === undefined || !declared.library.held(record)) {
       return { kind, id, in_library: false, warnings: [], errors: [] };
     }
     queue = queueScopeOf(kind, record);
+    monitored = declared.library.monitored(record);
   } catch (error) {
     return {
       ...namedTitle(kind, id, resolved.title),
@@ -893,7 +895,6 @@ async function titleStatus(
     );
   }
   const cut = bounded(reported, downloads.length);
-  const monitored = declared.library.monitored(record);
 
   return {
     ...namedTitle(kind, id, resolved.title),

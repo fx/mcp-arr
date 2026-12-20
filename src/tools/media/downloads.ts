@@ -29,7 +29,7 @@ import {
   mediaApplicationProfiles,
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
-import type { PendingAction, PendingOutcome } from "../../state/download-claims.js";
+import type { ClaimRefusal, PendingAction, PendingOutcome } from "../../state/download-claims.js";
 import type { UpstreamCommandObservation } from "../../state/jobs.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -168,6 +168,7 @@ export const downloadReasons = {
   targetBeingFixed: "Another download for the same movie or episode is being fixed.",
   targetImporting: "Another download for the same movie or episode is being imported.",
   alreadyFixing: "It is already being fixed.",
+  tooManyFixes: "Too many fixes are in progress; try again later.",
   queueIncomplete: "This title's queue is too long to read in full, so it is left alone.",
   importFailed: "Its import failed and needs a person to look at it.",
   importByHand:
@@ -177,6 +178,12 @@ export const downloadReasons = {
   extentUnread: "Its full extent could not be read from the queue, so it is left alone.",
   stateChanged: "It changed state while it was being checked, so it is left alone.",
 } as const;
+
+/** What a refused download claim means, whether consulted or attempted. */
+export const claimReasons: Readonly<Record<ClaimRefusal, string>> = {
+  held: downloadReasons.alreadyFixing,
+  full: downloadReasons.tooManyFixes,
+};
 
 /** Every tracked state that says the download itself failed, in each application's words. */
 const failedStates = new Set([
@@ -433,6 +440,8 @@ function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileReq
  */
 export interface ImportGuard {
   readonly others: readonly Download[];
+  /** Where status consults the claim a fix would take before judging a stuck download. */
+  readonly claimRefusal?: ClaimRefusal | undefined;
   /** Only a read-only judgement may reuse a whole queue from this call. */
   readonly snapshot?: QueueSnapshotRead | undefined;
   /**
@@ -615,6 +624,9 @@ export async function judgeDownload(
   guard: ImportGuard,
 ): Promise<Judgement> {
   const classified = classifyDownload(download, pending);
+  if (classified.state === "stuck" && guard.claimRefusal !== undefined) {
+    return { state: "stuck", remedy: "none", reason: claimReasons[guard.claimRefusal] };
+  }
   if (classified.state !== "stuck" || classified.remedy === "none") {
     return classified;
   }

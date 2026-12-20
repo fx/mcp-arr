@@ -56,13 +56,14 @@ export interface PendingOutcome {
   readonly episodeIds: readonly number[];
 }
 
-export type ClaimAttempt = "claimed" | "held" | "full";
+export type ClaimRefusal = "held" | "full";
+export type ClaimAttempt = "claimed" | ClaimRefusal;
 
 export interface DownloadClaims {
   /** Claims a download, or says why it could not: someone holds it, or the map is full. */
   tryClaim(key: string): ClaimAttempt;
-  /** Whether a fix holds the download and has yet to report its outcome. */
-  acting(key: string): boolean;
+  /** Why a claim would be refused now, without taking one. */
+  refusal(key: string): ClaimRefusal | undefined;
   /** Releases a claim, whatever it held, and every target it claimed. */
   release(key: string): void;
   /** Keeps a held claim until the outcome of what it sent is known. */
@@ -117,26 +118,28 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
       }
     }
   };
+  const refusal = (key: string): ClaimRefusal | undefined => {
+    if (claims.has(key)) {
+      return "held";
+    }
+    const application = applicationOf(key);
+    let held = 0;
+    for (const other of claims.keys()) {
+      if (applicationOf(other) === application) {
+        held += 1;
+      }
+    }
+    return held >= maxEntries ? "full" : undefined;
+  };
   return {
+    refusal,
     tryClaim(key) {
-      if (claims.has(key)) {
-        return "held";
-      }
-      const application = applicationOf(key);
-      let held = 0;
-      for (const other of claims.keys()) {
-        if (applicationOf(other) === application) {
-          held += 1;
-        }
-      }
-      if (held >= maxEntries) {
-        return "full";
+      const refused = refusal(key);
+      if (refused !== undefined) {
+        return refused;
       }
       claims.set(key, { kind: "acting" });
       return "claimed";
-    },
-    acting(key) {
-      return claims.get(key)?.kind === "acting";
     },
     release(key) {
       drop(key);
