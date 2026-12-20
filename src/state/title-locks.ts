@@ -111,6 +111,92 @@ export function foldersOverlap(left: Folder | undefined, right: Folder | undefin
   return left.prefix.startsWith(right.prefix) || right.prefix.startsWith(left.prefix);
 }
 
+/** Keys use titleLockKey. The folder is the artist's even for an album deletion. */
+export type FileDeletion =
+  | { readonly artistKey: string; readonly folder: unknown; readonly albumKey?: never }
+  | {
+      readonly artistKey: string;
+      readonly folder: unknown;
+      readonly albumKey: string;
+      readonly filePaths: readonly unknown[];
+    };
+
+export type AddDestination = {
+  readonly artistKey: string;
+  readonly path: unknown;
+  /** Only a new artist's generated folder is known to be under this root. */
+  readonly root?: unknown;
+} & (
+  | { readonly albumKey?: never; readonly createsArtist?: never }
+  | { readonly albumKey: string; readonly createsArtist: boolean }
+);
+
+export interface MusicTarget {
+  readonly artistKey: string;
+  readonly albumKey: string | undefined;
+  readonly folder: Folder | undefined;
+}
+
+export interface AddTarget extends MusicTarget {
+  readonly createsArtist: boolean;
+}
+
+export type Conflict = "files" | "folder";
+
+// Editing an artist's folder need not move its tracks. Only use that folder
+// to rule out an overlap when all observed track files are inside it.
+function deletionFolder(deletion: FileDeletion): Folder | undefined {
+  const folder = parseFolder(deletion.folder);
+  if (!folder || deletion.albumKey === undefined) return folder;
+  if (deletion.filePaths.length === 0) return undefined;
+  for (const path of deletion.filePaths) {
+    const file = parseFolder(path);
+    if (!file || file.drive !== folder.drive || !file.prefix.startsWith(folder.prefix)) {
+      return undefined;
+    }
+  }
+  return folder;
+}
+
+export function deletionTarget(deletion: FileDeletion): MusicTarget {
+  return {
+    artistKey: deletion.artistKey,
+    albumKey: deletion.albumKey,
+    folder: deletionFolder(deletion),
+  };
+}
+
+export function addTarget({
+  artistKey,
+  albumKey,
+  createsArtist = true,
+  path,
+  root,
+}: AddDestination): AddTarget {
+  const missingPath =
+    path === undefined || path === null || (typeof path === "string" && path.trim() === "");
+  return {
+    artistKey,
+    albumKey,
+    createsArtist,
+    folder: parseFolder(createsArtist && missingPath ? root : path),
+  };
+}
+
+export function destinationConflict(deletion: MusicTarget, add: AddTarget): Conflict | undefined {
+  if (deletion.albumKey !== undefined) {
+    // The same album can move to another artist. A different album is
+    // independent only under an existing artist: a new artist's first
+    // refresh can recreate other albums admitted by its metadata profile.
+    if (deletion.albumKey === add.albumKey) return "files";
+    if (!add.createsArtist) return undefined;
+  }
+  if (deletion.artistKey === add.artistKey || foldersOverlap(deletion.folder, add.folder)) {
+    return deletion.albumKey === undefined ? "folder" : "files";
+  }
+  return undefined;
+}
+
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
 
