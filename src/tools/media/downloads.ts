@@ -38,7 +38,6 @@ import {
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { ClaimRefusal, PendingAction, PendingOutcome } from "../../state/download-claims.js";
-import type { UpstreamCommandObservation } from "../../state/jobs.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -1031,15 +1030,11 @@ const endedCommandStates = new Set([
   "orphaned",
 ]);
 
-function commandEnded(observation: UpstreamCommandObservation, byAlbum: boolean): boolean {
-  const state = observation.state?.toLowerCase();
-  if (state === undefined) {
-    // File imports treat a 404 as an aged-out command. An album stays
-    // reserved until we see its command end, even if the record disappears.
-    return !byAlbum && (observation.warnings ?? []).includes(commandGoneWarning);
-  }
-  return endedCommandStates.has(state);
-}
+// A missing album command may never return. Retry at most once a minute
+// on demand. A weak key ties the deadline to this exact pending outcome,
+// so releasing a claim drops its state and a new import never inherits it.
+const missingCommandRetryMs = 60_000;
+const retryMissingCommandAt = new WeakMap<PendingOutcome, number>();
 
 /** How many imports one refresh reads back at a time. */
 const refreshConcurrency = 4;
@@ -1174,13 +1169,29 @@ async function pendingSettled(
     const byAlbum =
       isMediaApplication(application) &&
       mediaApplicationProfiles[application].importUnit === "album";
+    const retryAt = retryMissingCommandAt.get(claimed);
+    if (retryAt !== undefined) {
+      const now = context.clock.now();
+      if (now < retryAt) return false;
+      // Reserve the retry before yielding so concurrent calls share the cooldown.
+      retryMissingCommandAt.set(claimed, now + missingCommandRetryMs);
+    }
     const refresh = await readCommandRecord(
       adapter.client,
       application,
       claimed.commandId,
       byAlbum ? manualImportCommandName : undefined,
     );
-    return refresh.status === "observed" && commandEnded(refresh.observation, byAlbum);
+    if (refresh.status !== "observed") return false;
+    const { state, warnings } = refresh.observation;
+    if (state === undefined && warnings?.includes(commandGoneWarning)) {
+      // File imports treat a 404 as an aged-out command. An album stays reserved.
+      if (!byAlbum) return true;
+      retryMissingCommandAt.set(claimed, context.clock.now() + missingCommandRetryMs);
+      return false;
+    }
+    retryMissingCommandAt.delete(claimed);
+    return state !== undefined && endedCommandStates.has(state.toLowerCase());
   } catch {
     return false;
   }

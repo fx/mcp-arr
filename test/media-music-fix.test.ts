@@ -893,8 +893,46 @@ describe("media_fix importing an album", () => {
     expect(writes()).toEqual(["POST command"]);
   });
 
+  it("backs off only the missing import command and releases it on a later matching read", async () => {
+    const status = () => readStatus(context(), { kind: "album", id: albumMbid });
+    instance.fail({ method: "POST", route: "command", status: 201, body: { id: 78 }, times: 1 });
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    clock.advance(uncertainHoldMs);
+    instance.replaceCommands([]);
+    expect((await status()).downloads).toEqual([expect.objectContaining({ state: "importing" })]);
+
+    // A second import should still be refreshed while the first returns 404.
+    const sibling = "lidarr\u0000id:sibling";
+    claims.tryClaim(sibling);
+    claims.markPending(sibling, {
+      action: "import",
+      application: "lidarr",
+      kind: "album",
+      commandId: "79",
+      attemptedAt: clock.now(),
+      mediaId: 65,
+      unitIds: [],
+    });
+    instance.replaceCommands([{ id: 79, status: "completed", name: "ManualImport" }]);
+    clock.advance(59_999);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(claims.pendingOf(sibling)).toBeUndefined();
+    expect(sent("GET", "command/78")).toHaveLength(1);
+
+    clock.advance(1);
+    await Promise.all([status(), status()]);
+    expect(sent("GET", "command/78")).toHaveLength(2);
+    instance.replaceCommands([{ id: 78, status: "completed", name: "ManualImport" }]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(sent("POST", "command")).toHaveLength(1);
+    expect(sent("GET", "command/78")).toHaveLength(2);
+    clock.advance(60_000);
+    await status();
+    expect(sent("GET", "command/78")).toHaveLength(3);
+    expect(claims.size).toBe(0);
+  });
+
   it.each([
-    { status: 404, body: {} },
     { status: 200, body: { id: 79, status: "completed", name: "ManualImport" } },
     {
       status: 200,
