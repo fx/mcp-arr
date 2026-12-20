@@ -364,6 +364,53 @@ describe("media_fix for an album", () => {
     },
   );
 
+  it.each(["queued", "downloadFailed"])(
+    "reaches later failures even when ten retained replacements are %s",
+    async (state) => {
+      const retained = Array.from({ length: 10 }, (_, index) =>
+        queueRow(501 + index, { download: `retained-${index}` }),
+      );
+      staged.queue = retained;
+      instance.fail({ method: "DELETE", route: /^queue\//u, status: 504, body: {}, times: 10 });
+      await fix();
+      expect(claims.pending()).toHaveLength(10);
+
+      const independent = Array.from({ length: 11 }, (_, index) =>
+        queueRow(620 - index, { download: `independent-${index}` }),
+      );
+      staged.queue = [
+        ...retained.map((row) =>
+          state === "queued"
+            ? {
+                ...row,
+                status: state,
+                trackedDownloadState: "downloading",
+                trackedDownloadStatus: "ok",
+              }
+            : row,
+        ),
+        ...independent,
+      ];
+      const retry = await fix();
+      expect(outcomes(retry)).toEqual(Array.from({ length: 10 }, () => ({ action: "replaced" })));
+      expect(retry.remaining).toBe(1);
+      expect(retry.errors).toMatchObject([
+        { code: "conflict", recoverable: false, remediation: expect.stringContaining("restart") },
+      ]);
+
+      // Spare result slots can show held downloads in their original queue order.
+      const last = await fix();
+      expect(outcomes(last)).toEqual([
+        ...Array.from({ length: 9 }, () => ({ action: "none", reason: fixReasons.alreadyFixing })),
+        { action: "replaced" },
+      ]);
+      expect(last.remaining).toBe(0);
+      expect(last.errors[0]?.remediation).toContain("restart");
+      expect(writes()).toEqual(independent.map((row) => `DELETE queue/${String(row.id)}`));
+      expect(claims.pending()).toHaveLength(10);
+    },
+  );
+
   it("gives no restart advice to concurrent callers replacing an unrelated download", async () => {
     instance.loseWriteAnswers(true);
     await fix();

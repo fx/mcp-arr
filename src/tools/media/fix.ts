@@ -262,15 +262,15 @@ async function replace(
   return { action: "replaced" };
 }
 
+const replacementConflict: MediaError = {
+  code: "conflict",
+  message: "An unanswered replacement is holding a download for this title.",
+  ...unansweredReplacement,
+};
+
 function refusedDownload(scope: FixScope, download: Download, reason: string): Outcome {
-  const recovery = replacementRecovery(scope.context, download);
-  if (recovery) {
-    scope.errors.push({
-      code: "conflict",
-      message: "An unanswered replacement prevents this change.",
-      ...recovery,
-    });
-  }
+  // A concurrent replacement may have lost its reply since the first read.
+  if (replacementRecovery(scope.context, download)) scope.errors.push(replacementConflict);
   return none(reason);
 }
 
@@ -444,12 +444,16 @@ export async function fixTitle(
   } catch (error) {
     return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
   }
-  const stuck = downloads.filter(
-    (download) =>
-      classifyDownload(download, undefined).state === "stuck" ||
-      replacementRecovery(context, download) !== undefined,
-  );
-  const considered = stuck.slice(0, maxListedEntries);
+  const stuck: Download[] = [];
+  const retained = new Set<Download>();
+  for (const download of downloads) {
+    if (replacementRecovery(context, download)) retained.add(download);
+    else if (classifyDownload(download, undefined).state === "stuck") stuck.push(download);
+  }
+  // A process-lifetime hold cannot progress on a later call. Give it only
+  // spare result slots, keeping both actions and reports in queue order.
+  const selected = new Set([...stuck, ...retained].slice(0, maxListedEntries));
+  const considered = downloads.filter((download) => selected.has(download));
 
   const warnings: string[] = truncated ? [truncatedQueueWarning] : [];
   let parts: UnitParts | undefined;
@@ -468,12 +472,15 @@ export async function fixTitle(
     kind,
     mediaId: queue?.mediaId ?? record.id,
     includes: (row) => queue?.includes(row) ?? false,
-    errors: [],
+    // Even a full batch of independent work must disclose the held downloads.
+    errors: retained.size > 0 ? [replacementConflict] : [],
   };
   const outcomes: FixedDownload[] = [];
   for (const download of considered) {
     const episodes = downloadLabel(kind, download, parts, warnings);
-    const outcome = await fixOne(scope, download);
+    const outcome = retained.has(download)
+      ? none(fixReasons.alreadyFixing)
+      : await fixOne(scope, download);
     outcomes.push({
       ...(resolved.title === undefined ? {} : { title: resolved.title }),
       ...(episodes === undefined ? {} : { episodes }),
