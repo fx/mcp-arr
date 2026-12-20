@@ -1,12 +1,13 @@
 import type { ApplicationId } from "../applications.js";
 import type { UpstreamClient } from "../http/client.js";
-import { isUpstreamError } from "../http/errors.js";
+import { isUpstreamError, UpstreamError } from "../http/errors.js";
 import type { UpstreamCommandObservation } from "../state/jobs.js";
 import {
   observationForJob,
   readAcceptedCommand,
   searchCommandRoutes,
 } from "./acquisition/commands.js";
+import { matchesCommandName } from "./activity/shared.js";
 import type { UpstreamFailure } from "./registry.js";
 
 /**
@@ -70,7 +71,9 @@ export type CommandRefresh =
   | { readonly status: "refused"; readonly failure: UpstreamFailure };
 
 /**
- * Reads the current state of one upstream command.
+ * Reads the current state of one upstream command. The record must match
+ * the requested id and, when supplied, every label must agree with the
+ * expected command name.
  *
  * Nothing an instance can do to this read is an exception: what comes back is
  * an observation the job store can fold in, or a redacted failure that names
@@ -88,15 +91,18 @@ export async function readCommandRecord(
   client: UpstreamClient,
   application: ApplicationId,
   upstreamId: string,
+  expectedName?: string,
 ): Promise<CommandRefresh> {
   const route = commandRecordRoute(upstreamId);
   try {
-    const accepted = readAcceptedCommand(
-      await client.get(route),
-      application,
-      route,
-      client.carriesConfiguredKey,
-    );
+    const response = await client.get(route);
+    const accepted = readAcceptedCommand(response, application, route, client.carriesConfiguredKey);
+    if (
+      accepted.upstreamId !== upstreamId ||
+      (expectedName !== undefined && !matchesCommandName(response, expectedName))
+    ) {
+      throw new UpstreamError("unexpected-response", { application, operation: route });
+    }
     return {
       status: "observed",
       observation: observationForJob(accepted.observation, accepted.message),

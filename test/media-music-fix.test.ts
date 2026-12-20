@@ -893,6 +893,29 @@ describe("media_fix importing an album", () => {
     expect(writes()).toEqual(["POST command"]);
   });
 
+  it.each([
+    { status: 404, body: {} },
+    { status: 200, body: { id: 79, status: "completed", name: "ManualImport" } },
+    {
+      status: 200,
+      body: { id: 78, status: "completed", name: "ManualImport", body: { name: "RefreshArtist" } },
+    },
+  ])("holds a known import across an inconclusive command read (%j)", async (response) => {
+    instance.fail({ method: "POST", route: "command", status: 201, body: { id: 78 }, times: 1 });
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    clock.advance(uncertainHoldMs);
+    instance.fail({ method: "GET", route: "command/78", ...response, times: 2 });
+    const pending = await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(pending.downloads).toEqual([expect.objectContaining({ state: "importing" })]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(sent("GET", "command/78")).toHaveLength(2);
+    expect(sent("POST", "command")).toHaveLength(1);
+
+    instance.replaceCommands([{ id: 78, status: "completed", commandName: "Manual Import" }]);
+    await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(claims.size).toBe(0);
+  });
+
   it("starts the uncertainty window at command dispatch, after a long final validation", async () => {
     instance.answerReprocess((rows) => {
       if (sent("POST", "manualimport").length === 2) {

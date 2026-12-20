@@ -13,6 +13,7 @@ import {
   optionalUpstreamId,
   pagedEnvelope,
   present,
+  textList,
   upstreamFlag,
   upstreamId,
   upstreamText,
@@ -335,6 +336,28 @@ const commandSchema = z.object({
   trigger: upstreamText,
   message: upstreamText,
 });
+
+const commandNameSchema = commandSchema.pick({ name: true, commandName: true }).extend({
+  body: z.object({ name: upstreamText }).nullish(),
+});
+
+function normalizeCommandName(value: string): string {
+  return value.replace(/\s+/gu, "").toLowerCase();
+}
+
+function reportedNames(command: z.infer<typeof commandNameSchema>): string[] {
+  return (
+    textList([command.name, command.commandName, command.body?.name])?.map(normalizeCommandName) ??
+    []
+  );
+}
+
+/** A single command may omit its labels. Any it supplies must agree with the request. */
+export function matchesCommandName(body: unknown, expected: string): boolean {
+  const parsed = commandNameSchema.safeParse(body);
+  const wanted = normalizeCommandName(expected);
+  return parsed.success && reportedNames(parsed.data).every((name) => name === wanted);
+}
 
 /**
  * The commands the instance is running or has recently run.

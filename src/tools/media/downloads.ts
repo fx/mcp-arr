@@ -1031,12 +1031,12 @@ const endedCommandStates = new Set([
   "orphaned",
 ]);
 
-function commandEnded(observation: UpstreamCommandObservation): boolean {
+function commandEnded(observation: UpstreamCommandObservation, byAlbum: boolean): boolean {
   const state = observation.state?.toLowerCase();
   if (state === undefined) {
-    // An instance answers an aged-out command with a 404, which the refresh
-    // reports as an observation with no state and this one warning.
-    return (observation.warnings ?? []).includes(commandGoneWarning);
+    // File imports treat a 404 as an aged-out command. An album stays
+    // reserved until we see its command end, even if the record disappears.
+    return !byAlbum && (observation.warnings ?? []).includes(commandGoneWarning);
   }
   return endedCommandStates.has(state);
 }
@@ -1170,8 +1170,17 @@ async function pendingSettled(
     return uncertainImportSettled(context, adapter, key, claimed, snapshot);
   }
   try {
-    const refresh = await readCommandRecord(adapter.client, claimed.application, claimed.commandId);
-    return refresh.status === "observed" && commandEnded(refresh.observation);
+    const { application } = claimed;
+    const byAlbum =
+      isMediaApplication(application) &&
+      mediaApplicationProfiles[application].importUnit === "album";
+    const refresh = await readCommandRecord(
+      adapter.client,
+      application,
+      claimed.commandId,
+      byAlbum ? manualImportCommandName : undefined,
+    );
+    return refresh.status === "observed" && commandEnded(refresh.observation, byAlbum);
   } catch {
     return false;
   }
@@ -1179,9 +1188,10 @@ async function pendingSettled(
 
 /**
  * Reads back everything this process is waiting on for one kind's instance,
- * and releases each claim whose import has ended or is gone, or — for an
- * import or a replacement whose answer was lost — is shown to be over or
- * never to have happened.
+ * and releases each claim whose import has ended or whose file import
+ * command has expired. Without a matching terminal record, a known album
+ * import may hold its claim for the life of this process. An import or a
+ * replacement whose answer was lost has its own checks above.
  *
  * It walks the claims themselves rather than the queue, because a finished
  * import's download normally leaves the queue, and a claim found only through
