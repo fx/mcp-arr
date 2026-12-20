@@ -15,7 +15,12 @@ const artist = { artistKey, path: "/music/artist" };
 const album = { ...artist, albumKey };
 const sibling = { ...artist, albumKey: titleLockKey("album", "d") };
 const other = { artistKey: otherKey, path: "/music/artist2" };
-const removeAlbum = { artistKey, albumKey, folder: artist.path };
+const removeAlbum = {
+  artistKey,
+  albumKey,
+  folder: artist.path,
+  filePaths: ["/music/artist/track"],
+};
 const removeArtist = { artistKey, folder: artist.path };
 
 describe("music write destinations", () => {
@@ -25,6 +30,36 @@ describe("music write destinations", () => {
     ["its parent artist even in a new folder", removeAlbum, { ...artist, path: "/new" }, "files"],
     ["a different album under its artist", removeAlbum, sibling, undefined],
     ["a different artist", removeAlbum, other, undefined],
+    [
+      "a new parent using an album's old track location",
+      { ...removeAlbum, filePaths: ["/music/artist/first", "/music/artist2/last"] },
+      other,
+      "files",
+    ],
+    [
+      "a new parent when a track's drive cannot be verified",
+      { ...removeAlbum, filePaths: ["D:/music/artist/track"] },
+      other,
+      "files",
+    ],
+    [
+      "a new parent when a track location is unknown",
+      { ...removeAlbum, filePaths: [null] },
+      other,
+      "files",
+    ],
+    [
+      "a different album when a track location is unknown",
+      { ...removeAlbum, filePaths: [null] },
+      sibling,
+      undefined,
+    ],
+    [
+      "a new parent without observed track locations",
+      { ...removeAlbum, filePaths: [] },
+      other,
+      "files",
+    ],
     [
       "a new parent in the deleted album's folder",
       removeAlbum,
@@ -54,6 +89,18 @@ describe("music write destinations", () => {
       "folder",
     ],
     ["another artist in a sibling folder", removeArtist, other, undefined],
+    [
+      "a UNC path against a path with an omitted share",
+      removeArtist,
+      { ...other, path: "\\\\host\\share\\music\\artist" },
+      "folder",
+    ],
+    [
+      "a forward-slash UNC path against a path with an omitted share",
+      { artistKey, folder: "//host/share/music/artist" },
+      { ...other, path: "/music/artist/sub" },
+      "folder",
+    ],
     [
       "a POSIX backslash in a double-slash path",
       { artistKey, folder: "/music/artists/A" },
@@ -147,6 +194,7 @@ describe("music write destinations", () => {
   it("invalidates a deletion read when an artist add settles during validation", async () => {
     const locks = createTitleLocks();
     await withTitleWrite(locks, async (remove) => {
+      expect(remove.reserveDeletion(removeAlbum)).toBe(false);
       remove.beginDeletionRead();
       await withTitleWrite(locks, async (add) => {
         expect(add.reserveAdd(artist)).toBeUndefined();
@@ -183,6 +231,43 @@ describe("music write destinations", () => {
       });
       expect(add.overlapsFileDeletion(albumKey)).toBe(true);
       expect(add.reserveAdd(other)).toBeUndefined();
+    });
+  });
+
+  it("refuses an add after too many completed deletions until a fresh call", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (add) => {
+      for (let id = 0; id < 100; id += 1) {
+        await withTitleWrite(locks, async (remove) => {
+          remove.beginDeletionRead();
+          expect(
+            remove.reserveDeletion({ artistKey: titleLockKey("artist", id), folder: "/other" }),
+          ).toBe(true);
+        });
+      }
+      expect(add.overlapsFileDeletion(artistKey)).toBe(true);
+      expect(add.reserveAdd(artist)).toBe("folder");
+    });
+    await withTitleWrite(locks, async (retry) => {
+      expect(retry.overlapsFileDeletion(artistKey)).toBe(false);
+      expect(retry.reserveAdd(artist)).toBeUndefined();
+    });
+  });
+
+  it("refuses a deletion after too many completed adds until a fresh read", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      remove.beginDeletionRead();
+      for (let id = 0; id < 100; id += 1) {
+        await withTitleWrite(locks, async (add) => {
+          expect(
+            add.reserveAdd({ artistKey: titleLockKey("artist", id), path: "/other" }),
+          ).toBeUndefined();
+        });
+      }
+      expect(remove.reserveDeletion(removeArtist)).toBe(false);
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(removeArtist)).toBe(true);
     });
   });
 
@@ -223,8 +308,6 @@ describe("upstream folder prefixes", () => {
     ["/music/ος", "/MUSIC/οσ"],
     ["/music/A\u030A", "/music/Å"],
     ["D:\\music\\old\\..\\artist", "d:/Music/Artist/"],
-    ["\\\\host\\share\\music\\artist", "//HOST/share/music/./artist"],
-    ["//host/share/music", "/host/share/music"],
   ])("compares %s and %s as one folder", (left, right) => {
     const prefix = folderPrefix(left);
     expect(prefix).toMatch(/\/$/u);
@@ -251,6 +334,8 @@ describe("upstream folder prefixes", () => {
     "D:/music/artist:stream",
     "\\\\?\\D:\\music",
     "\\\\host",
+    "\\\\host\\share\\music\\artist",
+    "//host/share/music",
     "//host/./music",
     "//host/share/../music",
     "\\\\host\\share\\..\\music",

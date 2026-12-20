@@ -53,27 +53,19 @@ interface Folder {
  */
 function parseFolder(value: unknown): Folder | undefined {
   if (typeof value !== "string" || /\p{Cc}/u.test(value)) return undefined;
-  // Even // can start a POSIX path, where a backslash is a literal character.
-  if (value.startsWith("/") && value.includes("\\")) return undefined;
+  // A UNC share can also be the current volume for a rooted path, and //
+  // can start a POSIX path. Neither spelling proves separation here.
+  if (value.startsWith("//") || (value.startsWith("/") && value.includes("\\"))) return undefined;
   const path = value.replaceAll("\\", "/");
-  const unc = path.startsWith("//");
   const drive = /^[A-Za-z]:\//u.test(path) ? path.slice(0, 2).toUpperCase() : undefined;
-  if (!unc && !drive && !value.startsWith("/")) return undefined;
+  if (!drive && !value.startsWith("/")) return undefined;
 
-  // A forward-slash UNC spelling could also be POSIX. Keep the server and
-  // share in the prefix for both, and never resolve .. above a share root.
-  const parts = path.slice(unc ? 2 : drive ? 3 : 1).split("/");
-  if (
-    unc &&
-    (!parts[1] || parts.slice(0, 2).some((part) => !part || part === "." || part === ".."))
-  ) {
-    return undefined;
-  }
+  const parts = path.slice(drive ? 3 : 1).split("/");
   const folders: string[] = [];
   for (const part of parts) {
     if (!part || part === ".") continue;
     if (part === "..") {
-      if (folders.length <= (unc ? 2 : 0)) return undefined;
+      if (folders.length === 0) return undefined;
       folders.pop();
       continue;
     }
@@ -98,11 +90,14 @@ function foldersOverlap(left: Folder | undefined, right: Folder | undefined): bo
 }
 
 /** Keys use titleLockKey. The folder is the artist's even for an album deletion. */
-export interface FileDeletion {
-  readonly artistKey: string;
-  readonly albumKey?: string;
-  readonly folder: unknown;
-}
+export type FileDeletion =
+  | { readonly artistKey: string; readonly folder: unknown; readonly albumKey?: never }
+  | {
+      readonly artistKey: string;
+      readonly folder: unknown;
+      readonly albumKey: string;
+      readonly filePaths: readonly unknown[];
+    };
 
 interface AddDestination {
   readonly artistKey: string;
@@ -112,7 +107,7 @@ interface AddDestination {
   readonly root?: unknown;
 }
 
-interface ReservedAdd {
+interface ReservedDestination {
   readonly artistKey: string;
   readonly albumKey: string | undefined;
   readonly folder: Folder | undefined;
@@ -120,17 +115,29 @@ interface ReservedAdd {
 
 type Conflict = "files" | "folder";
 
-function conflict(deletion: FileDeletion, add: ReservedAdd): Conflict | undefined {
+// Editing an artist's folder need not move its tracks. Only use that folder
+// to rule out an overlap when all observed track files are inside it.
+function deletionFolder(deletion: FileDeletion): Folder | undefined {
+  const folder = parseFolder(deletion.folder);
+  if (!folder || deletion.albumKey === undefined) return folder;
+  if (deletion.filePaths.length === 0) return undefined;
+  for (const path of deletion.filePaths) {
+    const file = parseFolder(path);
+    if (!file || file.drive !== folder.drive || !file.prefix.startsWith(folder.prefix)) {
+      return undefined;
+    }
+  }
+  return folder;
+}
+
+function conflict(deletion: ReservedDestination, add: ReservedDestination): Conflict | undefined {
   // An album add targets only that album, even if its metadata now names
   // another artist. An artist add can search the entire discography, including
   // an album formerly filed under a different artist in the same folder.
   if (deletion.albumKey !== undefined && add.albumKey !== undefined) {
     return deletion.albumKey === add.albumKey ? "files" : undefined;
   }
-  if (
-    deletion.artistKey === add.artistKey ||
-    foldersOverlap(parseFolder(deletion.folder), add.folder)
-  ) {
+  if (deletion.artistKey === add.artistKey || foldersOverlap(deletion.folder, add.folder)) {
     return deletion.albumKey === undefined ? "folder" : "files";
   }
   return undefined;
@@ -159,11 +166,15 @@ export interface TitleWrite {
   rememberParent(key: string, parentId: string): void;
 }
 
+// A queued call can outlive many unrelated writes. Keep more than one full
+// deletion batch, then refuse to infer separation from a saturated history.
+const historyLimit = 64;
+
 interface ActiveWrite {
-  destination?: ReservedAdd;
-  addsSinceRead?: Set<ReservedAdd>;
-  readonly deletingFiles: Set<FileDeletion>;
-  readonly completedDeletions: Set<FileDeletion>;
+  destination?: ReservedDestination;
+  addsSinceRead?: Set<ReservedDestination>;
+  readonly deletingFiles: Map<FileDeletion, ReservedDestination>;
+  readonly completedDeletions: Set<ReservedDestination>;
   readonly parents: Set<string>;
   childKey?: string;
 }
@@ -183,24 +194,26 @@ export async function withTitleWrite<T>(
 ): Promise<T> {
   const writes = active.get(locks) ?? new Set<ActiveWrite>();
   const write: ActiveWrite = {
-    deletingFiles: new Set(),
+    deletingFiles: new Map(),
     completedDeletions: new Set(),
     parents: new Set(),
   };
 
   function* overlappingDeletions() {
-    for (const other of writes) yield* other.deletingFiles;
+    for (const other of writes) yield* other.deletingFiles.values();
     yield* write.completedDeletions;
   }
 
   const reservation: TitleWrite = {
     overlapsFileDeletion(key) {
+      if (write.completedDeletions.size >= historyLimit) return true;
       for (const deletion of overlappingDeletions()) {
         if ((deletion.albumKey ?? deletion.artistKey) === key) return true;
       }
       return false;
     },
     reserveAdd({ artistKey, albumKey, path, root }) {
+      if (write.completedDeletions.size >= historyLimit) return "folder";
       const generated =
         path === undefined || path === null || (typeof path === "string" && path.trim() === "");
       const add = { artistKey, albumKey, folder: parseFolder(generated ? root : path) };
@@ -220,13 +233,19 @@ export async function withTitleWrite<T>(
       write.addsSinceRead = new Set();
     },
     reserveDeletion(deletion) {
+      if (!write.addsSinceRead || write.addsSinceRead.size >= historyLimit) return false;
+      const destination = {
+        artistKey: deletion.artistKey,
+        albumKey: deletion.albumKey,
+        folder: deletionFolder(deletion),
+      };
       for (const other of writes) {
-        if (other.destination && conflict(deletion, other.destination)) return false;
+        if (other.destination && conflict(destination, other.destination)) return false;
       }
-      for (const add of write.addsSinceRead ?? []) {
-        if (conflict(deletion, add)) return false;
+      for (const add of write.addsSinceRead) {
+        if (conflict(destination, add)) return false;
       }
-      write.deletingFiles.add(deletion);
+      write.deletingFiles.set(deletion, destination);
       return true;
     },
     cancelDeletion(deletion) {
@@ -244,8 +263,13 @@ export async function withTitleWrite<T>(
   } finally {
     writes.delete(write);
     for (const other of writes) {
-      for (const deletion of write.deletingFiles) other.completedDeletions.add(deletion);
-      if (write.destination) other.addsSinceRead?.add(write.destination);
+      for (const deletion of write.deletingFiles.values()) {
+        if (other.completedDeletions.size >= historyLimit) break;
+        other.completedDeletions.add(deletion);
+      }
+      if (write.destination && other.addsSinceRead && other.addsSinceRead.size < historyLimit) {
+        other.addsSinceRead.add(write.destination);
+      }
     }
     if (writes.size === 0) active.delete(locks);
   }
