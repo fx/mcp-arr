@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { maxTitleLength, safeText } from "../../adapters/activity/parse.js";
 import { redactedSecretMarker } from "../../adapters/registry.js";
+import { maxCheckedTextLength } from "../../http/secrets.js";
 import type { MediaContext } from "./context.js";
 
 /**
@@ -33,16 +34,23 @@ const keySentinel = `Zq${randomBytes(6).toString("hex")}qZ`;
  * leave a readable prefix, and so the token a key sat in is redacted exactly
  * as it would have been with the key in place. After it, every sentinel that
  * survived becomes the visible marker — one the length bound cut short shows
- * only random characters — and the exact rule runs again, so a key split by a
- * hidden character the sanitizer deletes is caught once it is whole again.
+ * only random characters — and the exact rule runs again. A key the registry
+ * still finds after each pass, because the key itself was configured with
+ * hidden characters or extra whitespace, withholds the title whole.
  */
 export function publishedText(context: MediaContext, value: string): string | undefined {
-  const withheld = context.registry.withholdSecrets(value, keySentinel);
-  if (withheld === undefined) {
+  if (value.length > maxCheckedTextLength) {
     return undefined;
   }
-  const sanitized = safeText(withheld, maxTitleLength);
-  return sanitized === undefined
-    ? undefined
-    : context.registry.withholdSecrets(sanitized.replaceAll(keySentinel, redactedSecretMarker));
+  const { registry } = context;
+  const marked = registry.withholdSecrets(value, keySentinel, "normalized");
+  if (marked === undefined || registry.carriesConfiguredKey(marked)) {
+    return undefined;
+  }
+  const sanitized = safeText(marked, maxTitleLength);
+  if (sanitized === undefined) {
+    return undefined;
+  }
+  const result = registry.withholdSecrets(sanitized.replaceAll(keySentinel, redactedSecretMarker));
+  return result === undefined || registry.carriesConfiguredKey(result) ? undefined : result;
 }

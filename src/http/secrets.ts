@@ -95,7 +95,7 @@ export const maxCheckedTextLength = 1024 * 1024;
  * deletes deleted and each run of whitespace collapsed to one space: neither
  * can keep a key apart until the sanitizer has put it back together.
  */
-function comparable(value: string): string {
+export function comparable(value: string): string {
   // Most text already reads as written — no hidden character, and no
   // whitespace but single plain spaces — and is then not copied at all.
   return changedByReading.test(value)

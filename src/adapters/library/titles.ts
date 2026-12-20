@@ -11,6 +11,7 @@ import {
   titleRecordOf,
 } from "../media-application.js";
 import { recordApplications, recordRoutes } from "./changes.js";
+import { findArtist } from "./lidarr-writes.js";
 import type { MediaApplication } from "./model.js";
 import {
   count,
@@ -351,6 +352,21 @@ export async function readEpisodeFileResolutions(
 
 /** The application whose titles have albums below them, which the readers below serve. */
 const albumProfile = mediaApplicationProfiles.lidarr;
+
+/** A bounded artist lookup also recognizes a MusicBrainz id merged into the current id. */
+export async function readArtistIncludingMerged(
+  client: UpstreamClient,
+  id: string,
+): Promise<LibraryTitle | undefined> {
+  const { application } = albumProfile;
+  const artist = await findArtist(client, application, id);
+  if (artist === undefined) {
+    return undefined;
+  }
+  const kind = titleRecordOf[application];
+  const record = parseUpstream(titleRecordSchema, artist, application, recordRoutes[kind]);
+  return mapTitle(application, kind, record);
+}
 
 function levelRoute(kind: "album" | "track"): string {
   const level = albumProfile.children.find((child) => child.kind === kind);

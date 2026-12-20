@@ -1,11 +1,19 @@
 import type { LibraryTitle } from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaContext } from "./context.js";
-import { type MediaError, mediaErrorFor } from "./errors.js";
-import { type DeclaredKind, declaredKindProfiles, type TitleKind } from "./kinds.js";
+import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
+import { type DeclaredKind, declaredKindProfiles } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import type { TitleId } from "./units.js";
+
+/**
+ * A title id must be safe to publish verbatim. Every tool names a title by
+ * the same id, so a result cannot redact part of one and still be usable.
+ */
+export function canPublishTitleId(context: MediaContext, id: TitleId): boolean {
+  return typeof id !== "string" || !context.registry.idCarriesConfiguredKey(id);
+}
 
 /**
  * A title named by kind and id, resolved to the library record it is filed
@@ -33,13 +41,22 @@ export async function resolveTitle(
   context: MediaContext,
   kind: DeclaredKind,
   id: TitleId,
+  mode: "exact" | "include_merged" = "exact",
 ): Promise<ResolvedTitle> {
+  if (!canPublishTitleId(context, id)) {
+    return { ok: false, error: mediaError(kind, "invalid_input") };
+  }
   const served = await kindAdapter(context, kind);
   if (!served.ok) {
     return served;
   }
   try {
-    const record = await declaredKindProfiles[kind].library.read(served.adapter.client, id);
+    // A merged id can locate an artist for status or a search, but must
+    // never redirect a removal or fix to a different id.
+    const { library } = declaredKindProfiles[kind];
+    const read =
+      mode === "include_merged" ? (library.readIncludingMerged ?? library.read) : library.read;
+    const record = await read(served.adapter.client, id);
     const title = record?.title === undefined ? undefined : publishedText(context, record.title);
     return { ok: true, adapter: served.adapter, version: served.version, record, title };
   } catch (error) {
@@ -48,10 +65,10 @@ export async function resolveTitle(
 }
 
 /** The title fields a result names a title with. */
-export function namedTitle(
-  kind: TitleKind,
-  id: number,
+export function namedTitle<TKind extends DeclaredKind, TId extends TitleId>(
+  kind: TKind,
+  id: TId,
   title: string | undefined,
-): { readonly kind: TitleKind; readonly id: number; readonly title?: string } {
+): { readonly kind: TKind; readonly id: TId; readonly title?: string } {
   return { kind, id, ...(title === undefined ? {} : { title }) };
 }

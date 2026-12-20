@@ -68,6 +68,8 @@ const inertRegistry: AdapterRegistry = {
   adapter: () => undefined,
   probe: async () => [],
   withholdSecrets: (text) => text,
+  carriesConfiguredKey: () => false,
+  idCarriesConfiguredKey: () => false,
 };
 
 function createRuntime(): Runtime {

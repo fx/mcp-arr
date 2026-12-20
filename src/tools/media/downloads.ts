@@ -37,7 +37,7 @@ import {
   mediaApplicationProfiles,
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
-import type { PendingAction, PendingOutcome } from "../../state/download-claims.js";
+import type { ClaimRefusal, PendingAction, PendingOutcome } from "../../state/download-claims.js";
 import type { UpstreamCommandObservation } from "../../state/jobs.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
@@ -50,11 +50,10 @@ import {
   ownRows,
   ownsDownloads,
   type QueueScope,
-  type TitleKind,
 } from "./kinds.js";
 import { type Resolution, resolutionOf } from "./resolution.js";
 import type { DownloadState, ReportedDownload } from "./schemas.js";
-import type { NumberedPart, UnitParts } from "./units.js";
+import type { NumberedPart, TitleId, UnitParts } from "./units.js";
 
 export { episodesLabel } from "./units.js";
 
@@ -178,6 +177,7 @@ export const downloadReasons = {
   targetBeingFixed: "Another download for the same movie or episode is being fixed.",
   targetImporting: "Another download for the same movie or episode is being imported.",
   alreadyFixing: "It is already being fixed.",
+  tooManyFixes: "Too many fixes are in progress; try again later.",
   queueIncomplete: "This title's queue is too long to read in full, so it is left alone.",
   importFailed: "Its import failed and needs a person to look at it.",
   unmatchedTrack: "A file could not be matched to a track and release.",
@@ -193,6 +193,12 @@ export const downloadReasons = {
   extentUnread: "Its full extent could not be read from the queue, so it is left alone.",
   stateChanged: "It changed state while it was being checked, so it is left alone.",
 } as const;
+
+/** What a refused download claim means, whether consulted or attempted. */
+export const claimReasons: Readonly<Record<ClaimRefusal, string>> = {
+  held: downloadReasons.alreadyFixing,
+  full: downloadReasons.tooManyFixes,
+};
 
 /** Every tracked state that says the download itself failed, in each application's words. */
 const failedStates = new Set([
@@ -454,6 +460,10 @@ function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileReq
  */
 export interface ImportGuard {
   readonly others: readonly Download[];
+  /** Where status consults the claim a fix would take before judging a stuck download. */
+  readonly claimRefusal?: ClaimRefusal | undefined;
+  /** Only a read-only judgement may reuse a whole queue from this call. */
+  readonly snapshot?: QueueSnapshotRead | undefined;
   /**
    * Whether `others` came from a read of the title's whole queue. One cut
    * short by its bound cannot rule out another download for the same movie,
@@ -497,7 +507,7 @@ export function importingOthers(
   return downloads.filter(
     (other) =>
       other.key !== download.key &&
-      classifyDownload(other, pendingAction(context, other.key)).state === "importing",
+      classifyDownload(other, pendingAction(context, other)).state === "importing",
   );
 }
 
@@ -816,6 +826,9 @@ export async function judgeDownload(
   guard: ImportGuard,
 ): Promise<Judgement> {
   const classified = classifyDownload(download, pending);
+  if (classified.state === "stuck" && guard.claimRefusal !== undefined) {
+    return { state: "stuck", remedy: "none", reason: claimReasons[guard.claimRefusal] };
+  }
   if (classified.state !== "stuck" || classified.remedy === "none") {
     return classified;
   }
@@ -836,6 +849,7 @@ export async function judgeDownload(
     mediaId,
     download,
     classified.remedy === "import",
+    guard.snapshot,
   );
   if (extent !== undefined) {
     return { state: "stuck", remedy: "none", reason: extent };
@@ -873,6 +887,7 @@ async function extentProblem(
   mediaId: number,
   download: Download,
   importing: boolean,
+  readSnapshot: QueueSnapshotRead = (activity) => readQueueSnapshot(adapter.client, activity),
 ): Promise<string | undefined> {
   const activity = profileFor(application);
   if (activity.downloadScope.kind !== "download") {
@@ -886,7 +901,7 @@ async function extentProblem(
   if (row === undefined || identity === undefined) {
     return downloadReasons.extentUnread;
   }
-  const snapshot = await readQueueSnapshot(adapter.client, activity);
+  const snapshot = await readSnapshot(activity);
   if (snapshot.status !== "complete") {
     return downloadReasons.extentUnread;
   }
@@ -972,7 +987,7 @@ function holdExpired(context: MediaContext, claimed: PendingOutcome): boolean {
 }
 
 /** One read of the whole queue, shared by every check that asks for it. */
-type QueueSnapshotRead = (activity: MediaProfile) => Promise<QueueSnapshot>;
+export type QueueSnapshotRead = (activity: MediaProfile) => Promise<QueueSnapshot>;
 
 /**
  * Whether a download is shown gone from its application's queue. Where acting
@@ -1181,6 +1196,7 @@ async function pendingSettled(
 export async function refreshPending(
   context: MediaContext,
   adapter: ApplicationAdapter,
+  readSnapshot: QueueSnapshotRead = (activity) => readQueueSnapshot(adapter.client, activity),
 ): Promise<void> {
   const pending = context.claims
     .pending()
@@ -1189,7 +1205,7 @@ export async function refreshPending(
   // taken when first asked for, answers every absence check of this refresh.
   let whole: Promise<QueueSnapshot> | undefined;
   const snapshot: QueueSnapshotRead = (activity) => {
-    whole ??= readQueueSnapshot(adapter.client, activity);
+    whole ??= readSnapshot(activity);
     return whole;
   };
   for (let index = 0; index < pending.length; index += refreshConcurrency) {
@@ -1207,8 +1223,23 @@ export async function refreshPending(
  * What this process is still waiting on for a download, as last refreshed:
  * an unfinished import, a replacement whose answer was lost, or nothing.
  */
-export function pendingAction(context: MediaContext, key: string): PendingAction | undefined {
-  return context.claims.pendingOf(key)?.action;
+export function pendingAction(
+  context: MediaContext,
+  download: Download,
+): PendingAction | undefined {
+  const { claims } = context;
+  let pending = claims.pendingOf(download.key)?.action;
+  // An entry held with its download can lose its identity or join another
+  // group. Check every row by application and entry, just as when reserving
+  // it. A pending import takes precedence over a lost replacement answer.
+  for (const row of download.rows) {
+    const action = claims.pendingForTarget(queueEntryKey(row))?.action;
+    if (action === "import") {
+      return action;
+    }
+    pending ??= action;
+  }
+  return pending;
 }
 
 /** Warned when a download's parts could not all be named. */
@@ -1260,12 +1291,12 @@ function resolutionOfDownload(download: Download): Resolution | undefined {
 }
 
 /** One download as `media_status` reports it. */
-export function reportDownload(
-  title: { readonly kind: TitleKind; readonly id: number; readonly title?: string | undefined },
+export function reportDownload<TKind extends DeclaredKind, TId extends TitleId>(
+  title: { readonly kind: TKind; readonly id: TId; readonly title?: string | undefined },
   download: Download,
   judgement: Judgement,
   episodes: string | undefined,
-): ReportedDownload {
+): Omit<ReportedDownload, "kind" | "id"> & { readonly kind: TKind; readonly id: TId } {
   const resolution = resolutionOfDownload(download);
   const progress = judgement.state === "downloading" ? progressOf(download.rows[0]) : undefined;
   return {

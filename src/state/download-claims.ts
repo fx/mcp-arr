@@ -59,11 +59,14 @@ export interface PendingOutcome {
   readonly unitIds: readonly number[];
 }
 
-export type ClaimAttempt = "claimed" | "held" | "full";
+export type ClaimRefusal = "held" | "full";
+export type ClaimAttempt = "claimed" | ClaimRefusal;
 
 export interface DownloadClaims {
   /** Claims a download, or says why it could not: someone holds it, or the map is full. */
   tryClaim(key: string): ClaimAttempt;
+  /** Why a claim would be refused now, without taking one. */
+  refusal(key: string): ClaimRefusal | undefined;
   /** Releases a claim, whatever it held, and every target it claimed. */
   release(key: string): void;
   /** Keeps a held claim until the outcome of what it sent is known. */
@@ -89,6 +92,8 @@ export interface DownloadClaims {
   tryClaimTargets(owner: string, targets: readonly string[]): boolean;
   /** Whether a download other than this one holds a target. */
   targetHeldByOther(owner: string, target: string): boolean;
+  /** The pending outcome of the download holding this target, if any. */
+  pendingForTarget(target: string): PendingOutcome | undefined;
   /** How many downloads are claimed. */
   readonly size: number;
 }
@@ -118,20 +123,25 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
       }
     }
   };
+  const refusal = (key: string): ClaimRefusal | undefined => {
+    if (claims.has(key)) {
+      return "held";
+    }
+    const application = applicationOf(key);
+    let held = 0;
+    for (const other of claims.keys()) {
+      if (applicationOf(other) === application) {
+        held += 1;
+      }
+    }
+    return held >= maxEntries ? "full" : undefined;
+  };
   return {
+    refusal,
     tryClaim(key) {
-      if (claims.has(key)) {
-        return "held";
-      }
-      const application = applicationOf(key);
-      let held = 0;
-      for (const other of claims.keys()) {
-        if (applicationOf(other) === application) {
-          held += 1;
-        }
-      }
-      if (held >= maxEntries) {
-        return "full";
+      const refused = refusal(key);
+      if (refused !== undefined) {
+        return refused;
       }
       claims.set(key, { kind: "acting" });
       return "claimed";
@@ -168,6 +178,11 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
     },
     targetHeldByOther(owner, target) {
       return (targets.get(target) ?? owner) !== owner;
+    },
+    pendingForTarget(target) {
+      const owner = targets.get(target);
+      const claim = owner === undefined ? undefined : claims.get(owner);
+      return claim?.kind === "pending" ? claim.outcome : undefined;
     },
     get size() {
       return claims.size;

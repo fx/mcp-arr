@@ -2,9 +2,11 @@ import type { MediaQueueRows } from "../../adapters/activity/media.js";
 import {
   type MediaProfile,
   profileFor,
+  type QueueSnapshot,
   readMediaHistory,
   readQueue,
   readQueueForMedia,
+  readQueueSnapshot,
 } from "../../adapters/activity/media.js";
 import type { HistoryEventType, HistoryRecord, QueueItem } from "../../adapters/activity/model.js";
 import { readQualityProfiles } from "../../adapters/library/changes.js";
@@ -28,6 +30,8 @@ import {
   type Judgement,
   judgeDownload,
   pendingAction,
+  type QueueSnapshotRead,
+  queueScopeOf,
   refreshPending,
   reportDownload,
 } from "./downloads.js";
@@ -39,9 +43,11 @@ import {
   mediaErrorForCode,
 } from "./errors.js";
 import {
+  type DeclaredKind,
+  declaredKindProfiles,
   downloadKindFor,
   kindProfiles,
-  ownsDownloads,
+  type QueueScope,
   type TitleKind,
   titleKinds,
 } from "./kinds.js";
@@ -55,7 +61,13 @@ import {
   type StatusResult,
 } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
-import { type NumberedPart, partsOf, type TitleUnit, type UnitParts } from "./units.js";
+import {
+  type NumberedPart,
+  partsOf,
+  type TitleId,
+  type TitleUnit,
+  type UnitParts,
+} from "./units.js";
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -194,18 +206,23 @@ function dueWithin(
 async function judgeForStatus(
   context: MediaContext,
   adapter: ApplicationAdapter,
-  kind: TitleKind,
+  kind: DeclaredKind,
   mediaId: number,
   download: Download,
   siblings: { readonly downloads: readonly Download[]; readonly complete: boolean },
   warnings: string[],
+  snapshot?: QueueSnapshotRead,
 ): Promise<Judgement> {
-  const claimed = pendingAction(context, download.key);
-  // Status acts on nothing, so it reserves nothing: it asks only whether a
-  // fix would find another download holding one of the import's targets.
+  const claimed = pendingAction(context, download);
+  // For whole downloads consult the download claim before the entry claims.
+  // The download itself may already be held, or its application at capacity.
+  const whole =
+    profileFor(declaredKindProfiles[kind].application).downloadScope.kind === "download";
   const guard: ImportGuard = {
     others: importingOthers(context, siblings.downloads, download),
     complete: siblings.complete,
+    claimRefusal: whole ? context.claims.refusal(download.key) : undefined,
+    snapshot,
     reserve: (targets) =>
       targets.every((target) => !context.claims.targetHeldByOther(download.key, target)),
   };
@@ -474,7 +491,7 @@ async function overviewOfKind(
       if (typeof record?.externalId !== "number") {
         continue;
       }
-      const claimed = pendingAction(context, download.key);
+      const claimed = pendingAction(context, download);
       candidates.push({
         kind,
         adapter,
@@ -720,24 +737,66 @@ function distinctResolutions(pixels: readonly number[]): Resolution[] {
   return resolutions.filter((resolution) => found.has(resolution));
 }
 
-/** One title's status. Every read is a GET, and a title not in the library is an answer. */
+/** A result naming a title of a kind that may not be published yet. */
+type Declared<TResult> = Omit<TResult, "kind" | "id"> & {
+  readonly kind?: DeclaredKind | undefined;
+  readonly id?: TitleId | undefined;
+};
+
+/** A status result for a kind that may not be published yet, naming it as the call did. */
+export type DeclaredStatusResult = Omit<Declared<StatusResult>, "downloads"> & {
+  readonly downloads?: readonly Declared<ReportedDownload>[] | undefined;
+};
+
+/**
+ * One title's status. A blocked album import may need a reprocess to check
+ * its mapping, but only a fix sends an import command.
+ */
 async function titleStatus(
   context: MediaContext,
-  kind: TitleKind,
-  id: number,
-): Promise<StatusResult> {
-  const resolved = await resolveTitle(context, kind, id);
+  kind: DeclaredKind,
+  id: TitleId,
+): Promise<DeclaredStatusResult> {
+  const resolved = await resolveTitle(context, kind, id, "include_merged");
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
   }
+  const declared = declaredKindProfiles[kind];
   const record = resolved.record;
-  if (record === undefined) {
-    return { kind, id, in_library: false, warnings: [], errors: [] };
+  // A record the kind does not count as held — an album its application keeps
+  // unmonitored — is not in the library either; one that does not say whether
+  // it is held is an answer this server cannot read. A kind whose downloads
+  // are not served yet says so from its declaration. Both before any read.
+  let queue: QueueScope | undefined;
+  let monitored: boolean | undefined;
+  try {
+    if (record === undefined || !declared.library.held(record)) {
+      return { kind, id, in_library: false, warnings: [], errors: [] };
+    }
+    queue = queueScopeOf(kind, record);
+    monitored = declared.library.monitored(record);
+  } catch (error) {
+    return {
+      ...namedTitle(kind, id, resolved.title),
+      warnings: [],
+      errors: [mediaErrorFor(kind, error)],
+    };
   }
   const adapter = resolved.adapter;
-  await refreshPending(context, adapter);
-  const declared = kindProfiles[kind];
+  // Refresh and the subsequent judgements can share one complete read of
+  // this application's queue. A failed or incomplete read leaves the next
+  // download free to try again. A fix always takes its own fresh read.
+  let whole: QueueSnapshot | undefined;
+  const snapshot: QueueSnapshotRead = async (activity) => {
+    const read = whole ?? (await readQueueSnapshot(adapter.client, activity));
+    if (read.status === "complete") {
+      whole = read;
+    }
+    return read;
+  };
+  await refreshPending(context, adapter, snapshot);
   const application = declared.application;
+  const axis = declared.qualityAxis;
   const now = context.clock.now();
   const warnings: string[] = [];
 
@@ -745,10 +804,11 @@ async function titleStatus(
   let units: readonly TitleUnit[];
   try {
     [rows, units] = await Promise.all([
-      // Only a title of the kind the queue files its rows under has rows there.
-      ownsDownloads(kind)
-        ? readQueueForMedia(adapter.client, record.id, profileFor(application), "summary")
-        : noRows,
+      // Only a title of a kind the queue files its rows under has rows there,
+      // and of them only its own.
+      queue === undefined
+        ? noRows
+        : readQueueForMedia(adapter.client, queue.mediaId, profileFor(application), "summary"),
       declared.units.read(adapter.client, record),
     ]);
   } catch (error) {
@@ -762,8 +822,12 @@ async function titleStatus(
     warnings.push(truncatedRowsWarning);
   }
 
+  // A kind with no quality axis has no resolution to report.
   const [target, files] = await Promise.all([
     (async () => {
+      if (axis === undefined) {
+        return undefined;
+      }
       try {
         const profiles = await readQualityProfiles(adapter.client, application);
         const profile = profiles.find((candidate) => candidate.id === record.qualityProfileId);
@@ -771,13 +835,16 @@ async function titleStatus(
           warnings.push(unreadProfileWarning);
           return undefined;
         }
-        return declared.qualityAxis(profile);
+        return axis(profile);
       } catch {
         warnings.push(unreadProfileWarning);
         return undefined;
       }
     })(),
     (async () => {
+      if (axis === undefined) {
+        return undefined;
+      }
       try {
         return distinctResolutions(await declared.units.fileResolutions(adapter.client, record));
       } catch {
@@ -804,17 +871,22 @@ async function titleStatus(
   );
 
   const parts = partsOf(units);
-  const downloads = groupDownloads(rows.items, rows.verbatimIdentities);
-  const reported: ReportedDownload[] = [];
+  const scoped = queue;
+  const downloads = groupDownloads(
+    scoped === undefined ? [] : rows.items.filter((row) => scoped.includes(row)),
+    rows.verbatimIdentities,
+  );
+  const reported: Declared<ReportedDownload>[] = [];
   for (const download of downloads.slice(0, maxListedEntries)) {
     const judgement = await judgeForStatus(
       context,
       adapter,
       kind,
-      record.id,
+      scoped?.mediaId ?? record.id,
       download,
       { downloads, complete: !rows.truncated },
       warnings,
+      snapshot,
     );
     reported.push(
       reportDownload(
@@ -830,7 +902,7 @@ async function titleStatus(
   return {
     ...namedTitle(kind, id, resolved.title),
     in_library: true,
-    ...(record.monitored === undefined ? {} : { monitored: record.monitored }),
+    ...(monitored === undefined ? {} : { monitored }),
     ...(target === undefined ? {} : { resolution: target }),
     ...(files === undefined ? {} : { file_resolutions: files }),
     have,
@@ -852,6 +924,14 @@ export interface StatusRequest {
 export function readStatus(
   context: MediaContext,
   request: { readonly kind: TitleKind; readonly id: number } | undefined,
-): Promise<StatusResult> {
+): Promise<StatusResult>;
+export function readStatus(
+  context: MediaContext,
+  request: { readonly kind: DeclaredKind; readonly id: TitleId },
+): Promise<DeclaredStatusResult>;
+export function readStatus(
+  context: MediaContext,
+  request: { readonly kind: DeclaredKind; readonly id: TitleId } | undefined,
+): Promise<DeclaredStatusResult> {
   return request === undefined ? overview(context) : titleStatus(context, request.kind, request.id);
 }

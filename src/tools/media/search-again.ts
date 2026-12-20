@@ -1,12 +1,19 @@
 import { searchCommandName, startSearchCommand } from "../../adapters/acquisition/commands.js";
 import type { MediaContext } from "./context.js";
 import { mediaError, mediaErrorFor, notInLibraryError } from "./errors.js";
-import { kindProfiles } from "./kinds.js";
+import { type DeclaredKind, type DeclaredSearchAgainInput, declaredKindProfiles } from "./kinds.js";
 import type { SearchAgainInput, SearchAgainResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
+import type { TitleId } from "./units.js";
 
 /** One kind's validated form, whose scope only its kind reads. */
-export type SearchAgainRequest = SearchAgainInput;
+export type SearchAgainRequest = DeclaredSearchAgainInput;
+
+/** A result for a kind that may not be published yet, naming it as the call did. */
+export type DeclaredSearchAgainResult = Omit<SearchAgainResult, "kind" | "id"> & {
+  readonly kind?: DeclaredKind | undefined;
+  readonly id?: TitleId | undefined;
+};
 
 const nothingInScopeWarning =
   "this series has no such season or episode, so nothing was searched for";
@@ -26,14 +33,22 @@ const nothingInScopeWarning =
  * explicitly, and is searched for monitored or not. The search's own progress
  * is not returned: it is observed through `media_status`.
  */
+export function searchAgain(
+  context: MediaContext,
+  request: SearchAgainInput,
+): Promise<SearchAgainResult>;
+export function searchAgain(
+  context: MediaContext,
+  request: SearchAgainRequest,
+): Promise<DeclaredSearchAgainResult>;
 export async function searchAgain(
   context: MediaContext,
   request: SearchAgainRequest,
-): Promise<SearchAgainResult> {
+): Promise<DeclaredSearchAgainResult> {
   const { kind, id } = request;
-  const declared = kindProfiles[kind];
+  const declared = declaredKindProfiles[kind];
   const scope = declared.scope(request);
-  const resolved = await resolveTitle(context, kind, id);
+  const resolved = await resolveTitle(context, kind, id, "include_merged");
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
   }
@@ -42,7 +57,16 @@ export async function searchAgain(
     ...scope.fields,
   };
   const record = resolved.record;
-  if (record === undefined) {
+  // A record the kind does not count as held — an album its application
+  // keeps unmonitored — is not in the library either; one that does not say
+  // whether it is held is an answer this server cannot read.
+  let held: boolean;
+  try {
+    held = record !== undefined && declared.library.held(record);
+  } catch (error) {
+    return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
+  }
+  if (record === undefined || !held) {
     return { ...named, warnings: [], errors: [notInLibraryError(kind)] };
   }
   const now = context.clock.now();

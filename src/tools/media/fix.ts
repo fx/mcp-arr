@@ -9,6 +9,7 @@ import type { MediaContext } from "./context.js";
 import {
   albumRefusalReason,
   type ConfirmedImport,
+  claimReasons,
   classifyDownload,
   type Download,
   downloadLabel,
@@ -40,8 +41,8 @@ import { partsOf, type TitleId, type UnitParts } from "./units.js";
 
 /** The one sentence each outcome of a fix that did nothing is explained with. */
 export const fixReasons = {
-  alreadyFixing: downloadReasons.alreadyFixing,
-  tooManyFixes: "Too many fixes are in progress; try again later.",
+  alreadyFixing: claimReasons.held,
+  tooManyFixes: claimReasons.full,
   noLongerStuck: "It is no longer stuck.",
   notReplaceable: "It cannot be replaced by this server.",
   requestFailed: "The change could not be made because a request failed.",
@@ -249,15 +250,9 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
   const key = download.key;
-  if (pendingAction(context, key) !== undefined) {
-    return none(fixReasons.alreadyFixing);
-  }
   const attempt = claims.tryClaim(key);
-  if (attempt === "held") {
-    return none(fixReasons.alreadyFixing);
-  }
-  if (attempt === "full") {
-    return none(fixReasons.tooManyFixes);
+  if (attempt !== "claimed") {
+    return none(claimReasons[attempt]);
   }
 
   const application = declaredKindProfiles[kind].application;
@@ -278,6 +273,11 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
       // Gone from a read that stopped at its bound is not gone: the download
       // may sit beyond it, so nothing is concluded about it.
       return none(fresh.truncated ? downloadReasons.queueIncomplete : fixReasons.noLongerStuck);
+    }
+    // A retained entry may belong to a different claim after an id change.
+    if (pendingAction(context, current) !== undefined) {
+      claims.release(key);
+      return none(fixReasons.alreadyFixing);
     }
     // An import claims every movie, episode or album it is for, with the download's
     // own claim, before the library is asked whether they have a file.

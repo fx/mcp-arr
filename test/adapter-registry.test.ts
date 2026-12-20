@@ -85,6 +85,17 @@ function byApplication(
 }
 
 describe("createAdapterRegistry", () => {
+  it("checks metadata ids against every configured key in their canonical spelling", () => {
+    const registry = createAdapterRegistry(
+      parseEnvironment({ ...allApplicationsEnvironment, RADARR_API_KEY: "dead\u200bBEEF" }),
+    );
+    expect(registry.idCarriesConfiguredKey("deadbeef-0000-4000-8000-000000000005")).toBe(true);
+    expect(registry.idCarriesConfiguredKey(apiKeys.sonarr)).toBe(true);
+    expect(registry.idCarriesConfiguredKey(apiKeys.prowlarr)).toBe(true);
+    expect(registry.idCarriesConfiguredKey(apiKeys.lidarr)).toBe(false);
+    expect(registry.idCarriesConfiguredKey("deadcafe-0000-4000-8000-000000000005")).toBe(false);
+  });
+
   it("builds one adapter per configured application and none for the rest", () => {
     const registry = createAdapterRegistry(
       parseEnvironment({
@@ -390,6 +401,16 @@ describe("withholdSecrets", () => {
     expect(withholdSecrets("x KEY-123 y", ["key-123"])).toBeUndefined();
     // Text that does not carry the short secret is untouched.
     expect(withholdSecrets("an ordinary title", ["key-123"])).toBe("an ordinary title");
+  });
+
+  it("covers intersecting and repeated occurrences without leaving a fragment", () => {
+    for (const keys of [
+      ["abcdEFGH", "efghIJKL"],
+      ["efghIJKL", "abcdEFGH"],
+    ]) {
+      expect(withholdSecrets("x abcdefghijkl y", keys)).toBe("x [redacted key] y");
+    }
+    expect(withholdSecrets("x abcdabcdabcd y", ["abcdabcd"])).toBe("x [redacted key] y");
   });
 
   it("takes the longer of two overlapping secrets whole", () => {

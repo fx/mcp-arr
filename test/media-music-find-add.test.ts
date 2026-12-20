@@ -131,7 +131,61 @@ async function twoAlbumsOfOneNewArtist(): Promise<void> {
   ]);
 }
 
+describe("music ids carrying a configured key", () => {
+  // Another application's key, with a hidden character, reads as the final
+  // group of this recorded candidate's id.
+  function configured(id: string): MediaContext {
+    return createMediaContext({ fetch }, defaults, {
+      ...lidarrInstanceEnvironment(lidarr),
+      RADARR_URL: "https://radarr.example.invalid",
+      RADARR_API_KEY: `${id.slice(-12, -6)}\u200b${id.slice(-6)}`,
+    });
+  }
+
+  const candidates = [
+    ["artist", newArtist],
+    ["album", newAlbum],
+  ] as const;
+
+  it.each(candidates)("drops the %s before checking membership", async (kind, id) => {
+    const found = await findTitles(configured(id), { text: id, kind });
+    expect(found.errors).toEqual([]);
+    expect(found.titles).toEqual([]);
+    expect(sent("GET", kind)).toEqual([]);
+  });
+
+  it.each(candidates)("refuses an add of the %s before contacting the source", async (kind, id) => {
+    const result = await add(kind, id, configured(id));
+    expect(codes(result)).toEqual(["invalid_input"]);
+    expect(JSON.stringify(result)).not.toContain(id.slice(-12));
+    expect(lidarr.requests).toEqual([]);
+  });
+
+  it("keeps the other results of a name search", async () => {
+    const found = await findTitles(configured(newAlbum), { text: "Example", kind: "album" });
+    expect(found.errors).toEqual([]);
+    expect(found.titles.map((title) => title.id)).toContain(heldAlbum);
+    expect(JSON.stringify(found)).not.toContain(newAlbum.slice(-12));
+  });
+});
+
 describe("finding music", () => {
+  it("withholds a normalized key in a held album title across find and add", async () => {
+    const configured = createMediaContext({ fetch }, defaults, {
+      ...lidarrInstanceEnvironment(lidarr),
+      RADARR_URL: "https://radarr.example.invalid",
+      RADARR_API_KEY: "dead\u200bbeef",
+    });
+    lidarr.patchAlbum(heldAlbumId, { title: "Example deadbeef Album" });
+    const found = await findTitles(configured, { text: heldAlbum, kind: "album" });
+    const added = await add("album", heldAlbum, configured);
+    expect(found.errors).toEqual([]);
+    expect(found.titles).toEqual([]);
+    expect(added.outcome).toBe("already_in_library");
+    expect(added.title).toBeUndefined();
+    expect(writesSince(0)).toEqual([]);
+  });
+
   it("searches each music kind by name through its own lookup, naming an album with its artist", async () => {
     for (const kind of ["artist", "album"] as const) {
       const before = lidarr.requests.length;
