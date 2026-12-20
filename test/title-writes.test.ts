@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  confirmedAddTitleId,
+  type LookupCandidate,
+  titleIdOf,
+  type UpstreamResource,
+} from "../src/adapters/library/changes.js";
+import { mediaApplicationProfiles } from "../src/adapters/media-application.js";
 import {
   addingParents,
   addTarget,
@@ -10,6 +17,7 @@ import {
   titleLockKey,
   withTitleWrite,
 } from "../src/state/title-locks.js";
+import { fixtureBody } from "./support/library.js";
 
 const artistKey = titleLockKey("artist", "a");
 const albumKey = titleLockKey("album", "b");
@@ -18,8 +26,85 @@ const artist = { artistKey, path: "/music/artist" };
 const album = { ...artist, albumKey, createsArtist: false };
 const sibling = { ...album, albumKey: titleLockKey("album", "d") };
 const other = { artistKey: otherKey, path: "/music/artist2" };
-const removeArtist = { artistKey, folder: artist.path };
+const removeArtist = { artistKey, artistId: 17, folder: artist.path };
 const removeAlbum = { ...removeArtist, albumKey, filePaths: ["/music/artist/track"] };
+
+describe("the local artist confirmed by a music add", () => {
+  const profile = mediaApplicationProfiles.lidarr;
+  let created: UpstreamResource;
+  let parent: UpstreamResource;
+  let candidate: LookupCandidate;
+
+  beforeAll(async () => {
+    // Use the artist nested in the recorded album. Each route was sanitized
+    // separately, so the artist list gives the same artist a different MBID.
+    const albums = await fixtureBody<
+      (UpstreamResource & { artist: UpstreamResource; foreignAlbumId: string; title: string })[]
+    >("lidarr", "album");
+    const record = albums.find((row) => row.id === 63);
+    if (!record) throw new Error("No recorded album 63");
+    created = record;
+    parent = record.artist;
+    candidate = {
+      metadataId: record.foreignAlbumId,
+      title: record.title,
+      resource: { ...record, id: 0, artistId: 5, artist: { ...parent, id: 5 } },
+    };
+  });
+
+  it("confirms the artist record only for its own metadata id", () => {
+    const metadataId = "abcdef01-2345-4678-89ab-cdef01234567";
+    const artist = { ...parent, foreignArtistId: ` ${metadataId.toUpperCase()} ` };
+    const lookup = { metadataId, title: String(parent.artistName), resource: artist };
+    expect(confirmedAddTitleId(profile, artist, lookup)).toBe(17);
+    expect(confirmedAddTitleId(profile, parent, lookup)).toBeUndefined();
+    expect(confirmedAddTitleId(mediaApplicationProfiles.radarr, artist, lookup)).toBeUndefined();
+  });
+
+  it("uses the created album's artistId, never the album id or a stale lookup id", () => {
+    const expected = { status: "new", resource: { ...parent, id: 5 } } as const;
+    expect(titleIdOf(created, profile)).toBe(17);
+    expect(confirmedAddTitleId(profile, created, candidate, expected)).toBe(17);
+    const withoutNestedArtist = { ...created, artist: null };
+    expect(confirmedAddTitleId(profile, withoutNestedArtist, candidate, expected)).toBe(17);
+    expect(
+      confirmedAddTitleId(profile, created, candidate, { status: "existing", resource: parent }),
+    ).toBe(17);
+  });
+
+  it.each([undefined, null, "17", 0, -1, 17.5, 2 ** 53])(
+    "cannot confirm an album by the nested artist alone when artistId is %s",
+    (artistId) => {
+      const reply = { ...created, artistId };
+      expect(titleIdOf(reply, profile)).toBeUndefined();
+      expect(
+        confirmedAddTitleId(profile, reply, candidate, { status: "new", resource: parent }),
+      ).toBeUndefined();
+    },
+  );
+
+  it("requires the local id of an existing parent even when the nested artist is absent", () => {
+    const reply = { ...created, artistId: 18, artist: undefined };
+    expect(
+      confirmedAddTitleId(profile, reply, candidate, { status: "existing", resource: parent }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    { foreignAlbumId: undefined },
+    { foreignAlbumId: "00000000-0000-4000-8000-000000000005" },
+    { artist: [] },
+    { artist: "17" },
+    { artist: { id: 18 } },
+    { artist: { foreignArtistId: "00000000-0000-4000-8000-000000000006" } },
+    { artist: { foreignArtistId: 17 } },
+  ])("refuses a mismatched or malformed identity in the album reply %j", (fields) => {
+    const reply = { ...created, ...fields };
+    expect(
+      confirmedAddTitleId(profile, reply, candidate, { status: "new", resource: parent }),
+    ).toBeUndefined();
+  });
+});
 
 describe("music write destinations", () => {
   it.each([
@@ -97,7 +182,7 @@ describe("music write destinations", () => {
   });
 
   it("cannot rule out overlap with an unknown deleted folder", () => {
-    const deletion = deletionTarget({ artistKey, folder: null });
+    const deletion = deletionTarget({ ...removeArtist, folder: null });
     expect(destinationConflict(deletion, addTarget(other))).toBe("folder");
   });
 });
@@ -161,7 +246,7 @@ describe("music write reservations", () => {
         remove.beginDeletionRead();
         await withTitleWrite(locks, async (add) => {
           expect(add.reserveAdd(destination)).toBeUndefined();
-          add.confirmAdd();
+          add.confirmAdd(17);
         });
         expect(remove.reserveDeletion(removeAlbum)).toBe(false);
         // After retaking claims, a fresh read sees what the add left.
@@ -177,10 +262,10 @@ describe("music write reservations", () => {
       expect(add.reserveAdd(album)).toBeUndefined();
       await withTitleWrite(locks, async (remove) => {
         remove.beginDeletionRead();
-        add.confirmAdd();
+        add.confirmAdd(17);
         expect(remove.reserveDeletion(removeAlbum)).toBe(false);
         remove.beginDeletionRead();
-        add.confirmAdd();
+        add.confirmAdd(17);
         expect(remove.reserveDeletion(removeAlbum)).toBe(true);
       });
     });
@@ -191,12 +276,66 @@ describe("music write reservations", () => {
     await withTitleWrite(locks, async (remove) => {
       await withTitleWrite(locks, async (add) => {
         expect(add.reserveAdd(artist)).toBeUndefined();
-        add.confirmAdd();
+        add.confirmAdd(17);
         remove.beginDeletionRead();
       });
       expect(remove.reserveDeletion(removeArtist)).toBe(true);
     });
   });
+
+  it("keeps other artists' overlapping destinations before and across deletion reads", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      await withTitleWrite(locks, async (add) => {
+        expect(add.reserveAdd({ ...other, path: "/music" })).toBeUndefined();
+        add.confirmAdd(17);
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeArtist)).toBe(false);
+      });
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+      expect(remove.reserveDeletion({ ...removeArtist, folder: "/separate" })).toBe(true);
+    });
+    await withTitleWrite(locks, async (later) => {
+      later.beginDeletionRead();
+      expect(later.reserveDeletion(removeArtist)).toBe(true);
+    });
+  });
+
+  it("checks another artist already accepted when the deletion starts", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (add) => {
+      expect(add.reserveAdd({ ...other, path: "/music" })).toBeUndefined();
+      add.confirmAdd(18);
+      await withTitleWrite(locks, async (remove) => {
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeArtist)).toBe(false);
+        expect(
+          remove.reserveDeletion({ artistKey: otherKey, artistId: 18, folder: "/music" }),
+        ).toBe(true);
+      });
+    });
+  });
+
+  it.each([undefined, 0, -1, 17.5, 18])(
+    "does not exempt a different or unconfirmed local artist (%s)",
+    async (artistId) => {
+      const locks = createTitleLocks();
+      await withTitleWrite(locks, async (remove) => {
+        await withTitleWrite(locks, async (add) => {
+          expect(add.reserveAdd(artist)).toBeUndefined();
+          add.confirmAdd(artistId);
+        });
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeArtist)).toBe(false);
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+        expect(
+          remove.reserveDeletion({ artistKey: otherKey, artistId: 18, folder: other.path }),
+        ).toBe(true);
+      });
+    },
+  );
 
   it("keeps a completed deletion across a claim retry for a changed parent", async () => {
     const locks = createTitleLocks();
@@ -231,7 +370,9 @@ describe("music write reservations", () => {
         expect(remove.reserveDeletion(removeAlbum)).toBe(false);
         remove.beginDeletionRead();
         expect(remove.reserveDeletion(removeArtist)).toBe(false);
-        expect(remove.reserveDeletion({ artistKey: otherKey, folder: other.path })).toBe(true);
+        expect(
+          remove.reserveDeletion({ artistKey: otherKey, artistId: 18, folder: other.path }),
+        ).toBe(true);
       });
       await withTitleWrite(locks, async (retry) => {
         retry.beginDeletionRead();
@@ -294,7 +435,7 @@ describe("music write reservations", () => {
     await withTitleWrite(locks, async (add) => {
       await withTitleWrite(locks, async (remove) => {
         remove.beginDeletionRead();
-        const rejected: FileDeletion = { artistKey: otherKey, folder: other.path };
+        const rejected: FileDeletion = { artistKey: otherKey, artistId: 18, folder: other.path };
         expect(remove.reserveDeletion(removeAlbum)).toBe(true);
         expect(remove.reserveDeletion(rejected)).toBe(true);
         remove.cancelDeletion(rejected);
@@ -312,7 +453,13 @@ describe("music write reservations", () => {
       expect(remove.reserveDeletion(removeArtist)).toBe(true);
       expect(remove.reserveDeletion(removeArtist)).toBe(false);
       for (let id = 0; id < 100; id += 1) {
-        if (!remove.reserveDeletion({ artistKey: titleLockKey("artist", id), folder: "/other" }))
+        if (
+          !remove.reserveDeletion({
+            artistKey: titleLockKey("artist", id),
+            artistId: id + 1,
+            folder: "/other",
+          })
+        )
           break;
       }
       expect(remove.reserveDeletion(removeAlbum)).toBe(false);
@@ -329,7 +476,11 @@ describe("music write reservations", () => {
         await withTitleWrite(locks, async (remove) => {
           remove.beginDeletionRead();
           expect(
-            remove.reserveDeletion({ artistKey: titleLockKey("artist", id), folder: "/other" }),
+            remove.reserveDeletion({
+              artistKey: titleLockKey("artist", id),
+              artistId: id + 1,
+              folder: "/other",
+            }),
           ).toBe(true);
         });
       }
@@ -353,12 +504,12 @@ describe("music write reservations", () => {
             expect(
               add.reserveAdd({ artistKey: titleLockKey("artist", id), path: "/other" }),
             ).toBeUndefined();
-            if (confirmed) add.confirmAdd();
+            if (confirmed) add.confirmAdd(17);
           });
         }
         expect(remove.reserveDeletion(removeArtist)).toBe(false);
         remove.beginDeletionRead();
-        expect(remove.reserveDeletion(removeArtist)).toBe(confirmed);
+        expect(remove.reserveDeletion(removeArtist)).toBe(false);
       });
     },
   );
