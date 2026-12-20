@@ -263,9 +263,8 @@ function rememberOverlap(other: ActiveWrite, finished: ActiveWrite): void {
     if (other.completedDeletions.length >= historyLimit) break;
     other.completedDeletions.push(deletion);
   }
-  if (finished.add) {
-    const history = finished.add.accepted ? other.acceptedSinceRead : other.uncertainAdds;
-    if (history && history.length < historyLimit) history.push(finished.add.target);
+  if (finished.add && !finished.add.accepted && other.uncertainAdds.length < historyLimit) {
+    other.uncertainAdds.push(finished.add.target);
   }
 }
 
@@ -312,7 +311,14 @@ export async function withTitleWrite<T>(
       return undefined;
     },
     confirmAdd() {
-      if (write.add) write.add.accepted = true;
+      if (!write.add || write.add.accepted || !writes.has(write)) return;
+      // Later reads can see the accepted add even while its caller is
+      // still working. Invalidate only the reads already under way.
+      write.add.accepted = true;
+      for (const other of writes) {
+        const history = other.acceptedSinceRead;
+        if (history && history.length < historyLimit) history.push(write.add.target);
+      }
     },
     cancelAdd() {
       if (!write.add?.accepted) delete write.add;
@@ -334,7 +340,9 @@ export async function withTitleWrite<T>(
       }
       const target = deletionTarget(deletion);
       for (const other of writes) {
-        if (other.add && destinationConflict(target, other.add.target)) return false;
+        if (other.add && !other.add.accepted && destinationConflict(target, other.add.target)) {
+          return false;
+        }
       }
       const conflicts = (add: AddTarget) => destinationConflict(target, add) !== undefined;
       if (write.uncertainAdds.some(conflicts) || write.acceptedSinceRead.some(conflicts)) {

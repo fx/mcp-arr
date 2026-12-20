@@ -171,6 +171,33 @@ describe("music write reservations", () => {
     },
   );
 
+  it("invalidates only reads in progress at confirmation while the add is still open", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (add) => {
+      expect(add.reserveAdd(album)).toBeUndefined();
+      await withTitleWrite(locks, async (remove) => {
+        remove.beginDeletionRead();
+        add.confirmAdd();
+        expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+        remove.beginDeletionRead();
+        add.confirmAdd();
+        expect(remove.reserveDeletion(removeAlbum)).toBe(true);
+      });
+    });
+  });
+
+  it("keeps a read begun after confirmation valid when the add finishes", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      await withTitleWrite(locks, async (add) => {
+        expect(add.reserveAdd(artist)).toBeUndefined();
+        add.confirmAdd();
+        remove.beginDeletionRead();
+      });
+      expect(remove.reserveDeletion(removeArtist)).toBe(true);
+    });
+  });
+
   it("keeps a completed deletion across a claim retry for a changed parent", async () => {
     const locks = createTitleLocks();
     const result = await withTitleWrite(locks, (add) =>
