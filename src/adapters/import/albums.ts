@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import { isUpstreamError, UpstreamError } from "../../http/errors.js";
+import { folderPrefix } from "../../state/title-locks.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import type { JudgedDownload } from "../activity/media.js";
@@ -20,6 +21,7 @@ import {
   candidateRowsSchema,
   contextRows,
   decidedAlbumRow,
+  fileIdentity,
   type ImportScanContext,
   importFileFields,
   isContextRow,
@@ -311,7 +313,11 @@ export interface AlbumImportOptions {
 }
 
 export type AlbumValidation =
-  | { readonly status: "ok"; readonly members: readonly ValidatedAlbumMember[] }
+  | {
+      readonly status: "ok";
+      readonly members: readonly ValidatedAlbumMember[];
+      readonly sourceFiles: readonly string[];
+    }
   | { readonly status: "refused"; readonly error: ToolError };
 
 function refusal(
@@ -392,6 +398,7 @@ async function heldTracksChanged(
       client,
       application,
       group.albumId,
+      named.patch.mediaId,
       named.patch.releaseId,
       group.members.flatMap((member) => member.patch.trackIds),
       recheckSelection,
@@ -496,6 +503,7 @@ export async function validateAlbumImport(
     }
   }
 
+  const sourceFiles = new Set<string>();
   const validated: ValidatedAlbumMember[] = [];
   for (const group of groups) {
     const prepared: ValidatedAlbumMember[] = [];
@@ -538,6 +546,16 @@ export async function validateAlbumImport(
           "a file of this album changed since it was inspected; inspect it again",
         );
       }
+      // Reserve equivalent spellings together but send only the exact scanned path.
+      const prefix = folderPrefix(found.path);
+      if (prefix === undefined || found.path !== found.row.path) {
+        return refusal(application, "conflict", "a source file cannot be identified safely");
+      }
+      const source = fileIdentity(prefix);
+      if (sourceFiles.has(source)) {
+        return refusal(application, "conflict", "two selected paths may name the same file");
+      }
+      sourceFiles.add(source);
       const element = albumElement(found.context, found.row, found.path, member.patch);
       // Automatic imports cannot correct a file whose fresh scan now
       // rejects it or maps it differently, even if a reprocess would accept
@@ -628,7 +646,7 @@ export async function validateAlbumImport(
     }
     validated.push(...prepared);
   }
-  return { status: "ok", members: validated };
+  return { status: "ok", members: validated, sourceFiles: [...sourceFiles] };
 }
 
 /**
@@ -691,11 +709,12 @@ export async function submitAlbumImport(
   groups: readonly AlbumGroupRequest[],
   importMode: ImportMode,
   options?: {
-    readonly wholeDownload: JudgedDownload;
-    readonly confirmQueue: () => Promise<boolean>;
     readonly onDispatch: () => void;
     readonly onReply: () => void;
-  },
+  } & (
+    | { readonly wholeDownload: JudgedDownload; readonly confirmQueue: () => Promise<boolean> }
+    | { readonly wholeDownload?: never; readonly confirmQueue?: never }
+  ),
 ): Promise<AlbumSubmission> {
   // Whatever stops the validation — a refusal, a timeout, an unreadable
   // answer — stops it before the command, so nothing was sent.
@@ -761,6 +780,8 @@ const heldTrackSchema = z.object({
 });
 
 const albumReleasesSchema = z.object({
+  id: upstreamId,
+  artistId: upstreamId,
   releases: z.array(z.object({ id: upstreamId, monitored: z.unknown() })).nullish(),
 });
 
@@ -804,6 +825,7 @@ export async function readHeldTracks(
   client: UpstreamClient,
   application: MediaApplication,
   albumId: number,
+  mediaId: number,
   releaseId: number,
   mapped: readonly number[],
   recheckSelection = false,
@@ -815,8 +837,11 @@ export async function readHeldTracks(
     throw new UnservedOperationError(application, "reading an album's tracks");
   }
   const route = `${album.route}/${String(albumId)}`;
-  const readReleases = async () =>
-    parseUpstream(albumReleasesSchema, await client.get(route), application, route).releases ?? [];
+  // A moved album is outside the artist reservation even if its tracks still match.
+  const readReleases = async () => {
+    const record = parseUpstream(albumReleasesSchema, await client.get(route), application, route);
+    return record.id === albumId && record.artistId === mediaId ? (record.releases ?? []) : [];
+  };
   const listed = await readReleases();
   if (listed.length > maxAlbumReleases) {
     return { status: "too_many_releases" };

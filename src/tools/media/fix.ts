@@ -8,6 +8,7 @@ import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
   albumRefusalReason,
+  albumRestartRemediation,
   type ConfirmedImport,
   claimReasons,
   classifyDownload,
@@ -169,8 +170,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
       scope.errors.push({
         ...failure,
         recoverable: false,
-        remediation:
-          "This server will hold the album until it restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.",
+        remediation: albumRestartRemediation,
       });
     } else {
       scope.errors.push(failure);
@@ -296,7 +296,9 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
       others: importingOthers(context, downloads, current),
       complete: !fresh.truncated,
-      reserve: (targets) => claims.tryClaimTargets(key, targets),
+      reserve: (targets, shared, blockedBy) =>
+        (blockedBy === undefined || !claims.targetHeldByOther(key, blockedBy)) &&
+        claims.tryClaimTargets(key, targets, shared),
     });
     if (judgement.state !== "stuck") {
       claims.release(key);

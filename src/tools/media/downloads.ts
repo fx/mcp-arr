@@ -37,7 +37,12 @@ import {
   mediaApplicationProfiles,
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
-import type { ClaimRefusal, PendingAction, PendingOutcome } from "../../state/download-claims.js";
+import {
+  type ClaimRefusal,
+  folderTarget,
+  type PendingAction,
+  type PendingOutcome,
+} from "../../state/download-claims.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -182,11 +187,12 @@ export const downloadReasons = {
   unmatchedTrack: "A file could not be matched to a track and release.",
   trackHasFile: "The library already has a file for a track it would import.",
   tracksUnknown: "The library could not confirm the tracks and files on this release.",
-  albumBeingFixed: "Another download for the same album is being fixed.",
+  albumBeingFixed: "Another call is already changing this album.",
   albumImporting: "Another download for the same album is being imported.",
   otherRelease: "A file is matched to a release other than the one selected for its album.",
   tooManyReleases: "Its album has more releases than can be checked in one call.",
-  mappingChanged: "The library matched the files differently when it checked them again.",
+  mappingChanged: "The library could not confirm the files and their track matches.",
+  sourceInUse: "Another call may be using files from this download.",
   severalEntries:
     "It spans several queue entries, which this server does not act on together; resolve it directly in the source of albums.",
   extentUnread: "Its full extent could not be read from the queue, so it is left alone.",
@@ -469,7 +475,7 @@ export interface ImportGuard {
    * episode or album, so it refuses the import.
    */
   readonly complete: boolean;
-  reserve(targets: readonly string[]): boolean;
+  reserve(targets: readonly string[], shared?: readonly string[], blockedBy?: string): boolean;
 }
 
 /**
@@ -719,12 +725,12 @@ async function confirmAlbumImport(
   if (coveredByOthers(units, [albumId], guard.others)) {
     return { ok: false, reason: downloadReasons.albumImporting };
   }
-  if (!guard.reserve([units.claimKey(albumId)])) {
+  if (!guard.reserve([units.claimKey(albumId)], [folderTarget(application, mediaId)])) {
     return { ok: false, reason: downloadReasons.albumBeingFixed };
   }
 
   const tracks = scan.items.flatMap((candidate) => candidate.context.trackIds ?? []);
-  const held = await readHeldTracks(client, application, albumId, releaseId, tracks);
+  const held = await readHeldTracks(client, application, albumId, mediaId, releaseId, tracks);
   if (held.status !== "ok") {
     return {
       ok: false,
@@ -771,6 +777,9 @@ async function confirmAlbumImport(
   });
   if (validated.status !== "ok") {
     return { ok: false, reason: albumRefusalReason(validated.error.code) };
+  }
+  if (!guard.reserve(importFileTargets(application, validated.sourceFiles))) {
+    return { ok: false, reason: downloadReasons.sourceInUse };
   }
   let total = 0;
   for (const member of album.members) {
@@ -836,11 +845,18 @@ export async function judgeDownload(
   // through are claimed with it — consulted only, by a caller that acts on
   // nothing — and held while its outcome is pending, so an entry that comes
   // back under another download identifier is not acted on a second time.
-  if (
-    profileFor(application).downloadScope.kind === "download" &&
-    !guard.reserve(download.rows.map(queueEntryKey))
-  ) {
-    return { state: "stuck", remedy: "none", reason: downloadReasons.alreadyFixing };
+  if (profileFor(application).downloadScope.kind === "download") {
+    const replacing = classified.remedy === "replace";
+    const { replacements, libraryImports } = sourceBarriers(application);
+    if (
+      !guard.reserve(
+        [download.key, ...download.rows.map(queueEntryKey)],
+        replacing ? [replacements] : [],
+        replacing ? libraryImports : undefined,
+      )
+    ) {
+      return { state: "stuck", remedy: "none", reason: downloadReasons.sourceInUse };
+    }
   }
   const extent = await extentProblem(
     adapter,
@@ -955,7 +971,32 @@ async function extentProblem(
  * identifier is still the entry an earlier action holds.
  */
 function queueEntryKey(row: QueueItem): string {
-  return `${row.application}\u0000entry:${row.context.queueItemId}`;
+  return entryTarget(row.application, row.context.queueItemId);
+}
+
+function entryTarget(application: string, queueItemId: number): string {
+  return `${application}\u0000entry:${queueItemId}`;
+}
+
+/**
+ * A replacement deletes a download without listing its files. A library scan
+ * can name those files without either queue identity. Each side shares a
+ * marker with its peers and checks the opposite one before taking it.
+ */
+export function sourceBarriers(application: MediaApplication) {
+  return {
+    replacements: `${application}\u0000replacements`,
+    libraryImports: `${application}\u0000libraryImports`,
+  };
+}
+
+/** Keep both identities: a queue entry can be refiled, or a download relisted. */
+export function importSourceTargets(
+  application: MediaApplication,
+  queueItemId: number,
+  identity: string,
+): string[] {
+  return [entryTarget(application, queueItemId), keyOf(application, identity, queueItemId).key];
 }
 
 /**
@@ -971,13 +1012,67 @@ export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScop
   return ownsDownloads(kind) ? ownRows(title) : undefined;
 }
 
+/** Each source file stays exclusive even across changes of album, artist or download. */
+export function importFileTargets(
+  application: MediaApplication,
+  files: readonly string[],
+): string[] {
+  return files.map((digest) => `${application}\u0000file:${digest}`);
+}
+
+export const albumRestartRemediation =
+  "This server will hold the album until it restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";
+
+type PendingContext = Pick<MediaContext, "claims" | "clock">;
+
+/**
+ * Hold the album and its source files through an explicit import. Sibling imports
+ * can share the artist folder and the same tracked source.
+ * Only contention or exhausted capacity warrants checking pending commands.
+ */
+export async function reserveImportTarget(
+  context: PendingContext,
+  adapter: ApplicationAdapter,
+  target: string,
+  shared: readonly string[],
+  files: readonly string[] = [],
+  blockedBy?: string,
+): Promise<string | undefined> {
+  const { claims } = context;
+  const exclusive = [target, ...files];
+  const owner = `${target}\u0000import`;
+  const reserve = () => {
+    const attempt = claims.tryClaim(owner);
+    if (attempt !== "claimed") return attempt;
+    if (
+      (blockedBy === undefined || !claims.targetHeldByOther(owner, blockedBy)) &&
+      claims.tryClaimTargets(owner, exclusive, shared)
+    ) {
+      return "claimed";
+    }
+    claims.release(owner);
+    return "held";
+  };
+  const attempt = reserve();
+  if (attempt === "claimed") return owner;
+  const conflicts = blockedBy === undefined ? exclusive : [...exclusive, blockedBy];
+  await refreshPending(
+    context,
+    adapter,
+    undefined,
+    attempt === "full" ? undefined : conflicts,
+    shared,
+  );
+  return reserve() === "claimed" ? owner : undefined;
+}
+
 /**
  * Whether a claim whose outcome is unknown is released for want of evidence,
  * its hold bound having passed. Where acting on one entry acts on its whole
  * download it never is. A lost replacement needs a complete queue read,
  * and a lost album import needs a direct reply and a complete command read.
  */
-function holdExpired(context: MediaContext, claimed: PendingOutcome): boolean {
+function holdExpired(context: PendingContext, claimed: PendingOutcome): boolean {
   const application = claimed.application;
   const whole =
     isMediaApplication(application) && profileFor(application).downloadScope.kind === "download";
@@ -1076,7 +1171,7 @@ async function everyTargetHasFile(
  * an absence from a read that stopped at its bound.
  */
 async function uncertainImportSettled(
-  context: MediaContext,
+  context: PendingContext,
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
@@ -1128,7 +1223,7 @@ async function uncertainImportSettled(
  * it again is acting on it for the first time.
  */
 async function uncertainReplacementSettled(
-  context: MediaContext,
+  context: PendingContext,
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
@@ -1150,7 +1245,7 @@ async function uncertainReplacementSettled(
 
 /** Whether what one claim is waiting on is over, or shown never to have happened; doubt keeps it. */
 async function pendingSettled(
-  context: MediaContext,
+  context: PendingContext,
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
@@ -1198,7 +1293,7 @@ async function pendingSettled(
 }
 
 /**
- * Reads back everything this process is waiting on for one kind's instance,
+ * Reads pending work for one instance, optionally only conflicting claims,
  * and releases each claim whose import has ended or whose file import
  * command has expired. Without a matching terminal record, a known album
  * import may hold its claim for the life of this process. An import or a
@@ -1215,12 +1310,14 @@ async function pendingSettled(
  * download is waited on is {@link pendingAction}.
  */
 export async function refreshPending(
-  context: MediaContext,
+  context: PendingContext,
   adapter: ApplicationAdapter,
   readSnapshot: QueueSnapshotRead = (activity) => readQueueSnapshot(adapter.client, activity),
+  target?: string | readonly string[],
+  shared?: readonly string[],
 ): Promise<void> {
   const pending = context.claims
-    .pending()
+    .pending(target, shared)
     .filter(([, claimed]) => claimed.application === adapter.application);
   // Every claim here is one application's, so one read of its whole queue,
   // taken when first asked for, answers every absence check of this refresh.
@@ -1260,7 +1357,8 @@ export function pendingAction(
   download: Download,
 ): PendingAction | undefined {
   const { claims } = context;
-  let pending = claims.pendingOf(download.key)?.action;
+  let pending =
+    claims.pendingOf(download.key)?.action ?? claims.pendingForTarget(download.key)?.action;
   // An entry held with its download can lose its identity or join another
   // group. Check every row by application and entry, just as when reserving
   // it. A pending import takes precedence over a lost replacement answer.

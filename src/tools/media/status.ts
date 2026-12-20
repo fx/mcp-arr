@@ -223,8 +223,9 @@ async function judgeForStatus(
     complete: siblings.complete,
     claimRefusal: whole ? context.claims.refusal(download.key) : undefined,
     snapshot,
-    reserve: (targets) =>
-      targets.every((target) => !context.claims.targetHeldByOther(download.key, target)),
+    reserve: (targets, shared, blockedBy) =>
+      (blockedBy === undefined || !context.claims.targetHeldByOther(download.key, blockedBy)) &&
+      targets.every((target) => !context.claims.targetHeldByOther(download.key, target, shared)),
   };
   try {
     return await judgeDownload(adapter, kind, mediaId, download, claimed, guard);
