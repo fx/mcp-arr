@@ -95,6 +95,11 @@ describe("artist removal", () => {
       errors: [],
       warnings: [expect.stringMatching(/requested.*background.*unconfirmed/u)],
     });
+    expect(first.warnings[0]).toMatch(
+      /Wait for folder deletion to finish before re-adding this artist or reusing the folder/u,
+    );
+    expect(first.warnings[0]).toContain("new files there could be deleted");
+    expect(first.warnings[0]).not.toMatch(/lidarr/iu);
     expect(second).toMatchObject({
       outcome: "not_in_library",
       files_deleted: false,
@@ -129,6 +134,9 @@ describe("artist removal", () => {
     const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
     expect(result.outcome).toBe("removed");
     expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toMatch(
+      /re-adding this artist.*reusing the folder.*new files there could be deleted/u,
+    );
     expect(result).not.toHaveProperty("files_deleted");
   });
 

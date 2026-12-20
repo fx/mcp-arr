@@ -140,7 +140,11 @@ async function deleteTitle(
     outcome: "removed",
     ...(unconfirmed ? {} : { files_deleted: deleteFiles }),
     warnings: unconfirmed
-      ? ["File deletion was requested and runs in the background. The result is unconfirmed."]
+      ? [
+          "File deletion was requested and runs in the background. The result is unconfirmed. " +
+            `Wait for folder deletion to finish before re-adding this ${route.singular} or reusing the folder. ` +
+            "Otherwise, new files there could be deleted.",
+        ]
       : [],
     errors: [],
   };
