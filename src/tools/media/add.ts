@@ -88,9 +88,9 @@ const unmonitoredParentWarning =
 const searchNotStartedWarning =
   "it is now monitored, but the search for it could not be started; search again for it";
 
-/** Warned when neither a record's monitoring nor the search for it could be confirmed. */
+/** Monitoring was verified, but the search command may have taken effect. */
 const unconfirmedSearchWarning =
-  "whether it is now monitored is unknown, and the search for it could not be started; search again for it";
+  "it is now monitored, but the search for it could not be confirmed";
 
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
@@ -507,10 +507,14 @@ async function settleAdd(
 
 function searchDestinationConflict(kind: DeclaredKind): DeclaredAddResult {
   return {
-    errors: [mediaError(kind, "conflict")],
-    warnings: [
-      "Monitoring may have changed, but no search was started. Check the album, its artist and the folder before searching again.",
+    errors: [
+      {
+        ...mediaError(kind, "conflict"),
+        remediation:
+          "Recheck the album, its artist and the folder. If the album is monitored, use media_search_again.",
+      },
     ],
+    warnings: ["Monitoring may have changed, but no search was started."],
   };
 }
 
@@ -979,9 +983,10 @@ async function monitorChild(
   if (monitoring === undefined || name === undefined || route.add.as !== "child") {
     return failed(mediaError(kind, "unsupported_capability"));
   }
-  // An answer that proves the write was refused is final; any other answer,
-  // accepted or lost, is confirmed by reading the record again.
-  const conflict = write.reserveAdd(destination);
+  // An album can move even while we await its artist or the search reply.
+  // Treat the folder as unknown until the search settles, so no artist file
+  // deletion can race us. A different album can still be deleted.
+  const conflict = write.reserveAdd({ ...destination, path: undefined });
   if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   let failure: MediaError | undefined;
   try {
@@ -993,10 +998,8 @@ async function monitorChild(
       return failed(failure);
     }
   }
-  // The reservation covers only the original album, artist and folder.
   // After a server failure give the search one more chance to verify its
-  // destination. Never retry a malformed or contradictory record.
-  let readFailure: MediaError | undefined;
+  // original destination. Never retry a malformed or contradictory record.
   let checked: Awaited<ReturnType<typeof readChild>>;
   try {
     checked = await readChild(adapter, request, candidate);
@@ -1004,7 +1007,6 @@ async function monitorChild(
     if (!isUpstreamError(error) || error.status === undefined || error.status < 500) {
       return searchDestinationConflict(kind);
     }
-    readFailure = mediaErrorFor(kind, error);
     const retry = await attempt(kind, () => readChild(adapter, request, candidate));
     if (!retry.ok) return searchDestinationConflict(kind);
     checked = retry.value;
@@ -1038,32 +1040,26 @@ async function monitorChild(
     await startSearchCommand(adapter.client, route.application, search, name);
     // Keep the reservation through the search, and leave a lost write
     // unresolved even if a read found the requested state in the meantime.
-    if (failure === undefined && readFailure === undefined) write.confirmAdd(artistId);
+    if (failure === undefined) write.confirmAdd(artistId);
   } catch (error) {
-    if (readFailure === undefined) {
-      // A refused search leaves the accepted monitoring change in place.
-      // A fresh deletion read can see it, but an older one is still stale.
-      if (failure === undefined && toolErrorProvesNoEffect(mediaErrorFor(kind, error).code)) {
-        write.confirmAdd(artistId);
-      }
-      return {
-        ...succeeded(request, candidate, "added", undefined, [
-          ...warnings,
-          searchNotStartedWarning,
-        ]),
-        errors: [mediaError(kind, "partial_failure")],
-      };
-    }
-    // Neither the monitoring nor the search is known, and a retry finding the
-    // record held would start nothing, so both failures are kept and the
-    // search is left to the caller.
+    // A refused search leaves the accepted monitoring change in place.
+    // A fresh deletion read can see it, but an older one is still stale.
+    const refused = toolErrorProvesNoEffect(mediaErrorFor(kind, error).code);
+    if (failure === undefined && refused) write.confirmAdd(artistId);
     return {
-      warnings: [unconfirmedSearchWarning],
-      errors: [failure ?? readFailure, mediaErrorFor(kind, error)],
+      ...succeeded(request, candidate, "added", undefined, [
+        ...warnings,
+        refused ? searchNotStartedWarning : unconfirmedSearchWarning,
+      ]),
+      errors: [
+        {
+          ...mediaError(kind, "partial_failure"),
+          remediation: refused
+            ? "Use media_search_again to search for the monitored album."
+            : "Check whether the search started. If it did not, use media_search_again.",
+        },
+      ],
     };
-  }
-  if (readFailure !== undefined) {
-    return failed(failure ?? readFailure);
   }
   return succeeded(request, candidate, "added", undefined, warnings);
 }

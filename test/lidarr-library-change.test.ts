@@ -3634,7 +3634,62 @@ describe("artist folder reuse by a different artist", () => {
     };
   }
 
-  it.each(["duplicate", "moved", "same"])(
+  it.each([
+    ["before monitoring", "artist/17", 1],
+    ["monitoring", "album/monitor", 1],
+    ["artist reread", "artist/17", 2],
+    ["search", "command", 2],
+    ["sibling album", "command", 2],
+  ] as const)(
+    "protects a monitored album that can move across disjoint artist folders (%s)",
+    async (stage, pauseAt, artistReads) => {
+      const id = String(lidarr.albums().find((album) => album.id === albumOne)?.foreignAlbumId);
+      const second = lidarr.artists().find((artist) => artist.id === 18);
+      if (!second) throw new Error("Expected another artist");
+      second.path = "/music/second";
+      heldArtist().path = "/music/first";
+      lidarr.patchAlbum(albumOne, { monitored: false });
+      const target = await artistRecord("18");
+      const sibling = stage === "sibling album";
+      if (sibling) lidarr.patchAlbum(albumTwo, { artistId: 18 });
+      const remove = {
+        ...(await deletion()),
+        items: [
+          sibling ? (await albumRecord(albumTwo, target.reference)).reference : target.reference,
+        ],
+      };
+      let removed: ToolResult<unknown> | undefined;
+      let reads = 0;
+      lidarr.onRequest(async ({ route }) => {
+        if (route === "artist/17") reads++;
+        if (route !== pauseAt || reads !== artistReads) return;
+        lidarr.onRequest(undefined);
+        // The album can move after the last album read while the add is
+        // waiting for its original artist or the search command's reply.
+        if (reads === 2) lidarr.patchAlbum(albumOne, { artistId: 18 });
+        removed = await change(remove);
+      });
+      const added = await addTitle(mediaContext(), { kind: "album", id });
+      if (stage === "before monitoring") {
+        expect(removed?.status).toBe("ok");
+        expect(added.errors).toMatchObject([{ code: "conflict" }]);
+        expect(sent("PUT", "album/monitor")).toEqual([]);
+        expect(sent("POST", "command")).toEqual([]);
+        return;
+      }
+      expect(added.outcome).toBe("added");
+      expect(sent("POST", "command")).toHaveLength(1);
+      if (sibling) {
+        expect(removed?.status).toBe("ok");
+        expect(sent("DELETE", "album/64")).toHaveLength(1);
+      } else {
+        expect(removed?.applications[0]?.items).toMatchObject([{ error: { code: "conflict" } }]);
+        expect(sent("DELETE", /./u)).toEqual([]);
+      }
+    },
+  );
+
+  it.each(["duplicate", "moved", "same", "retry", "retry after lost write"])(
     "checks the local artist of a monitored album when the normalized artist id is unchanged (%s)",
     async (scenario) => {
       const remove = await deletion();
@@ -3652,6 +3707,11 @@ describe("artist folder reuse by a different artist", () => {
       lidarr.onRequest(async ({ route }) => {
         if (route !== "artist/17") return;
         lidarr.onRequest(({ method }) => {
+          if (scenario.startsWith("retry") && method === "PUT") {
+            lidarr.loseWriteAnswers(scenario === "retry after lost write");
+            lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 1 });
+          }
+          if (method === "POST") lidarr.loseWriteAnswers(false);
           if (scenario === "moved" && method === "PUT")
             lidarr.patchAlbum(albumOne, { artistId: 18 });
         });
@@ -3667,7 +3727,7 @@ describe("artist folder reuse by a different artist", () => {
         expect(sent("POST", "command")).toHaveLength(1);
       }
       expect(sent("PUT", "album/monitor")).toHaveLength(1);
-      if (scenario === "same") expect(result.status).toBe("ok");
+      if (scenario === "same" || scenario === "retry") expect(result.status).toBe("ok");
       else {
         expect(outcome(result).items).toMatchObject([{ error: { code: "conflict" } }]);
         expect(sent("DELETE", /./u)).toEqual([]);
@@ -3748,7 +3808,13 @@ describe("artist folder reuse by a different artist", () => {
       expect(sent("PUT", "album/monitor")).toHaveLength(1);
       expect(sent("POST", "command")).toEqual([]);
       expect(added?.outcome).toBeUndefined();
-      expect(added?.errors).toMatchObject([{ code: "conflict", recoverable: true }]);
+      expect(added?.errors).toMatchObject([
+        {
+          code: "conflict",
+          recoverable: true,
+          remediation: expect.stringMatching(/album.*artist.*folder.*media_search_again/u),
+        },
+      ]);
       expect(added?.warnings).toEqual([expect.stringMatching(/no search was started/u)]);
       expect(JSON.stringify(added)).not.toContain("/music/");
       expect(outcome(result).items).toMatchObject([{ error: { code: "conflict" } }]);
