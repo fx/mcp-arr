@@ -507,7 +507,7 @@ export function importingOthers(
   return downloads.filter(
     (other) =>
       other.key !== download.key &&
-      classifyDownload(other, pendingAction(context, other.key)).state === "importing",
+      classifyDownload(other, pendingAction(context, other)).state === "importing",
   );
 }
 
@@ -1223,8 +1223,23 @@ export async function refreshPending(
  * What this process is still waiting on for a download, as last refreshed:
  * an unfinished import, a replacement whose answer was lost, or nothing.
  */
-export function pendingAction(context: MediaContext, key: string): PendingAction | undefined {
-  return context.claims.pendingOf(key)?.action;
+export function pendingAction(
+  context: MediaContext,
+  download: Download,
+): PendingAction | undefined {
+  const { claims } = context;
+  let pending = claims.pendingOf(download.key)?.action;
+  // An entry held with its download can lose its identity or join another
+  // group. Check every row by application and entry, just as when reserving
+  // it. A pending import takes precedence over a lost replacement answer.
+  for (const row of download.rows) {
+    const action = claims.pendingForTarget(queueEntryKey(row))?.action;
+    if (action === "import") {
+      return action;
+    }
+    pending ??= action;
+  }
+  return pending;
 }
 
 /** Warned when a download's parts could not all be named. */

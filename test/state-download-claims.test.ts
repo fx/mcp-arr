@@ -107,10 +107,13 @@ describe("download claims", () => {
     const importing = started("5");
     claims.tryClaim("one");
     claims.tryClaimTargets("one", ["episode:1"]);
+    expect(claims.pendingForTarget("episode:1")).toBeUndefined();
     claims.markPending("one", importing);
+    expect(claims.pendingForTarget("episode:1")).toBe(importing);
 
     expect(claims.targetHeldByOther("two", "episode:1")).toBe(true);
     claims.releasePending("one", importing);
+    expect(claims.pendingForTarget("episode:1")).toBeUndefined();
     expect(claims.targetHeldByOther("two", "episode:1")).toBe(false);
   });
 

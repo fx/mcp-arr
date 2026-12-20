@@ -536,6 +536,31 @@ describe("media_fix importing an album", () => {
     expect(writes()).toEqual(["POST command"]);
   });
 
+  it.each([null, "changed-download"])(
+    "reports a pending import by its retained entry after its download id becomes %s",
+    async (downloadId) => {
+      expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+      staged.queue = [{ ...blocked(), downloadId }];
+      const pending = await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(pending.downloads).toEqual([expect.objectContaining({ state: "importing" })]);
+      expect(pending.downloads?.[0]).not.toHaveProperty("remedy");
+      expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+      expect(writes()).toEqual(["POST command"]);
+    },
+  );
+
+  it("recognizes a pending import on a later row of a regrouped download", async () => {
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    staged.queue = [
+      queueRow(502, { download: "changed-download" }),
+      { ...blocked(), downloadId: "changed-download" },
+    ];
+
+    const pending = await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(pending.downloads).toEqual([expect.objectContaining({ state: "importing" })]);
+    expect(writes()).toEqual(["POST command"]);
+  });
+
   it("checks an import against the same complete queue as a replacement", async () => {
     staged.queue.push(queueRow(502, { download: "example-download-2" }));
     staged.snapshot = () => [
@@ -889,6 +914,8 @@ describe("media_fix importing an album", () => {
     instance.loseWriteAnswers(true);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
     staged.queue = [{ ...blocked(), downloadId: null }];
+    const pending = await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(pending.downloads).toEqual([expect.objectContaining({ state: "importing" })]);
     await fix();
     expect(claims.pending()).toHaveLength(1);
   });

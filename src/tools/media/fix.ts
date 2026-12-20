@@ -18,6 +18,7 @@ import {
   importingOthers,
   judgeDownload,
   libraryFileProblem,
+  pendingAction,
   queueScopeOf,
   refreshPending,
 } from "./downloads.js";
@@ -272,6 +273,11 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
       // Gone from a read that stopped at its bound is not gone: the download
       // may sit beyond it, so nothing is concluded about it.
       return none(fresh.truncated ? downloadReasons.queueIncomplete : fixReasons.noLongerStuck);
+    }
+    // A retained entry may belong to a different claim after an id change.
+    if (pendingAction(context, current) !== undefined) {
+      claims.release(key);
+      return none(fixReasons.alreadyFixing);
     }
     // An import claims every movie, episode or album it is for, with the download's
     // own claim, before the library is asked whether they have a file.

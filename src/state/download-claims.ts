@@ -92,6 +92,8 @@ export interface DownloadClaims {
   tryClaimTargets(owner: string, targets: readonly string[]): boolean;
   /** Whether a download other than this one holds a target. */
   targetHeldByOther(owner: string, target: string): boolean;
+  /** The pending outcome of the download holding this target, if any. */
+  pendingForTarget(target: string): PendingOutcome | undefined;
   /** How many downloads are claimed. */
   readonly size: number;
 }
@@ -176,6 +178,11 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
     },
     targetHeldByOther(owner, target) {
       return (targets.get(target) ?? owner) !== owner;
+    },
+    pendingForTarget(target) {
+      const owner = targets.get(target);
+      const claim = owner === undefined ? undefined : claims.get(owner);
+      return claim?.kind === "pending" ? claim.outcome : undefined;
     },
     get size() {
       return claims.size;

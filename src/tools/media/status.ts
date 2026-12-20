@@ -213,7 +213,7 @@ async function judgeForStatus(
   warnings: string[],
   snapshot?: QueueSnapshotRead,
 ): Promise<Judgement> {
-  const claimed = pendingAction(context, download.key);
+  const claimed = pendingAction(context, download);
   // For whole downloads consult the download claim before the entry claims.
   // The download itself may already be held, or its application at capacity.
   const whole =
@@ -491,7 +491,7 @@ async function overviewOfKind(
       if (typeof record?.externalId !== "number") {
         continue;
       }
-      const claimed = pendingAction(context, download.key);
+      const claimed = pendingAction(context, download);
       candidates.push({
         kind,
         adapter,
