@@ -41,6 +41,7 @@ import {
   type ClaimRefusal,
   folderTarget,
   type PendingAction,
+  type PendingAlbumRemoval,
   type PendingOutcome,
 } from "../../state/download-claims.js";
 import type { UpstreamCommandObservation } from "../../state/jobs.js";
@@ -58,6 +59,7 @@ import {
 } from "./kinds.js";
 import { type Resolution, resolutionOf } from "./resolution.js";
 import type { DownloadState, ReportedDownload } from "./schemas.js";
+import { sameAlbum } from "./titles.js";
 import type { NumberedPart, TitleId, UnitParts } from "./units.js";
 
 export { episodesLabel } from "./units.js";
@@ -1223,13 +1225,46 @@ async function albumImportsEnded(adapter: ApplicationAdapter): Promise<boolean> 
       commands.items.every(
         ({ name, status }) =>
           endedCommandStates.has(status) ||
-          (name.toLowerCase() !== manualImportCommandName.toLowerCase() &&
+          (name.replace(/\s+/gu, "").toLowerCase() !== manualImportCommandName.toLowerCase() &&
             name !== "unnamed command"),
       )
     );
   } catch {
     return false;
   }
+}
+
+/** A synchronous removal with no response has no command to poll. Only
+ * the intended effect on the original album can release the claim. */
+async function removalSettled(
+  adapter: ApplicationAdapter,
+  pending: PendingAlbumRemoval,
+): Promise<boolean> {
+  const { library, removal } = declaredKindProfiles[pending.kind];
+  try {
+    if (removal.as !== "unmonitor") return false;
+    if (pending.fileIds !== undefined) {
+      const left = new Set(await removal.files(adapter.client, pending.album.id));
+      if (pending.fileIds.some((id) => left.has(id))) return false;
+    }
+    const album = await library.read(adapter.client, pending.metadataId);
+    return (
+      sameAlbum(album, pending.album) && (pending.fileIds !== undefined || !library.held(album))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Adds know the album's metadata key before they know its library id. */
+export async function removalPending(
+  context: PendingContext,
+  adapter: ApplicationAdapter,
+  key: string,
+): Promise<boolean> {
+  if (context.claims.pendingForTarget(key)?.action !== "remove") return false;
+  await refreshPending(context, adapter, undefined, key);
+  return context.claims.pendingForTarget(key)?.action === "remove";
 }
 
 /** Whether what one claim is waiting on is over, or shown never to have happened; doubt keeps it. */
@@ -1302,9 +1337,12 @@ export async function refreshPending(
       pending.slice(index, index + refreshConcurrency).map(async ([key, claimed]) => {
         const unknownAlbum =
           byAlbum && claimed.action === "import" && claimed.commandId === undefined;
-        const settled = unknownAlbum
-          ? claimed.attemptedAt <= cutoff && (await checkImports())
-          : await pendingSettled(context, adapter, key, claimed, snapshot);
+        const settled =
+          claimed.action === "remove"
+            ? await removalSettled(adapter, claimed)
+            : unknownAlbum
+              ? claimed.attemptedAt <= cutoff && (await checkImports())
+              : await pendingSettled(context, adapter, key, claimed, snapshot);
         if (settled) {
           context.claims.releasePending(key, claimed);
         }
@@ -1333,7 +1371,7 @@ export function pendingAction(
     }
     pending ??= action;
   }
-  return pending;
+  return pending === "remove" ? undefined : pending;
 }
 
 /** Warned when a download's parts could not all be named. */

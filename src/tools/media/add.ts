@@ -35,6 +35,7 @@ import {
 } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
+import { removalPending } from "./downloads.js";
 import {
   type DeploymentProblem,
   deploymentError,
@@ -644,6 +645,7 @@ async function addChild(
   if (initial !== undefined) write.child = { key, parentId: initial };
   const keys = initial === undefined ? [] : [titleLockKey(parent, initial)];
   const run = await runWithClaims(context.titleLocks, keys, async (held) => {
+    if (await removalPending(context, adapter, key)) return failed(mediaError(kind, "conflict"));
     if (write.fileDeletions.has(key)) {
       return failed({
         ...mediaError(kind, "conflict"),

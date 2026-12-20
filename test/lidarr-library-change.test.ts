@@ -807,6 +807,56 @@ describe("Lidarr deletions", () => {
     expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
   });
 
+  it("refuses a late unmonitor's album add and monitoring enable until the write settles", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const album = await albumRecord(albumOne);
+    const other = await albumRecord(albumTwo);
+    await editAlbumCandidate(newAlbum, (row) => ({
+      ...row,
+      foreignAlbumId: id,
+      artist: { ...heldArtist() },
+    }));
+    const addition = await addArgs(id, "album");
+    // The PUT does not reach the instance until after both arr calls.
+    let deliver: (() => Promise<Response>) | undefined;
+    const media = createMediaContext(
+      {
+        fetch: async (input, init) => {
+          if (init.method === "PUT") {
+            deliver = () => fetch(input, init);
+            throw new Error("answer lost");
+          }
+          return fetch(input, init);
+        },
+      },
+      undefined,
+      lidarrInstanceEnvironment(lidarr),
+      {
+        claims: context.state.downloadClaims,
+        clock: context.state.clock,
+        titleLocks: context.state.titleLocks,
+      },
+    );
+    const removed = await removeTitle(media, { kind: "album", id, deleteFiles: false });
+    expect(removed.errors).toHaveLength(1);
+    if (!deliver) throw new Error("Expected an outstanding unmonitor");
+    const enable = (reference: string) =>
+      change({ intent: "set_monitoring", mode: "apply", items: [reference], monitored: true });
+    expect(outcome(await change(addition)).error?.message).toMatch(/earlier removal/u);
+    expect(outcome(await enable(album.reference)).items).toMatchObject([
+      { error: { code: "conflict" } },
+    ]);
+    expect((await enable(other.reference)).status).toBe("ok");
+    expect(sent("PUT", "album/monitor")).toEqual([]);
+    await deliver();
+    expect((await enable(album.reference)).status).toBe("ok");
+    expect(sent("PUT", "album/monitor")).toMatchObject([
+      { body: { monitored: false } },
+      { body: { monitored: true } },
+    ]);
+    expect(context.state.downloadClaims.size).toBe(0);
+  });
+
   it("plans normally but refuses an artist removal during an album import, leaving it retryable", async () => {
     const artist = await artistRecord();
     const { downloadClaims } = context.state;

@@ -93,7 +93,7 @@ import {
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
-import { reserveImportTarget } from "./media/downloads.js";
+import { removalPending, reserveImportTarget } from "./media/downloads.js";
 import { declaredKindProfiles } from "./media/kinds.js";
 import type {
   ClaimReader,
@@ -948,6 +948,12 @@ async function readAddPreconditions(
     if (childProfile !== undefined) {
       const key = titleLockKey(childProfile.kind, candidate.metadataId);
       if (typeof parentId === "string") write.child = { key, parentId };
+      const { clock, downloadClaims } = invocation.state;
+      if (await removalPending({ clock, claims: downloadClaims }, invocation.adapter, key)) {
+        return blocked(
+          conflict(invocation, "an earlier removal of this album may still be running"),
+        );
+      }
       if (write.fileDeletions.has(key)) {
         return blocked(
           conflict(
@@ -1514,6 +1520,34 @@ async function readItems(
     }
     const kind = checked.value;
     const resourcePath = recordResourcePath(kind, identity.value.id);
+
+    // Refresh before reading the monitored flag: a late unmonitor could
+    // otherwise turn an apparent no-op into a lost request to enable it.
+    if (
+      invocation.mode === "apply" &&
+      monitored === true &&
+      bulk?.kind === kind &&
+      profile.importUnit === "album"
+    ) {
+      const target = declaredKindProfiles.album.units.claimKey(identity.value.id);
+      const { clock, downloadClaims } = invocation.state;
+      const pending = downloadClaims.pendingForTarget(target);
+      if (
+        pending?.action === "remove" &&
+        pending.fileIds === undefined &&
+        (await removalPending({ clock, claims: downloadClaims }, invocation.adapter, target))
+      ) {
+        items.push({
+          status: "error",
+          reference,
+          error: conflict(
+            invocation,
+            "an earlier request to stop monitoring this album may still be running",
+          ),
+        });
+        continue;
+      }
+    }
 
     let original = originals.get(resourcePath);
     if (original === undefined) {

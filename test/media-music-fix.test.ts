@@ -1007,6 +1007,7 @@ describe("media_fix importing an album", () => {
       for (const command of [
         { id: 77, name: "ManualImport", status: "started" },
         { id: 77, name: "manualImport", status: "queued" },
+        { id: 77, commandName: "Manual Import", status: "started" },
         { id: 77, name: "ManualImport", status: "unrecognized" },
         { id: 77, status: "queued" },
       ]) {

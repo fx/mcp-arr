@@ -59,6 +59,23 @@ export interface PendingOutcome {
   readonly unitIds: readonly number[];
 }
 
+/** An unanswered album write can take effect after the caller's first read. */
+export interface PendingAlbumRemoval {
+  readonly action: "remove";
+  readonly application: ApplicationId;
+  readonly kind: DeclaredKind;
+  readonly metadataId: number | string;
+  readonly album: {
+    readonly id: number;
+    readonly parent: { readonly id: number; readonly externalId: string };
+  };
+  /** The deletion's original file ids, absent for an unmonitor request. */
+  readonly fileIds?: readonly number[] | undefined;
+  readonly commandId?: never;
+}
+
+type PendingClaim = PendingOutcome | PendingAlbumRemoval;
+
 /** An album import shares its artist with sibling imports. Removing the artist needs it exclusively. */
 export function folderTarget(application: ApplicationId, mediaId: number): string {
   return `${application}\u0000folder:${mediaId}`;
@@ -75,21 +92,21 @@ export interface DownloadClaims {
   /** Releases a claim, whatever it held, and every target it claimed. */
   release(key: string): void;
   /** Keeps a held claim until the outcome of what it sent is known. */
-  markPending(key: string, claimed: PendingOutcome): void;
+  markPending(key: string, claimed: PendingClaim): void;
   /** What a claim is waiting on, where it is waiting on anything. */
-  pendingOf(key: string): PendingOutcome | undefined;
+  pendingOf(key: string): PendingClaim | undefined;
   /**
    * Releases a claim only while it is still waiting on this very outcome, so
    * a refresh that finished late cannot release a claim another call has
    * since taken.
    */
-  releasePending(key: string, claimed: PendingOutcome): void;
+  releasePending(key: string, claimed: PendingClaim): void;
   /**
    * Every claim waiting on an outcome, whatever its download now looks like —
    * including one whose download has left the queue, which no read of the
    * queue would ever name again. An optional target restricts this to its holders.
    */
-  pending(target?: string): readonly (readonly [key: string, claimed: PendingOutcome])[];
+  pending(target?: string): readonly (readonly [key: string, claimed: PendingClaim])[];
   /**
    * Claims every target for the download a held claim names, all or none: it
    * fails, claiming nothing, when another download holds any of them.
@@ -100,14 +117,14 @@ export interface DownloadClaims {
   /** Whether a download other than this one holds a target. */
   targetHeldByOther(owner: string, target: string, shared?: string): boolean;
   /** The pending outcome of the download holding this target, if any. */
-  pendingForTarget(target: string): PendingOutcome | undefined;
+  pendingForTarget(target: string): PendingClaim | undefined;
   /** How many downloads are claimed. */
   readonly size: number;
 }
 
 type Claim =
   | { readonly kind: "acting" }
-  | { readonly kind: "pending"; readonly outcome: PendingOutcome };
+  | { readonly kind: "pending"; readonly outcome: PendingClaim };
 
 /**
  * The application a download key names, before its first NUL, as every key a

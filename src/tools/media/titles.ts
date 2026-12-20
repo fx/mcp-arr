@@ -64,6 +64,20 @@ export async function resolveTitle(
   }
 }
 
+/** Compare an exact album lookup with the record and artist held when
+ * removal began. A merge or reassignment cannot confirm the earlier write. */
+export function sameAlbum(
+  current: LibraryTitle | undefined,
+  expected: Pick<LibraryTitle, "id" | "parent">,
+): current is LibraryTitle & { parent: { id: number; externalId: string } } {
+  return (
+    current?.id === expected.id &&
+    current.parent?.externalId !== undefined &&
+    current.parent.id === expected.parent?.id &&
+    current.parent.externalId === expected.parent.externalId
+  );
+}
+
 /** The title fields a result names a title with. */
 export function namedTitle<TKind extends DeclaredKind, TId extends TitleId>(
   kind: TKind,

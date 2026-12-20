@@ -25,7 +25,7 @@ import {
   type TitleKind,
 } from "./kinds.js";
 import type { RemoveResult } from "./schemas.js";
-import { namedTitle, resolveTitle } from "./titles.js";
+import { namedTitle, resolveTitle, sameAlbum } from "./titles.js";
 import type { TitleId } from "./units.js";
 
 export interface RemoveRequest {
@@ -93,13 +93,19 @@ export async function removeTitle(
       );
       if (owner === undefined) return failed(mediaError(kind, "conflict"), named);
       try {
+        // A pending import may have ended while acquiring the folder.
+        // Match the original metadata id to this exact record once more.
+        const current = await route.library.read(adapter.client, id);
+        if (current?.id !== record.id) return failed(mediaError(kind, "conflict"), named);
         return await deleteTitle(
           request,
           named,
           adapter,
-          record,
+          current,
           request.deleteFiles ? () => noteFileDeletion(context.titleLocks, key) : undefined,
         );
+      } catch (error) {
+        return failed(mediaErrorFor(kind, error), named);
       } finally {
         context.claims.release(owner);
       }
@@ -303,29 +309,73 @@ async function removeChild(
     if (missing !== undefined) {
       return missing;
     }
-    const checked = await checkParent(adapter, named, removal, parent.externalId, parent.id);
-    if (checked !== undefined) {
-      return checked === "absent" ? absent(named) : failed(checked, named);
-    }
-    try {
-      if (!route.library.held(record)) {
-        return absent(named);
-      }
-    } catch (error) {
-      return failed(mediaErrorFor(kind, error), named);
-    }
-    // Imports claim an album independently of its artist. Hold that same
-    // target from before the first file read through monitoring confirmation.
+    // Hold both identities. Imports address the numeric record, while
+    // an add can name the album before its library id is known.
     const owner = await reserveImportTarget(context, adapter, route.units.claimKey(record.id));
     if (owner === undefined) return failed(mediaError(kind, "conflict"), named);
+    let retained = false;
+    const artistMetadataId = parent.externalId;
     try {
-      return await unmonitor(request, named, adapter, record, removal);
+      if (!context.claims.tryClaimTargets(owner, [titleLockKey(kind, id)])) {
+        return failed(mediaError(kind, "conflict"), named);
+      }
+      const checked = await checkAlbum(adapter, named, record, removal);
+      if (checked !== undefined) {
+        return checked === "absent" ? absent(named) : failed(checked, named);
+      }
+      return await unmonitor(request, named, adapter, record, removal, (fileIds) => {
+        context.claims.markPending(owner, {
+          action: "remove",
+          application: route.application,
+          kind,
+          metadataId: id,
+          album: { id: record.id, parent: { id: parent.id, externalId: artistMetadataId } },
+          fileIds,
+        });
+        retained = true;
+      });
     } finally {
-      context.claims.release(owner);
+      if (!retained) context.claims.release(owner);
     }
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
 }
+
+/** The advisory read may predate an import refresh or a file deletion.
+ * Recheck both identities and the artist's add options before writing. */
+async function checkAlbum(
+  adapter: ApplicationAdapter,
+  named: Named,
+  record: LibraryTitle,
+  removal: ChildRemoval,
+): Promise<MediaError | "absent" | undefined> {
+  const { kind, id } = named;
+  const { library } = declaredKindProfiles[kind];
+  try {
+    const current = await library.read(adapter.client, id);
+    if (!sameAlbum(current, record)) return mediaError(kind, "conflict");
+    const parent = current.parent;
+    const checked = await checkParent(adapter, named, removal, parent.externalId, parent.id);
+    return checked ?? (library.held(current) ? undefined : "absent");
+  } catch (error) {
+    return mediaErrorFor(kind, error);
+  }
+}
+
+/** A gateway can lose the application's reply too. Neither a bad gateway
+ * nor a gateway timeout establishes that the application stopped writing. */
+function lostResponse(error: unknown): boolean {
+  return (
+    isUpstreamError(error) &&
+    (error.kind === "timeout" ||
+      error.kind === "unavailable" ||
+      error.status === 502 ||
+      error.status === 504)
+  );
+}
+
+const lateWrite =
+  "Wait for the write to finish before retrying. If the album stays blocked, ask the operator to verify completion before restarting this server.";
 
 const retryDeletion = "Retry the removal to delete any remaining files before stopping monitoring.";
 
@@ -355,6 +405,7 @@ async function unmonitor(
   adapter: ApplicationAdapter,
   record: LibraryTitle,
   removal: ChildRemoval,
+  retain: (fileIds?: readonly number[]) => void,
 ): Promise<DeclaredRemoveResult> {
   const { kind, deleteFiles } = request;
   const route = declaredKindProfiles[kind];
@@ -367,16 +418,40 @@ async function unmonitor(
   if (deleteFiles) {
     try {
       files = await removal.files(client, record.id);
-      await removal.deleteFiles(client, files);
+      if (files.length > 0) {
+        const checked = await checkAlbum(adapter, named, record, removal);
+        if (checked !== undefined) {
+          return checked === "absent" ? absent(named) : failed(checked, named);
+        }
+        await removal.deleteFiles(client, files);
+      }
     } catch (error) {
       const failure = mediaErrorFor(kind, error);
       if (files.length > 0 && !toolErrorProvesNoEffect(failure.code)) {
+        let left: Set<number> | undefined;
         try {
-          const left = new Set(await removal.files(client, record.id));
-          if (files.some((id) => !left.has(id))) {
-            return incompleteDeletion(named);
+          const remaining = await removal.files(client, record.id);
+          if (
+            !lostResponse(error) ||
+            sameAlbum(await route.library.read(client, request.id), record)
+          ) {
+            left = new Set(remaining);
           }
         } catch {
+          // A failed read provides no evidence that the write settled.
+        }
+        const partial = left !== undefined && files.some((id) => !left.has(id));
+        if (lostResponse(error) && (left === undefined || files.some((id) => left.has(id)))) {
+          retain(files);
+          return {
+            ...(partial ? incompleteDeletion(named, failure) : failed(failure, named)),
+            warnings: [
+              `File deletion may still be running. Some files may already have been deleted. This call did not stop monitoring. ${lateWrite} ${retryDeletion}`,
+            ],
+          };
+        }
+        if (partial) return incompleteDeletion(named);
+        if (left === undefined) {
           return {
             ...failed(failure, named),
             warnings: [
@@ -404,14 +479,21 @@ async function unmonitor(
       }
       return incompleteDeletion(named, failure);
     }
+    const checked = await checkAlbum(adapter, named, record, removal);
+    if (checked !== undefined) {
+      const failure = checked === "absent" ? mediaError(kind, "conflict") : checked;
+      return files.length === 0 ? failed(failure, named) : monitoringFailed(named, failure, []);
+    }
   }
 
   // A lost answer and an accepted request both need confirmation. The
   // monitoring endpoint can silently leave a record unchanged.
   let failure: MediaError | undefined;
+  let lost = false;
   try {
     await client.put(monitoring.route, monitoring.body([record.id], false));
   } catch (error) {
+    lost = lostResponse(error);
     failure = mediaErrorFor(kind, error);
   }
   if (failure === undefined || !toolErrorProvesNoEffect(failure.code)) {
@@ -420,7 +502,7 @@ async function unmonitor(
       if (after === undefined && files.length === 0 && failure === undefined) {
         return absent(named);
       }
-      if (after?.id === record.id && !route.library.held(after)) {
+      if (sameAlbum(after, record) && !route.library.held(after)) {
         return {
           ...named,
           outcome: "removed",
@@ -434,13 +516,26 @@ async function unmonitor(
       failure ??= mediaErrorFor(kind, error);
     }
   }
+  if (lost) retain();
+  const warnings = lost
+    ? [`The request to stop monitoring may still take effect. ${lateWrite}`]
+    : [];
   if (files.length === 0) {
-    return failed(failure, named);
+    return { ...failed(failure, named), warnings };
   }
+  return monitoringFailed(named, failure, warnings);
+}
+
+function monitoringFailed(
+  named: Named,
+  failure: MediaError,
+  warnings: string[],
+): DeclaredRemoveResult {
+  const { kind } = named;
   return {
     ...named,
     files_deleted: true,
-    warnings: [],
+    warnings,
     errors: [
       {
         ...mediaError(kind, "partial_failure"),
