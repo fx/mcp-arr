@@ -81,10 +81,10 @@ import {
   modelsSeasons,
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
-import { isUpstreamError } from "../http/errors.js";
+import { isUpstreamError, UpstreamError } from "../http/errors.js";
 import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { titleLockKey } from "../state/title-locks.js";
+import { type FileDeletion, titleLockKey } from "../state/title-locks.js";
 import {
   createToolError,
   type ToolError,
@@ -111,8 +111,8 @@ import { type LibraryChangeIntent, libraryChangeIntentSchema } from "./schemas/l
  * precondition reader: references are turned back into upstream identities,
  * dependencies are checked against the instance, and the current state of every
  * selected record is read. The dispatcher fingerprints that read for a plan and
- * compares it again before a planned apply, so the handler below never has to
- * ask whether it is allowed to send — only what to send.
+ * compares it again before a planned apply. A reservation against concurrent
+ * writes is taken immediately before dispatch, after this validation.
  *
  * The reader hands the handler exactly the state it validated, so an apply
  * writes over the resource it just checked rather than over one it re-read
@@ -211,6 +211,8 @@ interface ItemsContext {
  * that name the same resource share one request and report its one outcome.
  */
 interface PendingRequest {
+  readonly deletion?: FileDeletion | undefined;
+  readonly reuseWarning?: string | undefined;
   readonly path: string;
   readonly send: (client: UpstreamClient) => Promise<unknown>;
 }
@@ -299,12 +301,33 @@ function invalid(invocation: OperationInvocation, message: string): ToolError {
   });
 }
 
-function conflict(invocation: OperationInvocation, message: string): ToolError {
+function conflict(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "conflict",
+    remediation,
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
   });
+}
+
+function albumFileConflict(invocation: OperationInvocation): ToolError {
+  return conflict(
+    invocation,
+    "a concurrent removal may still be deleting album files at this destination.",
+    "Wait for file deletion to finish before retrying the add.",
+  );
+}
+
+function folderConflict(invocation: OperationInvocation): ToolError {
+  return conflict(
+    invocation,
+    "a concurrent removal may still be deleting this folder.",
+    "Wait for folder deletion to finish before retrying the add.",
+  );
 }
 
 function unsupported(invocation: OperationInvocation, message: string): ToolError {
@@ -678,6 +701,7 @@ function effect(
 interface ChildAdd {
   readonly profile: MediaChildAddProfile;
   readonly parent: ChildAddParent;
+  readonly parentKey: string;
   /** The title's name, as the plan discloses it. */
   readonly parentTitle: string;
 }
@@ -718,8 +742,6 @@ type ChildParentRead =
       readonly ok: true;
       readonly child: ChildAdd;
       readonly observation: ReadSetObservation;
-      /** The title's claim, which the add's decision rests on. */
-      readonly claim: string;
     }
   | { readonly ok: false; readonly error: ToolError };
 
@@ -790,7 +812,11 @@ async function readChildParent(
     // artist it names. So it has to name the artist this add is claimed on: an
     // artist found under an id it was merged from names another one.
     const stored = textOf(held, childProfile.parentMetadataIdField);
-    if (stored === undefined || canonicalMetadataId(stored) !== canonicalMetadataId(nested.id)) {
+    if (
+      held.id !== found?.id ||
+      stored === undefined ||
+      canonicalMetadataId(stored) !== canonicalMetadataId(nested.id)
+    ) {
       return {
         ok: false,
         error: conflict(
@@ -802,10 +828,10 @@ async function readChildParent(
     parent = { status: "existing", resource: held };
   }
 
+  const parentKey = titleLockKey(profile.record.kind, nested.id);
   return {
     ok: true,
-    child: { profile: childProfile, parent, parentTitle },
-    claim: titleLockKey(profile.record.kind, nested.id),
+    child: { profile: childProfile, parent, parentTitle, parentKey },
     observation: {
       // Keyed by the id's canonical form, so the same artist spelled
       // differently on a later read leaves an unchanged plan valid.
@@ -932,6 +958,16 @@ async function readAddPreconditions(
     );
   }
 
+  const write = profile.pendingAddOptions ? invocation.titleWrite : undefined;
+  const parentId =
+    childProfile === undefined ? candidate.metadataId : nestedTitleId(childProfile, candidate)?.id;
+  if (
+    parentId !== undefined &&
+    write?.overlapsFileDeletion(titleLockKey(profile.record.kind, parentId))
+  ) {
+    return blocked(folderConflict(invocation));
+  }
+
   let child: ChildAdd | undefined;
   const childObservations: ReadSetObservation[] = [];
   let claims: readonly string[] = [];
@@ -957,10 +993,14 @@ async function readAddPreconditions(
     // matched, and only under the title it now names. So the library is asked
     // for the record itself, wherever it is filed, and one it holds, monitored
     // or not, is never added again.
-    if (
+    const key = titleLockKey(childProfile.kind, candidate.metadataId);
+    if (typeof parentId === "string") write?.rememberParent(key, parentId);
+    const held =
       candidate.existingId !== undefined ||
-      (await childProfile.findHeld(client, application, candidate.metadataId)) !== undefined
-    ) {
+      (await childProfile.findHeld(client, application, candidate.metadataId)) !== undefined;
+    // The album may have left the library under a different artist during this read.
+    if (write?.overlapsFileDeletion(key)) return blocked(albumFileConflict(invocation));
+    if (held) {
       return blocked(heldChildConflict(invocation, candidate.title));
     }
     const parent = await readChildParent(invocation, application, childProfile, candidate);
@@ -969,14 +1009,14 @@ async function readAddPreconditions(
     }
     child = parent.child;
     childObservations.push(parent.observation);
-    claims = [parent.claim];
+    claims = [child.parentKey];
     if (child.parent.status === "existing") {
       // The title's own records are compared by canonical id too, so one held
       // under another spelling is not added again.
       const wanted = canonicalMetadataId(candidate.metadataId);
-      const held = await childProfile.readHeld(client, application, child.parent.resource.id);
+      const records = await childProfile.readHeld(client, application, child.parent.resource.id);
       if (
-        held.some((record) => {
+        records.some((record) => {
           const id = textOf(record, childProfile.metadataIdField);
           return id !== undefined && canonicalMetadataId(id) === wanted;
         })
@@ -1236,6 +1276,8 @@ interface SettledGuard {
   observations(): readonly ReadSetObservation[];
   /** The claim key of every title found settled. */
   claims(): readonly string[];
+  /** The title checked for this record, including its actual folder. */
+  title(id: number): { key: string; folder: unknown } | undefined;
   /** The failure of a read of one title, where its read failed. */
   unread(titleId: number): ToolError | undefined;
 }
@@ -1248,7 +1290,7 @@ function settledGuard(
   const profile = mediaApplicationProfiles[application];
   const titles = new Map<number, Promise<Resolved<UpstreamResource>>>();
   const unread = new Map<number, ToolError>();
-  const settled = new Map<number, string>();
+  const settled = new Map<number, { key: string; folder: unknown }>();
   let refused: ToolError | undefined;
 
   const accept = (title: UpstreamResource): ToolError | undefined => {
@@ -1267,7 +1309,7 @@ function settledGuard(
     // Two reads of one title in this call that name it differently leave no
     // one claim every write resting on it is held under, so the whole call is
     // refused rather than one of them kept.
-    const earlier = settled.get(title.id);
+    const earlier = settled.get(title.id)?.key;
     if (earlier !== undefined && earlier !== claim) {
       refused ??= conflict(
         invocation,
@@ -1275,7 +1317,7 @@ function settledGuard(
       );
       return refused;
     }
-    settled.set(title.id, claim);
+    settled.set(title.id, { key: claim, folder: title.path });
     return undefined;
   };
   const readTitle = (id: number): Promise<Resolved<UpstreamResource>> => {
@@ -1317,7 +1359,17 @@ function settledGuard(
         );
       }
       const title = await readTitle(titleId);
-      return title.ok ? accept(title.value) : title.error;
+      if (!title.ok) return title.error;
+      if (title.value.id !== titleId) {
+        const failure = createToolError({
+          code: "unexpected_response",
+          message: `${application}: the requested ${profile.record.kind} returned a different id`,
+          application,
+        });
+        unread.set(titleId, failure);
+        return failure;
+      }
+      return accept(title.value);
     },
     refusal: () => refused,
     observations: () =>
@@ -1325,7 +1377,8 @@ function settledGuard(
         key: `settled:${profile.record.kind}:${id}`,
         value: { pendingAdd: false },
       })),
-    claims: () => [...new Set(settled.values())],
+    claims: () => [...new Set([...settled.values()].map(({ key }) => key))],
+    title: (id) => settled.get(id),
     unread: (titleId) => unread.get(titleId),
   };
 }
@@ -1335,12 +1388,14 @@ function settledGuard(
  * record kind and its metadata identifier, so `artist:<MusicBrainz id>`
  * whichever toolset, client, or spelling of the id takes it.
  */
-function titleClaim(profile: MediaApplicationProfile, title: UpstreamResource): string | undefined {
-  const field = lookupOf(profile, profile.record.kind)?.metadataIdField;
-  const id = field === undefined ? undefined : title[field];
-  return typeof id === "string" && id.trim() !== ""
-    ? titleLockKey(profile.record.kind, id)
-    : undefined;
+function titleClaim(
+  profile: MediaApplicationProfile,
+  title: UpstreamResource,
+  kind: MediaRecordKind = profile.record.kind,
+): string | undefined {
+  const field = lookupOf(profile, kind)?.metadataIdField;
+  const id = field === undefined ? undefined : textOf(title, field);
+  return id === undefined ? undefined : titleLockKey(kind, id);
 }
 
 /** The monitored flag a record reports, where it reports one. */
@@ -1905,6 +1960,25 @@ function describeEffects(
  */
 const deletableKinds: readonly MediaRecordKind[] = ["series", "movie", "artist", "album"];
 
+/** Use the claimed artist, even if an album lookup would name another. */
+function fileDeletionFor(
+  guard: SettledGuard,
+  profile: MediaApplicationProfile,
+  resource: UpstreamResource,
+  kind: MediaRecordKind,
+  files: readonly (readonly [number, unknown])[] | undefined,
+): FileDeletion | undefined {
+  const child = kind !== profile.record.kind;
+  const id = child ? titleIdOf(resource, profile) : resource.id;
+  const title = id === undefined ? undefined : guard.title(id);
+  if (!title) return undefined;
+  const { key: artistKey, folder } = title;
+  if (!child) return { artistKey, folder };
+  const albumKey = titleClaim(profile, resource, kind);
+  if (!albumKey || !files) return undefined;
+  return { artistKey, folder, albumKey, filePaths: files.map(([, path]) => path) };
+}
+
 /**
  * Validates a deletion before anything is removed.
  *
@@ -1927,6 +2001,9 @@ async function readDeletePreconditions(
   // Only a deletion that asked for the files, of an application that deletes
   // them after answering, has files whose deletion nothing here can confirm.
   const unconfirmedFiles = choices.deleteFiles && profile.recordFileDeletion === "after_answer";
+  // Only writes under the per-artist claim participate in the add guard.
+  const guardAdds = unconfirmedFiles && profile.pendingAddOptions;
+  if (guardAdds) invocation.titleWrite?.beginDeletionRead();
   const items: SelectedItem[] = [];
   const requests = new Map<string, PendingRequest>();
   const selectedKinds = new Set<MediaRecordKind>();
@@ -1969,6 +2046,9 @@ async function readDeletePreconditions(
         checked.value,
         identity.value.id,
       );
+      if (guardAdds && resource.id !== identity.value.id) {
+        throw new UpstreamError("unexpected-response", { application, operation: resourcePath });
+      }
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       // A 404 establishes that the record is gone, and so under no title.
@@ -2007,7 +2087,7 @@ async function readDeletePreconditions(
     // where the profile observes deletion paths, the files it would take are
     // observed instead, each where it is written to be: one moved since the
     // plan must not be deleted from where it now is.
-    let files: readonly (readonly unknown[])[] | undefined;
+    let files: readonly (readonly [number, unknown])[] | undefined;
     if (choices.deleteFiles && profile.deletionObservesPath) {
       let paths: readonly unknown[];
       if (checked.value === profile.file.parent.kind) {
@@ -2035,12 +2115,31 @@ async function readDeletePreconditions(
       }
     }
 
+    const deletion = guardAdds
+      ? fileDeletionFor(guard, profile, resource, checked.value, files)
+      : undefined;
+    if (guardAdds && deletion === undefined) {
+      const failure = createToolError({
+        code: "unexpected_response",
+        message: `${application}: the ${checked.value} names no metadata identifier to guard against concurrent adds, and nothing was sent for it`,
+        application,
+      });
+      items.push({ reference, error: failure, observation: unreadable(failure) });
+      continue;
+    }
+    const reuseWarning = guardAdds
+      ? child
+        ? "Wait for file deletion to finish before re-adding this album, recreating its artist or reusing its files. Otherwise, new files could be deleted."
+        : "Wait for folder deletion to finish before re-adding this artist or reusing the folder. Otherwise, new files there could be deleted."
+      : undefined;
     // Two references naming the same record ask for one deletion, not two: the
     // second request would find nothing and report a failure for a record this
     // call had just removed itself.
     if (!requests.has(resourcePath)) {
       requests.set(resourcePath, {
         path: resourcePath,
+        deletion,
+        reuseWarning,
         send: (client) =>
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),
       });
@@ -2053,6 +2152,7 @@ async function readDeletePreconditions(
       appliedWarnings: [
         choices.deleteFiles ? unconfirmedFileDeletion : filesLeftOnDisk,
         ...deletionCaveats(profile, checked.value, choices, unconfirmedFiles),
+        ...(reuseWarning === undefined ? [] : [reuseWarning]),
       ],
     });
     selectedKinds.add(checked.value);
@@ -3108,6 +3208,9 @@ async function addClaims(
     metadataId,
   ).catch(() => undefined);
   const nested = candidate === undefined ? undefined : nestedTitleId(child, candidate);
+  if (nested !== undefined && invocation.titleWrite !== undefined) {
+    invocation.titleWrite.rememberParent(titleLockKey(record, metadataId), nested.id);
+  }
   return nested === undefined ? [] : [titleLockKey(profile.record.kind, nested.id)];
 }
 
@@ -3258,7 +3361,19 @@ async function applyRequests(
   let unresolved: ToolError | undefined;
   let dispatched = 0;
 
+  const uncertain = new Map<string, string>();
   for (const request of context.requests) {
+    const deletion = request.deletion;
+    if (deletion !== undefined && !invocation.titleWrite?.reserveDeletion(deletion)) {
+      failures.set(
+        request.path,
+        conflict(
+          invocation,
+          "a concurrent add may have changed the files this deletion would remove, so nothing was sent for this record",
+        ),
+      );
+      continue;
+    }
     dispatched += 1;
     try {
       await request.send(invocation.adapter.client);
@@ -3271,8 +3386,16 @@ async function applyRequests(
           ? conflict(invocation, "the instance refused to delete this file, and it was not deleted")
           : toolErrorForThrown(error, application);
       failures.set(request.path, failure);
-      if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
-        unresolved = failure;
+      if (toolErrorProvesNoEffect(failure.code)) {
+        if (deletion !== undefined) invocation.titleWrite?.cancelDeletion(deletion);
+        continue;
+      }
+      unresolved ??= failure;
+      if (request.reuseWarning !== undefined) {
+        uncertain.set(
+          request.path,
+          `File deletion may be running in the background. ${request.reuseWarning}`,
+        );
       }
     }
   }
@@ -3282,10 +3405,15 @@ async function applyRequests(
       return itemOutcome(item.reference, item.error, []);
     }
     const failure = item.requestPath === undefined ? undefined : failures.get(item.requestPath);
+    const warning = item.requestPath === undefined ? undefined : uncertain.get(item.requestPath);
     return itemOutcome(
       item.reference,
       failure,
-      failure === undefined ? [...(item.warnings ?? []), ...(item.appliedWarnings ?? [])] : [],
+      failure === undefined
+        ? [...(item.warnings ?? []), ...(item.appliedWarnings ?? [])]
+        : warning === undefined
+          ? []
+          : [warning],
     );
   });
 
@@ -3468,6 +3596,35 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     }
 
     const child = context.child;
+    const profile = mediaApplicationProfiles[application.value];
+    if (profile.pendingAddOptions) {
+      const root = context.request.rootFolderPath;
+      const id = context.candidate.metadataId;
+      if (!invocation.titleWrite) {
+        return { status: "error", error: conflict(invocation, "the add has no title reservation") };
+      }
+      const overlap = invocation.titleWrite.reserveAdd(
+        child === undefined
+          ? {
+              artistKey: titleLockKey(profile.record.kind, id),
+              path: context.candidate.resource.path,
+              root,
+            }
+          : {
+              artistKey: child.parentKey,
+              albumKey: titleLockKey(child.profile.kind, id),
+              createsArtist: child.parent.status === "new",
+              path: child.parent.resource.path,
+              root,
+            },
+      );
+      if (overlap) {
+        return {
+          status: "error",
+          error: overlap === "files" ? albumFileConflict(invocation) : folderConflict(invocation),
+        };
+      }
+    }
     const created =
       child === undefined
         ? await createMedia(
@@ -3480,6 +3637,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
             child.profile.kind,
             child.profile.payload(context.candidate, child.parent, context.request),
           );
+    if (profile.pendingAddOptions && created !== undefined) invocation.titleWrite?.confirmAdd();
     return {
       status: "ok",
       effects,

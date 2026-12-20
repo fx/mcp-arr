@@ -111,7 +111,7 @@ export interface LidarrInstance {
   delayWrites(ms: number): void;
   /**
    * Runs `hook` on each request as it arrives, before it is answered, so a test
-   * can change the library between two reads; `undefined` removes it. A read
+   * can change the library between two reads; `undefined` removes it. A request
    * whose hook returns a promise is answered once that promise settles.
    */
   onRequest(hook: RequestHook | undefined): void;
@@ -612,7 +612,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         if (installed !== undefined) {
           installed.remaining -= 1;
           const { delayMs = 0, status, body: answer } = installed.failure;
-          setTimeout(() => send(response, status, answer), delayMs);
+          const respond = () => setTimeout(() => send(response, status, answer), delayMs);
+          if (held instanceof Promise) void held.then(respond);
+          else respond();
           return;
         }
         if (method === "GET") {
@@ -623,11 +625,13 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           handleRead(response, route, url);
           return;
         }
-        if (writeDelay > 0) {
-          setTimeout(() => handleWrite(response, method, route, url, body), writeDelay);
-          return;
-        }
-        handleWrite(response, method, route, url, body);
+        const write = () => handleWrite(response, method, route, url, body);
+        const dispatch = () => {
+          if (writeDelay > 0) setTimeout(write, writeDelay);
+          else write();
+        };
+        if (held instanceof Promise) void held.then(dispatch);
+        else dispatch();
       },
       () => send(response, 400, { message: "unreadable body" }),
     );
