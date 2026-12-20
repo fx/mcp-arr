@@ -84,7 +84,7 @@ import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError, UpstreamError } from "../http/errors.js";
 import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { titleLockKey } from "../state/title-locks.js";
+import { type FileDeletion, titleLockKey } from "../state/title-locks.js";
 import {
   createToolError,
   type ToolError,
@@ -211,7 +211,7 @@ interface ItemsContext {
  * that name the same resource share one request and report its one outcome.
  */
 interface PendingRequest {
-  readonly deletingFilesFor?: string | undefined;
+  readonly deletion?: FileDeletion | undefined;
   readonly reuseWarning?: string | undefined;
   readonly path: string;
   readonly send: (client: UpstreamClient) => Promise<unknown>;
@@ -301,12 +301,25 @@ function invalid(invocation: OperationInvocation, message: string): ToolError {
   });
 }
 
-function conflict(invocation: OperationInvocation, message: string): ToolError {
+function conflict(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "conflict",
+    remediation,
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
   });
+}
+
+function folderConflict(invocation: OperationInvocation): ToolError {
+  return conflict(
+    invocation,
+    "a concurrent removal may still be deleting this folder.",
+    "Wait for folder deletion to finish before retrying the add.",
+  );
 }
 
 function unsupported(invocation: OperationInvocation, message: string): ToolError {
@@ -941,12 +954,7 @@ async function readAddPreconditions(
     parentId !== undefined &&
     write?.overlapsFileDeletion(titleLockKey(profile.record.kind, parentId))
   ) {
-    return blocked(
-      conflict(
-        invocation,
-        "a concurrent removal may still be deleting this folder. Wait for folder deletion to finish before retrying the add.",
-      ),
-    );
+    return blocked(folderConflict(invocation));
   }
 
   let child: ChildAdd | undefined;
@@ -984,7 +992,8 @@ async function readAddPreconditions(
       return blocked(
         conflict(
           invocation,
-          "a concurrent removal may still be deleting this album's files. Wait for file deletion to finish before retrying the add.",
+          "a concurrent removal may still be deleting this album's files.",
+          "Wait for file deletion to finish before retrying the add.",
         ),
       );
     }
@@ -2091,7 +2100,12 @@ async function readDeletePreconditions(
     if (!requests.has(resourcePath)) {
       requests.set(resourcePath, {
         path: resourcePath,
-        deletingFilesFor,
+        deletion:
+          deletingFilesFor === undefined
+            ? undefined
+            : child
+              ? { key: deletingFilesFor }
+              : { key: deletingFilesFor, folder: textOf(resource, "path") ?? "" },
         reuseWarning,
         send: (client) =>
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),
@@ -3316,9 +3330,8 @@ async function applyRequests(
 
   const uncertain = new Map<string, string>();
   for (const request of context.requests) {
-    const key = request.deletingFilesFor;
-    const marked = key !== undefined && invocation.titleWrite?.deletingFiles.has(key);
-    if (key !== undefined) invocation.titleWrite?.deletingFiles.add(key);
+    const deletion = request.deletion;
+    if (deletion !== undefined) invocation.titleWrite?.deletingFiles.add(deletion);
     dispatched += 1;
     try {
       await request.send(invocation.adapter.client);
@@ -3332,7 +3345,7 @@ async function applyRequests(
           : toolErrorForThrown(error, application);
       failures.set(request.path, failure);
       if (toolErrorProvesNoEffect(failure.code)) {
-        if (key !== undefined && !marked) invocation.titleWrite?.deletingFiles.delete(key);
+        if (deletion !== undefined) invocation.titleWrite?.deletingFiles.delete(deletion);
         continue;
       }
       unresolved ??= failure;
@@ -3541,6 +3554,16 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     }
 
     const child = context.child;
+    const destination = child?.parent.resource ?? context.candidate.resource;
+    if (
+      mediaApplicationProfiles[application.value].pendingAddOptions &&
+      invocation.titleWrite?.overlapsFolderDeletion(
+        destination.path,
+        context.request.rootFolderPath,
+      )
+    ) {
+      return { status: "error", error: folderConflict(invocation) };
+    }
     const created =
       child === undefined
         ? await createMedia(

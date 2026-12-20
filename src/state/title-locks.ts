@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { canonicalMetadataId, type MetadataId } from "../adapters/library/model.js";
 
 /**
@@ -40,6 +41,42 @@ export function titleLockKey(kind: string, id: MetadataId): string {
   return `${kind}:${canonicalMetadataId(id)}`;
 }
 
+/** Folder paths stay internal. Only an artist deletion can remove a whole tree. */
+export interface FileDeletion {
+  readonly key: string;
+  readonly folder?: string;
+}
+
+/**
+ * The upstream host may use either separator. Compare complete path components
+ * and err on the side of a case-insensitive volume. A relative path cannot
+ * establish that the two folders are separate.
+ */
+function folderPrefix(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const path = value.replaceAll("\\", "/").normalize().toLowerCase();
+  const absolute = /^([a-z]:)?(\/.*)$/u.exec(path);
+  if (!absolute?.[2] || path.startsWith("//?/") || path.startsWith("//./")) return undefined;
+  return (absolute[1] ?? "") + posix.normalize(`${absolute[2]}/`);
+}
+
+/**
+ * Where Lidarr will generate a folder name, only the selected root is known.
+ * An overlap in either direction can put a file inside the deleted tree.
+ */
+function foldersOverlap(folder: string, path: unknown, root: unknown): boolean {
+  const generated =
+    path === undefined || path === null || (typeof path === "string" && path.trim() === "");
+  const destination = folderPrefix(generated ? root : path);
+  const removed = folderPrefix(folder);
+  return (
+    destination === undefined ||
+    removed === undefined ||
+    destination.startsWith(removed) ||
+    removed.startsWith(destination)
+  );
+}
+
 /**
  * A write can begin before it knows which title to claim. From the first
  * probe through all claim retries, remember the records whose file deletion
@@ -49,14 +86,15 @@ export function titleLockKey(kind: string, id: MetadataId): string {
  */
 export interface TitleWrite {
   /** Keys this selection may be deleting, from dispatch until the last item settles. */
-  readonly deletingFiles: Set<string>;
+  readonly deletingFiles: Set<FileDeletion>;
   overlapsFileDeletion(key: string): boolean;
+  overlapsFolderDeletion(path: unknown, root?: unknown): boolean;
   /** The metadata source and the library can file one child under different parents. */
   rememberParent(key: string, parentId: string): void;
 }
 
 interface ActiveWrite extends TitleWrite {
-  readonly fileDeletions: Set<string>;
+  readonly fileDeletions: Set<FileDeletion>;
   readonly parents: Set<string>;
   childKey?: string;
 }
@@ -71,8 +109,9 @@ export function addingParents(locks: TitleLocks, kind: string, id: MetadataId): 
 }
 
 /** Carry the deletion forward for every still-running call, even if the answer was lost. */
-export function noteFileDeletion(locks: TitleLocks, key: string): void {
-  for (const write of active.get(locks) ?? []) write.fileDeletions.add(key);
+export function noteFileDeletion(locks: TitleLocks, key: string, folder?: string): void {
+  const deletion = folder === undefined ? { key } : { key, folder };
+  for (const write of active.get(locks) ?? []) write.fileDeletions.add(deletion);
 }
 
 export async function withTitleWrite<T>(
@@ -80,17 +119,22 @@ export async function withTitleWrite<T>(
   action: (write: TitleWrite) => Promise<T>,
 ): Promise<T> {
   const writes = active.get(locks) ?? new Set<ActiveWrite>();
+  // An album can already resolve to another artist, and therefore a
+  // different claim, before its DELETE has even answered.
+  function overlaps(matches: (deletion: FileDeletion) => boolean): boolean {
+    for (const other of writes) {
+      for (const deletion of other.deletingFiles) if (matches(deletion)) return true;
+    }
+    for (const deletion of write.fileDeletions) if (matches(deletion)) return true;
+    return false;
+  }
+
   const write: ActiveWrite = {
     deletingFiles: new Set(),
     fileDeletions: new Set(),
-    overlapsFileDeletion(key) {
-      // A deleted album can already resolve to a different artist, and
-      // therefore a different claim, before its DELETE has even answered.
-      for (const other of writes) {
-        if (other.deletingFiles.has(key)) return true;
-      }
-      return this.fileDeletions.has(key);
-    },
+    overlapsFileDeletion: (key) => overlaps((deletion) => deletion.key === key),
+    overlapsFolderDeletion: (path, root) =>
+      overlaps(({ folder }) => folder !== undefined && foldersOverlap(folder, path, root)),
     parents: new Set(),
     rememberParent(key, parentId) {
       this.childKey = key;
@@ -103,7 +147,7 @@ export async function withTitleWrite<T>(
     return await action(write);
   } finally {
     writes.delete(write);
-    for (const key of write.deletingFiles) noteFileDeletion(locks, key);
+    for (const { key, folder } of write.deletingFiles) noteFileDeletion(locks, key, folder);
     if (writes.size === 0) active.delete(locks);
   }
 }

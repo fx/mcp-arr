@@ -611,7 +611,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         if (installed !== undefined) {
           installed.remaining -= 1;
           const { delayMs = 0, status, body: answer } = installed.failure;
-          setTimeout(() => send(response, status, answer), delayMs);
+          const respond = () => setTimeout(() => send(response, status, answer), delayMs);
+          if (held instanceof Promise) void held.then(respond);
+          else respond();
           return;
         }
         if (method === "GET") {

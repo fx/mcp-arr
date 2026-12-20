@@ -16,6 +16,7 @@ import {
 import { canonicalMetadataId } from "../../adapters/library/model.js";
 import type { LibraryTitle } from "../../adapters/library/titles.js";
 import {
+  type ChildAddParent,
   mediaApplicationProfiles,
   type TitleRecordKind,
 } from "../../adapters/media-application.js";
@@ -497,7 +498,7 @@ async function settleAdd(
   return context.titleLocks.run(key, async () =>
     write.overlapsFileDeletion(key)
       ? folderConflict(request.kind)
-      : addTitleRecord(context, adapter, request),
+      : addTitleRecord(context, adapter, request, write),
   );
 }
 
@@ -524,6 +525,7 @@ async function addTitleRecord(
   context: MediaContext,
   adapter: ApplicationAdapter,
   request: AddRequest,
+  write?: TitleWrite,
 ): Promise<DeclaredAddResult> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
@@ -566,6 +568,8 @@ async function addTitleRecord(
     return failed(...defaults.errors);
   }
   const { chosen, profiles } = defaults;
+  if (write?.overlapsFolderDeletion(candidate.resource.path, chosen.rootFolder))
+    return folderConflict(kind);
   const sentProfile = chosen.qualityProfile?.profile;
 
   const payload = addMediaPayload(route.application, candidate, {
@@ -643,7 +647,6 @@ async function addChild(
   if (initial !== undefined) write.rememberParent(key, initial);
   const keys = initial === undefined ? [] : [titleLockKey(parent, initial)];
   const run = await runWithClaims(context.titleLocks, keys, async (held) => {
-    if (held.some((key) => write.overlapsFileDeletion(key))) return folderConflict(kind);
     const read = await readCandidate(adapter, kind, request.id);
     if (!read.ok) {
       return failed(read.error);
@@ -723,31 +726,34 @@ async function decideChild(
       return failed(mediaError(kind, "unexpected_response"));
     }
     write.rememberParent(key, filed.externalId);
-    const missing = unheld(held, [titleLockKey(parentKind, filed.externalId)]);
+    const filedKey = titleLockKey(parentKind, filed.externalId);
+    const missing = unheld(held, [filedKey]);
     if (missing !== undefined) {
       return missing;
     }
+    if (write.overlapsFileDeletion(filedKey)) return folderConflict(kind);
     if (stored.held) {
       return succeeded(request, candidate, "already_in_library", undefined);
     }
     const title = await settledTitle(adapter, kind, parentKind, filed.id, filed.externalId);
-    return "error" in title
-      ? failed(title.error)
-      : monitorChild(adapter, request, candidate, stored.record, title.warnings);
+    if ("error" in title) return failed(title.error);
+    if (write.overlapsFolderDeletion(title.resource.path)) return folderConflict(kind);
+    return monitorChild(adapter, request, candidate, stored.record, title.warnings);
   }
 
+  if (write.overlapsFileDeletion(titleLockKey(parentKind, parentId))) return folderConflict(kind);
   const found = await attempt(kind, () => findTitle(client, route.application, parentId));
   if (!found.ok) {
     return failed(found.error);
   }
   const parentRecord = found.value;
   if (parentRecord === undefined) {
-    return createChild(context, adapter, request, candidate, { status: "new", parentId });
+    return createChild(context, adapter, request, candidate, write, { status: "new", parentId });
   }
   const title = await settledTitle(adapter, kind, parentKind, parentRecord.id, parentId);
   return "error" in title
     ? failed(title.error)
-    : createChild(context, adapter, request, candidate, {
+    : createChild(context, adapter, request, candidate, write, {
         status: "existing",
         resource: title.resource,
         warnings: title.warnings,
@@ -825,6 +831,7 @@ async function createChild(
   adapter: ApplicationAdapter,
   request: AddRequest,
   candidate: LookupCandidate,
+  write: TitleWrite,
   parent: ChildParent,
 ): Promise<DeclaredAddResult> {
   const kind = request.kind;
@@ -848,8 +855,7 @@ async function createChild(
     chosen = defaults.chosen;
   }
   const nested = candidate.resource[childAdd.parentResource];
-  const payload = childAdd.payload(
-    candidate,
+  const destination: ChildAddParent =
     parent.status === "existing"
       ? { status: "existing", resource: parent.resource }
       : {
@@ -858,15 +864,16 @@ async function createChild(
             typeof nested === "object" && nested !== null
               ? (nested as Readonly<Record<string, unknown>>)
               : {},
-        },
-    {
-      rootFolderPath: chosen.rootFolder,
-      qualityProfileId: chosen.qualityProfile?.profile.id,
-      metadataProfileId: chosen.metadataProfile?.id,
-      ...route.addOptions(request),
-      searchOnAdd: true,
-    },
-  );
+        };
+  if (write.overlapsFolderDeletion(destination.resource.path, chosen.rootFolder))
+    return folderConflict(kind);
+  const payload = childAdd.payload(candidate, destination, {
+    rootFolderPath: chosen.rootFolder,
+    qualityProfileId: chosen.qualityProfile?.profile.id,
+    metadataProfileId: chosen.metadataProfile?.id,
+    ...route.addOptions(request),
+    searchOnAdd: true,
+  });
   const warnings = parent.status === "existing" ? parent.warnings : [];
   try {
     if ((await createChildRecord(adapter.client, childAdd.kind, payload)) !== undefined) {
