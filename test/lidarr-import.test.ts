@@ -10,6 +10,7 @@ import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { describeApplication } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
 import { createManualClock } from "../src/state/clock.js";
+import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
@@ -1697,6 +1698,42 @@ describe("Lidarr album import", () => {
     expect(onlyOutcome(await importAll(target, tokens)).error?.code).toBe("conflict");
     expect(target.commands).toHaveLength(1);
     expect(target.context.state.downloadClaims.size).toBe(1);
+  });
+
+  it("refreshes an unrelated import at capacity and reuses its slot only after completion", async () => {
+    const claims = createDownloadClaims(1);
+    const command = { id: 77, name: "ManualImport", status: "started" };
+    const target = stub(
+      byDownload({
+        "example-download-1": [row(3)],
+        "example-download-2": [
+          row(6, { album: 65, release: 205, tracks: [11076], download: "example-download-2" }),
+        ],
+      }),
+      { ...createWorkflowState(), downloadClaims: claims },
+      {
+        queue: [{ ...queueRows[0] }, { ...queueRows[3], albumId: 65 }],
+        commandList: () => [command],
+      },
+    );
+    const first = references(await inspectDownload(target, 501));
+    const next = references(await inspectDownload(target, 504));
+    expect((await importAll(target, first)).status).toBe("ok");
+    const reads = () => target.requests.filter((request) => request.startsWith("GET command"));
+    expect(reads()).toEqual([]);
+
+    const refused = await importAll(target, next);
+    expect(onlyOutcome(refused).error?.code).toBe("conflict");
+    expect(refused.mutation?.receipt?.state).toBe("failed");
+    expect(reads()).toEqual(["GET command/77"]);
+    expect(target.commands).toHaveLength(1);
+    expect(claims.pending().map(([, claim]) => claim.commandId)).toEqual(["77"]);
+
+    command.status = "completed";
+    expect((await importAll(target, next)).status).toBe("ok");
+    expect(reads()).toEqual(["GET command/77", "GET command/77"]);
+    expect(target.commands).toHaveLength(2);
+    expect(claims.pending().map(([, claim]) => claim.commandId)).toEqual(["78"]);
   });
 
   it.each([false, true])(
