@@ -53,10 +53,11 @@ export interface Folder {
  * aliases or remote path mappings on the upstream filesystem.
  */
 export function parseFolder(value: unknown): Folder | undefined {
-  // A volume may ignore characters such as the zero-width non-joiner.
+  // Volumes may ignore characters like the zero-width non-joiner. Code points
+  // unassigned in this runtime can also have case mappings on a newer volume.
   if (
     typeof value !== "string" ||
-    /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
+    /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cn}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
   ) {
     return undefined;
   }
@@ -67,7 +68,11 @@ export function parseFolder(value: unknown): Folder | undefined {
   const drive = /^[A-Za-z]:\//u.test(path) ? path.slice(0, 2).toUpperCase() : undefined;
   if (!drive && !value.startsWith("/")) return undefined;
 
-  const parts = path.slice(drive ? 3 : 1).split("/");
+  // Greek iota subscript can move past other marks on decomposition but
+  // becomes a separate letter when folded. Reject both spellings.
+  const rest = path.slice(drive ? 3 : 1).normalize("NFD");
+  if (rest.includes("\u0345")) return undefined;
+  const parts = rest.split("/");
   const folders: string[] = [];
   for (const part of parts) {
     if (!part || part === ".") continue;
@@ -85,7 +90,13 @@ export function parseFolder(value: unknown): Folder | undefined {
     folders.push(part);
   }
   const prefix = ["", ...folders, ""].join("/");
-  return { drive, prefix: prefix.normalize().toLowerCase().toUpperCase().normalize() };
+  // Include Turkish dotted and dotless I in one key even when another
+  // combining mark separates the dot from the letter.
+  const folded = prefix
+    .toLowerCase()
+    .toUpperCase()
+    .replace(/I\p{M}+/gu, (letter) => letter.replaceAll("\u0307", ""));
+  return { drive, prefix: folded.normalize() };
 }
 
 /** A conservative path key. The current drive can be omitted in a rooted path. */

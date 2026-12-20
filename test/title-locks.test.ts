@@ -116,6 +116,9 @@ describe("upstream folder prefixes", () => {
     ["/", "/"],
     ["/music/..", "D:/"],
     ["/music/Straße", "/music/STRAẞE"],
+    ["/music/İstanbul", "/music/istanbul"],
+    ["/music/ı", "/music/I"],
+    ["/music/İ\u0323", "/music/i\u0323"],
     ["/music/the artist", "D:/music/The Artist"],
     ["D:\\music\\artist", "/music/artist"],
     ["/music/./old/../artist//", "/MUSIC/ARTIST/"],
@@ -137,6 +140,10 @@ describe("upstream folder prefixes", () => {
     "",
     "music",
     "/bad\0path",
+    "/music/\u0345",
+    "/music/\u1fb3\u0323",
+    "/music/\u03b1\u0345\u0323",
+    "/music/\uffff",
     "/music/art\u200cist",
     "/music/\u034fartist",
     "/music/artist\ufe0f",
@@ -186,6 +193,11 @@ describe("upstream folder overlap", () => {
     ["/music/artists/A", "//music/artists/A/..\\B", true],
     ["/music/artist", "/music/art\u200cist", true],
     ["D:\\music\\artist", "D:\\music\\ artist", true],
+    ["/music/\u1fb3\u0323", "/music/\u03b1\u0323\u03b9", true],
+    ["/music/\u03b1\u0345\u0323", "/music/\u03b1\u0323\u03b9", true],
+    // Case pairs introduced in Unicode 16 and 17. Older runtimes cannot rule out overlap.
+    ["/music/\ua7cb", "/music/\u0264", true],
+    ["/music/\u{16ea0}", "/music/\u{16ebb}", true],
     ["/music/artist", null, true],
   ] as const)("compares %s and %s in either order", (a, b, expected) => {
     const left = parseFolder(a);
