@@ -757,7 +757,7 @@ async function titleStatus(
   kind: DeclaredKind,
   id: TitleId,
 ): Promise<DeclaredStatusResult> {
-  const resolved = await resolveTitle(context, kind, id);
+  const resolved = await resolveTitle(context, kind, id, "include_merged");
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
   }

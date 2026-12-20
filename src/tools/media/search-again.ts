@@ -48,7 +48,7 @@ export async function searchAgain(
   const { kind, id } = request;
   const declared = declaredKindProfiles[kind];
   const scope = declared.scope(request);
-  const resolved = await resolveTitle(context, kind, id);
+  const resolved = await resolveTitle(context, kind, id, "include_merged");
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
   }

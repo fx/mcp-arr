@@ -492,6 +492,42 @@ describe("media_search_again for music", () => {
     expect(searches()).toEqual([[albumId]]);
   });
 
+  it("searches an artist by a merged MusicBrainz id with one bounded read", async () => {
+    missingAlbum();
+    for (const other of [63, 65, 66]) {
+      instance.patchAlbum(other, { releaseDate: "2030-01-01T00:00:00Z" });
+    }
+    const merged = "00000000-0000-4000-8000-000000000999";
+    instance.answerRead("artist", (query) =>
+      instance.artists().filter((artist) => artist.id === artistId && query.get("mbId") === merged),
+    );
+    const result = await searchAgain(context(), { kind: "artist", id: merged });
+
+    expect(result).toMatchObject({ kind: "artist", id: merged, searched: 1, errors: [] });
+    expect(searches()).toEqual([[albumId]]);
+    expect(
+      instance.requests.filter(({ route }) => route === "artist").map(({ query }) => query),
+    ).toEqual([{ mbId: merged }]);
+  });
+
+  it("does not follow a merged artist id for a fix", async () => {
+    const merged = "00000000-0000-4000-8000-000000000999";
+    instance.answerRead("artist", () => instance.artists().filter(({ id }) => id === artistId));
+    const result = await fixTitle(context(), { kind: "artist", id: merged });
+
+    expect(result.errors.map(({ code }) => code)).toEqual(["conflict"]);
+    expect(queueReads()).toBe(0);
+    expect(writes()).toEqual([]);
+  });
+
+  it("refuses an ambiguous artist lookup before searching", async () => {
+    instance.answerRead("artist", () => instance.artists().slice(0, 2));
+    const result = await search("artist");
+
+    expect(result.errors.map(({ code }) => code)).toEqual(["unexpected_response"]);
+    expect(writes()).toEqual([]);
+  });
+
   it("sends nothing for an album that has its tracks", async () => {
     instance.patchAlbum(albumId, { releaseDate: "2020-01-01T00:00:00Z" });
     const result = await search();

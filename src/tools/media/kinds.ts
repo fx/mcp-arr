@@ -22,6 +22,7 @@ import {
   type LibraryTitle,
   metadataIdOf,
   readAlbumTitles,
+  readArtistIncludingMerged,
   readEpisodeFileResolutions,
   readEpisodeStates,
   readRecordTitleByExternalId,
@@ -107,6 +108,8 @@ export interface KindIdentity<TId extends TitleId = TitleId> {
 export interface KindLibrary<TId extends TitleId = TitleId> {
   /** The record a title of this kind is filed as, held or not, by its metadata identifier. */
   read(client: UpstreamClient, id: TId): Promise<LibraryTitle | undefined>;
+  /** An optional lookup that accepts merged ids for status and search only. */
+  readIncludingMerged?(client: UpstreamClient, id: TId): Promise<LibraryTitle | undefined>;
   /**
    * Whether a record is in the library: a movie, a series, or an artist when
    * the application holds it, and an album when it holds it monitored.
@@ -657,6 +660,7 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     },
     library: {
       ...titleRecordLibrary(record),
+      readIncludingMerged: readArtistIncludingMerged,
       // Asked for by its id, bounded, as its lookup can leave it unmarked.
       heldUnmarked: async (client, ids) => {
         const findTitle = profile.findTitle;
