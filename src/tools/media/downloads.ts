@@ -1235,7 +1235,7 @@ export function sourceGuard(
   { claims }: MediaContext,
   owner: string,
   mode: "check" | "reserve",
-  report: (error: MediaError) => void,
+  onRefusal: (error: MediaError | undefined) => void,
 ): ImportGuard["reserve"] {
   return (targets, shared, blockedBy) => {
     const allowed =
@@ -1249,7 +1249,7 @@ export function sourceGuard(
         blockedBy === undefined ? targets : [...targets, blockedBy],
         shared,
       );
-      if (conflict) report(conflict);
+      onRefusal(conflict);
     }
     return allowed;
   };

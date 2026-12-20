@@ -20,7 +20,7 @@ import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
-import { uncertainCommandWindowMs } from "../src/tools/media/downloads.js";
+import { downloadReasons, uncertainCommandWindowMs } from "../src/tools/media/downloads.js";
 import { fixTitle } from "../src/tools/media/fix.js";
 import { readStatus } from "../src/tools/media/status.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -1918,6 +1918,110 @@ describe("Lidarr album import", () => {
         expect(onlyOutcome(await importAll(target, tokens)).error?.code).toBe("conflict");
       }
       expect(target.commands).toHaveLength(1);
+    },
+  );
+
+  it.each(["running", "lost", "missing"] as const)(
+    "keeps a fix moving past ten files reserved by a sibling album (%s)",
+    async (reply) => {
+      const blocked = Array.from({ length: 10 }, (_, i) => ({
+        ...queueRows[0],
+        id: 600 + i,
+        downloadId: `blocked-${String(i)}`,
+      }));
+      const grouped = [730, 731].map((id) => ({
+        ...queueRows[0],
+        id,
+        downloadId: "multi",
+      }));
+      const queue: Row[] = [...blocked.slice(0, 2), ...grouped, ...blocked.slice(2)];
+      const sources: Record<string, readonly Row[]> = {
+        library: [
+          {
+            ...row(6, { album: 65, release: 205, tracks: [11076] }),
+            path: "/media/example/SHARED.flac",
+            downloadId: null,
+          },
+        ],
+        "example-download-1": [row(4)],
+      };
+      for (const { downloadId } of blocked) {
+        sources[downloadId] = [
+          { ...row(3, { download: downloadId }), path: "/media/example/shared.flac" },
+        ];
+      }
+      let first = true;
+      const target = stub(byDownload(sources), undefined, {
+        queue,
+        get command() {
+          return first && reply === "lost" ? ("lost" as const) : ("accepted" as const);
+        },
+        commandList: () =>
+          reply === "missing" ? [] : [{ id: 77, name: "ManualImport", status: "started" }],
+      });
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      expect((await importAll(target, tokens)).status).toBe(reply === "lost" ? "error" : "ok");
+      first = false;
+      const fix = () => fixTitle(mediaContext(target), album);
+      const held = { action: "none", reason: downloadReasons.sourceInUse };
+      const multiple = { action: "none", reason: downloadReasons.severalEntries };
+      const verifyRecovery = (result: Awaited<ReturnType<typeof fix>>) => {
+        if (reply === "running") expect(result.errors).toEqual([]);
+        else
+          expect(result.errors).toMatchObject([
+            {
+              code: "conflict",
+              recoverable: reply === "missing",
+              remediation: expect.stringMatching(
+                reply === "missing" ? /missing.*restart/i : /unanswered.*restart/i,
+              ),
+            },
+          ]);
+      };
+
+      // Nine ordinary refusals plus one grouped download fill the report.
+      // Recovery for the skipped file holds must still be visible.
+      const beforeFailures = queue.length;
+      queue.push(
+        ...Array.from({ length: 9 }, (_, i) => ({
+          ...queueRows[0],
+          id: 800 + i,
+          downloadId: `failed-${String(i)}`,
+          trackedDownloadState: "importFailed",
+        })),
+        { ...queueRows[0] },
+      );
+      const full = await fix();
+      expect(full.remaining).toBe(1);
+      expect(full.downloads).toMatchObject([
+        multiple,
+        ...Array.from({ length: 9 }, () => ({
+          action: "none",
+          reason: downloadReasons.importFailed,
+        })),
+      ]);
+      verifyRecovery(full);
+      expect(target.commands).toHaveLength(1);
+
+      queue.splice(beforeFailures, 9);
+      const result = await fix();
+      expect(result.remaining).toBe(0);
+      expect(result.downloads).toMatchObject([
+        held,
+        held,
+        multiple,
+        ...Array.from({ length: 6 }, () => held),
+        { action: "import_started" },
+      ]);
+      verifyRecovery(result);
+      expect(target.commands).toHaveLength(2);
+      expect(target.commands[1]).toMatchObject({ files: [{ path: row(4).path }] });
+      expect(target.requests.some((request) => request.startsWith("DELETE"))).toBe(false);
     },
   );
 

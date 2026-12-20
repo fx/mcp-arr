@@ -417,6 +417,45 @@ describe("media_fix for an album", () => {
     },
   );
 
+  it("warns about omitted holds in the scoped queue without reading omitted downloads", async () => {
+    instance.loseWriteAnswers(true);
+    await fix();
+    instance.loseWriteAnswers(false);
+    const status = () => readStatus(context(), { kind: "album", id: albumMbid });
+    staged.queue = Array.from({ length: 10 }, (_, i) => ({
+      ...queueRow(600 + i, { download: `healthy-${String(i)}`, state: "downloading" }),
+      status: "downloading",
+      trackedDownloadStatus: "ok",
+    }));
+    const omitted = [
+      queueRow(703, { download: "regrouped" }),
+      queueRow(501, { download: "regrouped" }),
+      queueRow(704, { download: "import", state: "importBlocked" }),
+    ];
+    staged.queue.push(...omitted.map((row) => ({ ...row, albumId: 65 })));
+    expect((await status()).warnings.join(" ")).not.toContain("restart");
+    const reads = instance.requests.length;
+    staged.queue.splice(10, 3, ...omitted.slice(0, 2));
+    const regrouped = await status();
+    expect(regrouped.downloads_total).toBe(11);
+    expect(regrouped.downloads).toHaveLength(10);
+    expect(regrouped.warnings.filter((warning) => warning.includes("restart"))).toHaveLength(1);
+
+    staged.queue.push(...omitted.slice(2));
+    const both = await status();
+    expect(both.downloads_total).toBe(12);
+    expect(both.warnings.filter((warning) => warning.includes("restart"))).toHaveLength(1);
+    staged.queue.splice(10, 2);
+    const opposite = await status();
+    expect(opposite.warnings.join(" ")).toMatch(/replacement.*restart/i);
+    expect(
+      instance.requests
+        .slice(reads)
+        .filter(({ route }) => route === "manualimport" || route === "queue"),
+    ).toEqual([]);
+    expect(writes()).toEqual(["DELETE queue/501"]);
+  });
+
   it("gives no restart advice to concurrent callers replacing an unrelated download", async () => {
     instance.loseWriteAnswers(true);
     await fix();

@@ -199,6 +199,10 @@ function dueWithin(
   return best;
 }
 
+function warnAboutHold(warnings: string[], error: MediaError | undefined): void {
+  if (error && !warnings.includes(error.remediation)) warnings.push(error.remediation);
+}
+
 /**
  * Judges a download as `media_fix` would, except that a failure to check an
  * import's files makes its remedy `none` here rather than failing the read:
@@ -218,8 +222,7 @@ async function judgeForStatus(
   const claimed = pendingAction(context, download);
   // A regrouped download can also have an import, which takes precedence in its state.
   const conflict = downloadConflict(context, download);
-  const recovery = conflict?.error;
-  if (recovery && !warnings.includes(recovery.remediation)) warnings.push(recovery.remediation);
+  warnAboutHold(warnings, conflict?.error);
   if (conflict && claimed === undefined) {
     return { state: "stuck", remedy: "none", reason: conflict.reason };
   }
@@ -232,9 +235,7 @@ async function judgeForStatus(
     complete: siblings.complete,
     claimRefusal: whole ? context.claims.refusal(download.key) : undefined,
     snapshot,
-    reserve: sourceGuard(context, download.key, "check", ({ remediation }) => {
-      if (!warnings.includes(remediation)) warnings.push(remediation);
-    }),
+    reserve: sourceGuard(context, download.key, "check", (error) => warnAboutHold(warnings, error)),
   };
   try {
     return await judgeDownload(adapter, kind, mediaId, download, claimed, guard);
@@ -906,6 +907,12 @@ async function titleStatus(
         downloadLabel(kind, download, parts, warnings),
       ),
     );
+  }
+  // The list is capped but a hold on an omitted download may still need
+  // attention. Use the scoped queue and refreshed claims alone, without
+  // scanning the files or re-reading the queue for any omitted download.
+  for (const download of downloads.slice(maxListedEntries)) {
+    warnAboutHold(warnings, downloadConflict(context, download)?.error);
   }
   const cut = bounded(reported, downloads.length);
 

@@ -85,6 +85,7 @@ interface FixScope extends QueueScope {
 }
 
 type Outcome = Pick<FixedDownload, "action" | "reason">;
+type Attempt = Outcome | { readonly held: string };
 
 function none(reason: string): Outcome {
   return { action: "none", reason };
@@ -263,11 +264,11 @@ async function replace(
   return { action: "replaced" };
 }
 
-function refusedDownload(scope: FixScope, download: Download, reason: string): Outcome {
+function refusedDownload(scope: FixScope, download: Download, reason: string): Attempt {
   // A concurrent write may have lost its reply since the first read.
   const conflict = downloadConflict(scope.context, download);
   if (conflict?.error) scope.errors.push(conflict.error);
-  return none(reason);
+  return conflict ? { held: reason } : none(reason);
 }
 
 /**
@@ -283,7 +284,7 @@ function refusedDownload(scope: FixScope, download: Download, reason: string): O
  * taken effect keeps it, waiting on that outcome. Either is reported as this
  * download's outcome.
  */
-async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
+async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
   const key = download.key;
@@ -318,10 +319,14 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     }
     // An import claims every movie, episode or album it is for, with the download's
     // own claim, before the library is asked whether they have a file.
+    let held = false;
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
       others: importingOthers(context, downloads, current),
       complete: !fresh.truncated,
-      reserve: sourceGuard(context, key, "reserve", (error) => scope.errors.push(error)),
+      reserve: sourceGuard(context, key, "reserve", (error) => {
+        held = profileFor(application).downloadScope.kind === "download";
+        if (error) scope.errors.push(error);
+      }),
     });
     if (judgement.state !== "stuck") {
       claims.release(key);
@@ -362,7 +367,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     }
 
     claims.release(key);
-    return none(judgement.reason);
+    return held ? { held: judgement.reason } : none(judgement.reason);
   } catch (error) {
     claims.release(key);
     scope.errors.push(mediaErrorFor(kind, error));
@@ -440,24 +445,16 @@ export async function fixTitle(
   } catch (error) {
     return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
   }
-  const stuck: Download[] = [];
-  const retained = new Map<Download, string>();
-  const errors: MediaError[] = [];
-  for (const download of downloads) {
-    const conflict = downloadConflict(context, download);
-    if (conflict) {
-      retained.set(download, conflict.reason);
-      if (conflict.error) errors.push(conflict.error);
-    } else if (classifyDownload(download, undefined).state === "stuck") stuck.push(download);
-  }
-  // A temporary hold can consume the same slot on every call, too.
-  // Give these holds spare slots, keeping actions and reports in queue order.
-  const selected = new Set([...stuck, ...retained.keys()].slice(0, maxListedEntries));
-  const considered = downloads.filter((download) => selected.has(download));
+  const candidates = downloads
+    .map((download) => ({ download, conflict: downloadConflict(context, download) }))
+    .filter(
+      ({ download, conflict }) =>
+        conflict || classifyDownload(download, undefined).state === "stuck",
+    );
 
   const warnings: string[] = truncated ? [truncatedQueueWarning] : [];
   let parts: UnitParts | undefined;
-  if (label !== undefined && considered.length > 0) {
+  if (label !== undefined && candidates.length > 0) {
     try {
       parts = partsOf(await units.read(adapter.client, record));
     } catch {
@@ -472,14 +469,36 @@ export async function fixTitle(
     kind,
     mediaId: queue?.mediaId ?? record.id,
     includes: (row) => queue?.includes(row) ?? false,
-    // Even a full batch of independent work must disclose the held downloads.
-    errors,
+    errors: [],
   };
+  // File reservations are known only after a scan. Walk the bounded queue
+  // until ten non-held downloads have had a turn. Keep recovery information
+  // in queue order, including holds that will not fit in the report.
+  const attempts: { download: Download; result: Attempt }[] = [];
+  let slots = maxListedEntries;
+  let remaining = 0;
+  for (const { download, conflict } of candidates) {
+    if (conflict) {
+      attempts.push({ download, result: { held: conflict.reason } });
+      if (conflict.error) scope.errors.push(conflict.error);
+    } else if (slots === 0) {
+      remaining++;
+    } else {
+      const result = await fixOne(scope, download);
+      attempts.push({ download, result });
+      if (!("held" in result)) slots--;
+    }
+  }
+
+  // Only spare slots go to holds. Keep the original queue order.
   const outcomes: FixedDownload[] = [];
-  for (const download of considered) {
+  for (const { download, result } of attempts) {
+    if ("held" in result) {
+      if (slots === 0) continue;
+      slots--;
+    }
+    const outcome = "held" in result ? none(result.held) : result;
     const episodes = downloadLabel(kind, download, parts, warnings);
-    const reason = retained.get(download);
-    const outcome = reason === undefined ? await fixOne(scope, download) : none(reason);
     outcomes.push({
       ...(resolved.title === undefined ? {} : { title: resolved.title }),
       ...(episodes === undefined ? {} : { episodes }),
@@ -490,7 +509,7 @@ export async function fixTitle(
   return {
     ...named,
     downloads: outcomes,
-    remaining: Math.max(0, stuck.length - maxListedEntries),
+    remaining,
     warnings,
     errors: distinctErrors(scope.errors),
   };
