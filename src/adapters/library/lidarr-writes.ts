@@ -20,6 +20,7 @@ import { parseUpstream, upstreamId } from "./parse.js";
 export const lidarrWriteRoutes = {
   /** Sets the monitoring of several albums in one request. */
   albumMonitor: "album/monitor",
+  trackFileBulk: "trackfile/bulk",
 } as const;
 
 const albumRecordSchema = z.looseObject({ id: upstreamId, monitored: z.boolean() });
@@ -184,4 +185,43 @@ export async function findAlbum(
     }
   }
   return undefined;
+}
+
+/**
+ * The files a removal can delete. Match the album locally too, since the
+ * query alone cannot prove ownership. A missing owner or a repeated file id
+ * makes the selection ambiguous, so refuse the entire read.
+ */
+const trackFilesSchema = z
+  .array(
+    z.object({
+      id: upstreamId.positive(),
+      albumId: upstreamId.positive(),
+    }),
+  )
+  .refine((files) => new Set(files.map((file) => file.id)).size === files.length);
+
+export async function readAlbumTrackFileIds(
+  client: UpstreamClient,
+  application: MediaApplication,
+  albumId: number,
+): Promise<readonly number[]> {
+  const route = lidarrRoutes.trackFile;
+  const files = parseUpstream(
+    trackFilesSchema,
+    await client.get(route, { albumId }),
+    application,
+    route,
+  );
+  return files.filter((file) => file.albumId === albumId).map((file) => file.id);
+}
+
+/** Lidarr deletes each named file synchronously before the bulk request returns. */
+export async function deleteTrackFiles(
+  client: UpstreamClient,
+  ids: readonly number[],
+): Promise<void> {
+  if (ids.length > 0) {
+    await client.delete(lidarrWriteRoutes.trackFileBulk, undefined, { trackFileIds: [...ids] });
+  }
 }

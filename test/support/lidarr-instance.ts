@@ -60,6 +60,8 @@ export interface LidarrInstance {
   artists(): readonly Json[];
   albums(): readonly Json[];
   trackFiles(): readonly Json[];
+  /** Stop the next bulk deletion with an error after deleting this many files. */
+  failBulkDeletionAfter(count: number): void;
   /** Clears an artist's add options, as Lidarr does once its first scan has applied them. */
   settle(artistId: number): void;
   /** Puts add options back on an artist, as an add that has not yet been applied leaves them. */
@@ -171,6 +173,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   const writes: LidarrRequest[] = [];
   const failures: { failure: LidarrFailure; remaining: number }[] = [];
   let monitoredOnly: readonly number[] | undefined;
+  let bulkLimit: number | undefined;
   let loseAnswers = false;
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
@@ -387,6 +390,30 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       }
       writes.push(request);
       settleWrite(response, 202, changed.map(albumResource));
+      return;
+    }
+
+    if (method === "DELETE" && route === "trackfile/bulk" && isRecord(body)) {
+      const ids = Array.isArray(body.trackFileIds) ? body.trackFileIds : [];
+      if (ids.length === 0) {
+        refuse(response, "trackFileIds are required");
+        return;
+      }
+      // A synchronous deletion can stop part way through its list.
+      const limit = bulkLimit;
+      bulkLimit = undefined;
+      for (const [position, id] of ids.entries()) {
+        if (limit !== undefined && position >= limit) {
+          send(response, 500, { message: "Unable to delete the file" });
+          return;
+        }
+        const index = trackFiles.findIndex((file) => file.id === id);
+        if (index >= 0) {
+          trackFiles.splice(index, 1);
+        }
+      }
+      writes.push(request);
+      settleWrite(response, 200, {});
       return;
     }
 
@@ -638,6 +665,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     artists: () => artists,
     albums: () => albums,
     trackFiles: () => trackFiles,
+    failBulkDeletionAfter(count) {
+      bulkLimit = count;
+    },
     settle(artistId) {
       const artist = artistById(artistId);
       if (artist !== undefined) {

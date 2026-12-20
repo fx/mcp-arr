@@ -170,12 +170,11 @@ export interface UpstreamClient {
   /**
    * Removes an upstream resource. Only a mutation adapter may call this.
    *
-   * It carries no body, because none of these APIs reads one on a delete: what
-   * is removed is named by the route, and the flags that change what a delete
-   * means — the queue's removal precedence, most consequentially — are query
-   * parameters an adapter authors explicitly.
+   * A single resource is named by the route. Only a bulk route that names
+   * the records in its body, such as Lidarr's track-file deletion, is sent
+   * one. Flags remain explicit query parameters.
    */
-  delete(path: string, query?: UpstreamQuery): Promise<unknown>;
+  delete(path: string, query?: UpstreamQuery, body?: UpstreamBody): Promise<unknown>;
 }
 
 /**
@@ -531,8 +530,8 @@ export function createUpstreamClient(options: UpstreamClientOptions): UpstreamCl
       };
     },
 
-    delete(path: string, query?: UpstreamQuery): Promise<unknown> {
-      return send("DELETE", path, query, undefined);
+    delete(path: string, query?: UpstreamQuery, body?: UpstreamBody): Promise<unknown> {
+      return send("DELETE", path, query, body);
     },
   };
 }

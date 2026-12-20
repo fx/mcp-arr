@@ -586,7 +586,7 @@ function titleRecordOfAdd(route: KindProfile) {
 }
 
 /** The metadata identifier of the title a child candidate nests, where it names one. */
-function parentIdOf(route: KindProfile, candidate: LookupCandidate): string | undefined {
+export function parentIdOf(route: KindProfile, candidate: LookupCandidate): string | undefined {
   const child = mediaApplicationProfiles[route.application].childAdd;
   const nested = child === undefined ? undefined : candidate.resource[child.parentResource];
   const id =
@@ -721,7 +721,7 @@ async function decideChild(
  * settled-artist guard reads, and the one an add under it sends — once it has
  * finished applying its own add and names the metadata id it is claimed by.
  */
-async function settledTitle(
+export async function settledTitle(
   adapter: ApplicationAdapter,
   kind: DeclaredKind,
   titleKind: TitleRecordKind,
@@ -741,6 +741,7 @@ async function settledTitle(
   }
   const stored = field === undefined ? undefined : title.value[field];
   if (
+    title.value.id !== id ||
     hasPendingAddOptions(title.value) ||
     typeof stored !== "string" ||
     canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)

@@ -9,6 +9,7 @@ import {
   recordApplications,
 } from "../../adapters/library/changes.js";
 import { lidarrEmptyMetadataProfile } from "../../adapters/library/lidarr.js";
+import { deleteTrackFiles, readAlbumTrackFileIds } from "../../adapters/library/lidarr-writes.js";
 import type {
   CalendarEvent,
   LookupResult,
@@ -26,6 +27,7 @@ import {
   readEpisodeStates,
   readRecordTitleByExternalId,
   readRecordTitleById,
+  readRecordTitles,
 } from "../../adapters/library/titles.js";
 import {
   episodesOf,
@@ -219,7 +221,14 @@ export type KindAddShape =
  * How a title of a kind leaves the library: its record is deleted, or, for a
  * record its application would re-create, it stops being monitored.
  */
-export type KindRemoval = { readonly as: "delete" } | { readonly as: "unmonitor" };
+export type KindRemoval =
+  | { readonly as: "delete"; readonly files: "before_answer" | "after_answer" }
+  | {
+      readonly as: "unmonitor";
+      readonly parent: TitleRecordKind;
+      files(client: UpstreamClient, id: number): Promise<readonly number[]>;
+      deleteFiles(client: UpstreamClient, ids: readonly number[]): Promise<void>;
+    };
 
 export interface KindProfile<TId extends TitleId = TitleId> {
   readonly application: MediaApplication;
@@ -420,7 +429,7 @@ const movie: PublishedKindProfile = declareKind("movie", "radarr", ({ served }) 
   describeScope: () => "",
   addOptions: () => ({ monitor: "all" }),
   add: { as: "title", record: movieRecord },
-  removal: { as: "delete" },
+  removal: { as: "delete", files: "before_answer" },
   qualityAxis: profileResolution,
   settings: kindSettings.movie,
   // An entry is filed under a movie only when it names one; any other record
@@ -515,7 +524,8 @@ const series: PublishedKindProfile = declareKind("series", "sonarr", ({ served, 
     // The form defaults the choice to every episode, so it is always stated.
     addOptions: (request) => ({ monitor: own(request) ? request.episodes : "all" }),
     add: { as: "title", record: "series" },
-    removal: { as: "delete" },
+    // Preserve the published series result until its own change updates it.
+    removal: { as: "delete", files: "before_answer" },
     qualityAxis: profileResolution,
     settings: kindSettings.series,
     recordOf: (media) => episodeOf(media)?.seriesId,
@@ -636,6 +646,23 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     },
     library: {
       ...titleRecordLibrary(record),
+      // An artist missing its MusicBrainz id could be the requested one.
+      // Never mistake an unreadable or ambiguous library for an absence.
+      read: async (client, id) => {
+        const titles = await readRecordTitles(client, record);
+        const wanted = metadataIdOf(id);
+        const matches = titles.filter((title) => title.externalId === wanted);
+        if (
+          titles.some((title) => title.externalId === undefined || title.id <= 0) ||
+          matches.length > 1
+        ) {
+          throw new UpstreamError("unexpected-response", {
+            application: profile.application,
+            operation: record,
+          });
+        }
+        return matches[0];
+      },
       // Asked for by its id, bounded, as its lookup can leave it unmarked.
       heldUnmarked: async (client, ids) => {
         const findTitle = profile.findTitle;
@@ -668,7 +695,7 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     // only future albums is published with the kind.
     addOptions: () => ({ monitor: "all", monitorNewItems: "all" }),
     add: { as: "title", record },
-    removal: { as: "delete" },
+    removal: { as: "delete", files: profile.recordFileDeletion },
     settings: kindSettings.artist,
     // Any but the reserved empty one, which would hold none of its albums.
     metadataProfiles: (profiles) =>
@@ -728,7 +755,12 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
   add: { as: "child", record: "album", parent: titleRecordOf[profile.application] },
   // Never a deletion of the album, which the application would re-create at
   // its artist's next refresh.
-  removal: { as: "unmonitor" },
+  removal: {
+    as: "unmonitor",
+    parent: titleRecordOf[profile.application],
+    files: (client, id) => readAlbumTrackFileIds(client, profile.application, id),
+    deleteFiles: deleteTrackFiles,
+  },
   settings: kindSettings.album,
   // The reserved empty one, as Lidarr's own client gives an artist an album
   // add creates: it holds the albums added to it and nothing else.
@@ -850,7 +882,8 @@ function shapedAsItsRecord({ application, record, add, removal }: KindProfile): 
     add.record === record &&
     add.parent === titleRecordOf[application] &&
     levelOf(mediaApplicationProfiles[application], record) !== undefined &&
-    removal.as === "unmonitor"
+    removal.as === "unmonitor" &&
+    removal.parent === add.parent
   );
 }
 

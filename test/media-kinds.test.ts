@@ -756,7 +756,7 @@ describe("several kinds on one application", () => {
     expect(
       kindsServedElsewhere({
         ...declared,
-        artist: { ...musicKindProfiles.artist, removal: { as: "unmonitor" } },
+        artist: { ...musicKindProfiles.artist, removal: musicKindProfiles.album.removal },
         album: { ...musicKindProfiles.album, add: { as: "title", record: "artist" } },
       }),
     ).toEqual(["artist", "album"]);

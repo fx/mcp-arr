@@ -225,7 +225,7 @@ describe("the artist kind", () => {
 
   it("is added as a title of its own, following every album, and deleted to remove it", () => {
     expect(artist.add).toEqual({ as: "title", record: "artist" });
-    expect(artist.removal).toEqual({ as: "delete" });
+    expect(artist.removal).toEqual({ as: "delete", files: "after_answer" });
     expect(artist.addOptions({ kind: "movie", id: 1 })).toEqual({
       monitor: "all",
       monitorNewItems: "all",
@@ -360,7 +360,7 @@ describe("the album kind", () => {
   it("is added below its artist, and removed by no longer being monitored", () => {
     expect(album.record).toBe("album");
     expect(album.add).toEqual({ as: "child", record: "album", parent: "artist" });
-    expect(album.removal).toEqual({ as: "unmonitor" });
+    expect(album.removal).toMatchObject({ as: "unmonitor", parent: "artist" });
     expect(album.addOptions({ kind: "movie", id: 1 })).toEqual({
       monitor: "all",
       monitorNewItems: "none",
