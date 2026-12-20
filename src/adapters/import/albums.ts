@@ -468,6 +468,7 @@ async function heldTracksChanged(
       client,
       application,
       group.albumId,
+      named.patch.mediaId,
       named.patch.releaseId,
       group.members.flatMap((member) => member.patch.trackIds),
       recheckSelection,
@@ -784,11 +785,12 @@ export async function submitAlbumImport(
   groups: readonly AlbumGroupRequest[],
   importMode: ImportMode,
   options?: {
-    readonly wholeDownload: JudgedDownload;
-    readonly confirmQueue: () => Promise<boolean>;
     readonly onDispatch: () => void;
     readonly onReply: () => void;
-  },
+  } & (
+    | { readonly wholeDownload: JudgedDownload; readonly confirmQueue: () => Promise<boolean> }
+    | { readonly wholeDownload?: never; readonly confirmQueue?: never }
+  ),
 ): Promise<AlbumSubmission> {
   // Whatever stops the validation — a refusal, a timeout, an unreadable
   // answer — stops it before the command, so nothing was sent.
@@ -815,11 +817,11 @@ export async function submitAlbumImport(
   try {
     response = await client.post(route, command);
   } catch (error) {
-    // A 500 or an unreadable success counts as a reply. Transport failures
-    // and gateway errors can leave the POST in flight at the instance.
+    // Only an unreadable success counts as a reply. A proxy can send any
+    // 5xx, including 500, while the POST is still in flight at the instance.
     if (isUpstreamError(error) && error.kind === "unexpected-response") {
       const { status } = error;
-      if (status === 500 || (status !== undefined && status >= 200 && status < 300)) {
+      if (status !== undefined && status >= 200 && status < 300) {
         options?.onReply();
       }
     }
@@ -854,6 +856,8 @@ const heldTrackSchema = z.object({
 });
 
 const albumReleasesSchema = z.object({
+  id: upstreamId,
+  artistId: upstreamId,
   releases: z.array(z.object({ id: upstreamId, monitored: z.unknown() })).nullish(),
 });
 
@@ -897,6 +901,7 @@ export async function readHeldTracks(
   client: UpstreamClient,
   application: MediaApplication,
   albumId: number,
+  mediaId: number,
   releaseId: number,
   mapped: readonly number[],
   recheckSelection = false,
@@ -908,8 +913,11 @@ export async function readHeldTracks(
     throw new UnservedOperationError(application, "reading an album's tracks");
   }
   const route = `${album.route}/${String(albumId)}`;
-  const readReleases = async () =>
-    parseUpstream(albumReleasesSchema, await client.get(route), application, route).releases ?? [];
+  // A moved album is outside the artist reservation even if its tracks still match.
+  const readReleases = async () => {
+    const record = parseUpstream(albumReleasesSchema, await client.get(route), application, route);
+    return record.id === albumId && record.artistId === mediaId ? (record.releases ?? []) : [];
+  };
   const listed = await readReleases();
   if (listed.length > maxAlbumReleases) {
     return { status: "too_many_releases" };
