@@ -831,6 +831,45 @@ describe("Lidarr deletions", () => {
     expect(downloadClaims.size).toBe(0);
   });
 
+  it("refuses album deletion until an import releases that album", async () => {
+    const album = await albumRecord(albumTwo);
+    const { downloadClaims } = context.state;
+    const owner = "lidarr\u0000id:held";
+    downloadClaims.tryClaim(owner);
+    downloadClaims.tryClaimTargets(owner, ["lidarr\u0000album:64"], folderTarget("lidarr", 17));
+    const args = {
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    };
+    expect(errorCode(await change(args))).toBe("conflict");
+    expect(sent("DELETE", "album/64")).toEqual([]);
+    downloadClaims.release(owner);
+    expect((await change(args)).status).toBe("ok");
+    expect(downloadClaims.size).toBe(0);
+  });
+
+  it("warns about lost album deletion answers even on receipt replay", async () => {
+    const album = await albumRecord(albumTwo);
+    const args = {
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    };
+    lidarr.loseWriteAnswers(true);
+    const lost = await change(args);
+    const warnings = lost.applications[0]?.items?.[0]?.warnings;
+    expect(warnings).toEqual([
+      expect.stringMatching(/may.*background.*Wait.*album.*new files.*deleted/u),
+    ]);
+    expect((await change(args)).applications[0]?.items?.[0]?.warnings).toEqual(warnings);
+    expect(sent("DELETE", "album/64")).toHaveLength(1);
+  });
+
   it("reports an artist's file deletion as requested and unconfirmed, in the plan, the result, and the receipt", async () => {
     const artist = await artistRecord();
     const planned = await change({
@@ -857,6 +896,9 @@ describe("Lidarr deletions", () => {
     expect(item?.warnings).toEqual([
       "the record was removed; deletion of its files was requested and is unconfirmed",
       "the application skips deleting this artist's files when its folder is, or contains, another artist's folder",
+      expect.stringMatching(
+        /Wait for folder deletion.*artist.*reusing the folder.*new files.*deleted/u,
+      ),
     ]);
     expect(JSON.stringify(applied)).not.toMatch(/files (were|are) deleted/u);
 
@@ -1059,6 +1101,7 @@ describe("Lidarr deletions", () => {
     );
     expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([
       "the record was removed; deletion of its files was requested and is unconfirmed",
+      expect.stringMatching(/Wait.*album.*new files.*deleted/u),
     ]);
   });
 

@@ -13,10 +13,13 @@ import { checkFreeSpaceTogether, compileCorrections } from "../adapters/import/c
 import type { ImportMode } from "../adapters/import/execute.js";
 import type { MediaApplication } from "../adapters/library/model.js";
 import { mediaApplicationProfiles } from "../adapters/media-application.js";
+import { folderTarget } from "../state/download-claims.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { createToolError } from "./errors.js";
+import { createToolError, toolErrorForThrown, toolErrorProvesNoEffect } from "./errors.js";
 import { type CandidateReferenceContext, resolveCandidateReference } from "./import-references.js";
 import { projectJob } from "./jobs.js";
+import { reserveImportTarget } from "./media/downloads.js";
+import { declaredKindProfiles } from "./media/kinds.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
 import { maxBulkItems } from "./schemas/common.js";
@@ -316,6 +319,7 @@ export async function albumImportPreconditions(
     invocation.adapter.client,
     application,
     albumId,
+    first.retained.mediaId,
     first.retained.releaseId,
     selected.flatMap((member) => member.retained.trackIds),
   );
@@ -512,17 +516,66 @@ export const albumImportHandler = async (
     };
   }
 
-  const submission = await submitAlbumImport(
-    invocation.adapter.client,
-    context.application,
-    [context.group],
-    context.importMode,
+  // Every validated member belongs to the same album and artist. Reserve
+  // both before the sender revalidates the group, through command completion.
+  const { clock, downloadClaims: claims } = invocation.state;
+  const { application, album } = context;
+  const owner = await reserveImportTarget(
+    { clock, claims },
+    invocation.adapter,
+    declaredKindProfiles.album.units.claimKey(album.albumId),
+    folderTarget(application, album.mediaId),
   );
+  if (owner === undefined) {
+    return {
+      status: "ok",
+      unattempted: createToolError({
+        code: "conflict",
+        application,
+        message: `${application}: the album or artist folder could not be reserved, so the import was not sent`,
+      }),
+    };
+  }
+  let attemptedAt: number | undefined;
+  const retain = (commandId?: string) =>
+    claims.markPending(owner, {
+      application,
+      action: "import",
+      kind: "album",
+      mediaId: album.mediaId,
+      unitIds: context.group.members.flatMap((member) => member.patch.trackIds),
+      attemptedAt: attemptedAt ?? clock.now(),
+      commandId,
+    });
+  let submission: Awaited<ReturnType<typeof submitAlbumImport>>;
+  try {
+    submission = await submitAlbumImport(
+      invocation.adapter.client,
+      application,
+      [context.group],
+      context.importMode,
+      {
+        onDispatch: () => {
+          attemptedAt = clock.now();
+        },
+      },
+    );
+  } catch (error) {
+    if (
+      attemptedAt === undefined ||
+      toolErrorProvesNoEffect(toolErrorForThrown(error, application).code)
+    ) {
+      claims.release(owner);
+    } else {
+      retain();
+    }
+    throw error;
+  }
   if (submission.status !== "ok") {
-    // Nothing was sent: every refusal and every failure to validate happens
-    // before the command is built, so a retry may run.
+    claims.release(owner);
     return { status: "ok", unattempted: submission.error };
   }
+  retain(submission.command.upstreamId);
 
   const record = invocation.state.jobs.project({
     application: context.application,

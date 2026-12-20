@@ -16,7 +16,7 @@ import {
 import { toolErrorProvesNoEffect } from "../errors.js";
 import { parentIdOf, settledTitle } from "./add.js";
 import type { MediaContext } from "./context.js";
-import { reserveRemovalTarget } from "./downloads.js";
+import { reserveImportTarget } from "./downloads.js";
 import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
 import {
   type DeclaredKind,
@@ -86,12 +86,12 @@ export async function removeTitle(
       }
       // An import of any album shares this folder. Take it exclusively
       // without serializing imports of different albums with each other.
-      const release = await reserveRemovalTarget(
+      const owner = await reserveImportTarget(
         context,
         adapter,
         folderTarget(route.application, record.id),
       );
-      if (release === undefined) return failed(mediaError(kind, "conflict"), named);
+      if (owner === undefined) return failed(mediaError(kind, "conflict"), named);
       try {
         return await deleteTitle(
           request,
@@ -101,7 +101,7 @@ export async function removeTitle(
           request.deleteFiles ? () => noteFolderDeletion(context.titleLocks, key) : undefined,
         );
       } finally {
-        release();
+        context.claims.release(owner);
       }
     });
   }
@@ -316,12 +316,12 @@ async function removeChild(
     }
     // Imports claim an album independently of its artist. Hold that same
     // target from before the first file read through monitoring confirmation.
-    const release = await reserveRemovalTarget(context, adapter, route.units.claimKey(record.id));
-    if (release === undefined) return failed(mediaError(kind, "conflict"), named);
+    const owner = await reserveImportTarget(context, adapter, route.units.claimKey(record.id));
+    if (owner === undefined) return failed(mediaError(kind, "conflict"), named);
     try {
       return await unmonitor(request, named, adapter, record, removal);
     } finally {
-      release();
+      context.claims.release(owner);
     }
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
@@ -369,17 +369,23 @@ async function unmonitor(
       files = await removal.files(client, record.id);
       await removal.deleteFiles(client, files);
     } catch (error) {
-      if (files.length > 0) {
+      const failure = mediaErrorFor(kind, error);
+      if (files.length > 0 && !toolErrorProvesNoEffect(failure.code)) {
         try {
           const left = new Set(await removal.files(client, record.id));
           if (files.some((id) => !left.has(id))) {
             return incompleteDeletion(named);
           }
         } catch {
-          // No evidence of a partial deletion. Return the original error.
+          return {
+            ...failed(failure, named),
+            warnings: [
+              `Some files may already have been deleted. This call did not stop monitoring. ${retryDeletion}`,
+            ],
+          };
         }
       }
-      return failed(mediaErrorFor(kind, error), named);
+      return failed(failure, named);
     }
 
     // Other clients can still add files during a successful deletion

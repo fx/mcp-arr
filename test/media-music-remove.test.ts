@@ -464,9 +464,25 @@ describe("album removal", () => {
     let reads = 0;
     lidarr.answerRead("trackfile", () => (++reads === 1 ? lidarr.trackFiles() : [{ id: 404 }]));
     lidarr.failBulkDeletionAfter(2);
-    expect((await removeAlbum()).errors).toMatchObject([{ code: "unexpected_response" }]);
+    const result = await removeAlbum();
+    expect(result.errors).toMatchObject([{ code: "unexpected_response" }]);
+    expect(result.warnings).toEqual([
+      expect.stringMatching(/may.*deleted.*did not stop monitoring.*Retry.*remaining files/u),
+    ]);
+    expect(result.files_deleted).toBeUndefined();
     expect(monitored()).toBe(true);
     expect(writes()).toMatchObject([{ route: "trackfile/bulk" }]);
+  });
+
+  it("does not warn about file loss when the bulk deletion was rejected", async () => {
+    let reads = 0;
+    lidarr.answerRead("trackfile", () => (++reads === 1 ? lidarr.trackFiles() : [{ id: 404 }]));
+    lidarr.fail({ method: "DELETE", route: "trackfile/bulk", status: 401, body: {} });
+    expect(await removeAlbum()).toMatchObject({
+      warnings: [],
+      errors: [{ code: "upstream_authentication" }],
+    });
+    expect(monitored()).toBe(true);
   });
 
   it("refuses a record without a MusicBrainz id", async () => {

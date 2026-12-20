@@ -93,7 +93,8 @@ import {
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
-import { reserveRemovalTarget } from "./media/downloads.js";
+import { reserveImportTarget } from "./media/downloads.js";
+import { declaredKindProfiles } from "./media/kinds.js";
 import type {
   ClaimReader,
   OperationHandler,
@@ -213,8 +214,10 @@ interface ItemsContext {
  * that name the same resource share one request and report its one outcome.
  */
 interface PendingRequest {
-  /** A title removal excludes imports, and only a file deletion affects later adds. */
-  readonly folder?: { readonly target: string; readonly deletion: string | undefined } | undefined;
+  /** Exclude imports while deleting the record. Only folder deletion affects artist adds. */
+  readonly importTarget?: string | undefined;
+  readonly deletingFolder?: string | undefined;
+  readonly reuseWarning?: string | undefined;
   readonly path: string;
   readonly send: (client: UpstreamClient) => Promise<unknown>;
 }
@@ -2063,16 +2066,24 @@ async function readDeletePreconditions(
     // Two references naming the same record ask for one deletion, not two: the
     // second request would find nothing and report a failure for a record this
     // call had just removed itself.
+    const reserve = profile.importUnit === "album";
+    const reuseWarning =
+      reserve && unconfirmedFiles
+        ? child
+          ? "Wait for file deletion to finish before re-adding this album or importing its files. Otherwise, new files could be deleted."
+          : "Wait for folder deletion to finish before re-adding this artist or reusing the folder. Otherwise, new files there could be deleted."
+        : undefined;
     if (!requests.has(resourcePath)) {
       requests.set(resourcePath, {
         path: resourcePath,
-        folder:
-          !child && profile.recordFileDeletion === "after_answer"
-            ? {
-                target: folderTarget(application, resource.id),
-                deletion: unconfirmedFiles ? titleClaim(profile, resource) : undefined,
-              }
-            : undefined,
+        importTarget: !reserve
+          ? undefined
+          : child
+            ? declaredKindProfiles.album.units.claimKey(resource.id)
+            : folderTarget(application, resource.id),
+        deletingFolder:
+          reuseWarning !== undefined && !child ? titleClaim(profile, resource) : undefined,
+        reuseWarning,
         send: (client) =>
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),
       });
@@ -2085,6 +2096,7 @@ async function readDeletePreconditions(
       appliedWarnings: [
         choices.deleteFiles ? unconfirmedFileDeletion : filesLeftOnDisk,
         ...deletionCaveats(profile, checked.value, choices, unconfirmedFiles),
+        ...(reuseWarning === undefined ? [] : [reuseWarning]),
       ],
     });
     selectedKinds.add(checked.value);
@@ -3293,17 +3305,18 @@ async function applyRequests(
   let unresolved: ToolError | undefined;
   let dispatched = 0;
 
-  const folders = new Map<string, string>();
+  const folders = new Set<string>();
+  const uncertain = new Map<string, string>();
   for (const request of context.requests) {
-    let release: (() => void) | undefined;
-    if (request.folder !== undefined) {
+    let owner: string | undefined;
+    if (request.importTarget !== undefined) {
       const { clock, downloadClaims } = invocation.state;
-      release = await reserveRemovalTarget(
+      owner = await reserveImportTarget(
         { clock, claims: downloadClaims },
         invocation.adapter,
-        request.folder.target,
+        request.importTarget,
       );
-      if (release === undefined) {
+      if (owner === undefined) {
         failures.set(
           request.path,
           conflict(
@@ -3330,14 +3343,17 @@ async function applyRequests(
         unresolved = failure;
       }
     } finally {
-      release?.();
+      if (owner !== undefined) invocation.state.downloadClaims.release(owner);
     }
     const failure = failures.get(request.path);
-    if (
-      request.folder?.deletion !== undefined &&
-      (failure === undefined || !toolErrorProvesNoEffect(failure.code))
-    ) {
-      folders.set(request.path, request.folder.deletion);
+    if (failure === undefined || !toolErrorProvesNoEffect(failure.code)) {
+      if (request.deletingFolder !== undefined) folders.add(request.deletingFolder);
+      if (failure !== undefined && request.reuseWarning !== undefined) {
+        uncertain.set(
+          request.path,
+          `File deletion may be running in the background. ${request.reuseWarning}`,
+        );
+      }
     }
   }
 
@@ -3349,16 +3365,15 @@ async function applyRequests(
       return itemOutcome(item.reference, item.error, []);
     }
     const failure = item.requestPath === undefined ? undefined : failures.get(item.requestPath);
+    const warning = item.requestPath === undefined ? undefined : uncertain.get(item.requestPath);
     return itemOutcome(
       item.reference,
       failure,
       failure === undefined
         ? [...(item.warnings ?? []), ...(item.appliedWarnings ?? [])]
-        : item.requestPath !== undefined && folders.has(item.requestPath)
-          ? [
-              "File deletion may be running in the background. Wait for folder deletion to finish before reusing the folder.",
-            ]
-          : [],
+        : warning === undefined
+          ? []
+          : [warning],
     );
   });
 

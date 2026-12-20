@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ApplicationId } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
+import { maxDownloadClaims } from "../src/state/download-claims.js";
 import type { TitleLocks } from "../src/state/title-locks.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
@@ -1350,6 +1351,21 @@ describe("arr_library_change disclosure", () => {
 });
 
 describe("arr_library_change delete_media", () => {
+  it("does not reserve album import capacity for a series deletion", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
+    for (let i = 0; i < maxDownloadClaims; i++)
+      state.downloadClaims.tryClaim(`sonarr\u0000id:${i}`);
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [series.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+    expect(result.status).toBe("ok");
+    expect(writes("sonarr")).toMatchObject([{ method: "DELETE", route: "series/14" }]);
+  });
+
   it("plans a deletion, discloses what goes with it, and sends nothing", async () => {
     const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
 
