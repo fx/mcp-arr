@@ -680,6 +680,16 @@ export type AlbumSubmission =
   | { readonly status: "unattempted"; readonly error: ToolError; readonly failed?: true };
 
 /**
+ * A 500 or an unreadable success counts as a reply. A transport or gateway
+ * failure may leave an album import or replacement in flight at the instance.
+ */
+export function hasAlbumWriteReply(error: unknown): boolean {
+  if (!isUpstreamError(error) || error.kind !== "unexpected-response") return false;
+  const { status } = error;
+  return status === 500 || (status !== undefined && status >= 200 && status < 300);
+}
+
+/**
  * Submits one `ManualImport` of whole albums, after validating each exactly
  * as it is sent; any refusal sends nothing. This is the only function that
  * sends a `ManualImport` to an application that imports by album, and the
@@ -722,14 +732,7 @@ export async function submitAlbumImport(
   try {
     response = await client.post(route, command);
   } catch (error) {
-    // A 500 or an unreadable success counts as a reply. Transport failures
-    // and gateway errors can leave the POST in flight at the instance.
-    if (isUpstreamError(error) && error.kind === "unexpected-response") {
-      const { status } = error;
-      if (status === 500 || (status !== undefined && status >= 200 && status < 300)) {
-        options?.onReply();
-      }
-    }
+    if (hasAlbumWriteReply(error)) options?.onReply();
     throw error;
   }
   options?.onReply();

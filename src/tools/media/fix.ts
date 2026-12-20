@@ -1,9 +1,14 @@
 import { profileFor, readQueueForMedia } from "../../adapters/activity/media.js";
 import { compileQueueTransition } from "../../adapters/activity/transitions.js";
-import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/albums.js";
+import {
+  type AlbumSubmission,
+  hasAlbumWriteReply,
+  submitAlbumImport,
+} from "../../adapters/import/albums.js";
 import { submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
+import { isUpstreamError } from "../../http/errors.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -21,6 +26,8 @@ import {
   pendingAction,
   queueScopeOf,
   refreshPending,
+  replacementRecovery,
+  unansweredReplacement,
 } from "./downloads.js";
 import {
   distinctErrors,
@@ -208,11 +215,8 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
  * leaves whether it took effect unknown.
  *
  * A refusal that proves nothing was done is thrown for {@link fixOne} to
- * release. A lost answer, or one that could not be read, may follow a removal
- * that happened, and a download whose removal has not yet shown in the queue
- * still looks stuck; so the claim is kept, waiting on that replacement, until
- * a complete read of the title's queue shows the download gone or the hold
- * bound passes — the same rule an import whose answer was lost is held by.
+ * release. A whole-download replacement without a direct reply can
+ * outlive the queue row, so the claim lasts for this process.
  */
 async function replace(
   scope: FixScope,
@@ -229,20 +233,38 @@ async function replace(
     if (toolErrorProvesNoEffect(failure.code)) {
       throw error;
     }
+    const { application } = declaredKindProfiles[kind];
+    const whole = profileFor(application).downloadScope.kind === "download";
+    // A 404 on a specific queue entry is also a direct reply.
+    const replied =
+      hasAlbumWriteReply(error) || (isUpstreamError(error) && error.kind === "not-found");
     context.claims.markPending(key, {
       action: "replace",
-      application: declaredKindProfiles[kind].application,
+      application,
+      albumReplyAt: whole && replied ? context.clock.elapsedMs() : undefined,
       kind,
       queueItemId,
       attemptedAt,
       mediaId,
       unitIds: [],
     });
-    scope.errors.push(failure);
+    scope.errors.push(whole && !replied ? { ...failure, ...unansweredReplacement } : failure);
     return none(fixReasons.replaceUncertain);
   }
   context.claims.release(key);
   return { action: "replaced" };
+}
+
+function refusedDownload(scope: FixScope, download: Download, reason: string): Outcome {
+  const recovery = replacementRecovery(scope.context, download);
+  if (recovery) {
+    scope.errors.push({
+      code: "conflict",
+      message: "An unanswered replacement prevents this change.",
+      ...recovery,
+    });
+  }
+  return none(reason);
 }
 
 /**
@@ -264,7 +286,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
   const key = download.key;
   const attempt = claims.tryClaim(key);
   if (attempt !== "claimed") {
-    return none(claimReasons[attempt]);
+    return refusedDownload(scope, download, claimReasons[attempt]);
   }
 
   const application = declaredKindProfiles[kind].application;
@@ -289,7 +311,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     // A retained entry may belong to a different claim after an id change.
     if (pendingAction(context, current) !== undefined) {
       claims.release(key);
-      return none(fixReasons.alreadyFixing);
+      return refusedDownload(scope, current, fixReasons.alreadyFixing);
     }
     // An import claims every movie, episode or album it is for, with the download's
     // own claim, before the library is asked whether they have a file.
