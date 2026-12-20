@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createAdapterRegistry } from "../src/adapters/registry.js";
 import { parseEnvironment } from "../src/config/environment.js";
+import { maxCheckedTextLength } from "../src/http/secrets.js";
 import { systemClock } from "../src/state/clock.js";
 import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createTitleLocks } from "../src/state/title-locks.js";
@@ -34,6 +35,35 @@ function publish(text: string): string | undefined {
 }
 
 describe("publishedText", () => {
+  it("withholds a normalized key before the title length bound can expose a prefix", () => {
+    const registry = createAdapterRegistry(
+      parseEnvironment({
+        RADARR_URL: "https://radarr.example.invalid",
+        RADARR_API_KEY: "dead\u200bbeef",
+        SONARR_URL: "https://sonarr.example.invalid",
+        SONARR_API_KEY: "other  key",
+      }),
+    );
+    const configured = { ...context, registry };
+    expect(publishedText(configured, "Example deadbeef Title")).toBeUndefined();
+    expect(publishedText(configured, "Example other\tkey Title")).toBeUndefined();
+    expect(publishedText(configured, `${"x ".repeat(98)}deadbeef`)).toBeUndefined();
+    expect(publishedText(configured, "Example DEADBEEF Title")).toBe("Example DEADBEEF Title");
+    expect(publishedText(configured, "Example dead\u200bbeef Title")).toBe(
+      "Example [redacted key] Title",
+    );
+  });
+
+  it("marks an ordinary key split near the title length bound without exposing its prefix", () => {
+    const text = `${"x ".repeat(96)}Plain-Key\u200b-Value-77`;
+    expect(publish(text)).not.toContain("Plain");
+    expect(publish(text.toUpperCase())).not.toContain("PLAIN");
+  });
+
+  it("withholds a title too long for the configured key check", () => {
+    expect(publish("x".repeat(maxCheckedTextLength + 1))).toBeUndefined();
+  });
+
   it("redacts a URL whole whichever part of it the key is", () => {
     for (const text of [
       `https://${key}:private-password@internal.example/path`,

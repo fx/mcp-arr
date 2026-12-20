@@ -417,6 +417,26 @@ describe("media_status for an album", () => {
     }
   });
 
+  it("withholds titles containing another source's normalized key across music results", async () => {
+    const configured = createMediaContext({ fetch }, noMediaDefaults, {
+      ...lidarrInstanceEnvironment(instance),
+      RADARR_URL: "https://radarr.example.invalid",
+      RADARR_API_KEY: "dead\u200bbeef",
+    });
+    instance.patchAlbum(albumId, { title: "Example deadbeef Album" });
+    const request = { kind: "album", id: albumMbid } as const;
+    const reported = await readStatus(configured, request);
+    expect(reported.downloads).toHaveLength(1);
+    for (const result of [
+      reported,
+      await searchAgain(configured, request),
+      await fixTitle(configured, request),
+    ]) {
+      expect(result.errors).toEqual([]);
+      expect(JSON.stringify(result)).not.toContain("deadbeef");
+    }
+  });
+
   it("answers an album the library holds unmonitored as not in it, reading no queue", async () => {
     instance.patchAlbum(albumId, { monitored: false });
     const reported = await status();

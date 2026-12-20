@@ -170,6 +170,22 @@ describe("music ids carrying a configured key", () => {
 });
 
 describe("finding music", () => {
+  it("withholds a normalized key in a held album title across find and add", async () => {
+    const configured = createMediaContext({ fetch }, defaults, {
+      ...lidarrInstanceEnvironment(lidarr),
+      RADARR_URL: "https://radarr.example.invalid",
+      RADARR_API_KEY: "dead\u200bbeef",
+    });
+    lidarr.patchAlbum(heldAlbumId, { title: "Example deadbeef Album" });
+    const found = await findTitles(configured, { text: heldAlbum, kind: "album" });
+    const added = await add("album", heldAlbum, configured);
+    expect(found.errors).toEqual([]);
+    expect(found.titles).toEqual([]);
+    expect(added.outcome).toBe("already_in_library");
+    expect(added.title).toBeUndefined();
+    expect(writesSince(0)).toEqual([]);
+  });
+
   it("searches each music kind by name through its own lookup, naming an album with its artist", async () => {
     for (const kind of ["artist", "album"] as const) {
       const before = lidarr.requests.length;

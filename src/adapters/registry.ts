@@ -83,6 +83,8 @@ export interface AdapterRegistry {
    * cannot be published at all. See {@link withholdSecrets}.
    */
   withholdSecrets(text: string, marker?: string): string | undefined;
+  /** The clients' case-sensitive, normalized check against all configured keys. */
+  carriesConfiguredKey(text: string): boolean;
   /** Whether a case-insensitive metadata id contains a configured key, even after normalization. */
   idCarriesConfiguredKey(id: string): boolean;
 }
@@ -261,6 +263,10 @@ export function createAdapterRegistry(
 
     withholdSecrets(text: string, marker?: string): string | undefined {
       return withholdSecrets(text, secrets, marker);
+    },
+
+    carriesConfiguredKey(text) {
+      return carriesSecret(text, secrets);
     },
 
     idCarriesConfiguredKey(id) {
