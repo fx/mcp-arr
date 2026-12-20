@@ -84,7 +84,7 @@ import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError } from "../http/errors.js";
 import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { titleLockKey } from "../state/title-locks.js";
+import { titleLockKey, withAddingChild } from "../state/title-locks.js";
 import {
   createToolError,
   type ToolError,
@@ -676,6 +676,7 @@ function effect(
 
 /** A record added on its own below its title, and the title as the read found it. */
 interface ChildAdd {
+  readonly parentId: string;
   readonly profile: MediaChildAddProfile;
   readonly parent: ChildAddParent;
   /** The title's name, as the plan discloses it. */
@@ -804,7 +805,7 @@ async function readChildParent(
 
   return {
     ok: true,
-    child: { profile: childProfile, parent, parentTitle },
+    child: { profile: childProfile, parent, parentTitle, parentId: nested.id },
     claim: titleLockKey(profile.record.kind, nested.id),
     observation: {
       // Keyed by the id's canonical form, so the same artist spelled
@@ -3475,10 +3476,18 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
             application.value,
             addMediaPayload(application.value, context.candidate, context.request),
           )
-        : await createChildRecord(
-            invocation.adapter.client,
-            child.profile.kind,
-            child.profile.payload(context.candidate, child.parent, context.request),
+        : await withAddingChild(
+            invocation.state.titleLocks,
+            {
+              key: titleLockKey(child.profile.kind, context.candidate.metadataId),
+              parentId: child.parentId,
+            },
+            () =>
+              createChildRecord(
+                invocation.adapter.client,
+                child.profile.kind,
+                child.profile.payload(context.candidate, child.parent, context.request),
+              ),
           );
     return {
       status: "ok",

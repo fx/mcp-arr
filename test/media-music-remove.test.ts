@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MediaDefaults } from "../src/config/environment.js";
+import { addingParents } from "../src/state/title-locks.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
-import { addingParents, addTitle } from "../src/tools/media/add.js";
+import { addTitle } from "../src/tools/media/add.js";
 import type { MediaContext } from "../src/tools/media/context.js";
 import { mediaToolDefinitions } from "../src/tools/media/definitions.js";
 import { removeTitle } from "../src/tools/media/remove.js";
@@ -49,6 +50,13 @@ afterEach(async () => {
 function removeAlbum(deleteFiles = true) {
   return removeTitle(context, { kind: "album", id: album, deleteFiles });
 }
+
+const retryDeletion = "Retry the removal to delete any remaining files before stopping monitoring.";
+const incompleteDeletion = {
+  code: "partial_failure",
+  message: "Some or all requested files are gone. This call did not stop monitoring.",
+  remediation: retryDeletion,
+};
 
 function expectNoFilesDeleted(result: Awaited<ReturnType<typeof removeAlbum>>) {
   expect(result).toMatchObject({ outcome: "removed", files_deleted: false, errors: [] });
@@ -236,7 +244,7 @@ describe("album removal", () => {
     expect(monitored()).toBe(true);
     lidarr.failBulkDeletionAfter(3);
     const partial = await removeAlbum();
-    expect(partial.errors).toMatchObject([{ code: "partial_failure" }]);
+    expect(partial.errors).toMatchObject([incompleteDeletion]);
     expect(partial.files_deleted).toBeUndefined();
     expect(monitored()).toBe(true);
     expect(files()).toEqual([407, 408, 409, 410]);
@@ -257,7 +265,7 @@ describe("album removal", () => {
   it("keeps monitoring when a bulk delete answer is lost, then finishes without a second deletion", async () => {
     lidarr.loseWriteAnswers(true);
     const failed = await removeAlbum();
-    expect(failed.errors).toMatchObject([{ code: "partial_failure" }]);
+    expect(failed.errors).toMatchObject([incompleteDeletion]);
     expect(monitored()).toBe(true);
     expect(files()).toEqual([]);
     // The unmonitoring answer is lost too, but the library confirms that write.
@@ -269,7 +277,10 @@ describe("album removal", () => {
     lidarr.fail({ method: "PUT", route: "album/monitor", status: 500, body: {}, times: 1 });
     expect(await removeAlbum()).toMatchObject({
       files_deleted: true,
-      errors: [{ code: "partial_failure" }, { code: "unexpected_response" }],
+      errors: [
+        { code: "partial_failure", remediation: retryDeletion },
+        { code: "unexpected_response" },
+      ],
     });
     expect(monitored()).toBe(true);
     expect(files()).toEqual([]);
@@ -366,7 +377,7 @@ describe("album removal", () => {
     lidarr.answerRead("trackfile", () => (++reads === 2 ? [{ id: 404 }] : lidarr.trackFiles()));
     const failed = await removeAlbum();
     expect(failed.outcome).toBeUndefined();
-    expect(failed.errors[0]).toMatchObject({ code: "partial_failure", recoverable: true });
+    expect(failed.errors[0]).toMatchObject({ ...incompleteDeletion, recoverable: true });
     expect(monitored()).toBe(true);
     expect(files()).toEqual([]);
     expect(writes()).toMatchObject([{ route: "trackfile/bulk" }]);
@@ -463,6 +474,37 @@ describe("album removal", () => {
     expect(held).toEqual([1]);
     lidarr.settle(17);
     expect((await removeAlbum()).outcome).toBe("not_in_library");
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "confirms album absence after a disappearing artist (initially held: %s)",
+    async (held) => {
+      if (!held) {
+        lidarr.answerRead("album", () => []);
+        lidarr.answerRead("album/lookup", () => [
+          { title: "Example", foreignAlbumId: album, artist: { foreignArtistId: artist } },
+        ]);
+      }
+      lidarr.fail({ method: "GET", route: "artist/17", status: 404, body: {} });
+      let confirmed = false;
+      lidarr.onRequest(({ route }) => {
+        if (route === "artist/17") {
+          lidarr.answerRead("album", () => {
+            confirmed = true;
+            return [];
+          });
+        }
+      });
+      expect(await removeAlbum()).toMatchObject({ outcome: "not_in_library", errors: [] });
+      expect(confirmed).toBe(true);
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  it("does not infer album absence from an artist 404 alone", async () => {
+    lidarr.fail({ method: "GET", route: "artist/17", status: 404, body: {} });
+    expect((await removeAlbum()).errors).toMatchObject([{ code: "unexpected_response" }]);
     expect(writes()).toEqual([]);
   });
 
@@ -632,7 +674,7 @@ describe("adds and removals of one artist", () => {
       },
       parent,
     );
-    expect(addingParents(context, "album", id)).toEqual([]);
+    expect(addingParents(context.titleLocks, "album", id)).toEqual([]);
     expect(added.outcome).toBe("added");
     expect(refused.errors).toMatchObject([{ code: "conflict" }]);
     expect(writes()).toMatchObject([{ route: "album" }]);
@@ -647,7 +689,7 @@ describe("adds and removals of one artist", () => {
     const observed: string[][] = [];
     lidarr.onRequest((request) => {
       if (request.route !== "album/lookup") return;
-      observed.push(addingParents(context, "album", id));
+      observed.push(addingParents(context.titleLocks, "album", id));
       if (observed.length === 2) {
         lidarr.fail({
           method: "GET",
@@ -660,7 +702,7 @@ describe("adds and removals of one artist", () => {
     const failed = await addTitle(context, { kind: "album", id });
     expect(failed.errors).toMatchObject([{ code: "metadata_unavailable" }]);
     expect(observed).toEqual([[], [parent]]);
-    expect(addingParents(context, "album", id)).toEqual([]);
+    expect(addingParents(context.titleLocks, "album", id)).toEqual([]);
     expect(writes()).toEqual([]);
   });
 

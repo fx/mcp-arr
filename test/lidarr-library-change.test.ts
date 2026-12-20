@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type TitleLocks, titleLockKey } from "../src/state/title-locks.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
+import { removeTitle } from "../src/tools/media/remove.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
@@ -10,6 +11,7 @@ import {
   lidarrInstanceEnvironment,
   startLidarrInstance,
 } from "./support/lidarr-instance.js";
+import { createMediaContext } from "./support/media.js";
 import { createTestToolContext, fixtureRoot } from "./support/tool-context.js";
 
 /**
@@ -2951,6 +2953,39 @@ describe("adding a Lidarr artist", () => {
 });
 
 describe("adding a Lidarr album of a new artist", () => {
+  it("lets removal wait for the artist when metadata goes down during an album add", async () => {
+    const environment = lidarrInstanceEnvironment(lidarr);
+    const { state } = context;
+    const media = {
+      ...createMediaContext({ fetch: globalThis.fetch }, undefined, environment),
+      titleLocks: state.titleLocks,
+    };
+    let removal: ReturnType<typeof removeTitle> | undefined;
+    const adding = createTestToolContext({
+      environment,
+      state,
+      fetch: async (input, init) => {
+        if (init.method === "POST" && new URL(input).pathname.endsWith("/album")) {
+          lidarr.fail({ method: "GET", route: "album/lookup", status: 503, body: {} });
+          // Let the removal reach the artist claim (or finish without it) before the create lands.
+          const run = state.titleLocks.run;
+          const queued = new Promise<void>((resolve) => {
+            state.titleLocks.run = (key, action) => {
+              if (key === titleLockKey("artist", newAlbumArtist)) resolve();
+              return run(key, action);
+            };
+          });
+          removal = removeTitle(media, { kind: "album", id: newAlbum, deleteFiles: true });
+          await Promise.race([queued, removal]);
+        }
+        return fetch(input, init);
+      },
+    });
+    expect((await change(await addArgs(newAlbum, "album"), adding)).status).toBe("ok");
+    expect((await removal)?.errors).toMatchObject([{ code: "conflict" }]);
+    expect(sent("PUT", "album/monitor")).toEqual([]);
+  });
+
   it("sends the album monitored, nesting its artist monitored with only that album to monitor", async () => {
     for (const monitor of ["none", "all", "future", "missing", "existing", "latest", "first"]) {
       // A fresh library for each choice, so each add is of a new artist.

@@ -183,7 +183,7 @@ export const downloadReasons = {
   unmatchedTrack: "A file could not be matched to a track and release.",
   trackHasFile: "The library already has a file for a track it would import.",
   tracksUnknown: "The library could not confirm the tracks and files on this release.",
-  albumBeingFixed: "Another download for the same album is being fixed.",
+  albumBeingFixed: "Another call is already changing this album.",
   albumImporting: "Another download for the same album is being imported.",
   otherRelease: "A file is matched to a release other than the one selected for its album.",
   tooManyReleases: "Its album has more releases than can be checked in one call.",
@@ -712,6 +712,16 @@ async function confirmAlbumImport(
   }
   if (!guard.reserve([units.claimKey(albumId)])) {
     return { ok: false, reason: downloadReasons.albumBeingFixed };
+  }
+
+  // A removal could have finished between resolving this album and
+  // reserving its target. Check monitoring again under the reservation.
+  const route = declaredKindProfiles[kind];
+  if (
+    route.removal.as === "unmonitor" &&
+    !(await route.library.heldOf(client, [albumId])).has(albumId)
+  ) {
+    return { ok: false, reason: downloadReasons.stateChanged };
   }
 
   const tracks = scan.items.flatMap((candidate) => candidate.context.trackIds ?? []);

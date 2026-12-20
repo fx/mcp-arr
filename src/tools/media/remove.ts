@@ -4,10 +4,17 @@ import type { LibraryTitle } from "../../adapters/library/titles.js";
 import { mediaApplicationProfiles } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import { isUpstreamError } from "../../http/errors.js";
-import { isUnheld, runWithClaims, titleLockKey, unheld } from "../../state/title-locks.js";
+import {
+  addingParents,
+  isUnheld,
+  runWithClaims,
+  titleLockKey,
+  unheld,
+} from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
-import { addingParents, parentIdOf, settledTitle } from "./add.js";
+import { parentIdOf, settledTitle } from "./add.js";
 import type { MediaContext } from "./context.js";
+import { refreshPending } from "./downloads.js";
 import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
 import {
   type DeclaredKind,
@@ -151,27 +158,37 @@ async function deleteTitle(
 }
 
 /**
- * A missing record can still be created or monitored by its parent's pending
- * setup. Check the known parent under its claim just as an add does.
+ * Even a missing album can still be created by its artist's pending setup.
+ * If that artist disappeared, only a fresh album read proves absence.
  */
-async function checkAbsentParent(
+async function checkParent(
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  named: Named,
   removal: ChildRemoval,
   parentId: string,
-): Promise<MediaError | undefined> {
-  const { application } = declaredKindProfiles[kind];
-  const find = mediaApplicationProfiles[application].findTitle;
-  if (find === undefined) {
-    return mediaError(kind, "unsupported_capability");
-  }
+  recordId?: number,
+): Promise<MediaError | "absent" | undefined> {
+  const { kind, id } = named;
+  const { application, library } = declaredKindProfiles[kind];
   try {
-    const parent = await find(adapter.client, application, parentId);
-    if (parent === undefined) {
+    let parentRecord = recordId;
+    if (parentRecord === undefined) {
+      const find = mediaApplicationProfiles[application].findTitle;
+      if (find === undefined) {
+        return mediaError(kind, "unsupported_capability");
+      }
+      parentRecord = (await find(adapter.client, application, parentId))?.id;
+      if (parentRecord === undefined) {
+        return undefined;
+      }
+    }
+    const title = await settledTitle(adapter, kind, removal.parent, parentRecord, parentId);
+    if (!("error" in title)) {
       return undefined;
     }
-    const title = await settledTitle(adapter, kind, removal.parent, parent.id, parentId);
-    return "error" in title ? title.error : undefined;
+    return title.missing && (await library.read(adapter.client, id)) === undefined
+      ? "absent"
+      : title.error;
   } catch (error) {
     return mediaErrorFor(kind, error);
   }
@@ -193,7 +210,7 @@ async function removeChild(
   if (!first.ok) {
     return failed(first.error);
   }
-  const parents = new Set(addingParents(context, kind, id));
+  const parents = new Set(addingParents(context.titleLocks, kind, id));
   if (first.record !== undefined) {
     const parentId = first.record.parent?.externalId;
     if (parentId === undefined) {
@@ -226,7 +243,7 @@ async function removeChild(
     const { record, adapter } = resolved;
     const named = namedTitle(kind, id, resolved.title);
     if (record === undefined) {
-      for (const parentId of addingParents(context, kind, id)) {
+      for (const parentId of addingParents(context.titleLocks, kind, id)) {
         parents.add(parentId);
       }
       const missing = unheld(
@@ -237,8 +254,8 @@ async function removeChild(
         return missing;
       }
       for (const parentId of parents) {
-        const error = await checkAbsentParent(adapter, kind, removal, parentId);
-        if (error !== undefined) {
+        const error = await checkParent(adapter, named, removal, parentId);
+        if (error !== undefined && error !== "absent") {
           return failed(error, named);
         }
       }
@@ -253,9 +270,9 @@ async function removeChild(
     if (missing !== undefined) {
       return missing;
     }
-    const title = await settledTitle(adapter, kind, removal.parent, parent.id, parent.externalId);
-    if ("error" in title) {
-      return failed(title.error, named);
+    const checked = await checkParent(adapter, named, removal, parent.externalId, parent.id);
+    if (checked !== undefined) {
+      return checked === "absent" ? absent(named) : failed(checked, named);
     }
     try {
       if (!route.library.held(record)) {
@@ -264,9 +281,41 @@ async function removeChild(
     } catch (error) {
       return failed(mediaErrorFor(kind, error), named);
     }
-    return unmonitor(request, named, adapter, record, removal);
+    // Imports claim an album independently of its artist. Hold that same
+    // target from before the first file read through monitoring confirmation.
+    await refreshPending(context, adapter);
+    const { claims } = context;
+    const owner = `${route.application}\u0000remove:${record.id}`;
+    if (claims.tryClaim(owner) !== "claimed") {
+      return failed(mediaError(kind, "conflict"), named);
+    }
+    try {
+      if (!claims.tryClaimTargets(owner, [route.units.claimKey(record.id)])) {
+        return failed(mediaError(kind, "conflict"), named);
+      }
+      return await unmonitor(request, named, adapter, record, removal);
+    } finally {
+      claims.release(owner);
+    }
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
+}
+
+const retryDeletion = "Retry the removal to delete any remaining files before stopping monitoring.";
+
+function incompleteDeletion(named: Named, ...errors: MediaError[]): DeclaredRemoveResult {
+  return {
+    ...named,
+    warnings: [],
+    errors: [
+      {
+        ...mediaError(named.kind, "partial_failure"),
+        message: "Some or all requested files are gone. This call did not stop monitoring.",
+        remediation: retryDeletion,
+      },
+      ...errors,
+    ],
+  };
 }
 
 /**
@@ -298,7 +347,7 @@ async function unmonitor(
         try {
           const left = new Set(await removal.files(client, record.id));
           if (files.some((id) => !left.has(id))) {
-            return failed(mediaError(kind, "partial_failure"), named);
+            return incompleteDeletion(named);
           }
         } catch {
           // No evidence of a partial deletion. Return the original error.
@@ -307,19 +356,21 @@ async function unmonitor(
       return failed(mediaErrorFor(kind, error), named);
     }
 
-    // Imports do not take this claim. A new file can arrive during a
-    // successful deletion or after an empty listing. Keep monitoring on
+    // Other clients can still add files during a successful deletion
+    // or after an empty listing. Keep monitoring on
     // until a fresh listing shows no files, so a retry can remove the rest.
     try {
       if ((await removal.files(client, record.id)).length > 0) {
-        return failed(mediaError(kind, files.length > 0 ? "partial_failure" : "conflict"), named);
+        return files.length > 0
+          ? incompleteDeletion(named)
+          : failed(mediaError(kind, "conflict"), named);
       }
     } catch (error) {
       const failure = mediaErrorFor(kind, error);
       if (files.length === 0) {
         return failed(failure, named);
       }
-      return { ...named, warnings: [], errors: [mediaError(kind, "partial_failure"), failure] };
+      return incompleteDeletion(named, failure);
     }
   }
 
@@ -362,7 +413,7 @@ async function unmonitor(
       {
         ...mediaError(kind, "partial_failure"),
         message: "The files were deleted, but removal from the library could not be confirmed.",
-        remediation: "Retry the call to finish the removal.",
+        remediation: retryDeletion,
       },
       failure,
     ],

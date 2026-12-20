@@ -40,6 +40,45 @@ export function titleLockKey(kind: string, id: MetadataId): string {
   return `${kind}:${canonicalMetadataId(id)}`;
 }
 
+/**
+ * A child being added may have no library record yet. Allow a concurrent
+ * removal to discover its parent's claim even if the metadata service goes
+ * down. A hint exists only inside the claim, in this workflow's lock scope.
+ */
+export interface AddingChild {
+  readonly key: string;
+  parentId: string | undefined;
+}
+
+const addingChildren = new WeakMap<TitleLocks, Set<AddingChild>>();
+
+export function addingParents(locks: TitleLocks, kind: string, id: MetadataId): string[] {
+  const key = titleLockKey(kind, id);
+  return Array.from(addingChildren.get(locks) ?? []).flatMap((child) =>
+    child.key === key && child.parentId !== undefined ? [child.parentId] : [],
+  );
+}
+
+/** Publish the parent only while its claim is held, through the last write. */
+export async function withAddingChild<T>(
+  locks: TitleLocks,
+  child: AddingChild,
+  action: () => Promise<T>,
+): Promise<T> {
+  const adding = addingChildren.get(locks) ?? new Set<AddingChild>();
+  if (child.parentId !== undefined) {
+    addingChildren.set(locks, adding);
+    adding.add(child);
+  }
+  try {
+    return await action();
+  } finally {
+    if (adding.delete(child) && adding.size === 0) {
+      addingChildren.delete(locks);
+    }
+  }
+}
+
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
 

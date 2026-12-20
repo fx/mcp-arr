@@ -23,12 +23,15 @@ import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaDefaults, MediaKindDefaults } from "../../config/environment.js";
 import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
+import { isUpstreamError } from "../../http/errors.js";
 import {
+  type AddingChild,
   isUnheld,
   runWithClaims,
   titleLockKey,
   type Unheld,
   unheld,
+  withAddingChild,
 } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
@@ -597,25 +600,6 @@ export function parentIdOf(route: KindProfile, candidate: LookupCandidate): stri
 }
 
 /**
- * A child being added may have no library record yet. Allow a concurrent
- * removal to discover its parent's claim even if the metadata service goes
- * down. A hint exists only inside the claim, in this workflow's lock scope.
- */
-interface AddingChild {
-  readonly key: string;
-  parentId: string | undefined;
-}
-
-const addingChildren = new WeakMap<MediaContext["titleLocks"], Set<AddingChild>>();
-
-export function addingParents(context: MediaContext, kind: DeclaredKind, id: TitleId): string[] {
-  const key = titleLockKey(kind, id);
-  return Array.from(addingChildren.get(context.titleLocks) ?? []).flatMap((child) =>
-    child.key === key && child.parentId !== undefined ? [child.parentId] : [],
-  );
-}
-
-/**
  * Adds a record below a title — an album — under the claim of the title it is
  * filed under, read from the lookup first and confirmed under the claim: a
  * candidate that names another title by then takes that title's claim once
@@ -639,12 +623,7 @@ async function addChild(
   };
   const keys = child.parentId === undefined ? [] : [titleLockKey(parent, child.parentId)];
   const run = await runWithClaims(context.titleLocks, keys, async (held) => {
-    const adding = addingChildren.get(context.titleLocks) ?? new Set<AddingChild>();
-    if (child.parentId !== undefined) {
-      addingChildren.set(context.titleLocks, adding);
-      adding.add(child);
-    }
-    try {
+    return withAddingChild(context.titleLocks, child, async () => {
       const read = await readCandidate(adapter, kind, request.id);
       if (!read.ok) {
         return failed(read.error);
@@ -660,11 +639,7 @@ async function addChild(
       child.parentId = parentId;
       const missing = unheld(held, [titleLockKey(parent, parentId)]);
       return missing ?? (await decideChild(context, adapter, request, candidate, parentId, held));
-    } finally {
-      if (adding.delete(child) && adding.size === 0) {
-        addingChildren.delete(context.titleLocks);
-      }
-    }
+    });
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
 }
@@ -763,28 +738,31 @@ export async function settledTitle(
   metadataId: string,
 ): Promise<
   | { readonly resource: UpstreamResource; readonly warnings: readonly string[] }
-  | { readonly error: MediaError }
+  | { readonly error: MediaError; readonly missing?: boolean }
 > {
   const route = declaredKindProfiles[kind];
   const field = mediaApplicationProfiles[route.application].childAdd?.parentMetadataIdField;
-  const title = await attempt(kind, () =>
-    readRecordResource(adapter.client, route.application, titleKind, id),
-  );
-  if (!title.ok) {
-    return { error: title.error };
+  let title: UpstreamResource;
+  try {
+    title = await readRecordResource(adapter.client, route.application, titleKind, id);
+  } catch (error) {
+    return {
+      error: mediaErrorFor(kind, error),
+      missing: isUpstreamError(error) && error.kind === "not-found",
+    };
   }
-  const stored = field === undefined ? undefined : title.value[field];
+  const stored = field === undefined ? undefined : title[field];
   if (
-    title.value.id !== id ||
-    hasPendingAddOptions(title.value) ||
+    title.id !== id ||
+    hasPendingAddOptions(title) ||
     typeof stored !== "string" ||
     canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)
   ) {
     return { error: mediaError(kind, "conflict") };
   }
   return {
-    resource: title.value,
-    warnings: title.value.monitored === false ? [unmonitoredParentWarning] : [],
+    resource: title,
+    warnings: title.monitored === false ? [unmonitoredParentWarning] : [],
   };
 }
 

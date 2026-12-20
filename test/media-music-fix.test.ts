@@ -8,6 +8,7 @@ import {
 } from "../src/tools/media/downloads.js";
 import { notInLibraryError } from "../src/tools/media/errors.js";
 import { type DeclaredFixResult, fixReasons, fixTitle } from "../src/tools/media/fix.js";
+import { removeTitle } from "../src/tools/media/remove.js";
 import {
   type LidarrInstance,
   lidarrInstanceEnvironment,
@@ -173,14 +174,17 @@ afterEach(async () => {
   await instance.close();
 });
 
-function fix(kind: "artist" | "album" = "album") {
-  const context = createMediaContext(
+function media() {
+  return createMediaContext(
     { fetch: (input, init) => fetch(input, init) },
     noMediaDefaults,
     lidarrInstanceEnvironment(instance),
     { claims, clock },
   );
-  return fixTitle(context, { kind, id: kind === "album" ? albumMbid : artistMbid });
+}
+
+function fix(kind: "artist" | "album" = "album") {
+  return fixTitle(media(), { kind, id: kind === "album" ? albumMbid : artistMbid });
 }
 
 /** What was done to each download, without the title every one of them names. */
@@ -504,6 +508,49 @@ describe("media_fix importing an album", () => {
       { path: "/media/example", freeSpace: 1e12, totalSpace: 2e12 },
     ]);
     instance.answerReprocess((rows) => redecide(scan, rows));
+  });
+
+  const remove = () => removeTitle(media(), { kind: "album", id: albumMbid, deleteFiles: true });
+
+  it("refuses removal until a pending import finishes and then releases the target", async () => {
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    expect((await remove()).errors).toMatchObject([{ code: "conflict", recoverable: true }]);
+    expect(sent("GET", "trackfile")).toEqual([]);
+    expect(sent("PUT", "album/monitor")).toEqual([]);
+    instance.replaceCommands([]);
+    expect((await remove()).outcome).toBe("removed");
+    expect(claims.size).toBe(0);
+  });
+
+  it("blocks an import while a removal holds the album target", async () => {
+    let during: ReturnType<typeof outcomes>;
+    instance.onRequest(({ method, route }) => {
+      if (method !== "GET" || route !== "trackfile") return;
+      instance.onRequest(undefined);
+      return fix().then((result) => {
+        during = outcomes(result);
+      });
+    });
+    expect((await remove()).outcome).toBe("removed");
+    expect(during).toEqual([{ action: "none", reason: downloadReasons.albumBeingFixed }]);
+    expect(sent("POST", "command")).toEqual([]);
+    expect(claims.size).toBe(0);
+  });
+
+  it("rechecks monitoring under the target claim if a removal finished during the scan", async () => {
+    let removed: string | undefined;
+    instance.onRequest(({ method, route }) => {
+      if (method !== "GET" || route !== "manualimport") return;
+      instance.onRequest(undefined);
+      return remove().then((result) => {
+        removed = result.outcome;
+      });
+    });
+    const result = await fix();
+    expect(removed).toBe("removed");
+    expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.stateChanged }]);
+    expect(sent("POST", "command")).toEqual([]);
+    expect(claims.size).toBe(0);
   });
 
   it("imports only missing tracks 3 to 5, preserving existing tracks 1 and 2 throughout", async () => {
