@@ -64,6 +64,8 @@ export interface LidarrInstance {
   settle(artistId: number): void;
   /** Puts add options back on an artist, as an add that has not yet been applied leaves them. */
   rearm(artistId: number, addOptions?: Json): void;
+  /** The rename proposals `rename` answers with, filtered as Lidarr filters them. */
+  proposeRenames(proposals: readonly Json[]): void;
   /**
    * Answers each of the next album lookups with the next of these candidate
    * sets, and every later one with the last: a metadata source whose answer
@@ -156,6 +158,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let albumCandidates = await recordedList("album/lookup");
   let queuedAlbumCandidates: Json[][] = [];
   let commands = await recordedList("command");
+  let renames = await recordedList("rename");
   const configuration = new Map<string, unknown>(
     await Promise.all(
       ["system/status", "rootfolder", "qualityprofile", "metadataprofile", "tag"].map(
@@ -529,6 +532,24 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         );
         return;
       }
+      case "rename": {
+        const artistId = query.get("artistId");
+        const albumId = query.get("albumId");
+        if (artistId === null) {
+          send(response, 400, { message: "artistId is required" });
+          return;
+        }
+        send(
+          response,
+          200,
+          renames.filter(
+            (proposal) =>
+              String(proposal.artistId) === artistId &&
+              (albumId === null || String(proposal.albumId) === albumId),
+          ),
+        );
+        return;
+      }
       case "command":
         send(response, 200, commands);
         return;
@@ -647,6 +668,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         }
       }
       delete artist.addOptions;
+    },
+    proposeRenames(proposals) {
+      renames = proposals.map((proposal) => structuredClone(proposal));
     },
     replaceCommands(records) {
       commands = records.map((record) => structuredClone(record));

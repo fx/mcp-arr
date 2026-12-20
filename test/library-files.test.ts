@@ -221,6 +221,38 @@ describe("deletion", () => {
   });
 });
 
+describe("deletion paths, observed only where the profile says so", () => {
+  const deleting = { deleteFiles: true, addImportListExclusion: false };
+  const record = {
+    id: 14,
+    path: "/media/example/example-1/example-3",
+    statistics: { trackFileCount: 2, sizeOnDisk: 1024 },
+  };
+
+  it("leaves a Sonarr or Radarr deletion's observation exactly as it was", () => {
+    for (const application of ["sonarr", "radarr"] as const) {
+      expect(JSON.stringify(recordDeletionState(record, deleting, application))).toBe(
+        JSON.stringify(recordDeletionState(record, deleting)),
+      );
+      expect(JSON.stringify(recordDeletionState(record, deleting, application))).toBe(
+        '{"id":14,"fileCount":2,"sizeOnDisk":1024}',
+      );
+    }
+    const file = { id: 3, seriesId: 12, path: "/media/example/a.mkv" };
+    expect(fileState("episode_file", file, "identity")).toStrictEqual({ id: 3, parent: 12 });
+  });
+
+  it("observes where a Lidarr deletion's files are, when it deletes them", () => {
+    expect(recordDeletionState(record, deleting, "lidarr")).toMatchObject({
+      path: "/media/example/example-1/example-3",
+      fileCount: 2,
+    });
+    expect(
+      recordDeletionState(record, { ...deleting, deleteFiles: false }, "lidarr"),
+    ).toStrictEqual({ id: 14 });
+  });
+});
+
 describe("rename and move commands", () => {
   it("asks each application for its own rename preview", async () => {
     const sonarr = libraryHarness("sonarr", () => jsonResponse(body("sonarr", "rename")));
@@ -260,12 +292,60 @@ describe("rename and move commands", () => {
     expect(proposals).toEqual([{ fileId: 2001, existingPath: "e.mkv", newPath: "f.mkv" }]);
   });
 
+  it("trims Sonarr's and Radarr's rename paths as before, and keeps Lidarr's as written", async () => {
+    const padded = { existingPath: " e.mkv ", newPath: "f.mkv  " };
+    for (const [application, field] of [
+      ["sonarr", "episodeFileId"],
+      ["radarr", "movieFileId"],
+    ] as const) {
+      const harness = libraryHarness(application, () =>
+        jsonResponse([{ [field]: 2001, ...padded }]),
+      );
+      const proposals = await readRenameProposals(harness.client, application, {
+        kind: application === "sonarr" ? "series" : "movie",
+        id: 12,
+      });
+      // Exactly what these applications' previews disclosed and fingerprinted before.
+      expect(JSON.stringify(proposals), application).toBe(
+        '[{"fileId":2001,"existingPath":"e.mkv","newPath":"f.mkv"}]',
+      );
+    }
+
+    const lidarr = libraryHarness("lidarr", () => jsonResponse([{ trackFileId: 2001, ...padded }]));
+    const proposals = await readRenameProposals(lidarr.client, "lidarr", {
+      kind: "artist",
+      id: 12,
+    });
+    expect(proposals).toEqual([{ fileId: 2001, ...padded }]);
+  });
+
+  it("refuses a Lidarr rename preview naming a file without both of its paths", async () => {
+    for (const paths of [
+      { existingPath: "a.flac", newPath: "  " },
+      { newPath: "b.flac" },
+      { existingPath: "", newPath: "b.flac" },
+    ]) {
+      const lidarr = libraryHarness("lidarr", () =>
+        jsonResponse([
+          { trackFileId: 2001, existingPath: "c.flac", newPath: "d.flac" },
+          { trackFileId: 2002, ...paths },
+        ]),
+      );
+      await expect(
+        readRenameProposals(lidarr.client, "lidarr", { kind: "artist", id: 12 }),
+        JSON.stringify(paths),
+      ).rejects.toMatchObject({ kind: "unexpected-response" });
+    }
+  });
+
   it("names one upstream command per workflow and nothing else", () => {
     expect(commandWorkflows).toEqual(["rename_files", "move_record"]);
     expect(upstreamCommandName("sonarr", "move_record")).toBe("MoveSeries");
     expect(upstreamCommandName("radarr", "move_record")).toBe("MoveMovie");
     expect(allowedCommandNames("sonarr")).toEqual(["RenameFiles", "MoveSeries"]);
     expect(allowedCommandNames("radarr")).toEqual(["RenameFiles", "MoveMovie"]);
+    expect(upstreamCommandName("lidarr", "move_record")).toBe("MoveArtist");
+    expect(allowedCommandNames("lidarr")).toEqual(["RenameFiles", "MoveArtist"]);
   });
 
   it("sends and keeps the allowlisted name whatever anything else says", async () => {

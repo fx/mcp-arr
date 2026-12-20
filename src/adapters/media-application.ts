@@ -87,6 +87,15 @@ export interface MediaFileProfile {
   readonly route: string;
   /** The field that names the file in a rename proposal or an import row. */
   readonly field: "episodeFileId" | "movieFileId" | "trackFileId";
+  /**
+   * The record a file hangs off for a bulk file operation, and the field the
+   * file names it by: a Sonarr series, a Radarr movie, or a Lidarr album. A
+   * selection spanning two of them is refused as a cross-parent combination.
+   */
+  readonly parent: {
+    readonly kind: MediaRecordKind;
+    readonly field: "seriesId" | "movieId" | "albumId";
+  };
 }
 
 /** How the application matches a title of one record kind in its metadata source. */
@@ -399,13 +408,31 @@ export interface MediaApplicationProfile {
   /** Whether writing a title's record queues the application's move job, whatever changed. */
   readonly recordWriteQueuesMove: boolean;
   /**
+   * Whether deleting a record deletes its files before the application
+   * answers, or only after, on a background task whose failure is only logged.
+   * Only the first lets a successful deletion confirm the files are gone.
+   */
+  readonly recordFileDeletion: "before_answer" | "after_answer";
+  /**
+   * Whether a deletion that takes files observes where they are: the record's
+   * path, and a track file's own. Lidarr's do; Sonarr's and Radarr's plans
+   * keep the fingerprint they always had.
+   */
+  readonly deletionObservesPath: boolean;
+  /**
+   * Whether a rename preview's paths are disclosed and fingerprinted exactly as
+   * written, a trailing space included. Lidarr's are; Sonarr's and Radarr's keep
+   * the trimmed paths they always had.
+   */
+  readonly renamePathsAsWritten: boolean;
+  /**
    * The query a record deletion is sent with. Both choices are always sent,
    * including when false, so the instance's own default never decides one.
    */
   readonly deletionQuery: (choices: DeletionChoices) => UpstreamQuery;
   /** The query a rename preview is read with. */
   readonly renameQuery: (target: RenameTarget) => UpstreamQuery;
-  /** A bulk file command's payload: one parent record and the files under it. */
+  /** A bulk file command's payload: one title record and the files under it. */
   readonly bulkFileBody: (parentId: number, fileIds: readonly number[]) => UpstreamBody;
   /** The move command's payload, for one record. */
   readonly moveBody: (request: MoveRequest) => UpstreamBody;
@@ -500,7 +527,12 @@ const sonarrProfile = {
   recordRoutes: { series: series.route, season: series.route, episode: episode.route },
   record: series,
   children: [episode],
-  file: { kind: "episode_file", route: sonarr.sonarrRoutes.episodeFile, field: "episodeFileId" },
+  file: {
+    kind: "episode_file",
+    route: sonarr.sonarrRoutes.episodeFile,
+    field: "episodeFileId",
+    parent: { kind: series.kind, field: series.field },
+  },
   lookups: [seriesLookup],
   title: {},
   activity: {
@@ -537,6 +569,11 @@ const sonarrProfile = {
   childMonitoring: undefined,
   pendingAddOptions: false,
   recordWriteQueuesMove: false,
+  // `SeriesService.DeleteSeries` publishes `SeriesDeletedEvent` and answers;
+  // `MediaFileDeletionService` deletes the folder in its asynchronous handler.
+  recordFileDeletion: "after_answer",
+  deletionObservesPath: false,
+  renamePathsAsWritten: false,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportListExclusion: choices.addImportListExclusion,
@@ -571,7 +608,12 @@ const radarrProfile = {
   recordRoutes: { movie: movie.route, collection: radarr.radarrRoutes.collection },
   record: movie,
   children: [],
-  file: { kind: "movie_file", route: radarr.radarrRoutes.movieFile, field: "movieFileId" },
+  file: {
+    kind: "movie_file",
+    route: radarr.radarrRoutes.movieFile,
+    field: "movieFileId",
+    parent: { kind: movie.kind, field: movie.field },
+  },
   lookups: [movieLookup],
   title: { ownFile: { resource: "movieFile" } },
   activity: {
@@ -607,6 +649,9 @@ const radarrProfile = {
   childMonitoring: undefined,
   pendingAddOptions: false,
   recordWriteQueuesMove: false,
+  recordFileDeletion: "before_answer",
+  deletionObservesPath: false,
+  renamePathsAsWritten: false,
   deletionQuery: (choices) => ({
     deleteFiles: choices.deleteFiles,
     addImportExclusion: choices.addImportListExclusion,
@@ -671,17 +716,21 @@ const albumLookup: MediaLookupProfile = {
 /**
  * Lidarr 3.1.6.5079.
  *
- * Every member that builds a write it does not yet serve — a deletion, a
- * rename, a move — or starts a command states that it is not served rather
- * than borrowing another application's shape: the changes that extend those
- * operations to Lidarr replace each such entry.
+ * A move, the one write this profile still has no builder for, states that it
+ * is not served rather than borrowing another application's shape: the change
+ * that extends it to Lidarr replaces that entry.
  */
 const lidarrProfile = {
   application: "lidarr",
   recordRoutes: { artist: artist.route, album: album.route, track: track.route },
   record: artist,
   children: [album, track],
-  file: { kind: "track_file", route: lidarr.lidarrRoutes.trackFile, field: "trackFileId" },
+  file: {
+    kind: "track_file",
+    route: lidarr.lidarrRoutes.trackFile,
+    field: "trackFileId",
+    parent: { kind: album.kind, field: "albumId" },
+  },
   lookups: [artistLookup, albumLookup],
   title: {},
   activity: {
@@ -707,7 +756,7 @@ const lidarrProfile = {
     calendar: (client, window, request) => lidarr.listCalendar(client, window, request),
     lookup: (client, window, request) => lidarr.lookupMusic(client, window, request),
   },
-  commands: null,
+  commands: { rename_files: "RenameFiles", move_record: "MoveArtist" },
   monitorSelections: ["none", "all", "future", "missing", "existing", "latest", "first"],
   newItemMonitorSelections: ["all", "none", "new"],
   metadataProfiles: true,
@@ -752,9 +801,19 @@ const lidarrProfile = {
   // `ArtistController.UpdateArtist` pushes a `MoveArtistCommand` on every
   // update, carrying the request's `moveFiles`, which this server never sets.
   recordWriteQueuesMove: true,
-  deletionQuery: () => notServed("lidarr", "deleting a title"),
-  renameQuery: () => notServed("lidarr", "renaming files"),
-  bulkFileBody: () => notServed("lidarr", "a bulk file command"),
+  // `DeleteArtist` and `DeleteAlbum` publish an event and answer;
+  // `MediaFileDeletionService` deletes the files in its asynchronous handlers.
+  recordFileDeletion: "after_answer",
+  deletionObservesPath: true,
+  renamePathsAsWritten: true,
+  deletionQuery: (choices) => ({
+    deleteFiles: choices.deleteFiles,
+    addImportListExclusion: choices.addImportListExclusion,
+  }),
+  renameQuery: (target) => ({ artistId: target.id, albumId: target.childId }),
+  bulkFileBody: (parentId, fileIds) => ({ artistId: parentId, files: [...fileIds] }),
+  // A move is not served: `MoveArtistService` moves the folder and re-points
+  // the track files but never saves the artist's own new path.
   moveBody: () => notServed("lidarr", "moving a title"),
   importUnit: "album",
   importRowRecord: (mapping) => ({

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ApplicationId } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
+import type { TitleLocks } from "../src/state/title-locks.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
@@ -1379,6 +1380,11 @@ describe("arr_library_change delete_media", () => {
 
     expect(applied.status).toBe("ok");
     expect(applied.mutation?.receipt).toMatchObject({ state: "succeeded" });
+    // The result reports what happened to each record, and nothing for the call.
+    expect(outcomeFor(applied, "sonarr").warnings).toEqual([]);
+    expect(outcomeFor(applied, "sonarr").items?.[0]?.warnings).toEqual([
+      "the record was removed; its files were left on disk",
+    ]);
     // Both choices travel explicitly, including the false one: leaving it out
     // would let the instance's own default decide it.
     expect(writes("sonarr")).toEqual([
@@ -1419,6 +1425,11 @@ describe("arr_library_change delete_media", () => {
         summary: "exclude 1 record(s) from future import-list additions",
       }),
     ]);
+    // Radarr deletes the files after it answers, as every application does.
+    expect(outcomeFor(applied, "radarr").warnings).toEqual([]);
+    expect(outcomeFor(applied, "radarr").items?.[0]?.warnings).toEqual([
+      "the record was removed; deletion of its files was requested and is unconfirmed",
+    ]);
     // Radarr spells the exclusion differently from Sonarr, and the difference
     // is the adapter's business rather than the caller's.
     expect(writes("radarr")).toEqual([
@@ -1428,6 +1439,79 @@ describe("arr_library_change delete_media", () => {
         query: { deleteFiles: "true", addImportExclusion: "true" },
       }),
     ]);
+  });
+
+  it("says a Sonarr deletion's files are requested and unconfirmed, in the plan and the result", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
+    const planned = await change({
+      intent: "delete_media",
+      mode: "plan",
+      items: [series.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+
+    // Sonarr deletes a series' files in an asynchronous handler, after it answers.
+    expect(planned.mutation?.requestedEffects?.map((effect) => effect.summary)).toContain(
+      "request that the application delete the files of 1 record(s) from disk after it answers; this server cannot confirm that they are deleted",
+    );
+    expect(outcomeFor(planned, "sonarr").warnings.join("\n")).not.toContain(
+      "deleted from disk by this change",
+    );
+
+    const applied = await change({ mode: "apply", plan: planReference(planned) });
+    expect(outcomeFor(applied, "sonarr").items?.[0]?.warnings).toEqual([
+      "the record was removed; deletion of its files was requested and is unconfirmed",
+      "the application skips deleting this series's files when its folder is, or contains, another series's folder",
+    ]);
+  });
+
+  it("takes no claim and reads nothing more for a Sonarr or Radarr deletion", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
+    const movie = (await movieRecords())[0];
+    const files = await movieFileRecords(requireReference(movie?.reference, "movie"));
+    const asked: (readonly string[])[] = [];
+    const titleLocks: TitleLocks = {
+      run: state.titleLocks.run,
+      runAll(keys, action) {
+        asked.push(keys);
+        return state.titleLocks.runAll(keys, action);
+      },
+      get size() {
+        return state.titleLocks.size;
+      },
+    };
+    context = createTestToolContext({
+      environment: allApplicationsEnvironment,
+      fetch: instances.fetch,
+      state: { ...state, titleLocks },
+    });
+    const reads = (from: number) =>
+      instances.requests
+        .slice(from)
+        .filter((request) => request.method === "GET")
+        .map((request) => `${request.application} ${request.route}`);
+
+    const before = instances.requests.length;
+    const deleted = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [series.reference],
+      deleteFiles: false,
+      addImportListExclusion: false,
+    });
+    expect(deleted.status).toBe("ok");
+    expect(reads(before)).toEqual(["sonarr system/status", "sonarr series/14"]);
+
+    const fileBefore = instances.requests.length;
+    const removed = await change({
+      intent: "delete_file",
+      mode: "apply",
+      files: [requireReference(files[0]?.reference, "movie file")],
+    });
+    expect(removed.status).toBe("ok");
+    expect(reads(fileBefore)).toEqual(["radarr system/status", "radarr moviefile/501"]);
+    expect(asked.every((keys) => keys.length === 0)).toBe(true);
   });
 
   it("refuses a plan whose record no longer holds what the plan disclosed", async () => {
@@ -1497,10 +1581,16 @@ describe("arr_library_change delete_media", () => {
     });
 
     expect(applied.status).toBe("partial");
+    // Only the record that was removed reports it.
     expect(outcomeFor(applied, "sonarr").items).toEqual([
-      expect.objectContaining({ reference: kept.reference, status: "ok" }),
-      expect.objectContaining({ reference: gone.reference, status: "error" }),
+      expect.objectContaining({
+        reference: kept.reference,
+        status: "ok",
+        warnings: ["the record was removed; its files were left on disk"],
+      }),
+      expect.objectContaining({ reference: gone.reference, status: "error", warnings: [] }),
     ]);
+    expect(outcomeFor(applied, "sonarr").warnings).toEqual([]);
     expect(writes("sonarr")).toEqual([
       expect.objectContaining({ method: "DELETE", route: "series/14" }),
     ]);
@@ -1581,6 +1671,28 @@ describe("arr_library_change update_file_metadata", () => {
       // A field this project does not model survives the round trip.
       qualityCutoffNotMet: false,
     });
+  });
+
+  it("counts a file named twice as two in its effects, and writes it once", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const named = async () =>
+      (await episodeFileRecords(series.reference)).find((file) => file.id === "2001")?.reference;
+    const files = [await named(), await named()];
+
+    const applied = await change({
+      intent: "update_file_metadata",
+      mode: "apply",
+      files,
+      changes: { releaseGroup: "EXAMPLEALT" },
+    });
+
+    expect(outcomeFor(applied, "sonarr").items?.map((item) => item.status)).toEqual(["ok", "ok"]);
+    expect(applied.mutation?.requestedEffects).toEqual([
+      expect.objectContaining({ summary: "set the recorded release group of 2 file(s)" }),
+    ]);
+    expect(writes("sonarr")).toEqual([
+      expect.objectContaining({ method: "PUT", route: "episodefile/2001" }),
+    ]);
   });
 
   it("refuses a quality this instance does not define, before writing anything", async () => {
@@ -1688,6 +1800,28 @@ describe("arr_library_change delete_file", () => {
       expect.objectContaining({ method: "DELETE", route: "episodefile/2003" }),
     ]);
     expect(instances.body("sonarr", "episodefile")).toEqual([]);
+  });
+
+  it("fails a malformed file naming another series on its own, and deletes the file beside it", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const files = await episodeFileRecords(series.reference);
+    // A file now naming another series in an answer that cannot be read as a
+    // file: an unobserved state.
+    instances.patch("sonarr", "episodefile", 2003, { seriesId: 13, quality: 42 });
+
+    const applied = await change({
+      intent: "delete_file",
+      mode: "apply",
+      files: files.map((file) => file.reference),
+    });
+
+    expect(outcomeFor(applied, "sonarr").items?.map((item) => item.status)).toEqual([
+      "ok",
+      "error",
+    ]);
+    expect(writes("sonarr")).toEqual([
+      expect.objectContaining({ method: "DELETE", route: "episodefile/2001" }),
+    ]);
   });
 
   it("leaves a deletion that reached nothing retryable with the same input", async () => {
@@ -1872,6 +2006,22 @@ describe("arr_library_change rename", () => {
     expect(startedCommands("sonarr")).toEqual([]);
   });
 
+  it("withholds a proposed path carrying the configured key and quotes a plain one as written", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const [first, ...rest] = instances.body("sonarr", "rename") as Record<string, unknown>[];
+    // A proposal whose new path carries the configured key: an unobserved state.
+    instances.replace("sonarr", "rename", [
+      { ...first, newPath: `Season 01/${String(testApiKeys.sonarr)}.mkv` },
+      ...rest,
+    ]);
+
+    const planned = await change({ intent: "rename", mode: "plan", media: series.reference });
+
+    const said = outcomeFor(planned, "sonarr").warnings.join("\n");
+    expect(said).not.toContain(String(testApiKeys.sonarr));
+    expect(said).toContain("[withheld");
+    expect(said).toContain(String(first?.existingPath));
+  });
   it("starts nothing for a record the instance proposes no rename for", async () => {
     const series = seriesByTitle(await seriesRecords(), "Example Retired Series");
 
