@@ -9,6 +9,7 @@ import {
 import { notInLibraryError } from "../src/tools/media/errors.js";
 import { type DeclaredFixResult, fixReasons, fixTitle } from "../src/tools/media/fix.js";
 import { removeTitle } from "../src/tools/media/remove.js";
+import { readStatus } from "../src/tools/media/status.js";
 import {
   type LidarrInstance,
   lidarrInstanceEnvironment,
@@ -174,7 +175,7 @@ afterEach(async () => {
   await instance.close();
 });
 
-function media() {
+function context() {
   return createMediaContext(
     { fetch: (input, init) => fetch(input, init) },
     noMediaDefaults,
@@ -184,7 +185,7 @@ function media() {
 }
 
 function fix(kind: "artist" | "album" = "album") {
-  return fixTitle(media(), { kind, id: kind === "album" ? albumMbid : artistMbid });
+  return fixTitle(context(), { kind, id: kind === "album" ? albumMbid : artistMbid });
 }
 
 /** What was done to each download, without the title every one of them names. */
@@ -510,10 +511,10 @@ describe("media_fix importing an album", () => {
     instance.answerReprocess((rows) => redecide(scan, rows));
   });
 
-  const remove = () => removeTitle(media(), { kind: "album", id: albumMbid, deleteFiles: true });
+  const remove = () => removeTitle(context(), { kind: "album", id: albumMbid, deleteFiles: true });
 
   const removeArtist = () =>
-    removeTitle(media(), { kind: "artist", id: artistMbid, deleteFiles: true });
+    removeTitle(context(), { kind: "artist", id: artistMbid, deleteFiles: true });
 
   it("refuses artist deletion while an album import is pending and proceeds when it finishes", async () => {
     expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
@@ -527,14 +528,17 @@ describe("media_fix importing an album", () => {
 
   it("guards an artist's albums until the deletion request settles", async () => {
     let during: ReturnType<typeof outcomes>;
+    let reported: Awaited<ReturnType<typeof readStatus>>["downloads"];
     instance.onRequest(({ method, route }) => {
       if (method !== "DELETE" || route !== "artist/17") return;
       instance.onRequest(undefined);
-      return fix().then((result) => {
-        during = outcomes(result);
+      return readStatus(context(), { kind: "album", id: albumMbid }).then(async (status) => {
+        reported = status.downloads;
+        during = outcomes(await fix());
       });
     });
     expect((await removeArtist()).outcome).toBe("removed");
+    expect(reported).toMatchObject([{ remedy: "none", reason: downloadReasons.albumBeingFixed }]);
     expect(during).toEqual([{ action: "none", reason: downloadReasons.albumBeingFixed }]);
     expect(sent("POST", "command")).toEqual([]);
     expect(claims.size).toBe(0);
@@ -578,6 +582,75 @@ describe("media_fix importing an album", () => {
     expect(removed).toBe("removed");
     expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.stateChanged }]);
     expect(sent("POST", "command")).toEqual([]);
+    expect(claims.size).toBe(0);
+  });
+
+  it("reports an import without starting it, then reports the import a fix started", async () => {
+    const request = { kind: "album", id: albumMbid } as const;
+    const status = await readStatus(context(), request);
+
+    expect(status.errors).toEqual([]);
+    expect(status.downloads).toEqual([
+      expect.objectContaining({
+        state: "stuck",
+        remedy: "import",
+        reason: downloadReasons.importable,
+      }),
+    ]);
+    expect(sent("GET", "queue")).toHaveLength(1);
+    expect(sent("POST", "manualimport")).toHaveLength(1);
+    expect(sent("POST", "command")).toEqual([]);
+    expect(writes()).toEqual([]);
+    expect(claims.size).toBe(0);
+
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    expect(sent("GET", "queue")).toHaveLength(3);
+    const pending = await readStatus(context(), request);
+    expect(pending.downloads).toEqual([expect.objectContaining({ state: "importing" })]);
+    expect(pending.downloads?.[0]).not.toHaveProperty("remedy");
+    expect(writes()).toEqual(["POST command"]);
+  });
+
+  it.each([null, "changed-download"])(
+    "reports a pending import by its retained entry after its download id becomes %s",
+    async (downloadId) => {
+      expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+      staged.queue = [{ ...blocked(), downloadId }];
+      const pending = await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(pending.downloads).toEqual([expect.objectContaining({ state: "importing" })]);
+      expect(pending.downloads?.[0]).not.toHaveProperty("remedy");
+      expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+      expect(writes()).toEqual(["POST command"]);
+    },
+  );
+
+  it("recognizes a pending import on a later row of a regrouped download", async () => {
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    staged.queue = [
+      queueRow(502, { download: "changed-download" }),
+      { ...blocked(), downloadId: "changed-download" },
+    ];
+
+    const pending = await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(pending.downloads).toEqual([expect.objectContaining({ state: "importing" })]);
+    expect(writes()).toEqual(["POST command"]);
+  });
+
+  it("checks an import against the same complete queue as a replacement", async () => {
+    staged.queue.push(queueRow(502, { download: "example-download-2" }));
+    staged.snapshot = () => [
+      ...staged.queue,
+      queueRow(503, { download: "example-download-3", state: "importing" }),
+    ];
+    const status = await readStatus(context(), { kind: "album", id: albumMbid });
+
+    expect(status.downloads).toEqual([
+      expect.objectContaining({ remedy: "none", reason: downloadReasons.albumImporting }),
+      expect.objectContaining({ remedy: "replace", reason: downloadReasons.failed }),
+    ]);
+    expect(sent("GET", "queue")).toHaveLength(1);
+    expect(sent("GET", "manualimport")).toEqual([]);
+    expect(writes()).toEqual([]);
     expect(claims.size).toBe(0);
   });
 
@@ -916,6 +989,8 @@ describe("media_fix importing an album", () => {
     instance.loseWriteAnswers(true);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
     staged.queue = [{ ...blocked(), downloadId: null }];
+    const pending = await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(pending.downloads).toEqual([expect.objectContaining({ state: "importing" })]);
     await fix();
     expect(claims.pending()).toHaveLength(1);
   });

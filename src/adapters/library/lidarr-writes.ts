@@ -129,7 +129,7 @@ export async function findArtist(
 ): Promise<UpstreamResource | undefined> {
   const route = lidarrRoutes.artist;
   const body = await client.get(route, { mbId: canonicalMetadataId(metadataId) });
-  return parseUpstream(z.array(heldArtistSchema), body, application, route)[0];
+  return parseUpstream(z.array(heldArtistSchema).max(1), body, application, route)[0];
 }
 
 const heldAlbumSchema = z.looseObject({

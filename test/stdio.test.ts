@@ -38,6 +38,7 @@ function createDependencies(): {
     adapter: () => undefined,
     probe: async () => [],
     withholdSecrets: (text) => text,
+    carriesConfiguredKey: () => false,
     idCarriesConfiguredKey: () => false,
   };
   const registered: EnvironmentConfiguration[] = [];

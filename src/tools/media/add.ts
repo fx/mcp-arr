@@ -52,6 +52,7 @@ import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import { chooseProfile, type RatedProfile, type Resolution, ratedOn } from "./resolution.js";
 import type { AddInput, AddOutcome, AddResult } from "./schemas.js";
+import { canPublishTitleId } from "./titles.js";
 import type { TitleId } from "./units.js";
 
 /** One kind's validated form, whose kind-specific options only its kind reads. */
@@ -457,6 +458,9 @@ export async function addTitle(
   context: MediaContext,
   request: AddRequest,
 ): Promise<DeclaredAddResult> {
+  if (!canPublishTitleId(context, request.id)) {
+    return failed(mediaError(request.kind, "invalid_input"));
+  }
   const { title: upstreamTitle, ...result } = await withTitleWrite(context.titleLocks, (write) =>
     settleAdd(context, request, write),
   );
