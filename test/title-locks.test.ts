@@ -116,6 +116,7 @@ describe("upstream folder prefixes", () => {
     ["/", "/"],
     ["/music/..", "D:/"],
     ["/music/Straße", "/music/STRAẞE"],
+    ["/music/the artist", "D:/music/The Artist"],
     ["D:\\music\\artist", "/music/artist"],
     ["/music/./old/../artist//", "/MUSIC/ARTIST/"],
     ["/music/ΟΣ", "/MUSIC/οσ"],
@@ -143,6 +144,8 @@ describe("upstream folder prefixes", () => {
     "/music/artist\ud800",
     "/music/artist\u2028",
     "/music/artist\u00a0",
+    "D:\\music\\ artist",
+    "/\u00a0music/artist",
     "D:/music/NUL.txt",
     "D:/music/com1",
     "/music/../../artist",
@@ -182,6 +185,7 @@ describe("upstream folder overlap", () => {
     ["//host/share/music/artist", "/music/artist/sub", true],
     ["/music/artists/A", "//music/artists/A/..\\B", true],
     ["/music/artist", "/music/art\u200cist", true],
+    ["D:\\music\\artist", "D:\\music\\ artist", true],
     ["/music/artist", null, true],
   ] as const)("compares %s and %s in either order", (a, b, expected) => {
     const left = parseFolder(a);

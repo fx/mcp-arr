@@ -77,8 +77,8 @@ export function parseFolder(value: unknown): Folder | undefined {
       continue;
     }
     // Even a path without a drive can be Windows-rooted. Refuse namespaces,
-    // streams, short names, trimmed suffixes and reserved devices.
-    if (/[?:*<>|"]|~\d|[.\s]$/u.test(part)) return undefined;
+    // streams, short names, names Windows can trim and reserved devices.
+    if (/[?:*<>|"]|~\d|^\s|[.\s]$/u.test(part)) return undefined;
     if (/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/iu.test(part)) {
       return undefined;
     }
