@@ -4,6 +4,7 @@ import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
 import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import {
   type AdapterPage,
+  defaultScanLimit,
   type PageWindow,
   pageNumberFor,
   projectPage,
@@ -13,6 +14,7 @@ import {
   optionalUpstreamId,
   pagedEnvelope,
   present,
+  text,
   textList,
   upstreamFlag,
   upstreamId,
@@ -357,6 +359,28 @@ export function matchesCommandName(body: unknown, expected: string): boolean {
   const parsed = commandNameSchema.safeParse(body);
   const wanted = normalizeCommandName(expected);
   return parsed.success && reportedNames(parsed.data).every((name) => name === wanted);
+}
+
+/**
+ * Without an id we cannot reliably exclude a running command by its labels.
+ * Require a complete list of distinct terminal records, including terminal
+ * spellings the activity view would narrow to "unknown".
+ */
+export async function allCommandsEnded(
+  client: UpstreamClient,
+  application: ApplicationId,
+  terminal: ReadonlySet<string>,
+): Promise<boolean> {
+  const body = await client.get(sharedRoutes.command);
+  if (!Array.isArray(body) || body.length > defaultScanLimit) return false;
+  const commands = parseActivity(z.array(commandSchema), body, application, sharedRoutes.command);
+  const seen = new Set<number>();
+  return commands.every(({ id, status }) => {
+    if (id <= 0 || seen.has(id)) return false;
+    seen.add(id);
+    const state = text(status)?.toLowerCase();
+    return state !== undefined && terminal.has(state);
+  });
 }
 
 /**

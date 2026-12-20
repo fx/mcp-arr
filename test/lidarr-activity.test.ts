@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ActivityQueryRequest } from "../src/adapters/activity/requests.js";
 import { type ActivityQueryOutcome, runActivityQuery } from "../src/adapters/activity/service.js";
+import { allCommandsEnded } from "../src/adapters/activity/shared.js";
 import {
   activityFixture,
   blocklistRecords,
@@ -469,6 +470,11 @@ describe("lidarr blocklist", () => {
 });
 
 describe("lidarr health, commands, and disk space", () => {
+  it("confirms a complete terminal command list from the command route", async () => {
+    const { client } = libraryHarness("lidarr", () => jsonResponse(body("command")));
+    expect(await allCommandsEnded(client, "lidarr", new Set(["completed"]))).toBe(true);
+  });
+
   it("reads each from its own route", async () => {
     const health = await run({ view: "health", detail: "summary", paging: paging() });
     expect(requested(health.calls)).toEqual([["/api/v1/health", []]]);

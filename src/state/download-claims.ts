@@ -11,7 +11,7 @@ import type { DeclaredKind } from "../config/media-kinds.js";
  * two overlapping calls cannot both hold it; the claim is released once a
  * replacement's request has returned, and an import's claim is kept until the
  * import is seen to finish. Where the answer to either was lost, the claim is
- * kept until there is evidence of what happened, or a bound passes.
+ * kept until there is evidence of what happened, or an applicable bound passes.
  *
  * An import also claims every movie, episode or album it is for, so two
  * downloads cannot be imported into the same one at once. Those claims belong to the
@@ -53,6 +53,8 @@ export interface PendingOutcome {
   readonly queueItemId?: number | undefined;
   /** When the action was sent, by the context's clock. */
   readonly attemptedAt: number;
+  /** When the album POST answered without a usable id. No reply means no safe retry window. */
+  readonly albumReplyAt?: number | undefined;
   /** The library record the download is filed under. */
   readonly mediaId: number;
   /** The tracks or episodes an import is for; empty for a movie and for a replacement. */
