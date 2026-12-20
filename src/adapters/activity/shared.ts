@@ -339,10 +339,14 @@ const commandSchema = z.object({
   message: upstreamText,
 });
 
+const commandEvidenceSchema = commandSchema.extend({
+  body: z.object({ name: upstreamText }).nullish(),
+});
+
 /**
  * Whether a complete command list rules out unfinished work of this name.
  * The activity view chooses one display label and narrows status to a closed
- * vocabulary. For a lost write, compare both names before that projection,
+ * vocabulary. For a lost write, compare both labels and the payload name,
  * and preserve every terminal spelling recognized by the command reader.
  */
 export async function noUnfinishedCommand(
@@ -356,7 +360,7 @@ export async function noUnfinishedCommand(
     application,
     sharedRoutes.command,
     undefined,
-    commandSchema,
+    commandEvidenceSchema,
   );
   if (commands.length > defaultScanLimit) return false;
   const normalize = (value: string) => value.replace(/\s+/gu, "").toLowerCase();
@@ -368,14 +372,15 @@ export async function noUnfinishedCommand(
     const status = text(command.status)?.toLowerCase();
     if (status !== undefined && terminal.has(status)) return true;
     if (status !== "queued" && status !== "started") return false;
-    const [first, second] = textList([command.name, command.commandName])?.map(normalize) ?? [];
+    const [first, ...others] =
+      textList([command.name, command.commandName, command.body?.name])?.map(normalize) ?? [];
     return (
       first !== undefined &&
       /^[a-z][a-z0-9]*$/u.test(first) &&
       !first.includes(wanted) &&
       first !== "unknown" &&
       first !== "unnamedcommand" &&
-      (second === undefined || first === second)
+      others.every((other) => other === first)
     );
   });
 }

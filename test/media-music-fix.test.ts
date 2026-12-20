@@ -972,6 +972,27 @@ describe("media_fix importing an album", () => {
     },
   );
 
+  it("keeps a lost import when the command payload contradicts its labels or is malformed", async () => {
+    instance.loseWriteAnswers(true);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    instance.loseWriteAnswers(false);
+    clock.advance(uncertainCommandWindowMs);
+    const command = {
+      id: 77,
+      name: "RefreshArtist",
+      commandName: "Refresh Artist",
+      status: "started",
+    };
+    for (const body of [{ name: "ManualImport" }, { name: "AlbumSearch" }, { name: 42 }, "bad"]) {
+      instance.replaceCommands([{ ...command, body }]);
+      expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    }
+    expect(sent("POST", "command")).toHaveLength(1);
+    instance.replaceCommands([{ ...command, body: { name: "RefreshArtist" } }]);
+    await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(claims.size).toBe(0);
+  });
+
   it("checks sibling imports with lost answers against one complete command list", async () => {
     for (const id of [63, 64, 65]) {
       if (id === 65) clock.advance(uncertainCommandWindowMs);
