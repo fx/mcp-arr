@@ -36,7 +36,7 @@ export async function resolveTitle(
 ): Promise<ResolvedTitle> {
   // Every successful resolution publishes the caller's id verbatim, even
   // when there is no library record. Redacting it would name another title.
-  if (typeof id === "string" && context.registry.withholdSecrets(id) !== id) {
+  if (typeof id === "string" && context.registry.idCarriesConfiguredKey(id)) {
     return { ok: false, error: mediaError(kind, "invalid_input") };
   }
   const served = await kindAdapter(context, kind);

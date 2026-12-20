@@ -328,6 +328,19 @@ describe("album removal", () => {
     expect(lidarr.requests).toEqual([]);
   });
 
+  it("refuses a configured key even after hidden text and casing have changed", async () => {
+    context = createMediaContext({ fetch: globalThis.fetch }, undefined, {
+      ...lidarrInstanceEnvironment(lidarr),
+      SONARR_URL: "https://example.invalid",
+      SONARR_API_KEY: "dead\u200bBEEF",
+    });
+    const id = "deadbeef-0000-4000-8000-000000000005";
+    const failed = await removeTitle(context, { kind: "album", id, deleteFiles: true });
+    expect(JSON.stringify(failed)).not.toContain("deadbeef");
+    expect(failed.errors).toMatchObject([{ code: "invalid_input" }]);
+    expect(lidarr.requests).toEqual([]);
+  });
+
   it("redacts titles that carry the configured key even on a failed removal", async () => {
     lidarr.patchAlbum(64, { title: `Example ${lidarr.apiKey}` });
     lidarr.rearm(17);
