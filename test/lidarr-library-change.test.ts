@@ -1096,6 +1096,61 @@ describe("Lidarr track files", () => {
     return view({ view: "track_files", artist: (await artistRecord()).reference });
   }
 
+  it.each([
+    ["a different id", "unexpected_response"],
+    ["a duplicate", "unexpected_response"],
+    ["an extra file", "unexpected_response"],
+    ["a missing file", "stale_reference"],
+    ["a 404", "stale_reference"],
+  ])("refuses a track-file response with %s before claiming or deleting", async (answer, code) => {
+    const [file] = await trackFiles();
+    const row = lidarr.trackFiles().find((record) => String(record.id) === file?.id);
+    const other = lidarr.trackFiles().find((record) => String(record.id) !== file?.id);
+    if (file === undefined || row === undefined || other === undefined) {
+      throw new Error("Expected two recorded track files");
+    }
+    // An inconsistent or missing answer to a bounded read: unobserved states.
+    const replies: Record<string, unknown> = {
+      "a different id": [other],
+      "a duplicate": [row, row],
+      "an extra file": [row, other],
+      "a missing file": [],
+      "a 404": {},
+    };
+    lidarr.fail({
+      method: "GET",
+      route: "trackfile",
+      status: answer === "a 404" ? 404 : 200,
+      body: replies[answer],
+    });
+    const recording = recordingContext();
+    for (const mode of ["plan", "apply"]) {
+      const result = await change(
+        { intent: "delete_file", mode, files: [file.reference] },
+        recording.context,
+      );
+      expect(result.applications[0]?.items?.[0]?.error?.code, mode).toBe(code);
+    }
+    expect(recording.asked.flat()).toEqual([]);
+    expect(lidarr.writes).toEqual([]);
+  });
+
+  it("refuses a planned deletion when the file id changes under the claim", async () => {
+    const [file] = await trackFiles();
+    const wrong = lidarr.trackFiles().find((record) => String(record.id) !== file?.id);
+    const planned = await change({ intent: "delete_file", mode: "plan", files: [file?.reference] });
+    let reads = 0;
+    lidarr.onRequest((request) => {
+      if (request.route === "trackfile" && ++reads === 2) {
+        // The claim read found the right file, but the second read returns another.
+        lidarr.fail({ method: "GET", route: "trackfile", status: 200, body: [wrong] });
+      }
+    });
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(errorCode(applied)).toBe("stale_plan");
+    expect(lidarr.writes).toEqual([]);
+  });
+
   it("fails a file whose album id is not a whole number on its own, and deletes the file beside it", async () => {
     const files = (await trackFiles()) as readonly (Published & {
       lidarr?: { albumId?: number };
@@ -1122,12 +1177,21 @@ describe("Lidarr track files", () => {
 
   it("deletes a track file from disk and reports it deleted only once the request succeeded", async () => {
     const [file] = await trackFiles();
+    const before = lidarr.requests.length;
     const planned = await change({ intent: "delete_file", mode: "plan", files: [file?.reference] });
     expect(disclosure(planned)).toContain("deleted from disk");
 
     const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
     expect(applied.status).toBe("ok");
-    expect(sent("DELETE", /^trackfile\/\d+$/u)).toHaveLength(1);
+    // The plan, the claim read and the re-read under the claim each select
+    // exactly this file from the recorded list route.
+    expect(
+      lidarr.requests
+        .slice(before)
+        .filter((request) => request.method === "GET" && request.route.startsWith("trackfile"))
+        .map(({ route, query }) => ({ route, query })),
+    ).toEqual(Array(3).fill({ route: "trackfile", query: { trackFileIds: file?.id } }));
+    expect(sent("DELETE", `trackfile/${file?.id}`)).toHaveLength(1);
   });
 
   it("refuses a track-file deletion answered 409 as a conflict, settles it failed, and sends it again on retry", async () => {
@@ -1217,12 +1281,15 @@ describe("Lidarr track files", () => {
     if (unread === undefined || refused === undefined) {
       throw new Error("Expected two track files of one album");
     }
-    lidarr.fail({
-      method: "GET",
-      route: `trackfile/${unread.id}`,
-      status: 503,
-      body: {},
-      times: 2,
+    let unreadCalls = 0;
+    lidarr.onRequest((request) => {
+      if (
+        request.route === "trackfile" &&
+        request.query.trackFileIds === unread.id &&
+        ++unreadCalls <= 2
+      ) {
+        lidarr.fail({ method: "GET", route: "trackfile", status: 503, body: {}, times: 1 });
+      }
     });
     lidarr.fail({
       method: "DELETE",

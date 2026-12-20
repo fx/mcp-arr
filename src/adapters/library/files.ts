@@ -118,18 +118,29 @@ export async function readFileResource(
 const listedFileSchema = z.looseObject({ id: upstreamId, path: upstreamText });
 
 /**
- * A single track file also has to name its grouping parent. The rest of its
- * metadata is irrelevant to deletion, even if an edit could not read it.
+ * A filtered file listing must contain exactly the requested row. A missing
+ * row means the reference has gone stale, just like a single-resource 404.
+ * Keep the path unparsed until the caller groups the selection by parent,
+ * so a malformed path cannot hide a cross-album selection.
  */
-export function parseDeletionFile(
-  body: unknown,
+export async function readDeletionFile(
+  client: UpstreamClient,
   application: MediaApplication,
   kind: MediaFileKind,
   id: number,
-): FileResource {
-  const parent = mediaApplicationProfiles[application].file.parent.field;
-  const schema = z.object({ ...listedFileSchema.shape, [parent]: optionalUpstreamId });
-  return parseUpstream(schema, body, application, fileResourcePath(kind, id));
+): Promise<FileResource> {
+  const { route, deletionIdQuery, parent } = mediaApplicationProfiles[application].file;
+  if (deletionIdQuery === undefined) {
+    return readFileResource(client, application, kind, id);
+  }
+  const body = await client.get(route, { [deletionIdQuery]: id });
+  if (Array.isArray(body) && body.length === 0) {
+    throw new UpstreamError("not-found", { application, operation: route });
+  }
+  const schema = z.tuple([z.looseObject({ id: z.literal(id) })]);
+  const [row] = parseUpstream(schema, body, application, route);
+  const parentId = parseUpstream(optionalUpstreamId, row[parent.field], application, route);
+  return { id: row.id, path: row.path, [parent.field]: parentId };
 }
 
 /**

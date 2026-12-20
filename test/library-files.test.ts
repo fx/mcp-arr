@@ -11,6 +11,7 @@ import {
   fileState,
   matchOption,
   moveCommandPayload,
+  readDeletionFile,
   readFileResource,
   readLanguageOptions,
   readQualityOptions,
@@ -79,6 +80,26 @@ describe("media file reads and rewrites", () => {
     expect(harness.calls[0]?.init.method).toBe("GET");
     expect(fileParentId("episode_file", file)).toBe(12);
     expect(fileResourcePath("movie_file", 501)).toBe("moviefile/501");
+  });
+
+  it("bounds a Lidarr deletion read by the track file id on the recorded list route", async () => {
+    const files = await fixtureBody<FileResource[]>("lidarr", "trackfile");
+    const first = files[0];
+    if (first === undefined) {
+      throw new Error("Expected a recorded track file");
+    }
+    const harness = libraryHarness("lidarr", ({ url }) =>
+      jsonResponse(files.filter((row) => String(row.id) === url.searchParams.get("trackFileIds"))),
+    );
+    const file = await readDeletionFile(harness.client, "lidarr", "track_file", first.id);
+    expect(harness.calls[0]?.init.method).toBe("GET");
+    expect(harness.calls[0]?.url.pathname).toBe("/api/v1/trackfile");
+    expect(harness.calls[0]?.url.search).toBe(`?trackFileIds=${first.id}`);
+    expect(fileState("track_file", file, "identity")).toEqual({
+      id: first.id,
+      parent: first.albumId,
+      path: first.path,
+    });
   });
 
   it("keeps unmodelled albumId and path fields on Sonarr and Radarr files", async () => {

@@ -41,8 +41,8 @@ import {
   matchOption,
   moveCommandPayload,
   type NamedOption,
-  parseDeletionFile,
   type RenameProposal,
+  readDeletionFile,
   readFileResource,
   readLanguageOptions,
   readParentFiles,
@@ -2352,18 +2352,8 @@ async function readFiles(
     const { kind, id } = identity.value;
     let resource: FileResource;
     try {
-      if (observesPath) {
-        const body = await invocation.adapter.client.get(fileResourcePath(kind, id));
-        // A file refused for its path still counts toward the albums the
-        // selection spans, even if the path cannot be parsed at all.
-        const named = fileParentId(kind, body);
-        if (named !== undefined) {
-          grouped.push({ kind, parentId: named });
-        }
-        resource = parseDeletionFile(body, application, kind, id);
-      } else {
-        resource = await readFileResource(invocation.adapter.client, application, kind, id);
-      }
+      const read = depends === "identity" ? readDeletionFile : readFileResource;
+      resource = await read(invocation.adapter.client, application, kind, id);
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       items.push({ reference, error: failure, observation: unreadable(failure) });
@@ -2372,6 +2362,10 @@ async function readFiles(
 
     const parentId = fileParentId(kind, resource);
 
+    // Count the album even when this file must be refused for its path.
+    if (parentId !== undefined) {
+      grouped.push({ kind, parentId });
+    }
     if (observesPath && !namesPath(resource.path)) {
       const failure = unlocatedFiles(application);
       items.push({ reference, error: failure, observation: unreadable(failure) });
@@ -2391,7 +2385,7 @@ async function readFiles(
     items.push({ reference, observation: fileState(identity.value.kind, resource, depends) });
   }
 
-  return { items, selected, grouped: observesPath ? grouped : selected };
+  return { items, selected, grouped };
 }
 
 /**
@@ -3035,9 +3029,12 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
       return undefined;
     }
     const file = identity.value;
-    const body = await invocation.adapter.client
-      .get(fileResourcePath(file.kind, file.id))
-      .catch(() => undefined);
+    const body = await readDeletionFile(
+      invocation.adapter.client,
+      application.value,
+      file.kind,
+      file.id,
+    ).catch(() => undefined);
     const parentId = fileParentId(file.kind, body);
     const kind = profile.file.parent.kind;
     return parentId === undefined ? undefined : claimOfRecord(kind, await read(kind, parentId));

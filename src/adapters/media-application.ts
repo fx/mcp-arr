@@ -85,6 +85,8 @@ export interface MediaFileProfile {
   readonly kind: MediaFileKind;
   /** The route the files are read, edited, and deleted on. */
   readonly route: string;
+  /** Filter for a deletion's file read, or undefined for a single-resource GET. */
+  readonly deletionIdQuery: "trackFileIds" | undefined;
   /** The field that names the file in a rename proposal or an import row. */
   readonly field: "episodeFileId" | "movieFileId" | "trackFileId";
   /**
@@ -530,6 +532,7 @@ const sonarrProfile = {
   file: {
     kind: "episode_file",
     route: sonarr.sonarrRoutes.episodeFile,
+    deletionIdQuery: undefined,
     field: "episodeFileId",
     parent: { kind: series.kind, field: series.field },
   },
@@ -611,6 +614,7 @@ const radarrProfile = {
   file: {
     kind: "movie_file",
     route: radarr.radarrRoutes.movieFile,
+    deletionIdQuery: undefined,
     field: "movieFileId",
     parent: { kind: movie.kind, field: movie.field },
   },
@@ -728,6 +732,7 @@ const lidarrProfile = {
   file: {
     kind: "track_file",
     route: lidarr.lidarrRoutes.trackFile,
+    deletionIdQuery: "trackFileIds",
     field: "trackFileId",
     parent: { kind: album.kind, field: "albumId" },
   },
