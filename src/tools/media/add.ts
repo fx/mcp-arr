@@ -502,6 +502,14 @@ async function settleAdd(
   );
 }
 
+function albumFileConflict(kind: DeclaredKind): DeclaredAddResult {
+  return failed({
+    ...mediaError(kind, "conflict"),
+    message: "A concurrent removal may still be deleting this album's files.",
+    remediation: "Wait for file deletion to finish before retrying the add.",
+  });
+}
+
 function folderConflict(kind: DeclaredKind): DeclaredAddResult {
   return failed({
     ...mediaError(kind, "conflict"),
@@ -568,8 +576,7 @@ async function addTitleRecord(
     return failed(...defaults.errors);
   }
   const { chosen, profiles } = defaults;
-  if (write?.overlapsFolderDeletion(candidate.resource.path, chosen.rootFolder))
-    return folderConflict(kind);
+  if (write?.reserveAdd(candidate.resource.path, chosen.rootFolder)) return folderConflict(kind);
   const sentProfile = chosen.qualityProfile?.profile;
 
   const payload = addMediaPayload(route.application, candidate, {
@@ -586,6 +593,7 @@ async function addTitleRecord(
     created = await createRecord(adapter.client, titleRecordOfAdd(route), payload);
   } catch (error) {
     const failure = mediaErrorFor(kind, error);
+    if (toolErrorProvesNoEffect(failure.code)) write?.cancelAdd();
     return settleUnconfirmed(adapter, request, profiles, failure);
   }
   if (created === undefined) {
@@ -702,13 +710,7 @@ async function decideChild(
 
   const key = titleLockKey(kind, request.id);
   const record = await attempt(kind, () => readChild(adapter, request, candidate));
-  if (write.overlapsFileDeletion(key)) {
-    return failed({
-      ...mediaError(kind, "conflict"),
-      message: "A concurrent removal may still be deleting this album's files.",
-      remediation: "Wait for file deletion to finish before retrying the add.",
-    });
-  }
+  if (write.overlapsFileDeletion(key)) return albumFileConflict(kind);
   if (!record.ok) {
     return failed(record.error);
   }
@@ -737,8 +739,9 @@ async function decideChild(
     }
     const title = await settledTitle(adapter, kind, parentKind, filed.id, filed.externalId);
     if ("error" in title) return failed(title.error);
-    if (write.overlapsFolderDeletion(title.resource.path)) return folderConflict(kind);
-    return monitorChild(adapter, request, candidate, stored.record, title.warnings);
+    const conflict = write.reserveAdd(title.resource.path);
+    if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
+    return monitorChild(adapter, request, candidate, stored.record, title.warnings, write);
   }
 
   if (write.overlapsFileDeletion(titleLockKey(parentKind, parentId))) return folderConflict(kind);
@@ -865,8 +868,8 @@ async function createChild(
               ? (nested as Readonly<Record<string, unknown>>)
               : {},
         };
-  if (write.overlapsFolderDeletion(destination.resource.path, chosen.rootFolder))
-    return folderConflict(kind);
+  const conflict = write.reserveAdd(destination.resource.path, chosen.rootFolder);
+  if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   const payload = childAdd.payload(candidate, destination, {
     rootFolderPath: chosen.rootFolder,
     qualityProfileId: chosen.qualityProfile?.profile.id,
@@ -881,7 +884,9 @@ async function createChild(
     }
     return settleChild(adapter, request, candidate, undefined, warnings);
   } catch (error) {
-    return settleChild(adapter, request, candidate, mediaErrorFor(kind, error), warnings);
+    const failure = mediaErrorFor(kind, error);
+    if (toolErrorProvesNoEffect(failure.code)) write.cancelAdd();
+    return settleChild(adapter, request, candidate, failure, warnings);
   }
 }
 
@@ -919,6 +924,7 @@ async function monitorChild(
   candidate: LookupCandidate,
   record: LibraryTitle,
   warnings: readonly string[],
+  write: TitleWrite,
 ): Promise<DeclaredAddResult> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
@@ -936,6 +942,7 @@ async function monitorChild(
   } catch (error) {
     failure = mediaErrorFor(kind, error);
     if (toolErrorProvesNoEffect(failure.code)) {
+      write.cancelAdd();
       return failed(failure);
     }
   }

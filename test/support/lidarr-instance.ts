@@ -624,15 +624,13 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           handleRead(response, route, url);
           return;
         }
-        if (held instanceof Promise) {
-          void held.then(() => handleWrite(response, method, route, url, body));
-          return;
-        }
-        if (writeDelay > 0) {
-          setTimeout(() => handleWrite(response, method, route, url, body), writeDelay);
-          return;
-        }
-        handleWrite(response, method, route, url, body);
+        const write = () => handleWrite(response, method, route, url, body);
+        const dispatch = () => {
+          if (writeDelay > 0) setTimeout(write, writeDelay);
+          else write();
+        };
+        if (held instanceof Promise) void held.then(dispatch);
+        else dispatch();
       },
       () => send(response, 400, { message: "unreadable body" }),
     );

@@ -641,6 +641,7 @@ async function validateAndApply(
     validated: preconditions.validated,
   });
   if (outcome.status === "error") {
+    if (toolErrorProvesNoEffect(outcome.error.code)) invocation.titleWrite?.cancelAdd();
     const settled = options.context.state.applies.settle(
       attempt.record.reference,
       settlementFor(outcome.error),

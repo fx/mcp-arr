@@ -314,6 +314,14 @@ function conflict(
   });
 }
 
+function albumFileConflict(invocation: OperationInvocation): ToolError {
+  return conflict(
+    invocation,
+    "a concurrent removal may still be deleting this album's files.",
+    "Wait for file deletion to finish before retrying the add.",
+  );
+}
+
 function folderConflict(invocation: OperationInvocation): ToolError {
   return conflict(
     invocation,
@@ -988,15 +996,7 @@ async function readAddPreconditions(
       candidate.existingId !== undefined ||
       (await childProfile.findHeld(client, application, candidate.metadataId)) !== undefined;
     // The album may have left the library under a different artist during this read.
-    if (write?.overlapsFileDeletion(key)) {
-      return blocked(
-        conflict(
-          invocation,
-          "a concurrent removal may still be deleting this album's files.",
-          "Wait for file deletion to finish before retrying the add.",
-        ),
-      );
-    }
+    if (write?.overlapsFileDeletion(key)) return blocked(albumFileConflict(invocation));
     if (held) {
       return blocked(heldChildConflict(invocation, candidate.title));
     }
@@ -1968,6 +1968,7 @@ async function readDeletePreconditions(
   const unconfirmedFiles = choices.deleteFiles && profile.recordFileDeletion === "after_answer";
   // Only writes under the per-artist claim participate in the add guard.
   const guardAdds = unconfirmedFiles && profile.pendingAddOptions;
+  if (guardAdds) invocation.titleWrite?.beginDeletionRead();
   const items: SelectedItem[] = [];
   const requests = new Map<string, PendingRequest>();
   const selectedKinds = new Set<MediaRecordKind>();
@@ -3331,7 +3332,16 @@ async function applyRequests(
   const uncertain = new Map<string, string>();
   for (const request of context.requests) {
     const deletion = request.deletion;
-    if (deletion !== undefined) invocation.titleWrite?.deletingFiles.add(deletion);
+    if (deletion !== undefined && !invocation.titleWrite?.reserveDeletion(deletion)) {
+      failures.set(
+        request.path,
+        conflict(
+          invocation,
+          "a concurrent add may have changed the files this deletion would remove, so nothing was sent for this record",
+        ),
+      );
+      continue;
+    }
     dispatched += 1;
     try {
       await request.send(invocation.adapter.client);
@@ -3345,7 +3355,7 @@ async function applyRequests(
           : toolErrorForThrown(error, application);
       failures.set(request.path, failure);
       if (toolErrorProvesNoEffect(failure.code)) {
-        if (deletion !== undefined) invocation.titleWrite?.deletingFiles.delete(deletion);
+        if (deletion !== undefined) invocation.titleWrite?.cancelDeletion(deletion);
         continue;
       }
       unresolved ??= failure;
@@ -3554,15 +3564,18 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     }
 
     const child = context.child;
-    const destination = child?.parent.resource ?? context.candidate.resource;
-    if (
-      mediaApplicationProfiles[application.value].pendingAddOptions &&
-      invocation.titleWrite?.overlapsFolderDeletion(
+    if (mediaApplicationProfiles[application.value].pendingAddOptions) {
+      const destination = child?.parent.resource ?? context.candidate.resource;
+      const conflict = invocation.titleWrite?.reserveAdd(
         destination.path,
         context.request.rootFolderPath,
-      )
-    ) {
-      return { status: "error", error: folderConflict(invocation) };
+      );
+      if (conflict) {
+        return {
+          status: "error",
+          error: conflict === "files" ? albumFileConflict(invocation) : folderConflict(invocation),
+        };
+      }
     }
     const created =
       child === undefined

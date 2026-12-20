@@ -3523,6 +3523,32 @@ describe("artist folder reuse by a different artist", () => {
       },
       { kind: "album", path: "/music/private", deleting: "/music//./private/", conflict: true },
       { kind: "album", path: "/music/private2", deleting: "/music/private", conflict: false },
+      { kind: "album", path: "//music/private", deleting: "/music/private", conflict: true },
+      {
+        kind: "album",
+        path: "//music/other/../private",
+        deleting: "/music/private",
+        conflict: true,
+      },
+      {
+        kind: "album",
+        path: "\\\\host\\music\\..\\private",
+        deleting: "//host/music/private",
+        conflict: true,
+      },
+      {
+        kind: "album",
+        path: "//host/other/private",
+        deleting: "//host/music/private",
+        conflict: false,
+      },
+      { kind: "album", path: "D:\\MUSIC\\private. ", deleting: "D:/music/private", conflict: true },
+      {
+        kind: "album",
+        path: "D:/music/PRIVAT~1",
+        deleting: "D:/music/private artist",
+        conflict: true,
+      },
     ] as const)(
       `checks the ${toolset} $kind destination $path against $deleting`,
       async ({ kind, path, deleting, conflict }) => {
@@ -3617,6 +3643,119 @@ describe("artist folder reuse by a different artist", () => {
     expect(deleted?.status).toBe("ok");
     expect(added.outcome).toBe("added");
     expect(bodyOf(sent("POST", "album")[0]).artist).toMatchObject({ id: 18 });
+  });
+
+  for (const toolset of ["arr", "media"] as const) {
+    it.each(["artist", "album"] as const)(
+      `protects the destination until the ${toolset} %s POST settles`,
+      async (kind) => {
+        const id = kind === "artist" ? newArtist : newAlbum;
+        const args = await addArgs(id, kind);
+        const remove = await deletion();
+        heldArtist().path = "/media/example/example-1/example-2/private";
+        if (kind === "album") {
+          await editAlbumCandidate(newAlbum, (row) => ({
+            ...row,
+            artist: {
+              ...(row.artist as object),
+              path: "/media/example/example-1/example-2/private/child",
+            },
+          }));
+        }
+        let refused: ToolResult<unknown> | undefined;
+        lidarr.onRequest(async ({ method }) => {
+          if (method === "POST") refused = await change(remove);
+        });
+        const error =
+          toolset === "arr"
+            ? outcome(await change(args)).error
+            : (await addTitle(mediaContext(), { kind, id })).errors[0];
+        expect(error).toBeUndefined();
+        expect(refused?.applications[0]?.items).toMatchObject([
+          { error: { code: "conflict" }, warnings: [] },
+        ]);
+        expect(JSON.stringify(refused)).not.toContain("private");
+        expect(refused?.mutation?.receipt?.state).toBe("failed");
+        expect(sent("DELETE", /./u)).toEqual([]);
+        expect((await change(remove)).status).toBe("ok");
+      },
+    );
+
+    it(`releases a failed ${toolset} add during deletion validation`, async () => {
+      const args = await addArgs(newArtist, "artist");
+      const remove = await deletion();
+      heldArtist().path = "/media/example/example-1/example-2/private";
+      lidarr.fail({ method: "POST", route: "artist", status: 400, body: {} });
+      let failure: string | undefined;
+      let reads = 0;
+      lidarr.onRequest(async ({ route }) => {
+        if (route !== "artist/17" || ++reads !== 2) return;
+        const error =
+          toolset === "arr"
+            ? outcome(await change(args)).error
+            : (await addTitle(mediaContext(), { kind: "artist", id: newArtist })).errors[0];
+        failure = error?.code;
+      });
+      const result = await change(remove);
+      expect(failure).toBe("upstream_rejection");
+      expect(result.status).toBe("ok");
+    });
+  }
+
+  it.each(["artist/18", "album/monitor", "after add"])(
+    "guards the moved album when a validated deletion resumes at %s",
+    async (resume) => {
+      const remove = { ...(await deletion()), items: [(await albumRecord(albumOne)).reference] };
+      const id = String(lidarr.albums().find((row) => row.id === albumOne)?.foreignAlbumId);
+      let release!: () => void;
+      const validation = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let ready!: () => void;
+      const reading = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      lidarr.onRequest(({ route }) => {
+        if (route === "trackfile") {
+          ready();
+          return validation;
+        }
+        if (route === resume) {
+          release();
+          return deleting;
+        }
+        return undefined;
+      });
+      const deleting = change(remove);
+      await reading;
+      // Deletion holds artist 17, but the add finds the album under 18.
+      lidarr.patchAlbum(albumOne, { artistId: 18, monitored: false });
+      const added = await addTitle(mediaContext(), { kind: "album", id });
+      release();
+      const result = await deleting;
+      if (resume === "artist/18") {
+        expect(result.status).toBe("ok");
+        expect(added.errors).toMatchObject([
+          { code: "conflict", remediation: expect.stringMatching(/Wait for file deletion/u) },
+        ]);
+        expect(sent("PUT", "album/monitor")).toEqual([]);
+      } else {
+        expect(added.outcome).toBe("added");
+        expect(outcome(result).items).toMatchObject([{ error: { code: "conflict" } }]);
+        expect(sent("DELETE", /./u)).toEqual([]);
+      }
+    },
+  );
+
+  it("applies the configured write delay after the request hook settles", async () => {
+    const remove = await deletion();
+    lidarr.delayWrites(60);
+    let released = 0;
+    lidarr.onRequest(async ({ method }) => {
+      if (method === "DELETE") released = performance.now();
+    });
+    expect((await change(remove)).status).toBe("ok");
+    expect(performance.now() - released).toBeGreaterThanOrEqual(50);
   });
 
   it("waits for a request hook before answering a refused deletion", async () => {

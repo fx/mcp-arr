@@ -1,4 +1,4 @@
-import { posix } from "node:path";
+import { posix, win32 } from "node:path";
 import { canonicalMetadataId, type MetadataId } from "../adapters/library/model.js";
 
 /**
@@ -55,25 +55,43 @@ export interface FileDeletion {
 function folderPrefix(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const path = value.replaceAll("\\", "/").normalize().toLowerCase();
-  const absolute = /^([a-z]:)?(\/.*)$/u.exec(path);
-  if (!absolute?.[2] || path.startsWith("//?/") || path.startsWith("//./")) return undefined;
-  return (absolute[1] ?? "") + posix.normalize(`${absolute[2]}/`);
+  const unc = path.startsWith("//");
+  if (!unc && path.startsWith("/") && !value.includes("\\")) {
+    return posix.normalize(`${path}/`);
+  }
+
+  // Windows clamps .. at a share root. Reject ambiguous namespaces, short
+  // names, alternate streams and components Windows can silently trim.
+  if (unc ? !/^\/\/[^/]+\/[^/]+/u.test(path) : !/^[a-z]:\//u.test(path)) return undefined;
+  const parts = path.slice(2).split("/");
+  if (unc && parts.slice(0, 2).some((part) => part === "." || part === "..")) return undefined;
+  if (parts.some((part) => part !== "." && part !== ".." && /[?:*<>|"]|~\d|[. ]$/u.test(part))) {
+    return undefined;
+  }
+  const normalized = win32.normalize(`${path}/`).replaceAll("\\", "/");
+  if (!unc) return normalized;
+  // Two leading slashes can also be a POSIX spelling. If traversal would
+  // land elsewhere under that interpretation, separation is uncertain.
+  const prefix = normalized.slice(1);
+  if (value.startsWith("//") && posix.normalize(`${path}/`) !== prefix) return undefined;
+  return prefix;
 }
 
-/**
- * Where Lidarr will generate a folder name, only the selected root is known.
- * An overlap in either direction can put a file inside the deleted tree.
- */
-function foldersOverlap(folder: string, path: unknown, root: unknown): boolean {
-  const generated =
-    path === undefined || path === null || (typeof path === "string" && path.trim() === "");
-  const destination = folderPrefix(generated ? root : path);
-  const removed = folderPrefix(folder);
+interface AddDestination {
+  readonly childKey: string | undefined;
+  /** The artist folder, or the entire root if the name will be generated. */
+  readonly folder: string | undefined;
+}
+
+function intersects(deletion: FileDeletion, add: AddDestination): boolean {
+  if (deletion.key === add.childKey) return true;
+  if (deletion.folder === undefined) return false;
+  const removed = folderPrefix(deletion.folder);
   return (
-    destination === undefined ||
+    add.folder === undefined ||
     removed === undefined ||
-    destination.startsWith(removed) ||
-    removed.startsWith(destination)
+    add.folder.startsWith(removed) ||
+    removed.startsWith(add.folder)
   );
 }
 
@@ -85,15 +103,21 @@ function foldersOverlap(folder: string, path: unknown, root: unknown): boolean {
  * removal can queue behind it even during a metadata outage.
  */
 export interface TitleWrite {
-  /** Keys this selection may be deleting, from dispatch until the last item settles. */
-  readonly deletingFiles: Set<FileDeletion>;
+  /** Check and reserve in one synchronous step, immediately before sending. */
+  reserveAdd(path: unknown, root?: unknown): "files" | "folder" | undefined;
+  cancelAdd(): void;
+  beginDeletionRead(): void;
+  reserveDeletion(deletion: FileDeletion): boolean;
+  cancelDeletion(deletion: FileDeletion): void;
   overlapsFileDeletion(key: string): boolean;
-  overlapsFolderDeletion(path: unknown, root?: unknown): boolean;
   /** The metadata source and the library can file one child under different parents. */
   rememberParent(key: string, parentId: string): void;
 }
 
 interface ActiveWrite extends TitleWrite {
+  destination?: AddDestination;
+  addsSinceRead?: Set<AddDestination>;
+  readonly deletingFiles: Set<FileDeletion>;
   readonly fileDeletions: Set<FileDeletion>;
   readonly parents: Set<string>;
   childKey?: string;
@@ -106,12 +130,6 @@ export function addingParents(locks: TitleLocks, kind: string, id: MetadataId): 
   return Array.from(active.get(locks) ?? []).flatMap((write) =>
     write.childKey === key ? [...write.parents] : [],
   );
-}
-
-/** Carry the deletion forward for every still-running call, even if the answer was lost. */
-export function noteFileDeletion(locks: TitleLocks, key: string, folder?: string): void {
-  const deletion = folder === undefined ? { key } : { key, folder };
-  for (const write of active.get(locks) ?? []) write.fileDeletions.add(deletion);
 }
 
 export async function withTitleWrite<T>(
@@ -133,8 +151,36 @@ export async function withTitleWrite<T>(
     deletingFiles: new Set(),
     fileDeletions: new Set(),
     overlapsFileDeletion: (key) => overlaps((deletion) => deletion.key === key),
-    overlapsFolderDeletion: (path, root) =>
-      overlaps(({ folder }) => folder !== undefined && foldersOverlap(folder, path, root)),
+    reserveAdd(path, root) {
+      if (this.childKey !== undefined && this.overlapsFileDeletion(this.childKey)) return "files";
+      const generated =
+        path === undefined || path === null || (typeof path === "string" && path.trim() === "");
+      const add = { childKey: this.childKey, folder: folderPrefix(generated ? root : path) };
+      if (overlaps((deletion) => intersects(deletion, add))) return "folder";
+      this.destination = add;
+      return undefined;
+    },
+    cancelAdd() {
+      delete this.destination;
+    },
+    beginDeletionRead() {
+      // Discard stale observations on a claim retry. A later add can
+      // invalidate this read even if it finishes before DELETE is sent.
+      this.addsSinceRead = new Set();
+    },
+    reserveDeletion(deletion) {
+      for (const other of writes) {
+        if (other.destination && intersects(deletion, other.destination)) return false;
+      }
+      for (const add of this.addsSinceRead ?? []) {
+        if (intersects(deletion, add)) return false;
+      }
+      this.deletingFiles.add(deletion);
+      return true;
+    },
+    cancelDeletion(deletion) {
+      this.deletingFiles.delete(deletion);
+    },
     parents: new Set(),
     rememberParent(key, parentId) {
       this.childKey = key;
@@ -147,7 +193,10 @@ export async function withTitleWrite<T>(
     return await action(write);
   } finally {
     writes.delete(write);
-    for (const { key, folder } of write.deletingFiles) noteFileDeletion(locks, key, folder);
+    for (const other of writes) {
+      for (const deletion of write.deletingFiles) other.fileDeletions.add(deletion);
+      if (write.destination) other.addsSinceRead?.add(write.destination);
+    }
     if (writes.size === 0) active.delete(locks);
   }
 }
