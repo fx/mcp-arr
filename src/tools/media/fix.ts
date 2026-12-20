@@ -191,7 +191,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
     }
     // An album sender's refusal says why, as the confirmation's own would.
     const refused =
-      "album" in plan ? albumRefusalReason(submission.error.code) : downloadReasons.changed;
+      "album" in plan ? albumRefusalReason(submission.error) : downloadReasons.changed;
     return none(gained ?? queueProblem ?? refused);
   }
   claims.markPending(key, {
@@ -266,7 +266,7 @@ async function replace(
 function refusedDownload(scope: FixScope, download: Download, reason: string): Outcome {
   // A concurrent write may have lost its reply since the first read.
   const conflict = downloadConflict(scope.context, download);
-  if (conflict) scope.errors.push(conflict.error);
+  if (conflict?.error) scope.errors.push(conflict.error);
   return none(reason);
 }
 
@@ -447,10 +447,10 @@ export async function fixTitle(
     const conflict = downloadConflict(context, download);
     if (conflict) {
       retained.set(download, conflict.reason);
-      errors.push(conflict.error);
+      if (conflict.error) errors.push(conflict.error);
     } else if (classifyDownload(download, undefined).state === "stuck") stuck.push(download);
   }
-  // A lost reply or missing command prevents further action for now.
+  // A temporary hold can consume the same slot on every call, too.
   // Give these holds spare slots, keeping actions and reports in queue order.
   const selected = new Set([...stuck, ...retained.keys()].slice(0, maxListedEntries));
   const considered = downloads.filter((download) => selected.has(download));

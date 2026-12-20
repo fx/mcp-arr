@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import { isUpstreamError, UpstreamError } from "../../http/errors.js";
@@ -316,9 +317,25 @@ export type AlbumValidation =
   | {
       readonly status: "ok";
       readonly members: readonly ValidatedAlbumMember[];
-      readonly sourceFiles: readonly string[];
+      /** No keys means another import cannot prove its sources are disjoint. */
+      readonly sourceFiles: readonly string[] | undefined;
     }
   | { readonly status: "refused"; readonly error: ToolError };
+
+export const sourcePathRemediation =
+  "The source paths must be distinct and match the scan exactly. Rename the files and scan again or import them manually in the source of albums.";
+
+function pathRefusal(application: MediaApplication, message: string): AlbumValidation {
+  return {
+    status: "refused",
+    error: createToolError({
+      code: "conflict",
+      application,
+      message: `${application}: ${message}`,
+      remediation: sourcePathRemediation,
+    }),
+  };
+}
 
 function refusal(
   application: MediaApplication,
@@ -504,6 +521,7 @@ export async function validateAlbumImport(
   }
 
   const sourceFiles = new Set<string>();
+  let exclusive = false;
   const validated: ValidatedAlbumMember[] = [];
   for (const group of groups) {
     const prepared: ValidatedAlbumMember[] = [];
@@ -546,14 +564,21 @@ export async function validateAlbumImport(
           "a file of this album changed since it was inspected; inspect it again",
         );
       }
-      // Reserve equivalent spellings together but send only the exact scanned path.
-      const prefix = folderPrefix(found.path);
-      if (prefix === undefined || found.path !== found.row.path) {
-        return refusal(application, "conflict", "a source file cannot be identified safely");
+      // A trimmed path or a relative fallback could send a different file.
+      if (found.path !== found.row.path) {
+        return pathRefusal(application, "a source file lacks an exact path");
       }
-      const source = fileIdentity(prefix);
+      // UNC paths and valid POSIX names need not have portable keys. In
+      // that case hold all sources exclusively. The fallback comparison
+      // checks for duplicates inside this batch only, never for disjointness.
+      const prefix = folderPrefix(found.path);
+      if (prefix === undefined) exclusive = true;
+      const path = posix.normalize(found.path.replaceAll("\\", "/"));
+      const source = fileIdentity(
+        prefix ?? folderPrefix(path) ?? path.normalize().toLowerCase().toUpperCase(),
+      );
       if (sourceFiles.has(source)) {
-        return refusal(application, "conflict", "two selected paths may name the same file");
+        return pathRefusal(application, "two selected paths may name the same file");
       }
       sourceFiles.add(source);
       const element = albumElement(found.context, found.row, found.path, member.patch);
@@ -646,7 +671,11 @@ export async function validateAlbumImport(
     }
     validated.push(...prepared);
   }
-  return { status: "ok", members: validated, sourceFiles: [...sourceFiles] };
+  return {
+    status: "ok",
+    members: validated,
+    sourceFiles: exclusive ? undefined : [...sourceFiles],
+  };
 }
 
 /**

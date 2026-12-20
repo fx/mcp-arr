@@ -1479,6 +1479,67 @@ describe("media_fix importing an album", () => {
     },
   );
 
+  it.each([404, 200])(
+    "leaves room behind import requests blocked by a temporary replacement (%i)",
+    async (status) => {
+      const first = queueRow(502, { download: "example-download-2" });
+      staged.queue = [first];
+      instance.fail({
+        method: "DELETE",
+        route: "queue/502",
+        status,
+        body: status === 404 ? {} : Buffer.from("{"),
+        times: 1,
+      });
+      await fix();
+      staged.queue = [
+        ...Array.from({ length: 10 }, (_, i) =>
+          queueRow(600 + i, { download: `blocked-${i}`, state: "importBlocked" }),
+        ),
+        first,
+        queueRow(701, { download: "independent" }),
+      ];
+      const result = await fix();
+      expect(writes()).toEqual(["DELETE queue/701"]);
+      expect(result.remaining).toBe(0);
+      expect(result.errors).toEqual([]);
+    },
+  );
+
+  it.each(["lost", "missing"])(
+    "reports an album hold beyond the listed downloads (%s)",
+    async (reply) => {
+      if (reply === "lost") instance.loseWriteAnswers(true);
+      await fix();
+      instance.loseWriteAnswers(false);
+      instance.replaceCommands([]);
+      staged.queue = [
+        ...Array.from({ length: 10 }, (_, i) =>
+          queueRow(600 + i, { download: `blocked-${i}`, state: "importBlocked" }),
+        ),
+        blocked(),
+      ];
+      const status = await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(status.warnings.join(" ")).toMatch(
+        reply === "missing" ? /missing.*restart/i : /restart/i,
+      );
+      const result = await fix();
+      expect(result.errors[0]?.remediation).toContain("restart");
+      expect(status.downloads?.map((d) => d.reason)).toEqual(
+        outcomes(result)?.map((d) => d.reason),
+      );
+      expect(result.remaining).toBe(0);
+      expect(sent("POST", "command")).toHaveLength(1);
+    },
+  );
+
+  it("explains a source path that the scan would trim", async () => {
+    scan = [{ ...scanRow(3), path: "/media/example/example-3.flac " }];
+    const result = await fix();
+    expect(result.downloads?.[0]?.reason).toMatch(/rename|manually/i);
+    expect(sent("POST", "command")).toHaveLength(0);
+  });
+
   it("leaves room for an independent replacement behind ten blocked imports", async () => {
     staged.queue = [queueRow(502, { download: "example-download-2" })];
     instance.loseWriteAnswers(true);

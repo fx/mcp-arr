@@ -106,6 +106,8 @@ export interface DownloadClaims {
   targetHeldByOther(owner: string, target: string, shared?: readonly string[]): boolean;
   /** One pending outcome for this target, if any. */
   pendingForTarget(target: string): PendingOutcome | undefined;
+  /** Slots per application, including both pending and active owners. */
+  readonly capacityPerApplication: number;
   /** How many downloads are claimed. */
   readonly size: number;
 }
@@ -171,6 +173,7 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
     return held >= maxEntries ? "full" : undefined;
   };
   return {
+    capacityPerApplication: maxEntries,
     refusal,
     tryClaim(key) {
       const refused = refusal(key);

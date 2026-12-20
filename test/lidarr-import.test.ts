@@ -1552,9 +1552,102 @@ describe("Lidarr album import", () => {
     const result = await importAll(target, references(await inspectDownload(target, 501)));
     expect(onlyOutcome(result).error?.code).toBe("conflict");
     expect(JSON.stringify(result)).not.toContain("example-download-1");
+    expect(onlyOutcome(result).error?.remediation).toMatch(/rename|manually/i);
     expect(target.reprocessed).toHaveLength(0);
     expect(target.commands).toHaveLength(0);
   });
+
+  it.each([
+    ["explicit", "explicit"],
+    ["explicit", "media"],
+    ["media", "explicit"],
+    ["media", "media"],
+  ] as const)("reserves unkeyable %s paths across tools (%s first)", async (opaque, first) => {
+    const queue = [{ ...queueRows[0] }];
+    const command = { id: 77, name: "ManualImport", status: "started" };
+    const unc = String.raw`\\example\shared\01.flac`;
+    const linux = "/media/example/Artist - Album: Deluxe/02.flac";
+    const library = { ...row(6, { album: 65, release: 205, tracks: [11076] }), downloadId: null };
+    const target = stub(
+      byDownload({
+        library: [opaque === "explicit" ? { ...library, path: unc } : library],
+        "example-download-1": [opaque === "media" ? { ...row(3), path: linux } : row(3)],
+      }),
+      undefined,
+      { queue, commandList: () => [command] },
+    );
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const tokens = references(
+      inspection(await call(inspect, target.context, { source: "library_context", media: artist })),
+    );
+    const run = () => importAll(target, tokens);
+    const fix = () => fixTitle(mediaContext(target), album);
+    if (first === "explicit") {
+      expect((await run()).status).toBe("ok");
+      expect((await readStatus(mediaContext(target), album)).downloads).toMatchObject([
+        { remedy: "none" },
+      ]);
+      expect((await fix()).downloads).toMatchObject([{ action: "none" }]);
+    } else {
+      expect((await fix()).downloads).toMatchObject([{ action: "import_started" }]);
+      expect(onlyOutcome(await run()).error?.code).toBe("conflict");
+    }
+    expect(target.commands).toHaveLength(1);
+    command.status = "completed";
+    if (first === "explicit")
+      expect((await fix()).downloads).toMatchObject([{ action: "import_started" }]);
+    else expect((await run()).status).toBe("ok");
+    expect(target.commands).toHaveLength(2);
+    expect(JSON.stringify(target.commands)).toContain(
+      JSON.stringify(opaque === "explicit" ? unc : linux),
+    );
+  });
+
+  it.each(["lost", "missing", "mixed", "free"] as const)(
+    "offers recovery for blocked sibling imports only when capacity cannot clear (%s)",
+    async (condition) => {
+      const claims = createDownloadClaims(condition === "mixed" || condition === "free" ? 2 : 1);
+      const clock = createManualClock();
+      const target = stub(
+        byDownload({
+          "example-download-1": [row(3)],
+          library: [{ ...row(6, { album: 65, release: 205, tracks: [11076] }), downloadId: null }],
+        }),
+        { ...createWorkflowState({ clock }), downloadClaims: claims },
+        {
+          queue: [{ ...queueRows[0] }],
+          command: condition === "missing" ? "accepted" : "lost",
+        },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      await importAll(target, tokens);
+      if (condition === "mixed") claims.tryClaim("lidarr\u0000id:active");
+      const next = references(await inspectDownload(target, 501));
+      const status = await readStatus(mediaContext(target), album);
+      if (condition === "free") {
+        expect(status.warnings.join(" ")).not.toContain("restart");
+        expect(status.downloads).toMatchObject([{ remedy: "import" }]);
+        return;
+      }
+      const retry = await importAll(target, next);
+      const fixed = await fixTitle(mediaContext(target), album);
+      expect(onlyOutcome(retry).error?.code).toBe("conflict");
+      for (const text of [
+        status.warnings.join(" "),
+        onlyOutcome(retry).error?.remediation ?? "",
+        fixed.errors[0]?.remediation ?? "",
+      ]) {
+        if (condition === "mixed") expect(text).not.toContain("restart");
+        else expect(text).toMatch(condition === "missing" ? /missing.*restart/i : /restart/i);
+      }
+      expect(target.commands).toHaveLength(1);
+    },
+  );
 
   it.each(["tracked", "library"])(
     "reserves each %s file across a remapping until the move finishes",
@@ -1768,6 +1861,40 @@ describe("Lidarr album import", () => {
       }
     },
   );
+
+  it("refreshes a new capacity holder if the original album claim was released during a targeted read", async () => {
+    const claims = createDownloadClaims(1);
+    const clock = createManualClock();
+    let switched = false;
+    const target = stub(
+      byDownload({ "example-download-1": [row(3)] }),
+      { ...createWorkflowState({ clock }), downloadClaims: claims },
+      {
+        commandList: () => {
+          if (!switched) {
+            switched = true;
+            const [entry] = claims.pending();
+            if (!entry) throw new Error("expected a pending import");
+            claims.releasePending(entry[0], entry[1]);
+            const sibling = "lidarr\u0000id:other";
+            claims.tryClaim(sibling);
+            claims.markPending(sibling, { ...entry[1], commandId: "78" });
+          }
+          return [{ id: 77, name: "ManualImport", status: "completed" }];
+        },
+      },
+    );
+    const tokens = async () => references(await inspectDownload(target, 501));
+    expect((await importAll(target, await tokens())).status).toBe("ok");
+    const blocked = await importAll(target, await tokens());
+    expect(onlyOutcome(blocked).error?.remediation).toMatch(/missing.*restart/i);
+    expect(target.requests.filter((route) => route.startsWith("GET command/"))).toEqual([
+      "GET command/77",
+      "GET command/78",
+    ]);
+    expect(claims.pending().map(([, claim]) => claim.commandId)).toEqual(["78"]);
+    expect(target.commands).toHaveLength(1);
+  });
 
   it("refreshes an unrelated import at capacity and reuses its slot only after completion", async () => {
     const claims = createDownloadClaims(1);

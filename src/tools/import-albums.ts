@@ -24,7 +24,6 @@ import {
   importSourceTargets,
   reserveImportTarget,
   sourceBarriers,
-  sourceConflict,
 } from "./media/downloads.js";
 import { declaredKindProfiles } from "./media/kinds.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
@@ -71,7 +70,7 @@ export interface AlbumImportContext {
   readonly application: MediaApplication;
   readonly importMode: ImportMode;
   readonly group: AlbumGroupRequest;
-  readonly sourceFiles: readonly string[];
+  readonly sourceFiles: readonly string[] | undefined;
   readonly references: readonly string[];
   readonly album: AlbumPlan;
   readonly tracked: boolean;
@@ -535,21 +534,22 @@ export const albumImportHandler = async (
   const sources = [
     folderTarget(application, album.mediaId),
     shared,
+    ...files.shared,
     ...context.group.members.flatMap(({ origin, downloadIdentity }) =>
       origin.queueItemId !== undefined && downloadIdentity !== undefined
         ? importSourceTargets(application, origin.queueItemId, downloadIdentity)
         : [],
     ),
   ];
-  const owner = await reserveImportTarget(
+  const reservation = await reserveImportTarget(
     { clock, claims },
     invocation.adapter,
     target,
     sources,
-    files,
+    files.exclusive,
     blockedBy,
   );
-  if (owner === undefined) {
+  if (!reservation.ok) {
     return {
       status: "ok",
       unattempted: {
@@ -558,10 +558,11 @@ export const albumImportHandler = async (
           application,
           message: `${application}: the album, artist folder or source could not be reserved, so the import was not sent`,
         }),
-        ...sourceConflict(claims, [target, ...files, blockedBy], sources),
+        ...reservation.error,
       },
     };
   }
+  const { owner } = reservation;
   let albumReplyAt: number | undefined;
   let attemptedAt: number | undefined;
   const retain = (commandId?: string) =>

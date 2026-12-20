@@ -13,6 +13,7 @@ import {
   type AlbumGroupRequest,
   heldKey,
   readHeldTracks,
+  sourcePathRemediation,
   validateAlbumImport,
 } from "../../adapters/import/albums.js";
 import {
@@ -43,6 +44,7 @@ import {
   type PendingAction,
   type PendingOutcome,
 } from "../../state/download-claims.js";
+import type { ToolError } from "../errors.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import type { MediaError } from "./errors.js";
@@ -638,7 +640,8 @@ function isImporting(row: QueueItem): boolean {
 }
 
 /** Why the album import adapter refused a group, as the one sentence a download is explained with. */
-export function albumRefusalReason(code: string): string {
+export function albumRefusalReason({ code, remediation }: ToolError): string {
+  if (remediation === sourcePathRemediation) return sourcePathRemediation;
   switch (code) {
     case "upstream_rejection":
       return downloadReasons.refused;
@@ -776,9 +779,10 @@ async function confirmAlbumImport(
     wholeDownload,
   });
   if (validated.status !== "ok") {
-    return { ok: false, reason: albumRefusalReason(validated.error.code) };
+    return { ok: false, reason: albumRefusalReason(validated.error) };
   }
-  if (!guard.reserve(importFileTargets(application, validated.sourceFiles))) {
+  const files = importFileTargets(application, validated.sourceFiles);
+  if (!guard.reserve(files.exclusive, files.shared)) {
     return { ok: false, reason: downloadReasons.sourceInUse };
   }
   let total = 0;
@@ -1006,12 +1010,19 @@ export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScop
   return ownsDownloads(kind) ? ownRows(title) : undefined;
 }
 
-/** Each source file stays exclusive even across changes of album, artist or download. */
+function allImportFiles(application: MediaApplication) {
+  return `${application}\u0000import-files`;
+}
+
+/** An unknown file key needs every source, including those of keyed imports. */
 export function importFileTargets(
   application: MediaApplication,
-  files: readonly string[],
-): string[] {
-  return files.map((digest) => `${application}\u0000file:${digest}`);
+  files: readonly string[] | undefined,
+) {
+  const marker = allImportFiles(application);
+  return files === undefined
+    ? { exclusive: [marker], shared: [] }
+    : { exclusive: files.map((digest) => `${application}\u0000file:${digest}`), shared: [marker] };
 }
 
 export const albumRestartRemediation =
@@ -1031,7 +1042,7 @@ export async function reserveImportTarget(
   shared: readonly string[],
   files: readonly string[] = [],
   blockedBy?: string,
-): Promise<string | undefined> {
+): Promise<{ ok: true; owner: string } | { ok: false; error: MediaError | undefined }> {
   const { claims } = context;
   const exclusive = [target, ...files];
   const owner = `${target}\u0000import`;
@@ -1047,17 +1058,26 @@ export async function reserveImportTarget(
     claims.release(owner);
     return "held";
   };
-  const attempt = reserve();
-  if (attempt === "claimed") return owner;
   const conflicts = blockedBy === undefined ? exclusive : [...exclusive, blockedBy];
-  await refreshPending(
-    context,
-    adapter,
-    undefined,
-    attempt === "full" ? undefined : conflicts,
-    shared,
-  );
-  return reserve() === "claimed" ? owner : undefined;
+  let attempt = reserve();
+  if (attempt === "held") {
+    await refreshPending(context, adapter, undefined, conflicts, shared);
+    attempt = reserve();
+  }
+  // Capacity can fill while a targeted refresh is in flight. Refresh
+  // the application's holders once, even when the original blocker changed.
+  if (attempt === "full") {
+    await refreshPending(context, adapter);
+    attempt = reserve();
+  }
+  // Capture the refusal and its actual blockers in the same turn.
+  if (attempt === "claimed") return { ok: true, owner };
+  return {
+    ok: false,
+    error:
+      sourceConflict(claims, conflicts, shared) ??
+      (attempt === "full" ? capacityConflict(claims, adapter.application) : undefined),
+  };
 }
 
 export const unansweredReplacement = {
@@ -1075,53 +1095,85 @@ function isUnansweredReplacement(claimed: PendingOutcome | undefined): boolean {
   );
 }
 
-/** Report only holds on this caller's resources. A lost reply takes priority
- * over a missing command record, which may still reappear on a later read. */
-export function sourceConflict(
+function recoveryFor(claim: PendingOutcome): MediaError | undefined {
+  if (isUnansweredReplacement(claim)) {
+    return {
+      code: "conflict",
+      message: "An unanswered replacement holds its download and blocks album imports.",
+      ...unansweredReplacement,
+    };
+  }
+  if (retryMissingCommandAt.has(claim)) {
+    return {
+      code: "conflict",
+      message:
+        "An album import still holds its files and blocks replacements because its command record is missing.",
+      recoverable: true,
+      remediation:
+        "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can start another import before restarting this server.",
+    };
+  }
+  if (
+    claim.action === "import" &&
+    claim.commandId === undefined &&
+    claim.albumReplyAt === undefined &&
+    isMediaApplication(claim.application) &&
+    profileFor(claim.application).downloadScope.kind === "download"
+  ) {
+    return {
+      code: "conflict",
+      message: "An unanswered album import holds its files and blocks replacements.",
+      recoverable: false,
+      remediation: albumRestartRemediation,
+    };
+  }
+  return undefined;
+}
+
+/** A lost reply takes priority over a missing command that may reappear. */
+function sourceConflict(
   claims: MediaContext["claims"],
   targets: readonly string[],
   shared?: readonly string[],
 ): MediaError | undefined {
-  let missing = false;
+  let missing: MediaError | undefined;
   for (const [, claim] of claims.pending(targets, shared)) {
-    if (isUnansweredReplacement(claim)) {
-      return {
-        code: "conflict",
-        message: "An unanswered replacement holds its download and blocks album imports.",
-        ...unansweredReplacement,
-      };
-    }
-    if (
-      claim.action === "import" &&
-      claim.commandId === undefined &&
-      claim.albumReplyAt === undefined &&
-      isMediaApplication(claim.application) &&
-      profileFor(claim.application).downloadScope.kind === "download"
-    ) {
-      return {
-        code: "conflict",
-        message: "An unanswered album import holds its files and blocks replacements.",
-        recoverable: false,
-        remediation: albumRestartRemediation,
-      };
-    }
-    if (retryMissingCommandAt.has(claim)) missing = true;
+    const error = recoveryFor(claim);
+    if (error && !error.recoverable) return error;
+    missing ??= error;
   }
-  if (!missing) return undefined;
-  return {
-    code: "conflict",
-    message:
-      "An album import still holds its files and blocks replacements because its command record is missing.",
-    recoverable: true,
-    remediation:
-      "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can start another import before restarting this server.",
-  };
+  return missing;
 }
 
 /**
- * A retained download can change its id. Other downloads can need the
- * opposite action or the same album. Check before allocating a result slot
- * so an entire batch of blocked imports cannot starve a replacement.
+ * A single active or normally settling slot can clear capacity. Do not
+ * recommend restarting for an unrelated write while that is possible.
+ */
+function capacityConflict(
+  claims: MediaContext["claims"],
+  application: ApplicationAdapter["application"],
+): MediaError | undefined {
+  const holders = claims.pending().filter(([, claim]) => claim.application === application);
+  if (holders.length !== claims.capacityPerApplication) return undefined;
+  let recovery: MediaError | undefined;
+  for (const [, holder] of holders) {
+    const error = recoveryFor(holder);
+    if (!error) return undefined;
+    // A reappearing command could free a slot even alongside lost replies.
+    if (!recovery || error.recoverable) recovery = error;
+  }
+  return (
+    recovery && {
+      ...recovery,
+      message: "All write slots for this application are held by unresolved requests.",
+    }
+  );
+}
+
+/**
+ * Decide independently whether a download can make progress and whether
+ * it needs operator intervention. Even a temporary hold can otherwise use
+ * the same ten result slots on every retry.
  */
 export function downloadConflict(context: MediaContext, download: Download) {
   const { claims } = context;
@@ -1130,27 +1182,46 @@ export function downloadConflict(context: MediaContext, download: Download) {
   const { application } = first;
   if (profileFor(application).downloadScope.kind !== "download") return undefined;
 
-  const pending = pendingAction(context, download);
-  if (pending !== undefined) {
-    const error = sourceConflict(claims, [download.key, ...download.rows.map(queueEntryKey)]);
-    return error && { error, reason: claimReasons.held };
-  }
   const classified = classifyDownload(download, undefined);
+  const direct = [download.key, ...download.rows.map(queueEntryKey)];
+  const refusal = claims.refusal(download.key);
+  if (
+    refusal === "held" ||
+    direct.some((target) => claims.targetHeldByOther(download.key, target))
+  ) {
+    const error = sourceConflict(claims, direct);
+    if (error || classified.state === "stuck") return { error, reason: claimReasons.held };
+    return undefined;
+  }
   if (classified.state !== "stuck" || classified.remedy === "none") return undefined;
   const { blockedBy } = sourceBarriers(application, classified.remedy);
   const targets = [blockedBy];
-  // At capacity the normal album check after scanning cannot run. A
-  // library-source import holds the album without either queue identity.
-  const units = declaredKindProfiles.album.units;
-  if (classified.remedy === "import" && download.rows.length === 1) {
+  const shared: string[] = [];
+  let album: string | undefined;
+  // Check the album even before the scan. Capacity and a sibling listed
+  // as importing can both preempt the later album reservation.
+  if (classified.remedy === "import") {
+    const units = declaredKindProfiles.album.units;
     const albumId = units.ofRow(first);
-    if (albumId !== undefined) targets.push(units.claimKey(albumId));
+    if (albumId !== undefined && download.rows.length === 1) {
+      album = units.claimKey(albumId);
+      targets.push(album);
+    }
+    shared.push(allImportFiles(application));
   }
-  if (!targets.some((target) => claims.targetHeldByOther(download.key, target))) return undefined;
-  const refusal = claims.refusal(download.key);
-  const error = sourceConflict(claims, refusal ? targets : [blockedBy]);
-  if (!error) return undefined;
-  return { error, reason: refusal ? claimReasons[refusal] : downloadReasons.sourceInUse };
+  const held = targets.some((target) => claims.targetHeldByOther(download.key, target, shared));
+  if (!held && refusal !== "full") return undefined;
+  const error =
+    sourceConflict(claims, targets, shared) ??
+    (refusal === "full" ? capacityConflict(claims, application) : undefined);
+  if (!held && !error) return undefined;
+  const reason =
+    refusal === "full"
+      ? claimReasons.full
+      : album && claims.targetHeldByOther(download.key, album)
+        ? downloadReasons.albumBeingFixed
+        : downloadReasons.sourceInUse;
+  return { error, reason };
 }
 
 /**

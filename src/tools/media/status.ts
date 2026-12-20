@@ -217,8 +217,12 @@ async function judgeForStatus(
 ): Promise<Judgement> {
   const claimed = pendingAction(context, download);
   // A regrouped download can also have an import, which takes precedence in its state.
-  const recovery = downloadConflict(context, download)?.error;
+  const conflict = downloadConflict(context, download);
+  const recovery = conflict?.error;
   if (recovery && !warnings.includes(recovery.remediation)) warnings.push(recovery.remediation);
+  if (conflict && claimed === undefined) {
+    return { state: "stuck", remedy: "none", reason: conflict.reason };
+  }
   // For whole downloads consult the download claim before the entry claims.
   // The download itself may already be held, or its application at capacity.
   const whole =
