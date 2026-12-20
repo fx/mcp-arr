@@ -7,6 +7,7 @@ import {
   readAcceptedCommand,
   searchCommandRoutes,
 } from "./acquisition/commands.js";
+import { matchesCommandName } from "./activity/shared.js";
 import type { UpstreamFailure } from "./registry.js";
 
 /**
@@ -88,16 +89,16 @@ export async function readCommandRecord(
   client: UpstreamClient,
   application: ApplicationId,
   upstreamId: string,
+  expectedName?: string,
 ): Promise<CommandRefresh> {
   const route = commandRecordRoute(upstreamId);
   try {
-    const accepted = readAcceptedCommand(
-      await client.get(route),
-      application,
-      route,
-      client.carriesConfiguredKey,
-    );
-    if (accepted.upstreamId !== upstreamId) {
+    const response = await client.get(route);
+    const accepted = readAcceptedCommand(response, application, route, client.carriesConfiguredKey);
+    if (
+      accepted.upstreamId !== upstreamId ||
+      (expectedName !== undefined && !matchesCommandName(response, expectedName))
+    ) {
       throw new UpstreamError("unexpected-response", { application, operation: route });
     }
     return {

@@ -339,9 +339,28 @@ const commandSchema = z.object({
   message: upstreamText,
 });
 
-const commandEvidenceSchema = commandSchema.extend({
+const commandNameSchema = commandSchema.pick({ name: true, commandName: true }).extend({
   body: z.object({ name: upstreamText }).nullish(),
 });
+const commandEvidenceSchema = commandSchema.extend(commandNameSchema.shape);
+
+function normalizeCommandName(value: string): string {
+  return value.replace(/\s+/gu, "").toLowerCase();
+}
+
+function reportedNames(command: z.infer<typeof commandNameSchema>): string[] {
+  return (
+    textList([command.name, command.commandName, command.body?.name])?.map(normalizeCommandName) ??
+    []
+  );
+}
+
+/** A single command may omit its labels. Any it supplies must agree with the request. */
+export function matchesCommandName(body: unknown, expected: string): boolean {
+  const parsed = commandNameSchema.safeParse(body);
+  const wanted = normalizeCommandName(expected);
+  return parsed.success && reportedNames(parsed.data).every((name) => name === wanted);
+}
 
 /**
  * Whether a complete command list rules out unfinished work of this name.
@@ -355,16 +374,15 @@ export async function noUnfinishedCommand(
   name: string,
   terminal: ReadonlySet<string>,
 ): Promise<boolean> {
-  const commands = await readList(
-    client,
+  const body = await client.get(sharedRoutes.command);
+  if (!Array.isArray(body) || body.length > defaultScanLimit) return false;
+  const commands = parseActivity(
+    z.array(commandEvidenceSchema),
+    body,
     application,
     sharedRoutes.command,
-    undefined,
-    commandEvidenceSchema,
   );
-  if (commands.length > defaultScanLimit) return false;
-  const normalize = (value: string) => value.replace(/\s+/gu, "").toLowerCase();
-  const wanted = normalize(name);
+  const wanted = normalizeCommandName(name);
   const seen = new Set<number>();
   return commands.every((command) => {
     if (command.id <= 0 || seen.has(command.id)) return false;
@@ -372,8 +390,7 @@ export async function noUnfinishedCommand(
     const status = text(command.status)?.toLowerCase();
     if (status !== undefined && terminal.has(status)) return true;
     if (status !== "queued" && status !== "started") return false;
-    const [first, ...others] =
-      textList([command.name, command.commandName, command.body?.name])?.map(normalize) ?? [];
+    const [first, ...others] = reportedNames(command);
     return (
       first !== undefined &&
       /^[a-z][a-z0-9]*$/u.test(first) &&

@@ -5,6 +5,7 @@ import { createToolError, type ToolError, toolErrorForThrown } from "../../tools
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import type { JudgedDownload } from "../activity/media.js";
 import { downloadIdentity } from "../activity/parse.js";
+import { matchesCommandName } from "../activity/shared.js";
 import type { MediaApplication } from "../library/model.js";
 import { queryDigest } from "../library/paging.js";
 import { count, optionalUpstreamId, parseUpstream, upstreamId } from "../library/parse.js";
@@ -716,15 +717,14 @@ export async function submitAlbumImport(
     importMode,
   );
   options?.onDispatch();
-  const accepted = readAcceptedCommand(
-    await client.post(route, command),
-    application,
-    route,
-    client.carriesConfiguredKey,
-  );
-  // A missing record at an invalid id would say nothing about this import.
-  // Treat the missing identity like a lost response.
-  if (!isRecordIdentifier(Number(accepted.upstreamId))) {
+  const response = await client.post(route, command);
+  const accepted = readAcceptedCommand(response, application, route, client.carriesConfiguredKey);
+  // Neither a missing record at an invalid id nor the end of a different
+  // command would say anything about this import. Treat either as a lost answer.
+  if (
+    !isRecordIdentifier(Number(accepted.upstreamId)) ||
+    !matchesCommandName(response, manualImportCommandName)
+  ) {
     throw new UpstreamError("unexpected-response", { application, operation: route });
   }
   return {

@@ -1020,6 +1020,45 @@ describe("media_fix importing an album", () => {
     expect(claims.size).toBe(0);
   });
 
+  const conflictingNames = [
+    { name: "RefreshArtist" },
+    { name: "ManualImport", commandName: "Refresh Artist" },
+    { name: "ManualImport", commandName: "Manual Import", body: { name: "RefreshArtist" } },
+    { body: { name: 42 } },
+  ];
+
+  it.each(conflictingNames)(
+    "treats a different command at submission as a lost answer (%j)",
+    async (fields) => {
+      instance.fail({
+        method: "POST",
+        route: "command",
+        status: 201,
+        body: { id: 78, status: "completed", ...fields },
+        times: 1,
+      });
+      expect(outcomes(await fix())).toEqual([
+        { action: "none", reason: fixReasons.importUncertain },
+      ]);
+      expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+      expect(sent("GET", "command/78")).toHaveLength(0);
+      expect(sent("POST", "command")).toHaveLength(1);
+    },
+  );
+
+  it("refuses a different command at the expected id on refresh", async () => {
+    instance.fail({ method: "POST", route: "command", status: 201, body: { id: 78 }, times: 1 });
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    for (const fields of conflictingNames) {
+      instance.replaceCommands([{ id: 78, status: "completed", ...fields }]);
+      expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    }
+    expect(sent("POST", "command")).toHaveLength(1);
+    instance.replaceCommands([{ id: 78, status: "completed", commandName: "Manual Import" }]);
+    await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(claims.size).toBe(0);
+  });
+
   it.each([0, -1])("treats an accepted import with id %i as a lost answer", async (id) => {
     instance.fail({ method: "POST", route: "command", status: 201, body: { id }, times: 1 });
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);

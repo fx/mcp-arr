@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ActivityQueryRequest } from "../src/adapters/activity/requests.js";
 import { type ActivityQueryOutcome, runActivityQuery } from "../src/adapters/activity/service.js";
+import { noUnfinishedCommand } from "../src/adapters/activity/shared.js";
+import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import {
   activityFixture,
   blocklistRecords,
@@ -469,6 +471,18 @@ describe("lidarr blocklist", () => {
 });
 
 describe("lidarr health, commands, and disk space", () => {
+  it("rejects an oversized command list before reading any record", async () => {
+    const { client } = libraryHarness("lidarr", () => jsonResponse([]));
+    const commands = new Array(defaultScanLimit + 1);
+    Object.defineProperty(commands, 0, {
+      get() {
+        throw new Error("read past the command list limit");
+      },
+    });
+    const oversized = { ...client, get: async () => commands };
+    expect(await noUnfinishedCommand(oversized, "lidarr", "ManualImport", new Set())).toBe(false);
+  });
+
   it("reads each from its own route", async () => {
     const health = await run({ view: "health", detail: "summary", paging: paging() });
     expect(requested(health.calls)).toEqual([["/api/v1/health", []]]);

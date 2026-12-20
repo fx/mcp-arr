@@ -1179,6 +1179,7 @@ async function pendingSettled(
   key: string,
   claimed: PendingOutcome,
   snapshot: QueueSnapshotRead,
+  expectedName: string | undefined,
 ): Promise<boolean> {
   if (claimed.action === "replace") {
     return uncertainReplacementSettled(context, adapter, key, claimed, snapshot);
@@ -1187,7 +1188,12 @@ async function pendingSettled(
     return uncertainImportSettled(context, adapter, key, claimed, snapshot);
   }
   try {
-    const refresh = await readCommandRecord(adapter.client, claimed.application, claimed.commandId);
+    const refresh = await readCommandRecord(
+      adapter.client,
+      claimed.application,
+      claimed.commandId,
+      expectedName,
+    );
     return refresh.status === "observed" && commandEnded(refresh.observation);
   } catch {
     return false;
@@ -1218,6 +1224,7 @@ export async function refreshPending(
   const { application } = adapter;
   const byAlbum =
     isMediaApplication(application) && mediaApplicationProfiles[application].importUnit === "album";
+  const expectedName = byAlbum ? manualImportCommandName : undefined;
   // A list shared by the batch proves nothing for requests whose arrival
   // window had not yet elapsed when this refresh started.
   const cutoff = context.clock.now() - uncertainCommandWindowMs;
@@ -1243,7 +1250,7 @@ export async function refreshPending(
           byAlbum && claimed.action === "import" && claimed.commandId === undefined;
         const settled = unknownAlbum
           ? claimed.attemptedAt <= cutoff && (await checkImports())
-          : await pendingSettled(context, adapter, key, claimed, snapshot);
+          : await pendingSettled(context, adapter, key, claimed, snapshot, expectedName);
         if (settled) {
           context.claims.releasePending(key, claimed);
         }
