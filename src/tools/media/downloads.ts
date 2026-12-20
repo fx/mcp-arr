@@ -37,7 +37,11 @@ import {
   mediaApplicationProfiles,
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
-import type { PendingAction, PendingOutcome } from "../../state/download-claims.js";
+import {
+  folderTarget,
+  type PendingAction,
+  type PendingOutcome,
+} from "../../state/download-claims.js";
 import type { UpstreamCommandObservation } from "../../state/jobs.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
@@ -460,7 +464,7 @@ export interface ImportGuard {
    * episode or album, so it refuses the import.
    */
   readonly complete: boolean;
-  reserve(targets: readonly string[]): boolean;
+  reserve(targets: readonly string[], shared?: string): boolean;
 }
 
 /**
@@ -710,7 +714,7 @@ async function confirmAlbumImport(
   if (coveredByOthers(units, [albumId], guard.others)) {
     return { ok: false, reason: downloadReasons.albumImporting };
   }
-  if (!guard.reserve([units.claimKey(albumId)])) {
+  if (!guard.reserve([units.claimKey(albumId)], folderTarget(application, mediaId))) {
     return { ok: false, reason: downloadReasons.albumBeingFixed };
   }
 
@@ -967,6 +971,41 @@ export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScop
   return ownsDownloads(kind) ? ownRows(title) : undefined;
 }
 
+type PendingContext = Pick<MediaContext, "claims" | "clock">;
+
+/**
+ * Hold the same target an import needs through the removal's last request.
+ * A free target costs no command reads. Only contention or exhausted capacity
+ * warrants checking whether pending work has finished, once per attempt.
+ */
+export async function reserveRemovalTarget(
+  context: PendingContext,
+  adapter: ApplicationAdapter,
+  target: string,
+): Promise<(() => void) | undefined> {
+  const { claims } = context;
+  const owner = `${target}\u0000remove`;
+  let attempt = claims.tryClaim(owner);
+  const full = attempt === "full";
+  if (full) {
+    await refreshPending(context, adapter);
+    attempt = claims.tryClaim(owner);
+  }
+  if (attempt !== "claimed") return undefined;
+  let reserved = false;
+  const release = () => claims.release(owner);
+  try {
+    reserved = claims.tryClaimTargets(owner, [target]);
+    if (!reserved && !full) {
+      await refreshPending(context, adapter, target);
+      reserved = claims.tryClaimTargets(owner, [target]);
+    }
+    return reserved ? release : undefined;
+  } finally {
+    if (!reserved) release();
+  }
+}
+
 /**
  * Whether a claim whose outcome is unknown is released for want of evidence,
  * its hold bound having passed. Where acting on one entry acts on its whole
@@ -974,7 +1013,7 @@ export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScop
  * download releases it, and until then doubt keeps it, as the claim map's
  * bound caps.
  */
-function holdExpired(context: MediaContext, claimed: PendingOutcome): boolean {
+function holdExpired(context: PendingContext, claimed: PendingOutcome): boolean {
   const application = claimed.application;
   const whole =
     isMediaApplication(application) && profileFor(application).downloadScope.kind === "download";
@@ -1078,7 +1117,7 @@ async function everyTargetHasFile(
  * an absence from a read that stopped at its bound.
  */
 async function uncertainImportSettled(
-  context: MediaContext,
+  context: PendingContext,
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
@@ -1130,7 +1169,7 @@ async function uncertainImportSettled(
  * it again is acting on it for the first time.
  */
 async function uncertainReplacementSettled(
-  context: MediaContext,
+  context: PendingContext,
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
@@ -1152,7 +1191,7 @@ async function uncertainReplacementSettled(
 
 /** Whether what one claim is waiting on is over, or shown never to have happened; doubt keeps it. */
 async function pendingSettled(
-  context: MediaContext,
+  context: PendingContext,
   adapter: ApplicationAdapter,
   key: string,
   claimed: PendingOutcome,
@@ -1173,7 +1212,7 @@ async function pendingSettled(
 }
 
 /**
- * Reads back everything this process is waiting on for one kind's instance,
+ * Reads pending work for one instance, optionally only for one removal target,
  * and releases each claim whose import has ended or is gone, or — for an
  * import or a replacement whose answer was lost — is shown to be over or
  * never to have happened.
@@ -1189,11 +1228,12 @@ async function pendingSettled(
  * download is waited on is {@link pendingAction}.
  */
 export async function refreshPending(
-  context: MediaContext,
+  context: PendingContext,
   adapter: ApplicationAdapter,
+  target?: string,
 ): Promise<void> {
   const pending = context.claims
-    .pending()
+    .pending(target)
     .filter(([, claimed]) => claimed.application === adapter.application);
   // Every claim here is one application's, so one read of its whole queue,
   // taken when first asked for, answers every absence check of this refresh.

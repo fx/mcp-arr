@@ -99,6 +99,21 @@ describe("download claims", () => {
     expect(claims.tryClaimTargets("two", ["episode:2", "episode:3"])).toBe(true);
   });
 
+  it("admits sibling imports but excludes a folder deletion until the last import ends", () => {
+    const claims = createDownloadClaims();
+    for (const key of ["a", "b", "remove"]) claims.tryClaim(key);
+    expect(claims.tryClaimTargets("a", ["album:1"], "artist:1")).toBe(true);
+    expect(claims.tryClaimTargets("b", ["album:2"], "artist:1")).toBe(true);
+    claims.release("a");
+    expect(claims.tryClaimTargets("remove", ["artist:1"])).toBe(false);
+    claims.release("b");
+    expect(claims.tryClaimTargets("remove", ["artist:1"])).toBe(true);
+    claims.tryClaim("c");
+    expect(claims.targetHeldByOther("c", "album:3", "artist:1")).toBe(true);
+    expect(claims.tryClaimTargets("c", ["album:3"], "artist:1")).toBe(false);
+    expect(claims.tryClaimTargets("c", ["album:3"], "artist:2")).toBe(true);
+  });
+
   it("keeps an importing download's targets until its import is released", () => {
     const claims = createDownloadClaims();
     const importing = started("5");

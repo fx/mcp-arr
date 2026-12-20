@@ -83,8 +83,9 @@ import {
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError } from "../http/errors.js";
 import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
+import { folderTarget } from "../state/download-claims.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { titleLockKey, withAddingChild } from "../state/title-locks.js";
+import { noteFolderDeletion, titleLockKey } from "../state/title-locks.js";
 import {
   createToolError,
   type ToolError,
@@ -92,6 +93,7 @@ import {
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
+import { reserveRemovalTarget } from "./media/downloads.js";
 import type {
   ClaimReader,
   OperationHandler,
@@ -211,6 +213,8 @@ interface ItemsContext {
  * that name the same resource share one request and report its one outcome.
  */
 interface PendingRequest {
+  /** A title removal excludes imports, and only a file deletion affects later adds. */
+  readonly folder?: { readonly target: string; readonly deletion: string | undefined } | undefined;
   readonly path: string;
   readonly send: (client: UpstreamClient) => Promise<unknown>;
 }
@@ -676,7 +680,6 @@ function effect(
 
 /** A record added on its own below its title, and the title as the read found it. */
 interface ChildAdd {
-  readonly parentId: string;
   readonly profile: MediaChildAddProfile;
   readonly parent: ChildAddParent;
   /** The title's name, as the plan discloses it. */
@@ -805,7 +808,7 @@ async function readChildParent(
 
   return {
     ok: true,
-    child: { profile: childProfile, parent, parentTitle, parentId: nested.id },
+    child: { profile: childProfile, parent, parentTitle },
     claim: titleLockKey(profile.record.kind, nested.id),
     observation: {
       // Keyed by the id's canonical form, so the same artist spelled
@@ -933,6 +936,27 @@ async function readAddPreconditions(
     );
   }
 
+  const write = invocation.titleWrite;
+  if (write !== undefined) {
+    const parentId =
+      childProfile === undefined
+        ? candidate.metadataId
+        : nestedTitleId(childProfile, candidate)?.id;
+    if (childProfile !== undefined && typeof parentId === "string") {
+      write.child = { key: titleLockKey(childProfile.kind, candidate.metadataId), parentId };
+    }
+    if (
+      parentId !== undefined &&
+      write.deletedFolders.has(titleLockKey(profile.record.kind, parentId))
+    ) {
+      return blocked(
+        conflict(
+          invocation,
+          "a concurrent removal may still be deleting this folder. Wait for folder deletion to finish before retrying the add.",
+        ),
+      );
+    }
+  }
   let child: ChildAdd | undefined;
   const childObservations: ReadSetObservation[] = [];
   let claims: readonly string[] = [];
@@ -2042,6 +2066,13 @@ async function readDeletePreconditions(
     if (!requests.has(resourcePath)) {
       requests.set(resourcePath, {
         path: resourcePath,
+        folder:
+          !child && profile.recordFileDeletion === "after_answer"
+            ? {
+                target: folderTarget(application, resource.id),
+                deletion: unconfirmedFiles ? titleClaim(profile, resource) : undefined,
+              }
+            : undefined,
         send: (client) =>
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),
       });
@@ -3109,6 +3140,9 @@ async function addClaims(
     metadataId,
   ).catch(() => undefined);
   const nested = candidate === undefined ? undefined : nestedTitleId(child, candidate);
+  if (nested !== undefined && invocation.titleWrite !== undefined) {
+    invocation.titleWrite.child = { key: titleLockKey(record, metadataId), parentId: nested.id };
+  }
   return nested === undefined ? [] : [titleLockKey(profile.record.kind, nested.id)];
 }
 
@@ -3259,7 +3293,27 @@ async function applyRequests(
   let unresolved: ToolError | undefined;
   let dispatched = 0;
 
+  const folders = new Map<string, string>();
   for (const request of context.requests) {
+    let release: (() => void) | undefined;
+    if (request.folder !== undefined) {
+      const { clock, downloadClaims } = invocation.state;
+      release = await reserveRemovalTarget(
+        { clock, claims: downloadClaims },
+        invocation.adapter,
+        request.folder.target,
+      );
+      if (release === undefined) {
+        failures.set(
+          request.path,
+          conflict(
+            invocation,
+            "an import may still be writing to this folder, so the deletion was not sent",
+          ),
+        );
+        continue;
+      }
+    }
     dispatched += 1;
     try {
       await request.send(invocation.adapter.client);
@@ -3275,8 +3329,20 @@ async function applyRequests(
       if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
         unresolved = failure;
       }
+    } finally {
+      release?.();
+    }
+    const failure = failures.get(request.path);
+    if (
+      request.folder?.deletion !== undefined &&
+      (failure === undefined || !toolErrorProvesNoEffect(failure.code))
+    ) {
+      folders.set(request.path, request.folder.deletion);
     }
   }
+
+  // The whole selection holds its claims until the last request settles.
+  for (const key of folders.values()) noteFolderDeletion(invocation.state.titleLocks, key);
 
   const outcomes = context.items.map((item) => {
     if (item.error !== undefined) {
@@ -3286,7 +3352,13 @@ async function applyRequests(
     return itemOutcome(
       item.reference,
       failure,
-      failure === undefined ? [...(item.warnings ?? []), ...(item.appliedWarnings ?? [])] : [],
+      failure === undefined
+        ? [...(item.warnings ?? []), ...(item.appliedWarnings ?? [])]
+        : item.requestPath !== undefined && folders.has(item.requestPath)
+          ? [
+              "File deletion may be running in the background. Wait for folder deletion to finish before reusing the folder.",
+            ]
+          : [],
     );
   });
 
@@ -3476,18 +3548,10 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
             application.value,
             addMediaPayload(application.value, context.candidate, context.request),
           )
-        : await withAddingChild(
-            invocation.state.titleLocks,
-            {
-              key: titleLockKey(child.profile.kind, context.candidate.metadataId),
-              parentId: child.parentId,
-            },
-            () =>
-              createChildRecord(
-                invocation.adapter.client,
-                child.profile.kind,
-                child.profile.payload(context.candidate, child.parent, context.request),
-              ),
+        : await createChildRecord(
+            invocation.adapter.client,
+            child.profile.kind,
+            child.profile.payload(context.candidate, child.parent, context.request),
           );
     return {
       status: "ok",

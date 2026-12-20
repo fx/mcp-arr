@@ -512,6 +512,34 @@ describe("media_fix importing an album", () => {
 
   const remove = () => removeTitle(media(), { kind: "album", id: albumMbid, deleteFiles: true });
 
+  const removeArtist = () =>
+    removeTitle(media(), { kind: "artist", id: artistMbid, deleteFiles: true });
+
+  it("refuses artist deletion while an album import is pending and proceeds when it finishes", async () => {
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    expect((await removeArtist()).errors).toMatchObject([{ code: "conflict" }]);
+    expect(sent("DELETE", "artist/17")).toEqual([]);
+    expect(claims.size).toBe(1);
+    instance.replaceCommands([]);
+    expect((await removeArtist()).outcome).toBe("removed");
+    expect(claims.size).toBe(0);
+  });
+
+  it("guards an artist's albums until the deletion request settles", async () => {
+    let during: ReturnType<typeof outcomes>;
+    instance.onRequest(({ method, route }) => {
+      if (method !== "DELETE" || route !== "artist/17") return;
+      instance.onRequest(undefined);
+      return fix().then((result) => {
+        during = outcomes(result);
+      });
+    });
+    expect((await removeArtist()).outcome).toBe("removed");
+    expect(during).toEqual([{ action: "none", reason: downloadReasons.albumBeingFixed }]);
+    expect(sent("POST", "command")).toEqual([]);
+    expect(claims.size).toBe(0);
+  });
+
   it("refuses removal until a pending import finishes and then releases the target", async () => {
     expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
     expect((await remove()).errors).toMatchObject([{ code: "conflict", recoverable: true }]);

@@ -41,41 +41,44 @@ export function titleLockKey(kind: string, id: MetadataId): string {
 }
 
 /**
- * A child being added may have no library record yet. Allow a concurrent
- * removal to discover its parent's claim even if the metadata service goes
- * down. A hint exists only inside the claim, in this workflow's lock scope.
+ * A write can begin before it knows which title to claim. From the first
+ * probe through all claim retries, remember the folders whose deletion
+ * overlapped this call. An independent later call inherits none of them.
+ * A child add publishes its parent as soon as the lookup names one so a
+ * removal can queue behind it even during a metadata outage.
  */
-export interface AddingChild {
-  readonly key: string;
-  parentId: string | undefined;
+export interface TitleWrite {
+  readonly deletedFolders: Set<string>;
+  child?: { readonly key: string; readonly parentId: string };
 }
 
-const addingChildren = new WeakMap<TitleLocks, Set<AddingChild>>();
+const active = new WeakMap<TitleLocks, Set<TitleWrite>>();
 
 export function addingParents(locks: TitleLocks, kind: string, id: MetadataId): string[] {
   const key = titleLockKey(kind, id);
-  return Array.from(addingChildren.get(locks) ?? []).flatMap((child) =>
-    child.key === key && child.parentId !== undefined ? [child.parentId] : [],
+  return Array.from(active.get(locks) ?? []).flatMap(({ child }) =>
+    child?.key === key ? [child.parentId] : [],
   );
 }
 
-/** Publish the parent only while its claim is held, through the last write. */
-export async function withAddingChild<T>(
+/** Called while the deletion still holds the title, even if its answer was lost. */
+export function noteFolderDeletion(locks: TitleLocks, key: string): void {
+  for (const write of active.get(locks) ?? []) write.deletedFolders.add(key);
+}
+
+export async function withTitleWrite<T>(
   locks: TitleLocks,
-  child: AddingChild,
-  action: () => Promise<T>,
+  action: (write: TitleWrite) => Promise<T>,
 ): Promise<T> {
-  const adding = addingChildren.get(locks) ?? new Set<AddingChild>();
-  if (child.parentId !== undefined) {
-    addingChildren.set(locks, adding);
-    adding.add(child);
-  }
+  const writes = active.get(locks) ?? new Set<TitleWrite>();
+  const write: TitleWrite = { deletedFolders: new Set() };
+  active.set(locks, writes);
+  writes.add(write);
   try {
-    return await action();
+    return await action(write);
   } finally {
-    if (adding.delete(child) && adding.size === 0) {
-      addingChildren.delete(locks);
-    }
+    writes.delete(write);
+    if (writes.size === 0) active.delete(locks);
   }
 }
 

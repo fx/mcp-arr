@@ -9,7 +9,14 @@ import {
   type ReadSetObservation,
 } from "../state/plans.js";
 import { type ReferenceStore, referenceKindForToken } from "../state/references.js";
-import { isUnheld, runWithClaims, type Unheld, unheld } from "../state/title-locks.js";
+import {
+  isUnheld,
+  runWithClaims,
+  type TitleWrite,
+  type Unheld,
+  unheld,
+  withTitleWrite,
+} from "../state/title-locks.js";
 import type { WorkflowState } from "../state/workflow.js";
 import {
   createToolError,
@@ -680,7 +687,16 @@ async function validateAndApply(
   );
 }
 
-async function runOperation(options: RunOptions): Promise<OperationRun> {
+function runOperation(options: RunOptions): Promise<OperationRun> {
+  return options.request.mode === "apply" && options.operation.claims !== undefined
+    ? withTitleWrite(options.context.state.titleLocks, (write) => invokeOperation(options, write))
+    : invokeOperation(options);
+}
+
+async function invokeOperation(
+  options: RunOptions,
+  titleWrite?: TitleWrite,
+): Promise<OperationRun> {
   const { context, request, operation, application } = options;
 
   if (!operation.applications.includes(application)) {
@@ -719,6 +735,7 @@ async function runOperation(options: RunOptions): Promise<OperationRun> {
     mode: request.mode,
     input: options.input,
     state: context.state,
+    titleWrite,
     plan: options.plan,
   };
 

@@ -206,8 +206,8 @@ async function judgeForStatus(
   const guard: ImportGuard = {
     others: importingOthers(context, siblings.downloads, download),
     complete: siblings.complete,
-    reserve: (targets) =>
-      targets.every((target) => !context.claims.targetHeldByOther(download.key, target)),
+    reserve: (targets, shared) =>
+      targets.every((target) => !context.claims.targetHeldByOther(download.key, target, shared)),
   };
   try {
     return await judgeDownload(adapter, kind, mediaId, download, claimed, guard);

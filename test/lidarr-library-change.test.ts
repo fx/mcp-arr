@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type TitleLocks, titleLockKey } from "../src/state/title-locks.js";
+import { folderTarget } from "../src/state/download-claims.js";
+import { addingParents, type TitleLocks, titleLockKey } from "../src/state/title-locks.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import { removeTitle } from "../src/tools/media/remove.js";
@@ -803,6 +804,31 @@ describe("Lidarr deletions", () => {
     expect((await change({ ...args, mode: "plan" })).status).toBe("ok");
     expect((await change({ ...args, mode: "apply" })).status).toBe("ok");
     expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
+  });
+
+  it("plans normally but refuses an artist removal during an album import, leaving it retryable", async () => {
+    const artist = await artistRecord();
+    const { downloadClaims } = context.state;
+    const owner = "lidarr\u0000id:one";
+    downloadClaims.tryClaim(owner);
+    downloadClaims.tryClaimTargets(owner, ["lidarr\u0000album:64"], folderTarget("lidarr", 17));
+    const planned = await change({
+      intent: "delete_media",
+      mode: "plan",
+      items: [artist.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+    expect(planned.status).toBe("ok");
+    const apply = () => change({ mode: "apply", plan: planned.mutation?.plan });
+    const refused = await apply();
+    expect(errorCode(refused)).toBe("conflict");
+    expect(refused.mutation?.receipt?.state).toBe("failed");
+    expect(sent("DELETE", "artist/17")).toEqual([]);
+    downloadClaims.release(owner);
+    expect((await apply()).status).toBe("ok");
+    expect(sent("DELETE", "artist/17")).toHaveLength(1);
+    expect(downloadClaims.size).toBe(0);
   });
 
   it("reports an artist's file deletion as requested and unconfirmed, in the plan, the result, and the receipt", async () => {
@@ -2953,6 +2979,23 @@ describe("adding a Lidarr artist", () => {
 });
 
 describe("adding a Lidarr album of a new artist", () => {
+  it("publishes the parent during queueing and validation and clears it after apply", async () => {
+    const args = await addArgs(newAlbum, "album");
+    const { titleLocks } = context.state;
+    const run = titleLocks.run;
+    const hints: string[][] = [];
+    titleLocks.run = (key, action) => {
+      hints.push(addingParents(titleLocks, "album", newAlbum));
+      return run(key, action);
+    };
+    lidarr.onRequest(({ route }) => {
+      if (route === "album/lookup") hints.push(addingParents(titleLocks, "album", newAlbum));
+    });
+    expect((await change(args)).status).toBe("ok");
+    expect(hints).toEqual([[], [newAlbumArtist], [newAlbumArtist]]);
+    expect(addingParents(titleLocks, "album", newAlbum)).toEqual([]);
+  });
+
   it("lets removal wait for the artist when metadata goes down during an album add", async () => {
     const environment = lidarrInstanceEnvironment(lidarr);
     const { state } = context;
@@ -3426,6 +3469,48 @@ describe("adding a second album under an artist an earlier album add created", (
 });
 
 describe("one writer per new artist", () => {
+  it.each([true, false])(
+    "rejects a queued arr add if an artist folder may be deleted (answer lost: %s)",
+    async (lost) => {
+      const artist = await artistRecord();
+      await editAlbumCandidate(newAlbum, (record) => ({ ...record, artist: { ...heldArtist() } }));
+      const addition = await addArgs(newAlbum, "album");
+      lidarr.loseWriteAnswers(lost);
+      const { titleLocks } = context.state;
+      const run = titleLocks.run;
+      let queued!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        queued = resolve;
+      });
+      let adding: ReturnType<typeof change> | undefined;
+      lidarr.onRequest(({ method, route }) => {
+        if (method !== "DELETE" || route !== "artist/17") return;
+        titleLocks.run = (key, action) => {
+          queued();
+          return run(key, action);
+        };
+        adding = change(addition);
+        return ready;
+      });
+      const deletion = await change({
+        intent: "delete_media",
+        mode: "apply",
+        items: [artist.reference],
+        deleteFiles: true,
+        addImportListExclusion: false,
+      });
+      expect(deletion.status).toBe(lost ? "error" : "ok");
+      if (lost)
+        expect(deletion.applications[0]?.items?.[0]?.warnings[0]).toMatch(
+          /may.*background.*Wait for folder deletion/u,
+        );
+      expect((await adding)?.applications[0]?.error?.code).toBe("conflict");
+      expect(sent("POST", "album")).toEqual([]);
+      lidarr.loseWriteAnswers(false);
+      expect((await change(addition)).status).toBe("ok");
+    },
+  );
+
   it("runs an artist deletion and an album add of that artist one after the other, the add deciding from what the deletion left", async () => {
     // An album candidate nesting the held artist: an unobserved state built
     // from recorded records.

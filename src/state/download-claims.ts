@@ -59,6 +59,11 @@ export interface PendingOutcome {
   readonly unitIds: readonly number[];
 }
 
+/** An album import shares its artist with sibling imports. Removing the artist needs it exclusively. */
+export function folderTarget(application: ApplicationId, mediaId: number): string {
+  return `${application}\u0000folder:${mediaId}`;
+}
+
 export type ClaimAttempt = "claimed" | "held" | "full";
 
 export interface DownloadClaims {
@@ -79,16 +84,18 @@ export interface DownloadClaims {
   /**
    * Every claim waiting on an outcome, whatever its download now looks like —
    * including one whose download has left the queue, which no read of the
-   * queue would ever name again.
+   * queue would ever name again. An optional target restricts this to its holders.
    */
-  pending(): readonly (readonly [key: string, claimed: PendingOutcome])[];
+  pending(target?: string): readonly (readonly [key: string, claimed: PendingOutcome])[];
   /**
    * Claims every target for the download a held claim names, all or none: it
    * fails, claiming nothing, when another download holds any of them.
+   * The optional shared target admits other shared holders but excludes a
+   * removal claiming that target exclusively.
    */
-  tryClaimTargets(owner: string, targets: readonly string[]): boolean;
+  tryClaimTargets(owner: string, targets: readonly string[], shared?: string): boolean;
   /** Whether a download other than this one holds a target. */
-  targetHeldByOther(owner: string, target: string): boolean;
+  targetHeldByOther(owner: string, target: string, shared?: string): boolean;
   /** How many downloads are claimed. */
   readonly size: number;
 }
@@ -110,8 +117,20 @@ function applicationOf(key: string): string {
 export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadClaims {
   const claims = new Map<string, Claim>();
   const targets = new Map<string, string>();
+  const sharedTargets = new Map<string, Set<string>>();
+  const heldByOther = (owner: string, target: string, shared?: string): boolean => {
+    const holders = sharedTargets.get(target);
+    return (
+      (targets.get(target) ?? owner) !== owner ||
+      (holders !== undefined && (holders.size > 1 || !holders.has(owner))) ||
+      (shared !== undefined && (targets.get(shared) ?? owner) !== owner)
+    );
+  };
   const drop = (key: string): void => {
     claims.delete(key);
+    for (const [target, owners] of sharedTargets) {
+      if (owners.delete(key) && owners.size === 0) sharedTargets.delete(target);
+    }
     for (const [target, owner] of targets) {
       if (owner === key) {
         targets.delete(target);
@@ -152,23 +171,30 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
         drop(key);
       }
     },
-    pending() {
+    pending(target) {
       return [...claims].flatMap(([key, claim]) =>
-        claim.kind === "pending" ? [[key, claim.outcome] as const] : [],
+        claim.kind === "pending" &&
+        (target === undefined || targets.get(target) === key || sharedTargets.get(target)?.has(key))
+          ? [[key, claim.outcome] as const]
+          : [],
       );
     },
-    tryClaimTargets(owner, wanted) {
-      if (wanted.some((target) => (targets.get(target) ?? owner) !== owner)) {
+    tryClaimTargets(owner, wanted, shared) {
+      if (shared !== undefined && wanted.length === 0) return false;
+      if (wanted.some((target) => heldByOther(owner, target, shared))) {
         return false;
+      }
+      if (shared !== undefined) {
+        const owners = sharedTargets.get(shared) ?? new Set<string>();
+        owners.add(owner);
+        sharedTargets.set(shared, owners);
       }
       for (const target of wanted) {
         targets.set(target, owner);
       }
       return true;
     },
-    targetHeldByOther(owner, target) {
-      return (targets.get(target) ?? owner) !== owner;
-    },
+    targetHeldByOther: heldByOther,
     get size() {
       return claims.size;
     },

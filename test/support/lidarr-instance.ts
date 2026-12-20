@@ -113,7 +113,7 @@ export interface LidarrInstance {
   delayWrites(ms: number): void;
   /**
    * Runs `hook` on each request as it arrives, before it is answered, so a test
-   * can change the library between two reads; `undefined` removes it. A read
+   * can change the library between two reads; `undefined` removes it. A request
    * whose hook returns a promise is answered once that promise settles.
    */
   onRequest(hook: RequestHook | undefined): void;
@@ -647,6 +647,10 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
             return;
           }
           handleRead(response, route, url);
+          return;
+        }
+        if (held instanceof Promise) {
+          void held.then(() => handleWrite(response, method, route, url, body));
           return;
         }
         if (writeDelay > 0) {

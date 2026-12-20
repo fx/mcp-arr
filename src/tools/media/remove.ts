@@ -4,9 +4,11 @@ import type { LibraryTitle } from "../../adapters/library/titles.js";
 import { mediaApplicationProfiles } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import { isUpstreamError } from "../../http/errors.js";
+import { folderTarget } from "../../state/download-claims.js";
 import {
   addingParents,
   isUnheld,
+  noteFolderDeletion,
   runWithClaims,
   titleLockKey,
   unheld,
@@ -14,7 +16,7 @@ import {
 import { toolErrorProvesNoEffect } from "../errors.js";
 import { parentIdOf, settledTitle } from "./add.js";
 import type { MediaContext } from "./context.js";
-import { refreshPending } from "./downloads.js";
+import { reserveRemovalTarget } from "./downloads.js";
 import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
 import {
   type DeclaredKind,
@@ -70,15 +72,37 @@ export async function removeTitle(
   const route = declaredKindProfiles[kind];
   const removal = route.removal;
   if (removal.as === "delete") {
-    return context.titleLocks.run(titleLockKey(route.record, id), async () => {
+    const key = titleLockKey(route.record, id);
+    return context.titleLocks.run(key, async () => {
       const resolved = await resolveTitle(context, kind, id);
       if (!resolved.ok) {
         return failed(resolved.error);
       }
       const named = namedTitle(kind, id, resolved.title);
-      return resolved.record === undefined
-        ? confirmAbsence(resolved.adapter, named)
-        : deleteTitle(request, named, resolved.adapter, resolved.record, removal.files);
+      const { record, adapter } = resolved;
+      if (record === undefined) return confirmAbsence(adapter, named);
+      if (removal.files !== "after_answer") {
+        return deleteTitle(request, named, adapter, record);
+      }
+      // An import of any album shares this folder. Take it exclusively
+      // without serializing imports of different albums with each other.
+      const release = await reserveRemovalTarget(
+        context,
+        adapter,
+        folderTarget(route.application, record.id),
+      );
+      if (release === undefined) return failed(mediaError(kind, "conflict"), named);
+      try {
+        return await deleteTitle(
+          request,
+          named,
+          adapter,
+          record,
+          request.deleteFiles ? () => noteFolderDeletion(context.titleLocks, key) : undefined,
+        );
+      } finally {
+        release();
+      }
     });
   }
   return removeChild(context, request, removal);
@@ -104,17 +128,21 @@ async function confirmAbsence(
   }
 }
 
-/** Only a confirmed record removal can have requested background file deletion. */
+/** Even an unanswered deletion may already be removing files. */
 async function deleteTitle(
   request: RemoveRequest,
   named: Named,
   adapter: ApplicationAdapter,
   record: LibraryTitle,
-  files: "before_answer" | "after_answer",
+  onFolderDeletion?: () => void,
 ): Promise<DeclaredRemoveResult> {
   const { kind, id, deleteFiles } = request;
   const route = declaredKindProfiles[kind];
   const client = adapter.client;
+  const unconfirmed = onFolderDeletion !== undefined;
+  const wait =
+    `Wait for folder deletion to finish before re-adding this ${route.singular} or reusing the folder. ` +
+    "Otherwise, new files there could be deleted.";
   try {
     await deleteRecordResource(
       client,
@@ -129,19 +157,25 @@ async function deleteTitle(
     if (toolErrorProvesNoEffect(failure.code)) {
       return failed(failure, named);
     }
+    const uncertain = {
+      ...failed(failure, named),
+      warnings: unconfirmed ? [`File deletion may be running in the background. ${wait}`] : [],
+    };
     // An answer lost after the delete can be confirmed by absence.
     try {
       if (
         (await route.library.read(client, id)) !== undefined ||
         (await confirmAbsence(adapter, named)).outcome !== "not_in_library"
       ) {
-        return failed(failure, named);
+        onFolderDeletion?.();
+        return uncertain;
       }
     } catch {
-      return failed(failure, named);
+      onFolderDeletion?.();
+      return uncertain;
     }
   }
-  const unconfirmed = deleteFiles && files === "after_answer";
+  onFolderDeletion?.();
   return {
     ...named,
     outcome: "removed",
@@ -149,8 +183,7 @@ async function deleteTitle(
     warnings: unconfirmed
       ? [
           "File deletion was requested and runs in the background. The result is unconfirmed. " +
-            `Wait for folder deletion to finish before re-adding this ${route.singular} or reusing the folder. ` +
-            "Otherwise, new files there could be deleted.",
+            wait,
         ]
       : [],
     errors: [],
@@ -283,19 +316,12 @@ async function removeChild(
     }
     // Imports claim an album independently of its artist. Hold that same
     // target from before the first file read through monitoring confirmation.
-    await refreshPending(context, adapter);
-    const { claims } = context;
-    const owner = `${route.application}\u0000remove:${record.id}`;
-    if (claims.tryClaim(owner) !== "claimed") {
-      return failed(mediaError(kind, "conflict"), named);
-    }
+    const release = await reserveRemovalTarget(context, adapter, route.units.claimKey(record.id));
+    if (release === undefined) return failed(mediaError(kind, "conflict"), named);
     try {
-      if (!claims.tryClaimTargets(owner, [route.units.claimKey(record.id)])) {
-        return failed(mediaError(kind, "conflict"), named);
-      }
       return await unmonitor(request, named, adapter, record, removal);
     } finally {
-      claims.release(owner);
+      release();
     }
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
