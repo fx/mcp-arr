@@ -1977,7 +1977,14 @@ function fileDeletionFor(
   if (!child) return { artistKey, artistId, folder };
   const albumKey = titleClaim(profile, resource, kind);
   if (!albumKey || !files) return undefined;
-  return { artistKey, artistId, folder, albumKey, filePaths: files.map(([, path]) => path) };
+  return {
+    artistKey,
+    artistId,
+    folder,
+    albumKey,
+    albumId: resource.id,
+    filePaths: files.map(([, path]) => path),
+  };
 }
 
 /**
@@ -3668,6 +3675,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     if (profile.pendingAddOptions && created !== undefined) {
       invocation.titleWrite?.confirmAdd(
         confirmedAddTitleId(profile, created, context.candidate, child?.parent),
+        child === undefined ? undefined : created.id,
       );
     }
     return {

@@ -27,7 +27,7 @@ const album = { ...artist, albumKey, createsArtist: false };
 const sibling = { ...album, albumKey: titleLockKey("album", "d") };
 const other = { artistKey: otherKey, path: "/music/artist2" };
 const removeArtist = { artistKey, artistId: 17, folder: artist.path };
-const removeAlbum = { ...removeArtist, albumKey, filePaths: ["/music/artist/track"] };
+const removeAlbum = { ...removeArtist, albumKey, albumId: 63, filePaths: ["/music/artist/track"] };
 
 describe("the local artist confirmed by a music add", () => {
   const profile = mediaApplicationProfiles.lidarr;
@@ -190,6 +190,14 @@ describe("music write destinations", () => {
 describe("music write reservations", () => {
   it.each([
     ["the same album", removeAlbum, album, "files"],
+    [
+      "the same local album after reassignment",
+      removeAlbum,
+      { ...sibling, ...other, albumId: 63 },
+      "files",
+    ],
+    ["the same metadata under another local id", removeAlbum, { ...album, albumId: 64 }, "files"],
+    ["a different local album", removeAlbum, { ...sibling, albumId: 64 }, undefined],
     ["its parent", removeAlbum, artist, "files"],
     ["an album in a shared folder", removeArtist, { ...album, artistKey: otherKey }, "folder"],
     ["a separate folder", removeArtist, other, undefined],
@@ -255,6 +263,38 @@ describe("music write reservations", () => {
       });
     },
   );
+
+  it.each([
+    [63, albumKey, true],
+    [64, albumKey, false],
+    [63, sibling.albumKey, false],
+    [64, sibling.albumKey, true],
+  ] as const)(
+    "requires a fresh read under the same artist to agree on the album identity (%i, %s)",
+    async (albumId, key, allowed) => {
+      const locks = createTitleLocks();
+      await withTitleWrite(locks, async (remove) => {
+        await withTitleWrite(locks, async (add) => {
+          expect(add.reserveAdd(album)).toBeUndefined();
+          add.confirmAdd(17, 63);
+        });
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion({ ...removeAlbum, albumId, albumKey: key })).toBe(allowed);
+      });
+    },
+  );
+
+  it("retains the local album id even when its create reply cannot confirm the parent", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      await withTitleWrite(locks, async (add) => {
+        expect(add.reserveAdd({ ...sibling, ...other })).toBeUndefined();
+        add.confirmAdd(undefined, 63);
+      });
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+    });
+  });
 
   it("invalidates only reads in progress at confirmation while the add is still open", async () => {
     const locks = createTitleLocks();

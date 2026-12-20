@@ -766,6 +766,7 @@ async function decideChild(
     if ("error" in title) return failed(title.error);
     return monitorChild(adapter, request, candidate, stored.record, write, {
       albumKey: key,
+      albumId: stored.record.id,
       artistKey: filedKey,
       createsArtist: false,
       path: title.resource.path,
@@ -928,6 +929,7 @@ async function createChild(
           candidate,
           destination,
         ),
+        created.id,
       );
       return succeeded(request, candidate, "added", undefined, warnings);
     }
@@ -984,7 +986,7 @@ async function monitorChild(
     return failed(mediaError(kind, "unsupported_capability"));
   }
   // An album can move even while we await its artist or the search reply.
-  // Treat the folder as unknown until the search settles, so no artist file
+  // Treat its folder as unknown for overlapping calls, so no artist file
   // deletion can race us. A different album can still be deleted.
   const conflict = write.reserveAdd({ ...destination, path: undefined });
   if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
@@ -1037,10 +1039,9 @@ async function monitorChild(
   }
   const warnings = title.warnings;
   try {
+    // Even an accepted command does not confirm where the album is now.
+    // Keep the reservation uncertain through all overlapping deletions.
     await startSearchCommand(adapter.client, route.application, search, name);
-    // Keep the reservation through the search, and leave a lost write
-    // unresolved even if a read found the requested state in the meantime.
-    if (failure === undefined) write.confirmAdd(artistId);
   } catch (error) {
     // A refused search leaves the accepted monitoring change in place.
     // A fresh deletion read can see it, but an older one is still stale.
