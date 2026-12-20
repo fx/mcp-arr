@@ -567,13 +567,26 @@ async function runApply(
       errorOutcome(options.application, toolErrorForThrown(error, invocation.application)),
     );
   }
-  const run = await runWithClaims(options.context.state.titleLocks, keys, (held) => {
+  const run = await runWithClaims(options.context.state.titleLocks, keys, async (held) => {
     // Checked again under the claims: an identical apply that held them first
     // has settled by now, and its receipt answers this one.
     const settled = options.context.state.applies.find(claim);
-    return settled !== undefined && settled.state !== "failed"
-      ? Promise.resolve(replayReceipt(options, settled))
-      : validateAndApply(options, invocation, claim, held);
+    if (settled !== undefined && settled.state !== "failed") {
+      return replayReceipt(options, settled);
+    }
+    // A reader may reserve a resource before validating it. Release even on
+    // stale plans and failed reads, before any retry takes the claims again.
+    const releases: (() => void)[] = [];
+    try {
+      return await validateAndApply(
+        options,
+        { ...invocation, onRelease: (release) => releases.push(release) },
+        claim,
+        held,
+      );
+    } finally {
+      for (const release of releases) release();
+    }
   });
   if (!isUnheld(run)) {
     return run;

@@ -81,11 +81,11 @@ import {
   modelsSeasons,
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
-import { isUpstreamError } from "../http/errors.js";
+import { isUpstreamError, UpstreamError } from "../http/errors.js";
 import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
 import { folderTarget } from "../state/download-claims.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { noteFolderDeletion, titleLockKey } from "../state/title-locks.js";
+import { noteFileDeletion, titleLockKey } from "../state/title-locks.js";
 import {
   createToolError,
   type ToolError,
@@ -214,9 +214,9 @@ interface ItemsContext {
  * that name the same resource share one request and report its one outcome.
  */
 interface PendingRequest {
-  /** Exclude imports while deleting the record. Only folder deletion affects artist adds. */
-  readonly importTarget?: string | undefined;
-  readonly deletingFolder?: string | undefined;
+  /** A busy import target refuses just this resource, even for a recorded plan. */
+  readonly importBusy?: boolean | undefined;
+  readonly deletingFilesFor?: string | undefined;
   readonly reuseWarning?: string | undefined;
   readonly path: string;
   readonly send: (client: UpstreamClient) => Promise<unknown>;
@@ -945,12 +945,21 @@ async function readAddPreconditions(
       childProfile === undefined
         ? candidate.metadataId
         : nestedTitleId(childProfile, candidate)?.id;
-    if (childProfile !== undefined && typeof parentId === "string") {
-      write.child = { key: titleLockKey(childProfile.kind, candidate.metadataId), parentId };
+    if (childProfile !== undefined) {
+      const key = titleLockKey(childProfile.kind, candidate.metadataId);
+      if (typeof parentId === "string") write.child = { key, parentId };
+      if (write.fileDeletions.has(key)) {
+        return blocked(
+          conflict(
+            invocation,
+            "a concurrent removal may still be deleting this album's files. Wait for file deletion to finish before retrying the add.",
+          ),
+        );
+      }
     }
     if (
       parentId !== undefined &&
-      write.deletedFolders.has(titleLockKey(profile.record.kind, parentId))
+      write.fileDeletions.has(titleLockKey(profile.record.kind, parentId))
     ) {
       return blocked(
         conflict(
@@ -1363,12 +1372,14 @@ function settledGuard(
  * record kind and its metadata identifier, so `artist:<MusicBrainz id>`
  * whichever toolset, client, or spelling of the id takes it.
  */
-function titleClaim(profile: MediaApplicationProfile, title: UpstreamResource): string | undefined {
-  const field = lookupOf(profile, profile.record.kind)?.metadataIdField;
-  const id = field === undefined ? undefined : title[field];
-  return typeof id === "string" && id.trim() !== ""
-    ? titleLockKey(profile.record.kind, id)
-    : undefined;
+function titleClaim(
+  profile: MediaApplicationProfile,
+  title: UpstreamResource,
+  kind: MediaRecordKind = profile.record.kind,
+): string | undefined {
+  const field = lookupOf(profile, kind)?.metadataIdField;
+  const id = field === undefined ? undefined : textOf(title, field);
+  return id === undefined ? undefined : titleLockKey(kind, id);
 }
 
 /** The monitored flag a record reports, where it reports one. */
@@ -1958,6 +1969,8 @@ async function readDeletePreconditions(
   const items: SelectedItem[] = [];
   const requests = new Map<string, PendingRequest>();
   const selectedKinds = new Set<MediaRecordKind>();
+  const albumImports = profile.importUnit === "album";
+  const reserved = new Map<string, boolean>();
   // The titles selected themselves, and the titles of the records selected
   // under one, to refuse a selection naming both. A title is counted from its
   // reference, before it is read, so one whose read fails still counts.
@@ -1989,6 +2002,24 @@ async function readDeletePreconditions(
     }
 
     const resourcePath = recordResourcePath(checked.value, identity.value.id);
+    // Refreshing a pending import can change the very files this plan
+    // discloses. Reserve before reading them and hold through dispatch.
+    if (albumImports && invocation.mode === "apply" && !reserved.has(resourcePath)) {
+      const { clock, downloadClaims } = invocation.state;
+      const target = child
+        ? declaredKindProfiles.album.units.claimKey(identity.value.id)
+        : folderTarget(application, identity.value.id);
+      const owner =
+        invocation.onRelease === undefined
+          ? undefined
+          : await reserveImportTarget(
+              { clock, claims: downloadClaims },
+              invocation.adapter,
+              target,
+            );
+      if (owner !== undefined) invocation.onRelease?.(() => downloadClaims.release(owner));
+      reserved.set(resourcePath, owner !== undefined);
+    }
     let resource: UpstreamResource;
     try {
       resource = await readRecordResource(
@@ -1997,6 +2028,9 @@ async function readDeletePreconditions(
         checked.value,
         identity.value.id,
       );
+      if (albumImports && resource.id !== identity.value.id) {
+        throw new UpstreamError("unexpected-response", { application, operation: resourcePath });
+      }
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       // A 404 establishes that the record is gone, and so under no title.
@@ -2063,26 +2097,31 @@ async function readDeletePreconditions(
       }
     }
 
-    // Two references naming the same record ask for one deletion, not two: the
-    // second request would find nothing and report a failure for a record this
-    // call had just removed itself.
-    const reserve = profile.importUnit === "album";
+    const deletingFilesFor =
+      albumImports && unconfirmedFiles ? titleClaim(profile, resource, checked.value) : undefined;
+    if (albumImports && unconfirmedFiles && deletingFilesFor === undefined) {
+      const failure = createToolError({
+        code: "unexpected_response",
+        message: `${application}: the ${checked.value} names no metadata identifier to guard against concurrent adds, and nothing was sent for it`,
+        application,
+      });
+      items.push({ reference, error: failure, observation: unreadable(failure) });
+      continue;
+    }
     const reuseWarning =
-      reserve && unconfirmedFiles
+      albumImports && unconfirmedFiles
         ? child
           ? "Wait for file deletion to finish before re-adding this album or importing its files. Otherwise, new files could be deleted."
           : "Wait for folder deletion to finish before re-adding this artist or reusing the folder. Otherwise, new files there could be deleted."
         : undefined;
+    // Two references naming the same record ask for one deletion, not two: the
+    // second request would find nothing and report a failure for a record this
+    // call had just removed itself.
     if (!requests.has(resourcePath)) {
       requests.set(resourcePath, {
         path: resourcePath,
-        importTarget: !reserve
-          ? undefined
-          : child
-            ? declaredKindProfiles.album.units.claimKey(resource.id)
-            : folderTarget(application, resource.id),
-        deletingFolder:
-          reuseWarning !== undefined && !child ? titleClaim(profile, resource) : undefined,
+        importBusy: reserved.get(resourcePath) === false,
+        deletingFilesFor,
         reuseWarning,
         send: (client) =>
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),
@@ -3305,27 +3344,18 @@ async function applyRequests(
   let unresolved: ToolError | undefined;
   let dispatched = 0;
 
-  const folders = new Set<string>();
+  const deletions = new Set<string>();
   const uncertain = new Map<string, string>();
   for (const request of context.requests) {
-    let owner: string | undefined;
-    if (request.importTarget !== undefined) {
-      const { clock, downloadClaims } = invocation.state;
-      owner = await reserveImportTarget(
-        { clock, claims: downloadClaims },
-        invocation.adapter,
-        request.importTarget,
+    if (request.importBusy) {
+      failures.set(
+        request.path,
+        conflict(
+          invocation,
+          "an import may still be writing to this folder, so the deletion was not sent",
+        ),
       );
-      if (owner === undefined) {
-        failures.set(
-          request.path,
-          conflict(
-            invocation,
-            "an import may still be writing to this folder, so the deletion was not sent",
-          ),
-        );
-        continue;
-      }
+      continue;
     }
     dispatched += 1;
     try {
@@ -3342,12 +3372,10 @@ async function applyRequests(
       if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
         unresolved = failure;
       }
-    } finally {
-      if (owner !== undefined) invocation.state.downloadClaims.release(owner);
     }
     const failure = failures.get(request.path);
     if (failure === undefined || !toolErrorProvesNoEffect(failure.code)) {
-      if (request.deletingFolder !== undefined) folders.add(request.deletingFolder);
+      if (request.deletingFilesFor !== undefined) deletions.add(request.deletingFilesFor);
       if (failure !== undefined && request.reuseWarning !== undefined) {
         uncertain.set(
           request.path,
@@ -3358,7 +3386,7 @@ async function applyRequests(
   }
 
   // The whole selection holds its claims until the last request settles.
-  for (const key of folders.values()) noteFolderDeletion(invocation.state.titleLocks, key);
+  for (const key of deletions) noteFileDeletion(invocation.state.titleLocks, key);
 
   const outcomes = context.items.map((item) => {
     if (item.error !== undefined) {

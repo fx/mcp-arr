@@ -8,7 +8,7 @@ import { folderTarget } from "../../state/download-claims.js";
 import {
   addingParents,
   isUnheld,
-  noteFolderDeletion,
+  noteFileDeletion,
   runWithClaims,
   titleLockKey,
   unheld,
@@ -98,7 +98,7 @@ export async function removeTitle(
           named,
           adapter,
           record,
-          request.deleteFiles ? () => noteFolderDeletion(context.titleLocks, key) : undefined,
+          request.deleteFiles ? () => noteFileDeletion(context.titleLocks, key) : undefined,
         );
       } finally {
         context.claims.release(owner);

@@ -3,6 +3,7 @@ import { folderTarget } from "../src/state/download-claims.js";
 import { addingParents, type TitleLocks, titleLockKey } from "../src/state/title-locks.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
+import { addTitle } from "../src/tools/media/add.js";
 import { removeTitle } from "../src/tools/media/remove.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
@@ -848,6 +849,127 @@ describe("Lidarr deletions", () => {
     expect(sent("DELETE", "album/64")).toEqual([]);
     downloadClaims.release(owner);
     expect((await change(args)).status).toBe("ok");
+    expect(downloadClaims.size).toBe(0);
+  });
+
+  it.each(["artist", "album"])(
+    "validates a planned %s deletion after refreshing an import",
+    async (kind) => {
+      const selected = kind === "artist" ? await artistRecord() : await albumRecord(albumTwo);
+      const planned = await change({
+        intent: "delete_media",
+        mode: "plan",
+        items: [selected.reference],
+        deleteFiles: true,
+        addImportListExclusion: false,
+      });
+      const { downloadClaims } = context.state;
+      const owner = "lidarr\u0000id:pending";
+      downloadClaims.tryClaim(owner);
+      downloadClaims.tryClaimTargets(owner, ["lidarr\u0000album:64"], folderTarget("lidarr", 17));
+      downloadClaims.markPending(owner, {
+        action: "import",
+        application: "lidarr",
+        kind: "album",
+        mediaId: 17,
+        unitIds: [albumTwo],
+        commandId: "77",
+        attemptedAt: 0,
+      });
+      // An import finishing during validation, with a changed file or total size.
+      const file = lidarr.trackFiles().find((row) => row.albumId === albumTwo);
+      if (!file) throw new Error("Expected a track file");
+      lidarr.replaceCommands([{ id: 77, name: "ManualImport", status: "completed" }]);
+      lidarr.onRequest(({ route }) => {
+        if (route !== "command/77") return;
+        if (kind === "artist") heldArtist().statistics = { sizeOnDisk: 123456789 };
+        else file.path = `${String(file.path)}.new`;
+      });
+      const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+      expect(sent("GET", "command/77")).toHaveLength(1);
+      expect(errorCode(applied)).toBe("stale_plan");
+      expect(sent("DELETE", /./u)).toEqual([]);
+      expect(downloadClaims.size).toBe(0);
+    },
+  );
+
+  it("reserves the album again after a failed advisory read requires another claim attempt", async () => {
+    const album = await albumRecord(albumTwo);
+    lidarr.fail({ method: "GET", route: "album/64", status: 503, body: {}, times: 1 });
+    const observed: number[] = [];
+    lidarr.onRequest(({ route }) => {
+      if (route === "album/64") observed.push(context.state.downloadClaims.size);
+    });
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+    expect(result.status).toBe("ok");
+    expect(observed).toEqual([0, 1, 1, 1]);
+    expect(context.state.downloadClaims.size).toBe(0);
+  });
+
+  it("refuses a different album returned for the reserved id", async () => {
+    const album = await albumRecord(albumTwo);
+    // Unobserved reply for a different album under the same artist.
+    lidarr.fail({
+      method: "GET",
+      route: "album/64",
+      status: 200,
+      body: lidarr.albums().find((row) => row.id === albumOne),
+    });
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+    expect(outcome(result).items).toMatchObject([{ error: { code: "unexpected_response" } }]);
+    expect(sent("DELETE", /./u)).toEqual([]);
+    expect(context.state.downloadClaims.size).toBe(0);
+  });
+
+  it("refuses background album deletion when the album names no metadata id", async () => {
+    const album = await albumRecord(albumTwo);
+    // An unobserved record with a blank id cannot be matched to queued adds.
+    lidarr.patchAlbum(albumTwo, { foreignAlbumId: "  " });
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [album.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+    expect(outcome(result).items).toMatchObject([{ error: { code: "unexpected_response" } }]);
+    expect(sent("DELETE", /./u)).toEqual([]);
+    expect(context.state.downloadClaims.size).toBe(0);
+  });
+
+  it("keeps album import contention local to the busy item and releases every deletion claim", async () => {
+    const first = await albumRecord(albumOne);
+    const second = await albumRecord(albumTwo);
+    const { downloadClaims } = context.state;
+    const owner = "lidarr\u0000id:busy";
+    downloadClaims.tryClaim(owner);
+    downloadClaims.tryClaimTargets(owner, ["lidarr\u0000album:64"], folderTarget("lidarr", 17));
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [second.reference, first.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+    expect(outcome(result).items).toMatchObject([
+      { error: { code: "conflict" } },
+      { status: "ok" },
+    ]);
+    expect(sent("DELETE", /./u)).toMatchObject([{ route: "album/63" }]);
+    expect(downloadClaims.size).toBe(1);
+    downloadClaims.release(owner);
     expect(downloadClaims.size).toBe(0);
   });
 
@@ -3512,6 +3634,74 @@ describe("adding a second album under an artist an earlier album add created", (
 });
 
 describe("one writer per new artist", () => {
+  it.each([
+    { lost: false, sibling: false },
+    { lost: true, sibling: false },
+    { lost: false, sibling: true },
+  ])(
+    "guards both queued adds during background album deletion ($lost, $sibling)",
+    async ({ lost, sibling }) => {
+      const selected = await albumRecord(sibling ? albumTwo : albumOne);
+      const id = "00000000-0000-4000-8000-000000000001";
+      // Keep the recorded parent in the lookup after its album leaves the library.
+      await editAlbumCandidate(newAlbum, (row) => ({
+        ...row,
+        foreignAlbumId: id,
+        artist: { ...heldArtist() },
+      }));
+      const addition = await addArgs(id, "album", { searchOnAdd: true });
+      const { titleLocks, downloadClaims } = context.state;
+      const media = {
+        ...createMediaContext(
+          { fetch: globalThis.fetch },
+          undefined,
+          lidarrInstanceEnvironment(lidarr),
+        ),
+        titleLocks,
+        claims: downloadClaims,
+      };
+      lidarr.loseWriteAnswers(lost);
+      const run = titleLocks.run;
+      let arr: ReturnType<typeof change> | undefined;
+      const addMedia = () => addTitle(media, { kind: "album", id });
+      let adding: ReturnType<typeof addMedia> | undefined;
+      lidarr.onRequest(({ method }) => {
+        if (method !== "DELETE") return;
+        const ready = new Promise<void>((resolve) => {
+          let queued = 0;
+          titleLocks.run = (key, action) => {
+            if (++queued === 2) resolve();
+            return run(key, action);
+          };
+        });
+        arr = change(addition);
+        adding = addMedia();
+        return ready;
+      });
+      const deletion = await change({
+        intent: "delete_media",
+        mode: "apply",
+        items: [selected.reference],
+        deleteFiles: true,
+        addImportListExclusion: false,
+      });
+      expect(deletion.status).toBe(lost ? "error" : "ok");
+      const [arrResult, mediaResult] = await Promise.all([arr, adding]);
+      if (sibling) {
+        expect(arrResult?.applications[0]?.error?.message).toContain("already in this library");
+        expect(mediaResult?.errors).toEqual([]);
+      } else {
+        expect(arrResult?.applications[0]?.error?.message).toMatch(/Wait for file deletion/u);
+        expect(mediaResult?.errors).toMatchObject([
+          { code: "conflict", remediation: expect.stringMatching(/Wait for file deletion/u) },
+        ]);
+        expect(sent("POST", "album")).toEqual([]);
+        lidarr.loseWriteAnswers(false);
+        expect((await change(addition)).status).toBe("ok");
+      }
+    },
+  );
+
   it.each([true, false])(
     "rejects a queued arr add if an artist folder may be deleted (answer lost: %s)",
     async (lost) => {

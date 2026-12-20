@@ -72,6 +72,8 @@ export interface OperationInvocation {
   readonly state: WorkflowState;
   /** Kept across the claim lookup and every validation of a title write. */
   readonly titleWrite?: TitleWrite | undefined;
+  /** Release temporary reservations at the end of this claim attempt, including retries. */
+  readonly onRelease?: (release: () => void) => void;
   /** Set when this invocation is applying a recorded plan. */
   readonly plan?: PlanRecord | undefined;
   /**

@@ -496,7 +496,7 @@ async function settleAdd(
   }
   const key = titleLockKey(route.add.record, request.id);
   return context.titleLocks.run(key, async () =>
-    write.deletedFolders.has(key)
+    write.fileDeletions.has(key)
       ? folderConflict(request.kind)
       : addTitleRecord(context, adapter, request),
   );
@@ -644,7 +644,14 @@ async function addChild(
   if (initial !== undefined) write.child = { key, parentId: initial };
   const keys = initial === undefined ? [] : [titleLockKey(parent, initial)];
   const run = await runWithClaims(context.titleLocks, keys, async (held) => {
-    if (held.some((key) => write.deletedFolders.has(key))) return folderConflict(kind);
+    if (write.fileDeletions.has(key)) {
+      return failed({
+        ...mediaError(kind, "conflict"),
+        message: "A concurrent removal may still be deleting this album's files.",
+        remediation: "Wait for file deletion to finish before retrying the add.",
+      });
+    }
+    if (held.some((key) => write.fileDeletions.has(key))) return folderConflict(kind);
     const read = await readCandidate(adapter, kind, request.id);
     if (!read.ok) {
       return failed(read.error);

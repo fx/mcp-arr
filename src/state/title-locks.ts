@@ -42,13 +42,13 @@ export function titleLockKey(kind: string, id: MetadataId): string {
 
 /**
  * A write can begin before it knows which title to claim. From the first
- * probe through all claim retries, remember the folders whose deletion
+ * probe through all claim retries, remember the records whose file deletion
  * overlapped this call. An independent later call inherits none of them.
  * A child add publishes its parent as soon as the lookup names one so a
  * removal can queue behind it even during a metadata outage.
  */
 export interface TitleWrite {
-  readonly deletedFolders: Set<string>;
+  readonly fileDeletions: Set<string>;
   child?: { readonly key: string; readonly parentId: string };
 }
 
@@ -62,8 +62,8 @@ export function addingParents(locks: TitleLocks, kind: string, id: MetadataId): 
 }
 
 /** Called while the deletion still holds the title, even if its answer was lost. */
-export function noteFolderDeletion(locks: TitleLocks, key: string): void {
-  for (const write of active.get(locks) ?? []) write.deletedFolders.add(key);
+export function noteFileDeletion(locks: TitleLocks, key: string): void {
+  for (const write of active.get(locks) ?? []) write.fileDeletions.add(key);
 }
 
 export async function withTitleWrite<T>(
@@ -71,7 +71,7 @@ export async function withTitleWrite<T>(
   action: (write: TitleWrite) => Promise<T>,
 ): Promise<T> {
   const writes = active.get(locks) ?? new Set<TitleWrite>();
-  const write: TitleWrite = { deletedFolders: new Set() };
+  const write: TitleWrite = { fileDeletions: new Set() };
   active.set(locks, writes);
   writes.add(write);
   try {
