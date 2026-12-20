@@ -284,7 +284,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
       others: importingOthers(context, downloads, current),
       complete: !fresh.truncated,
-      reserve: (targets) => claims.tryClaimTargets(key, targets),
+      reserve: (targets, shared) => claims.tryClaimTargets(key, targets, shared),
     });
     if (judgement.state !== "stuck") {
       claims.release(key);

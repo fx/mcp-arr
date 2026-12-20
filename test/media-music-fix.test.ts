@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
-import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
+import {
+  createDownloadClaims,
+  type DownloadClaims,
+  folderTarget,
+} from "../src/state/download-claims.js";
 import {
   downloadReasons,
   uncertainCommandWindowMs,
@@ -908,6 +912,64 @@ describe("media_fix importing an album", () => {
     expect(sent("POST", "command")).toHaveLength(1);
     clock.advance(uncertainCommandWindowMs);
     expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+  });
+
+  it.each(["queue disappeared", "files appeared"])(
+    "keeps both lost import targets until command completion when %s",
+    async (change) => {
+      instance.loseWriteAnswers(true);
+      expect(outcomes(await fix())).toEqual([
+        { action: "none", reason: fixReasons.importUncertain },
+      ]);
+      instance.loseWriteAnswers(false);
+      if (change === "files appeared") held.push(1073, 1074, 1075);
+      else staged.queue = [];
+      await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(claims.size).toBe(1);
+      clock.advance(uncertainHoldMs);
+      await fix();
+      expect(claims.size).toBe(1);
+      for (const command of [
+        { id: 77, name: "ManualImport", status: "started" },
+        { id: 77, name: "manualImport", status: "queued" },
+        { id: 77, commandName: "Manual Import", status: "started" },
+        { id: 77, name: "ManualImport", status: "unrecognized" },
+        { id: 77, status: "queued" },
+      ]) {
+        instance.replaceCommands([command]);
+        await readStatus(context(), { kind: "album", id: albumMbid });
+        expect(claims.size).toBe(1);
+      }
+
+      expect(sent("POST", "command")).toHaveLength(1);
+      instance.replaceCommands([{ id: 77, name: "ManualImport", status: "completed" }]);
+      await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(claims.size).toBe(0);
+    },
+  );
+
+  it("checks sibling imports with lost answers against one complete command list", async () => {
+    for (const id of [63, 64]) {
+      const key = `lidarr\u0000id:${id}`;
+      claims.tryClaim(key);
+      claims.tryClaimTargets(key, [`lidarr\u0000album:${id}`], [folderTarget("lidarr", 17)]);
+      claims.markPending(key, {
+        application: "lidarr",
+        action: "import",
+        mediaId: 17,
+        kind: "album",
+        unitIds: [],
+        attemptedAt: clock.now(),
+      });
+    }
+    clock.advance(uncertainCommandWindowMs);
+    instance.replaceCommands([{ id: 77, name: "ManualImport", status: "started" }]);
+    await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(claims.size).toBe(2);
+    expect(sent("GET", "command")).toHaveLength(1);
+    instance.replaceCommands([]);
+    await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(claims.size).toBe(0);
   });
 
   it("keeps a lost import while its queue entry is listed without an id", async () => {

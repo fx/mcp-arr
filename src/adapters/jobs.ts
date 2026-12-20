@@ -1,6 +1,6 @@
 import type { ApplicationId } from "../applications.js";
 import type { UpstreamClient } from "../http/client.js";
-import { isUpstreamError } from "../http/errors.js";
+import { isUpstreamError, UpstreamError } from "../http/errors.js";
 import type { UpstreamCommandObservation } from "../state/jobs.js";
 import {
   observationForJob,
@@ -97,6 +97,9 @@ export async function readCommandRecord(
       route,
       client.carriesConfiguredKey,
     );
+    if (accepted.upstreamId !== upstreamId) {
+      throw new UpstreamError("unexpected-response", { application, operation: route });
+    }
     return {
       status: "observed",
       observation: observationForJob(accepted.observation, accepted.message),

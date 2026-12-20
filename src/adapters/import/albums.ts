@@ -389,6 +389,7 @@ async function heldTracksChanged(
       client,
       application,
       group.albumId,
+      named.patch.mediaId,
       named.patch.releaseId,
       group.members.flatMap((member) => member.patch.trackIds),
       recheckSelection,
@@ -687,11 +688,10 @@ export async function submitAlbumImport(
   application: MediaApplication,
   groups: readonly AlbumGroupRequest[],
   importMode: ImportMode,
-  options?: {
-    readonly wholeDownload: JudgedDownload;
-    readonly confirmQueue: () => Promise<boolean>;
-    readonly onDispatch: () => void;
-  },
+  options?: { readonly onDispatch: () => void } & (
+    | { readonly wholeDownload: JudgedDownload; readonly confirmQueue: () => Promise<boolean> }
+    | { readonly wholeDownload?: never; readonly confirmQueue?: never }
+  ),
 ): Promise<AlbumSubmission> {
   // Whatever stops the validation — a refusal, a timeout, an unreadable
   // answer — stops it before the command, so nothing was sent.
@@ -739,6 +739,8 @@ const heldTrackSchema = z.object({
 });
 
 const albumReleasesSchema = z.object({
+  id: upstreamId,
+  artistId: upstreamId,
   releases: z.array(z.object({ id: upstreamId, monitored: z.unknown() })).nullish(),
 });
 
@@ -782,6 +784,7 @@ export async function readHeldTracks(
   client: UpstreamClient,
   application: MediaApplication,
   albumId: number,
+  mediaId: number,
   releaseId: number,
   mapped: readonly number[],
   recheckSelection = false,
@@ -793,8 +796,12 @@ export async function readHeldTracks(
     throw new UnservedOperationError(application, "reading an album's tracks");
   }
   const route = `${album.route}/${String(albumId)}`;
-  const readReleases = async () =>
-    parseUpstream(albumReleasesSchema, await client.get(route), application, route).releases ?? [];
+  // A moved album is outside the artist reservation, even when the same
+  // release and tracks are still selected after a competing write.
+  const readReleases = async () => {
+    const record = parseUpstream(albumReleasesSchema, await client.get(route), application, route);
+    return record.id === albumId && record.artistId === mediaId ? (record.releases ?? []) : [];
+  };
   const listed = await readReleases();
   if (listed.length > maxAlbumReleases) {
     return { status: "too_many_releases" };
