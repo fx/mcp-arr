@@ -2,6 +2,7 @@ import { searchCommandName, startSearchCommand } from "../../adapters/acquisitio
 import {
   addMediaPayload,
   type ConfigurationRecord,
+  confirmedAddTitleId,
   createChildRecord,
   createRecord,
   hasPendingAddOptions,
@@ -16,6 +17,7 @@ import {
 import { canonicalMetadataId } from "../../adapters/library/model.js";
 import type { LibraryTitle } from "../../adapters/library/titles.js";
 import {
+  type ChildAddParent,
   mediaApplicationProfiles,
   type TitleRecordKind,
 } from "../../adapters/media-application.js";
@@ -23,12 +25,16 @@ import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaDefaults, MediaKindDefaults } from "../../config/environment.js";
 import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
+import { isUpstreamError } from "../../http/errors.js";
 import {
+  type AddDestination,
   isUnheld,
   runWithClaims,
+  type TitleWrite,
   titleLockKey,
   type Unheld,
   unheld,
+  withTitleWrite,
 } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
@@ -458,7 +464,9 @@ export async function addTitle(
   if (!canPublishTitleId(context, request.id)) {
     return failed(mediaError(request.kind, "invalid_input"));
   }
-  const { title: upstreamTitle, ...result } = await settleAdd(context, request);
+  const { title: upstreamTitle, ...result } = await withTitleWrite(context.titleLocks, (write) =>
+    settleAdd(context, request, write),
+  );
   const title = upstreamTitle === undefined ? undefined : publishedText(context, upstreamTitle);
   return title === undefined ? result : { ...result, title };
 }
@@ -472,7 +480,11 @@ export async function addTitle(
  * overlapping adds of one new title, or of two records below it, then never
  * both find it absent.
  */
-async function settleAdd(context: MediaContext, request: AddRequest): Promise<DeclaredAddResult> {
+async function settleAdd(
+  context: MediaContext,
+  request: AddRequest,
+  write: TitleWrite,
+): Promise<DeclaredAddResult> {
   const route = declaredKindProfiles[request.kind];
   const served = await kindAdapter(context, request.kind);
   if (!served.ok) {
@@ -480,14 +492,42 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<De
   }
   const adapter = served.adapter;
   if (route.add.as === "child") {
-    return addChild(context, adapter, request, route.add.parent);
+    return addChild(context, adapter, request, route.add.parent, write);
   }
   if (!mediaApplicationProfiles[route.application].pendingAddOptions) {
     return addTitleRecord(context, adapter, request);
   }
-  return context.titleLocks.run(titleLockKey(route.add.record, request.id), () =>
-    addTitleRecord(context, adapter, request),
+  const key = titleLockKey(route.add.record, request.id);
+  return context.titleLocks.run(key, async () =>
+    write.overlapsFileDeletion(key)
+      ? folderConflict(request.kind)
+      : addTitleRecord(context, adapter, request, write),
   );
+}
+
+function searchDestinationConflict(kind: DeclaredKind): DeclaredAddResult {
+  return {
+    errors: [mediaError(kind, "conflict")],
+    warnings: [
+      "Monitoring may have changed, but no search was started. Check the album, its artist and the folder before searching again.",
+    ],
+  };
+}
+
+function albumFileConflict(kind: DeclaredKind): DeclaredAddResult {
+  return failed({
+    ...mediaError(kind, "conflict"),
+    message: "A concurrent removal may still be deleting album files at this destination.",
+    remediation: "Wait for file deletion to finish before retrying the add.",
+  });
+}
+
+function folderConflict(kind: DeclaredKind): DeclaredAddResult {
+  return failed({
+    ...mediaError(kind, "conflict"),
+    message: "A concurrent removal may still be deleting this folder.",
+    remediation: "Wait for folder deletion to finish before retrying the add.",
+  });
 }
 
 /**
@@ -505,6 +545,7 @@ async function addTitleRecord(
   context: MediaContext,
   adapter: ApplicationAdapter,
   request: AddRequest,
+  write?: TitleWrite,
 ): Promise<DeclaredAddResult> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
@@ -558,16 +599,27 @@ async function addTitleRecord(
     ...route.addOptions(request),
     searchOnAdd: true,
   });
+  const record = titleRecordOfAdd(route);
+  const conflict = write?.reserveAdd({
+    artistKey: titleLockKey(record, request.id),
+    path: candidate.resource.path,
+    root: chosen.rootFolder,
+  });
+  if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   let created: Awaited<ReturnType<typeof createRecord>>;
   try {
-    created = await createRecord(adapter.client, titleRecordOfAdd(route), payload);
+    created = await createRecord(adapter.client, record, payload);
   } catch (error) {
     const failure = mediaErrorFor(kind, error);
+    if (toolErrorProvesNoEffect(failure.code)) write?.cancelAdd();
     return settleUnconfirmed(adapter, request, profiles, failure);
   }
   if (created === undefined) {
     return settleUnconfirmed(adapter, request, profiles, undefined);
   }
+  write?.confirmAdd(
+    confirmedAddTitleId(mediaApplicationProfiles[route.application], created, candidate),
+  );
   // A confirmed create is described by the record the instance returned, and
   // that record's own profile is the one reported. It is the profile this call
   // sent unless the instance says otherwise.
@@ -611,6 +663,7 @@ async function addChild(
   adapter: ApplicationAdapter,
   request: AddRequest,
   parent: TitleRecordKind,
+  write: TitleWrite,
 ): Promise<DeclaredAddResult> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
@@ -618,8 +671,10 @@ async function addChild(
   if (!first.ok) {
     return failed(first.error);
   }
-  const firstParent = first.value === undefined ? undefined : parentIdOf(route, first.value);
-  const keys = firstParent === undefined ? [] : [titleLockKey(parent, firstParent)];
+  const key = titleLockKey(kind, request.id);
+  const initial = first.value === undefined ? undefined : parentIdOf(route, first.value);
+  if (initial !== undefined) write.rememberParent(key, initial);
+  const keys = initial === undefined ? [] : [titleLockKey(parent, initial)];
   const run = await runWithClaims(context.titleLocks, keys, async (held) => {
     const read = await readCandidate(adapter, kind, request.id);
     if (!read.ok) {
@@ -633,8 +688,9 @@ async function addChild(
     if (parentId === undefined) {
       return failed(mediaError(kind, "unexpected_response"));
     }
+    write.rememberParent(key, parentId);
     const missing = unheld(held, [titleLockKey(parent, parentId)]);
-    return missing ?? decideChild(context, adapter, request, candidate, parentId, held);
+    return missing ?? decideChild(context, adapter, request, candidate, parentId, held, write);
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
 }
@@ -660,6 +716,7 @@ async function decideChild(
   candidate: LookupCandidate,
   parentId: string,
   held: readonly string[],
+  write: TitleWrite,
 ): Promise<DeclaredAddResult | Unheld> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
@@ -672,7 +729,9 @@ async function decideChild(
   const parentKind = route.add.parent;
   const client = adapter.client;
 
+  const key = titleLockKey(kind, request.id);
   const record = await attempt(kind, () => readChild(adapter, request, candidate));
+  if (write.overlapsFileDeletion(key)) return albumFileConflict(kind);
   if (!record.ok) {
     return failed(record.error);
   }
@@ -689,32 +748,41 @@ async function decideChild(
     if (filed?.externalId === undefined) {
       return failed(mediaError(kind, "unexpected_response"));
     }
-    const missing = unheld(held, [titleLockKey(parentKind, filed.externalId)]);
+    write.rememberParent(key, filed.externalId);
+    const filedKey = titleLockKey(parentKind, filed.externalId);
+    const missing = unheld(held, [filedKey]);
     if (missing !== undefined) {
       return missing;
     }
+    if (write.overlapsFileDeletion(filedKey)) return folderConflict(kind);
     if (stored.held) {
       return succeeded(request, candidate, "already_in_library", undefined);
     }
     const title = await settledTitle(adapter, kind, parentKind, filed.id, filed.externalId);
-    return "error" in title
-      ? failed(title.error)
-      : monitorChild(adapter, request, candidate, stored.record, title.warnings);
+    if ("error" in title) return failed(title.error);
+    return monitorChild(adapter, request, candidate, stored.record, write, {
+      albumKey: key,
+      artistKey: filedKey,
+      createsArtist: false,
+      path: title.resource.path,
+    });
   }
 
+  if (write.overlapsFileDeletion(titleLockKey(parentKind, parentId))) return folderConflict(kind);
   const found = await attempt(kind, () => findTitle(client, route.application, parentId));
   if (!found.ok) {
     return failed(found.error);
   }
   const parentRecord = found.value;
   if (parentRecord === undefined) {
-    return createChild(context, adapter, request, candidate, { status: "new", parentId });
+    return createChild(context, adapter, request, candidate, write, { status: "new", parentId });
   }
   const title = await settledTitle(adapter, kind, parentKind, parentRecord.id, parentId);
   return "error" in title
     ? failed(title.error)
-    : createChild(context, adapter, request, candidate, {
+    : createChild(context, adapter, request, candidate, write, {
         status: "existing",
+        parentId,
         resource: title.resource,
         warnings: title.warnings,
       });
@@ -745,6 +813,7 @@ async function settledTitle(
   }
   const stored = field === undefined ? undefined : title.value[field];
   if (
+    title.value.id !== id ||
     hasPendingAddOptions(title.value) ||
     typeof stored !== "string" ||
     canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)
@@ -778,6 +847,7 @@ type ChildParent =
   | { readonly status: "new"; readonly parentId: string }
   | {
       readonly status: "existing";
+      readonly parentId: string;
       readonly resource: UpstreamResource;
       readonly warnings: readonly string[];
     };
@@ -791,6 +861,7 @@ async function createChild(
   adapter: ApplicationAdapter,
   request: AddRequest,
   candidate: LookupCandidate,
+  write: TitleWrite,
   parent: ChildParent,
 ): Promise<DeclaredAddResult> {
   const kind = request.kind;
@@ -814,8 +885,7 @@ async function createChild(
     chosen = defaults.chosen;
   }
   const nested = candidate.resource[childAdd.parentResource];
-  const payload = childAdd.payload(
-    candidate,
+  const destination: ChildAddParent =
     parent.status === "existing"
       ? { status: "existing", resource: parent.resource }
       : {
@@ -824,23 +894,44 @@ async function createChild(
             typeof nested === "object" && nested !== null
               ? (nested as Readonly<Record<string, unknown>>)
               : {},
-        },
-    {
-      rootFolderPath: chosen.rootFolder,
-      qualityProfileId: chosen.qualityProfile?.profile.id,
-      metadataProfileId: chosen.metadataProfile?.id,
-      ...route.addOptions(request),
-      searchOnAdd: true,
-    },
-  );
+        };
+  const payload = childAdd.payload(candidate, destination, {
+    rootFolderPath: chosen.rootFolder,
+    qualityProfileId: chosen.qualityProfile?.profile.id,
+    metadataProfileId: chosen.metadataProfile?.id,
+    ...route.addOptions(request),
+    searchOnAdd: true,
+  });
   const warnings = parent.status === "existing" ? parent.warnings : [];
+  const conflict = write.reserveAdd({
+    artistKey: titleLockKey(
+      mediaApplicationProfiles[route.application].record.kind,
+      parent.parentId,
+    ),
+    albumKey: titleLockKey(childAdd.kind, request.id),
+    createsArtist: parent.status === "new",
+    path: destination.resource.path,
+    root: chosen.rootFolder,
+  });
+  if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   try {
-    if ((await createChildRecord(adapter.client, childAdd.kind, payload)) !== undefined) {
+    const created = await createChildRecord(adapter.client, childAdd.kind, payload);
+    if (created !== undefined) {
+      write.confirmAdd(
+        confirmedAddTitleId(
+          mediaApplicationProfiles[route.application],
+          created,
+          candidate,
+          destination,
+        ),
+      );
       return succeeded(request, candidate, "added", undefined, warnings);
     }
     return settleChild(adapter, request, candidate, undefined, warnings);
   } catch (error) {
-    return settleChild(adapter, request, candidate, mediaErrorFor(kind, error), warnings);
+    const failure = mediaErrorFor(kind, error);
+    if (toolErrorProvesNoEffect(failure.code)) write.cancelAdd();
+    return settleChild(adapter, request, candidate, failure, warnings);
   }
 }
 
@@ -877,38 +968,84 @@ async function monitorChild(
   request: AddRequest,
   candidate: LookupCandidate,
   record: LibraryTitle,
-  warnings: readonly string[],
+  write: TitleWrite,
+  destination: AddDestination,
 ): Promise<DeclaredAddResult> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
   const monitoring = mediaApplicationProfiles[route.application].childMonitoring;
   const search = route.units.search([record.id]);
   const name = searchCommandName(route.application, search.target);
-  if (monitoring === undefined || name === undefined) {
+  if (monitoring === undefined || name === undefined || route.add.as !== "child") {
     return failed(mediaError(kind, "unsupported_capability"));
   }
   // An answer that proves the write was refused is final; any other answer,
   // accepted or lost, is confirmed by reading the record again.
+  const conflict = write.reserveAdd(destination);
+  if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   let failure: MediaError | undefined;
   try {
     await adapter.client.put(monitoring.route, monitoring.body([record.id], true));
   } catch (error) {
     failure = mediaErrorFor(kind, error);
     if (toolErrorProvesNoEffect(failure.code)) {
+      write.cancelAdd();
       return failed(failure);
     }
   }
-  const confirmed = await attempt(kind, () => readChild(adapter, request, candidate));
-  if (confirmed.ok && confirmed.value?.held !== true) {
+  // The reservation covers only the original album, artist and folder.
+  // After a server failure give the search one more chance to verify its
+  // destination. Never retry a malformed or contradictory record.
+  let readFailure: MediaError | undefined;
+  let checked: Awaited<ReturnType<typeof readChild>>;
+  try {
+    checked = await readChild(adapter, request, candidate);
+  } catch (error) {
+    if (!isUpstreamError(error) || error.status === undefined || error.status < 500) {
+      return searchDestinationConflict(kind);
+    }
+    readFailure = mediaErrorFor(kind, error);
+    const retry = await attempt(kind, () => readChild(adapter, request, candidate));
+    if (!retry.ok) return searchDestinationConflict(kind);
+    checked = retry.value;
+  }
+  const current = checked?.record;
+  const filed = current?.parent;
+  if (
+    current?.id !== record.id ||
+    current.externalId !== record.externalId ||
+    filed?.externalId === undefined ||
+    filed.id !== record.parent?.id ||
+    filed.externalId !== record.parent.externalId
+  ) {
+    return searchDestinationConflict(kind);
+  }
+  const artistId = filed.id;
+  const title = await settledTitle(adapter, kind, route.add.parent, artistId, filed.externalId);
+  if (
+    "error" in title ||
+    typeof destination.path !== "string" ||
+    !destination.path.trim() ||
+    title.resource.path !== destination.path
+  ) {
+    return searchDestinationConflict(kind);
+  }
+  if (!checked?.held) {
     return failed(failure ?? mediaError(kind, "unexpected_response"));
   }
-  // Monitored, or perhaps monitored: either way it is searched for now, since
-  // a retry finding it monitored would report it in the library and start
-  // nothing.
+  const warnings = title.warnings;
   try {
     await startSearchCommand(adapter.client, route.application, search, name);
+    // Keep the reservation through the search, and leave a lost write
+    // unresolved even if a read found the requested state in the meantime.
+    if (failure === undefined && readFailure === undefined) write.confirmAdd(artistId);
   } catch (error) {
-    if (confirmed.ok) {
+    if (readFailure === undefined) {
+      // A refused search leaves the accepted monitoring change in place.
+      // A fresh deletion read can see it, but an older one is still stale.
+      if (failure === undefined && toolErrorProvesNoEffect(mediaErrorFor(kind, error).code)) {
+        write.confirmAdd(artistId);
+      }
       return {
         ...succeeded(request, candidate, "added", undefined, [
           ...warnings,
@@ -922,11 +1059,11 @@ async function monitorChild(
     // search is left to the caller.
     return {
       warnings: [unconfirmedSearchWarning],
-      errors: [failure ?? confirmed.error, mediaErrorFor(kind, error)],
+      errors: [failure ?? readFailure, mediaErrorFor(kind, error)],
     };
   }
-  if (!confirmed.ok) {
-    return failed(failure ?? confirmed.error);
+  if (readFailure !== undefined) {
+    return failed(failure ?? readFailure);
   }
   return succeeded(request, candidate, "added", undefined, warnings);
 }

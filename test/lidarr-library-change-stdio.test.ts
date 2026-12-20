@@ -116,6 +116,7 @@ describe("arr_library_change against Lidarr over stdio", () => {
       expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([
         "the record was removed; deletion of its files was requested and is unconfirmed",
         "the application skips deleting this artist's files when its folder is, or contains, another artist's folder",
+        "Wait for folder deletion to finish before re-adding this artist or reusing the folder. Otherwise, new files there could be deleted.",
       ]);
       expect(lidarr.writes.map((write) => `${write.method} ${write.route}`)).toEqual([
         "DELETE artist/17",
