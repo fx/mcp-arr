@@ -1,10 +1,6 @@
 import { profileFor, readQueueForMedia } from "../../adapters/activity/media.js";
 import { compileQueueTransition } from "../../adapters/activity/transitions.js";
-import {
-  type AlbumSubmission,
-  hasAlbumWriteReply,
-  submitAlbumImport,
-} from "../../adapters/import/albums.js";
+import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/albums.js";
 import { submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
@@ -211,6 +207,19 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
 }
 
 /**
+ * A missing queue entry or unreadable success is a reply. A proxy can send
+ * a 500 while the original DELETE is still in flight.
+ */
+function hasReplacementReply(error: unknown): boolean {
+  if (!isUpstreamError(error)) return false;
+  if (error.kind === "not-found") return true;
+  const { status } = error;
+  return (
+    error.kind === "unexpected-response" && status !== undefined && status >= 200 && status < 300
+  );
+}
+
+/**
  * Sends one replacement and releases the download's claim, unless the answer
  * leaves whether it took effect unknown.
  *
@@ -235,9 +244,7 @@ async function replace(
     }
     const { application } = declaredKindProfiles[kind];
     const whole = profileFor(application).downloadScope.kind === "download";
-    // A 404 on a specific queue entry is also a direct reply.
-    const replied =
-      hasAlbumWriteReply(error) || (isUpstreamError(error) && error.kind === "not-found");
+    const replied = hasReplacementReply(error);
     context.claims.markPending(key, {
       action: "replace",
       application,
@@ -371,11 +378,9 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
  * Fixes the stuck downloads of one title, at most ten per call, in the order
  * the queue lists them, one at a time.
  *
- * Which downloads are considered is decided from a first reading, without
- * regard to claims, so a download another call is already fixing is reported
- * as such rather than silently skipped. Everything that decides what is done
- * to a download comes from the reading {@link fixOne} takes once it holds the
- * claim.
+ * The first read selects stuck downloads and any still held after an
+ * unanswered replacement, even if they now appear to be making progress.
+ * The fresh read {@link fixOne} takes under the claim decides what to do.
  */
 export function fixTitle(
   context: MediaContext,
@@ -440,7 +445,9 @@ export async function fixTitle(
     return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
   }
   const stuck = downloads.filter(
-    (download) => classifyDownload(download, undefined).state === "stuck",
+    (download) =>
+      classifyDownload(download, undefined).state === "stuck" ||
+      replacementRecovery(context, download) !== undefined,
   );
   const considered = stuck.slice(0, maxListedEntries);
 

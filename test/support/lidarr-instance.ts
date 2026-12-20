@@ -41,6 +41,7 @@ export interface LidarrFailure {
   readonly method: string;
   readonly route: string | RegExp;
   readonly status: number;
+  /** A buffer is sent verbatim, including malformed JSON. */
   readonly body: unknown;
   /** Answers this many requests with the failure, then lets the route answer again. */
   readonly times?: number;
@@ -111,8 +112,8 @@ export interface LidarrInstance {
   delayWrites(ms: number): void;
   /**
    * Runs `hook` on each request as it arrives, before it is answered, so a test
-   * can change the library between two reads; `undefined` removes it. A read
-   * whose hook returns a promise is answered once that promise settles.
+   * can change the library between two reads; `undefined` removes it. A read or
+   * deletion whose hook returns a promise waits for it before proceeding.
    */
   onRequest(hook: RequestHook | undefined): void;
   close(): Promise<void>;
@@ -271,7 +272,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       return;
     }
     response.writeHead(status, { "Content-Type": "application/json" });
-    response.end(JSON.stringify(body));
+    response.end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
 
   /** Answers a write this instance has already applied, or loses the answer. */
@@ -621,6 +622,10 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
             return;
           }
           handleRead(response, route, url);
+          return;
+        }
+        if (method === "DELETE" && held instanceof Promise) {
+          void held.then(() => handleWrite(response, method, route, url, body));
           return;
         }
         if (writeDelay > 0) {
