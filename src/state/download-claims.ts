@@ -87,9 +87,13 @@ export interface DownloadClaims {
   /**
    * Every claim waiting on an outcome, whatever its download now looks like —
    * including one whose download has left the queue, which no read of the
-   * queue would ever name again. An optional target restricts this to its holders.
+   * queue would ever name again. With a target, only its holders and
+   * exclusive holders of the requested shared resources can block us.
    */
-  pending(target?: string): readonly (readonly [key: string, claimed: PendingOutcome])[];
+  pending(
+    target?: string,
+    shared?: readonly string[],
+  ): readonly (readonly [key: string, claimed: PendingOutcome])[];
   /**
    * Claims every target for the download a held claim names, all or none: it
    * fails, claiming nothing, when another download holds any of them.
@@ -181,10 +185,14 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
         drop(key);
       }
     },
-    pending(target) {
+    pending(target, shared) {
+      const blockers = new Set(shared?.map((key) => targets.get(key)));
       return [...claims].flatMap(([key, claim]) =>
         claim.kind === "pending" &&
-        (target === undefined || targets.get(target) === key || sharedTargets.get(target)?.has(key))
+        (target === undefined ||
+          targets.get(target) === key ||
+          sharedTargets.get(target)?.has(key) ||
+          blockers.has(key))
           ? [[key, claim.outcome] as const]
           : [],
       );

@@ -1446,6 +1446,43 @@ describe("Lidarr album import", () => {
     expect(target.context.state.downloadClaims.size).toBe(1);
   });
 
+  it.each([false, true])(
+    "refreshes a completed fix holding another album's source (destination also held: %s)",
+    async (alsoHeld) => {
+      const files = [row(3)];
+      const sibling = { album: 65, release: 205, tracks: [11076] };
+      const queue: Row[] = [{ ...queueRows[0] }];
+      const commands = [77, 78].map((id) => ({ id, name: "ManualImport", status: "started" }));
+      const target = stub(
+        byDownload({
+          "example-download-1": files,
+          "example-download-2": [row(6, { ...sibling, download: "example-download-2" })],
+        }),
+        undefined,
+        { queue, commandList: () => commands },
+      );
+      expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+        { action: "import_started" },
+      ]);
+      if (alsoHeld) {
+        queue.push({ ...queueRows[3], albumId: 65 });
+        const previous = references(await inspectDownload(target, 504));
+        expect((await importAll(target, previous)).status).toBe("ok");
+      }
+      files[0] = row(6, sibling);
+      queue[0] = { ...queueRows[0], albumId: 65 };
+      const next = references(await inspectDownload(target, 501));
+      expect(onlyOutcome(await importAll(target, next)).error?.code).toBe("conflict");
+      for (const command of commands) command.status = "completed";
+      const before = target.requests.length;
+      expect((await importAll(target, next)).status).toBe("ok");
+      expect(target.requests.slice(before).filter((r) => r.startsWith("GET command/"))).toEqual(
+        alsoHeld ? ["GET command/77", "GET command/78"] : ["GET command/77"],
+      );
+      expect(target.context.state.downloadClaims.size).toBe(1);
+    },
+  );
+
   it.each([{ id: 65 }, { artistId: 18 }])(
     "checks the reserved album and artist after waiting for a competing command (%j)",
     async (drift) => {

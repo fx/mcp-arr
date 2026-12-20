@@ -8,7 +8,7 @@ import {
   sameQueueState,
 } from "../../adapters/activity/media.js";
 import type { QueueItem } from "../../adapters/activity/model.js";
-import { readCommands } from "../../adapters/activity/shared.js";
+import { noUnfinishedCommand, readCommands } from "../../adapters/activity/shared.js";
 import {
   type AlbumGroupRequest,
   heldKey,
@@ -1008,7 +1008,13 @@ export async function reserveImportTarget(
   let attempt = claims.tryClaim(owner);
   const refreshed = attempt !== "claimed";
   if (attempt === "full" || (attempt === "held" && claims.pendingOf(owner) !== undefined)) {
-    await refreshPending(context, adapter, undefined, attempt === "full" ? undefined : target);
+    await refreshPending(
+      context,
+      adapter,
+      undefined,
+      attempt === "full" ? undefined : target,
+      shared,
+    );
     attempt = claims.tryClaim(owner);
   }
   if (attempt !== "claimed") return undefined;
@@ -1016,7 +1022,7 @@ export async function reserveImportTarget(
   try {
     reserved = claims.tryClaimTargets(owner, [target], shared);
     if (!reserved && !refreshed) {
-      await refreshPending(context, adapter, undefined, target);
+      await refreshPending(context, adapter, undefined, target, shared);
       reserved = claims.tryClaimTargets(owner, [target], shared);
     }
     return reserved ? owner : undefined;
@@ -1215,20 +1221,11 @@ async function uncertainReplacementSettled(
  */
 async function albumImportsEnded(adapter: ApplicationAdapter): Promise<boolean> {
   try {
-    const commands = await readCommands(
+    return await noUnfinishedCommand(
       adapter.client,
-      { offset: 0, pageSize: defaultScanLimit },
       adapter.application,
-    );
-    return (
-      !commands.hasMore &&
-      (commands.warnings?.length ?? 0) === 0 &&
-      commands.items.every(
-        ({ name, status }) =>
-          endedCommandStates.has(status) ||
-          (name.replace(/\s+/gu, "").toLowerCase() !== manualImportCommandName.toLowerCase() &&
-            name !== "unnamed command"),
-      )
+      manualImportCommandName,
+      endedCommandStates,
     );
   } catch {
     return false;
@@ -1258,7 +1255,7 @@ async function pendingSettled(
 }
 
 /**
- * Reads pending work for one instance, optionally only for one target,
+ * Reads pending work for one instance, optionally only conflicting claims,
  * and releases each claim whose import has ended or is gone, or — for an
  * import or a replacement whose answer was lost — is shown to be over or
  * never to have happened.
@@ -1278,6 +1275,7 @@ export async function refreshPending(
   adapter: ApplicationAdapter,
   readSnapshot: QueueSnapshotRead = (activity) => readQueueSnapshot(adapter.client, activity),
   target?: string,
+  shared?: readonly string[],
 ): Promise<void> {
   const { application } = adapter;
   const byAlbum =
@@ -1291,7 +1289,7 @@ export async function refreshPending(
     return ended;
   };
   const pending = context.claims
-    .pending(target)
+    .pending(target, shared)
     .filter(([, claimed]) => claimed.application === adapter.application);
   // Every claim here is one application's, so one read of its whole queue,
   // taken when first asked for, answers every absence check of this refresh.

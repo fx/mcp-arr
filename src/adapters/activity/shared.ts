@@ -4,6 +4,7 @@ import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
 import type { ConfiguredKeyCheck } from "../../http/secrets.js";
 import {
   type AdapterPage,
+  defaultScanLimit,
   type PageWindow,
   pageNumberFor,
   projectPage,
@@ -13,6 +14,8 @@ import {
   optionalUpstreamId,
   pagedEnvelope,
   present,
+  text,
+  textList,
   upstreamFlag,
   upstreamId,
   upstreamText,
@@ -335,6 +338,41 @@ const commandSchema = z.object({
   trigger: upstreamText,
   message: upstreamText,
 });
+
+/**
+ * Whether a complete command list rules out unfinished work of this name.
+ * The activity view chooses one display label and narrows status to a closed
+ * vocabulary. For a lost write, compare both names before that projection,
+ * and preserve every terminal spelling recognized by the command reader.
+ */
+export async function noUnfinishedCommand(
+  client: UpstreamClient,
+  application: ApplicationId,
+  name: string,
+  terminal: ReadonlySet<string>,
+): Promise<boolean> {
+  const commands = await readList(
+    client,
+    application,
+    sharedRoutes.command,
+    undefined,
+    commandSchema,
+  );
+  if (commands.length > defaultScanLimit) return false;
+  const normalize = (value: string) => value.replace(/\s+/gu, "").toLowerCase();
+  const wanted = normalize(name);
+  return commands.every((command) => {
+    const status = text(command.status)?.toLowerCase();
+    if (status !== undefined && terminal.has(status)) return true;
+    const [first, second] = textList([command.name, command.commandName])?.map(normalize) ?? [];
+    return (
+      first !== undefined &&
+      first !== wanted &&
+      first !== "unnamedcommand" &&
+      (second === undefined || first === second)
+    );
+  });
+}
 
 /**
  * The commands the instance is running or has recently run.

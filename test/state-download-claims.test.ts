@@ -72,6 +72,21 @@ describe("download claims", () => {
     expect(claims.pending()).toEqual([["importing", started("9")]]);
   });
 
+  it("refreshes only conflicting holders and counts a shared source blocker once", () => {
+    const claims = createDownloadClaims();
+    for (const key of ["fix", "sibling", "album"]) claims.tryClaim(key);
+    claims.tryClaimTargets("fix", ["entry", "download"], ["artist"]);
+    claims.tryClaimTargets("sibling", ["other"], ["artist"]);
+    claims.tryClaimTargets("album", ["destination"], ["artist"]);
+    claims.markPending("fix", started("1"));
+    claims.markPending("sibling", started("2"));
+    claims.markPending("album", started("3"));
+    expect(claims.pending("destination", ["entry", "download", "artist"])).toEqual([
+      ["fix", started("1")],
+      ["album", started("3")],
+    ]);
+  });
+
   it("does not release a claim another call took after an import ended", () => {
     const claims = createDownloadClaims();
     const ended = started("1");

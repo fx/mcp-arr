@@ -948,6 +948,26 @@ describe("media_fix importing an album", () => {
     },
   );
 
+  it.each([
+    { name: "RefreshArtist", commandName: "Manual Import", status: "started", held: 1 },
+    { name: "RefreshArtist", commandName: "AlbumSearch", status: "started", held: 1 },
+    { name: "RefreshArtist", commandName: "Refresh Artist", status: "started", held: 0 },
+    { name: "ManualImport", commandName: "Manual Import", status: "canceled", held: 0 },
+    { name: "ManualImport", commandName: "Manual Import", status: "cancelled", held: 0 },
+  ])(
+    "reconciles a lost import against both command names and its terminal state (%j)",
+    async ({ held, ...command }) => {
+      instance.loseWriteAnswers(true);
+      expect(outcomes(await fix())).toEqual([
+        { action: "none", reason: fixReasons.importUncertain },
+      ]);
+      clock.advance(uncertainCommandWindowMs);
+      instance.replaceCommands([{ id: 77, ...command }]);
+      await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(claims.size).toBe(held);
+    },
+  );
+
   it("checks sibling imports with lost answers against one complete command list", async () => {
     for (const id of [63, 64]) {
       const key = `lidarr\u0000id:${id}`;
