@@ -61,13 +61,13 @@ const fileRoutes: Readonly<Record<MediaFileKind, string>> = kindFacts(
  * The record a file hangs off.
  *
  * A bulk file operation is grouped by this, because it is the boundary upstream
- * itself organizes files by: the rename endpoints are asked about one series or
- * one movie, and a request that spanned two of them would ask a handler for
- * something it has no single answer to.
+ * itself organizes files by: the file endpoints are asked about one series,
+ * one movie, or one album, and a request that spanned two of them would ask a
+ * handler for something it has no single answer to.
  */
 export const fileParentKinds: Readonly<Record<MediaFileKind, MediaRecordKind>> = kindFacts(
   fileApplications,
-  (profile) => profile.record.kind,
+  (profile) => profile.file.parent.kind,
 );
 
 const qualityWrapperSchema = z.looseObject({
@@ -118,6 +118,21 @@ export async function readFileResource(
 const listedFileSchema = z.looseObject({ id: upstreamId, path: upstreamText });
 
 /**
+ * A single track file also has to name its grouping parent. The rest of its
+ * metadata is irrelevant to deletion, even if an edit could not read it.
+ */
+export function parseDeletionFile(
+  body: unknown,
+  application: MediaApplication,
+  kind: MediaFileKind,
+  id: number,
+): FileResource {
+  const parent = mediaApplicationProfiles[application].file.parent.field;
+  const schema = z.object({ ...listedFileSchema.shape, [parent]: optionalUpstreamId });
+  return parseUpstream(schema, body, application, fileResourcePath(kind, id));
+}
+
+/**
  * The files the library holds under one record of the level files are grouped
  * by — a Lidarr album's track files — read bounded by naming that record.
  */
@@ -137,12 +152,17 @@ export async function readParentFiles(
  *
  * It is read from the file rather than carried on the reference, so a file that
  * was moved to another record between the query that published it and the call
- * that names it groups under where it actually is now.
+ * that names it groups under where it actually is now. It is read from any
+ * answer, even one whose other fields cannot be read as a file.
  */
-export function fileParentId(kind: MediaFileKind, resource: FileResource): number | undefined {
-  const parent = mediaApplicationProfiles[fileApplications[kind]].record.field;
-  const id = count(resource[parent]);
-  return id === undefined || id <= 0 ? undefined : id;
+export function fileParentId(kind: MediaFileKind, resource: unknown): number | undefined {
+  if (typeof resource !== "object" || resource === null) {
+    return undefined;
+  }
+  const parent = mediaApplicationProfiles[fileApplications[kind]].file.parent.field;
+  const value = (resource as Readonly<Record<string, unknown>>)[parent];
+  // An identifier, as the record schemas read one: anything else names no parent.
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
 /** Deletes one media file, and with it the data on disk it stands for. */
@@ -164,7 +184,10 @@ export function deleteFileResource(
  * re-plan reflexively rather than to read why.
  */
 export type FileDependency =
-  /** A deletion: the file is still that file, under the parent it was grouped by. */
+  /**
+   * A deletion: the file is still that file, under the parent it was grouped
+   * by, and, where the profile says so, at the path whose data it removes.
+   */
   | "identity"
   /** A metadata edit: every field it may rewrite, because it compares them. */
   | "metadata";
@@ -184,8 +207,12 @@ export function fileState(
     id: resource.id,
     parent: fileParentId(kind, resource),
   };
+  const observesPath = mediaApplicationProfiles[fileApplications[kind]].deletionObservesPath;
   return depends === "identity"
-    ? identity
+    ? observesPath
+      ? // As written: a trailing space is a different name on disk.
+        { ...identity, path: resource.path ?? undefined }
+      : identity
     : {
         ...identity,
         seasonNumber: count(resource.seasonNumber),

@@ -141,6 +141,63 @@ describe("arr_library_change against Lidarr over stdio", () => {
     }
   });
 
+  it("counts one track file once and keeps its path out of the plan and receipt", async () => {
+    const lidarr = await startLidarrInstance();
+    started.push(lidarr);
+    const child = spawnBuiltServer(lidarrInstanceEnvironment(lidarr), 15_000);
+
+    try {
+      await child.initializeSession(1, LATEST_PROTOCOL_VERSION);
+      const artists = await tool(child, 2, "arr_library_query", {
+        view: "artists",
+        applications: ["lidarr"],
+      });
+      const artist = items(artists).find((item) => item.id === "17");
+      const files = await tool(child, 3, "arr_library_query", {
+        view: "track_files",
+        artist: reference(artist),
+        applications: ["lidarr"],
+      });
+      const first = items(files)[0];
+      const held = lidarr.trackFiles().find((file) => String(file.id) === first?.id);
+      if (held === undefined) {
+        throw new Error("Expected a recorded track file");
+      }
+      // An instance-written path carrying its own key: an unobserved state.
+      held.path = `/music/${lidarr.apiKey}/01.flac`;
+
+      const planned = await tool(child, 4, "arr_library_change", {
+        intent: "delete_file",
+        mode: "plan",
+        files: [reference(first), reference(first)],
+      });
+      expect(planned.status).toBe("ok");
+      expect(planned.mutation?.requestedEffects.map((effect) => effect.summary)).toEqual([
+        "delete 1 file(s) from disk",
+      ]);
+      expect(lidarr.writes).toEqual([]);
+
+      const applied = await tool(child, 5, "arr_library_change", {
+        mode: "apply",
+        plan: planned.mutation?.plan,
+      });
+      expect(applied.mutation?.receipt?.state).toBe("succeeded");
+      expect(applied.applications[0]?.items?.[0]?.warnings).toEqual([
+        "the file was deleted from disk",
+      ]);
+      expect(lidarr.writes.map((write) => `${write.method} ${write.route}`)).toEqual([
+        `DELETE trackfile/${String(held.id)}`,
+      ]);
+
+      await child.terminateGracefully();
+      assertCleanProtocolStdout(child.stdout);
+      expect(child.stdout).not.toContain(lidarr.apiKey);
+      expect(child.stderr).toBe("");
+    } finally {
+      await child.forceCleanup().catch(() => undefined);
+    }
+  });
+
   it("plans and applies an album monitoring change, and refuses one while the artist is pending", async () => {
     const lidarr = await startLidarrInstance();
     started.push(lidarr);

@@ -41,6 +41,7 @@ import {
   matchOption,
   moveCommandPayload,
   type NamedOption,
+  parseDeletionFile,
   type RenameProposal,
   readFileResource,
   readLanguageOptions,
@@ -1651,8 +1652,16 @@ function itemObservationsFor(
   return items.map((item) => ({ key: `${prefix}:${item.reference}`, value: item.observation }));
 }
 
-function describeSelection(items: readonly SelectedItem[], noun: string): string {
-  return `${items.filter((item) => item.error === undefined).length} ${noun}(s)`;
+/**
+ * Counts each deletion once, however many references name the thing it acts
+ * on; a file-metadata edit counts its references, as it always has.
+ */
+function describeSelection(items: readonly SelectedItem[], noun: string, deletion = true): string {
+  const selected = items.filter((item) => item.error === undefined);
+  const count = deletion
+    ? new Set(selected.map((item) => item.requestPath ?? item.reference)).size
+    : selected.length;
+  return `${count} ${noun}(s)`;
 }
 
 /**
@@ -2307,6 +2316,11 @@ interface SelectedFile {
 interface ReadFilesResult {
   readonly items: readonly SelectedItem[];
   readonly selected: readonly SelectedFile[];
+  /**
+   * Every file whose parent is known, the refused ones too, so a selection is
+   * grouped by every record it names and not only by the files it keeps.
+   */
+  readonly grouped: readonly { readonly kind: MediaFileKind; readonly parentId: number }[];
 }
 
 /**
@@ -2324,6 +2338,9 @@ async function readFiles(
 ): Promise<ReadFilesResult> {
   const items: SelectedItem[] = [];
   const selected: SelectedFile[] = [];
+  const grouped: { kind: MediaFileKind; parentId: number }[] = [];
+  const observesPath =
+    depends === "identity" && mediaApplicationProfiles[application].deletionObservesPath;
 
   for (const reference of references) {
     const identity = resolveFileIdentity(invocation, application, reference);
@@ -2332,21 +2349,35 @@ async function readFiles(
       continue;
     }
 
+    const { kind, id } = identity.value;
     let resource: FileResource;
     try {
-      resource = await readFileResource(
-        invocation.adapter.client,
-        application,
-        identity.value.kind,
-        identity.value.id,
-      );
+      if (observesPath) {
+        const body = await invocation.adapter.client.get(fileResourcePath(kind, id));
+        // A file refused for its path still counts toward the albums the
+        // selection spans, even if the path cannot be parsed at all.
+        const named = fileParentId(kind, body);
+        if (named !== undefined) {
+          grouped.push({ kind, parentId: named });
+        }
+        resource = parseDeletionFile(body, application, kind, id);
+      } else {
+        resource = await readFileResource(invocation.adapter.client, application, kind, id);
+      }
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       items.push({ reference, error: failure, observation: unreadable(failure) });
       continue;
     }
 
-    const parentId = fileParentId(identity.value.kind, resource);
+    const parentId = fileParentId(kind, resource);
+
+    if (observesPath && !namesPath(resource.path)) {
+      const failure = unlocatedFiles(application);
+      items.push({ reference, error: failure, observation: unreadable(failure) });
+      continue;
+    }
+
     if (parentId === undefined) {
       const failure = conflict(
         invocation,
@@ -2360,7 +2391,7 @@ async function readFiles(
     items.push({ reference, observation: fileState(identity.value.kind, resource, depends) });
   }
 
-  return { items, selected };
+  return { items, selected, grouped: observesPath ? grouped : selected };
 }
 
 /**
@@ -2375,7 +2406,7 @@ async function readFiles(
  */
 function checkSingleParent(
   invocation: OperationInvocation,
-  selected: readonly SelectedFile[],
+  selected: readonly { readonly kind: MediaFileKind; readonly parentId: number }[],
 ): ToolError | undefined {
   const kind = selected[0]?.kind;
   if (kind === undefined) {
@@ -2481,9 +2512,32 @@ async function readFilePreconditions(
     intent.files,
     intent.intent === "delete_file" ? "identity" : "metadata",
   );
-  const grouping = checkSingleParent(invocation, read.selected);
+  const grouping = checkSingleParent(invocation, read.grouped);
   if (grouping !== undefined) {
     return blocked(grouping);
+  }
+
+  // A file deletion is claimed by the title of the one record its files are
+  // grouped under: a Lidarr track file's album's artist.
+  const profile = mediaApplicationProfiles[application];
+  const guard = settledGuard(invocation, application, false);
+  const parentId = read.selected[0]?.parentId;
+  if (intent.intent === "delete_file" && profile.pendingAddOptions && parentId !== undefined) {
+    let parent: UpstreamResource;
+    try {
+      parent = await readRecordResource(
+        invocation.adapter.client,
+        application,
+        profile.file.parent.kind,
+        parentId,
+      );
+    } catch (error) {
+      return blocked(toolErrorForThrown(error, application));
+    }
+    const unclaimed = await guard.check(parent, profile.file.parent.kind);
+    if (unclaimed !== undefined) {
+      return blocked(unclaimed);
+    }
   }
 
   let resolved: ResolvedFileChanges = { changes: {}, observations: [] };
@@ -2510,7 +2564,7 @@ async function readFilePreconditions(
           send: (client) => deleteFileResource(client, file.kind, file.id),
         });
       }
-      return { ...item, requestPath: path };
+      return { ...item, requestPath: path, appliedWarnings: ["the file was deleted from disk"] };
     }
 
     const rewrite = rewriteFileResource(file.resource, resolved.changes);
@@ -2533,18 +2587,18 @@ async function readFilePreconditions(
     return { ...item, requestPath: path };
   });
 
-  const scope = describeSelection(items, "file");
+  const scope = describeSelection(items, "file", intent.intent === "delete_file");
   const context: RequestsContext = {
     kind: contextKind,
     form: "requests",
     intent: intent.intent,
     items,
     requests: [...requests.values()],
-    warnings:
+    warnings: [],
+    planWarnings:
       intent.intent === "delete_file"
         ? ["the selected files are deleted from disk by this change"]
         : [],
-    planWarnings: [],
     effects:
       intent.intent === "delete_file"
         ? [effect(application, `delete ${scope} from disk`, "destructive")]
@@ -2555,6 +2609,7 @@ async function readFilePreconditions(
     status: "ok",
     validated: context,
     observations: [...resolved.observations, ...itemObservationsFor("file", items)],
+    claims: guard.claims(),
   };
 }
 
@@ -2912,9 +2967,9 @@ export const libraryChangePreconditions: PreconditionReader = async (invocation)
  * under, so two overlapping adds of one new artist's albums cannot both find
  * the artist absent and both create it; and a monitoring change, an edit, a
  * deletion, and a rename take one claim per title they touch — the artist an
- * artist reference names, or the one an album reference is filed under — so
- * two writes to one artist, or a write and a removal of it, run one after the
- * other.
+ * artist reference names, the one an album reference is filed under, or the
+ * one a track file's album is — so two writes to one artist, or a write and a
+ * removal of it, run one after the other.
  *
  * The keys are read here, before they are held, and read again by the
  * precondition read under them, which reports the titles it decided on. Every
@@ -2973,6 +3028,21 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
       }
       return claimOfRecord(checked.value, await read(checked.value, identity.value.id));
     };
+  // A file is claimed by the title of the record its files are grouped under.
+  const fileClaim = async (reference: string): Promise<string | undefined> => {
+    const identity = resolveFileIdentity(invocation, application.value, reference);
+    if (!identity.ok) {
+      return undefined;
+    }
+    const file = identity.value;
+    const body = await invocation.adapter.client
+      .get(fileResourcePath(file.kind, file.id))
+      .catch(() => undefined);
+    const parentId = fileParentId(file.kind, body);
+    const kind = profile.file.parent.kind;
+    return parentId === undefined ? undefined : claimOfRecord(kind, await read(kind, parentId));
+  };
+
   switch (intent.value.intent) {
     case "set_monitoring":
       return claimsInBatches(intent.value.items, recordClaim(monitorableKinds));
@@ -2982,9 +3052,10 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
       return claimsInBatches(intent.value.items, recordClaim(deletableKinds));
     case "rename":
       return claimsInBatches([intent.value.media], recordClaim(renamableKinds));
+    case "delete_file":
+      return claimsInBatches(intent.value.files, fileClaim);
     case "add_media":
       return addClaims(invocation, application.value, intent.value.lookup);
-    case "delete_file":
     case "update_file_metadata":
     case "move_media":
       return [];
@@ -3195,7 +3266,13 @@ async function applyRequests(
     try {
       await request.send(invocation.adapter.client);
     } catch (error) {
-      const failure = toolErrorForThrown(error, application);
+      // A file deletion answered 409 is one the instance refused as
+      // conflicting with its own state: nothing was deleted, and a retry may
+      // succeed once that state has moved on.
+      const failure =
+        context.intent === "delete_file" && isUpstreamError(error) && error.status === 409
+          ? conflict(invocation, "the instance refused to delete this file, and it was not deleted")
+          : toolErrorForThrown(error, application);
       failures.set(request.path, failure);
       if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
         unresolved = failure;
@@ -3229,6 +3306,22 @@ async function applyRequests(
  */
 function unattemptedFailure(applied: AppliedItems): ToolError | undefined {
   return applied.dispatched === 0 &&
+    applied.outcomes.length > 0 &&
+    applied.outcomes.every((item) => item.status === "error")
+    ? applied.outcomes[0]?.error
+    : undefined;
+}
+
+/**
+ * The failure of a deletion every item of which failed while nothing it sent
+ * is unresolved, so its receipt settles `failed` and the same call can be
+ * retried. An item that failed before its request sent nothing, whatever its
+ * error, and one whose request failed is counted only when that failure proves
+ * nothing changed: a request whose answer was lost leaves the outcome unknown
+ * instead.
+ */
+function refusedFailure(applied: AppliedItems): ToolError | undefined {
+  return applied.unresolved === undefined &&
     applied.outcomes.length > 0 &&
     applied.outcomes.every((item) => item.status === "error")
     ? applied.outcomes[0]?.error
@@ -3431,7 +3524,9 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     }
 
     const sent = await applyRequests(invocation, application.value, context);
-    const unattempted = unattemptedFailure(sent);
+    const unattempted =
+      unattemptedFailure(sent) ??
+      (context.intent === "update_file_metadata" ? undefined : refusedFailure(sent));
     return {
       status: "ok",
       items: sent.outcomes,

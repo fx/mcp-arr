@@ -81,6 +81,18 @@ describe("media file reads and rewrites", () => {
     expect(fileResourcePath("movie_file", 501)).toBe("moviefile/501");
   });
 
+  it("keeps unmodelled albumId and path fields on Sonarr and Radarr files", async () => {
+    for (const [application, route, kind] of [
+      ["sonarr", "episodefile", "episode_file"],
+      ["radarr", "moviefile", "movie_file"],
+    ] as const) {
+      // Extra fields in shapes the mutation does not read: an unobserved state.
+      const file = { ...firstFile(application, route), albumId: "unknown", path: 42 };
+      const harness = libraryHarness(application, () => jsonResponse(file));
+      expect(await readFileResource(harness.client, application, kind, file.id)).toEqual(file);
+    }
+  });
+
   it("groups a file by the parent the instance reports rather than by its kind", () => {
     const file = firstFile("radarr", "moviefile");
 
@@ -250,6 +262,22 @@ describe("deletion paths, observed only where the profile says so", () => {
     expect(
       recordDeletionState(record, { ...deleting, deleteFiles: false }, "lidarr"),
     ).toStrictEqual({ id: 14 });
+    const file = { id: 3, albumId: 63, path: "/media/example/a.flac" };
+    expect(fileState("track_file", file, "identity")).toStrictEqual({
+      id: 3,
+      parent: 63,
+      path: "/media/example/a.flac",
+    });
+  });
+
+  it("observes a Lidarr file's path exactly as written, trailing space and all", () => {
+    // A trailing space is a different file name on disk, so it must stale a
+    // plan made against the name without one.
+    const planned = { id: 3, albumId: 63, path: "/media/example/song.flac" };
+    const applied = { ...planned, path: "/media/example/song.flac " };
+    expect(fileState("track_file", applied, "identity")).not.toEqual(
+      fileState("track_file", planned, "identity"),
+    );
   });
 });
 
