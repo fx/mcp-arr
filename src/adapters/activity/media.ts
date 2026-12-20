@@ -163,6 +163,44 @@ const queueRowSchema = queueIdentitySchema.extend({
   }).shape,
 });
 
+/** The queue entry an unattended scan must still find before following it. */
+export interface JudgedDownload {
+  readonly row: QueueItem;
+  readonly verbatimIdentity: string;
+}
+
+/** Unknown states cannot establish that the state stayed the same. */
+export function sameQueueState(row: QueueItem, current: QueueItem): boolean {
+  const judged = row.evidence;
+  const now = current.evidence;
+  const compared = [
+    [judged.status, now.status],
+    [judged.trackedState, now.trackedState],
+    [judged.trackedStatus, now.trackedStatus],
+  ] as const;
+  return compared.every(([was, is]) => was === is && was !== "unknown");
+}
+
+/** Checks a scan's raw queue entry against the one its remedy was decided from. */
+export function matchesJudgedDownload(
+  profile: MediaProfile,
+  record: unknown,
+  { row, verbatimIdentity }: JudgedDownload,
+  withhold: ConfiguredKeyCheck,
+): boolean {
+  const parsed = queueRowSchema.safeParse(record);
+  if (!parsed.success || verbatimOf(parsed.data.downloadId) !== verbatimIdentity) {
+    return false;
+  }
+  const current = mapQueueItem(profile, parsed.data, "summary", withhold);
+  return (
+    current.context.queueItemId === row.context.queueItemId &&
+    current.context.mediaId === row.context.mediaId &&
+    current.album?.id === row.album?.id &&
+    sameQueueState(row, current)
+  );
+}
+
 const queueStatusSchema = z.object({
   totalCount: z.number().int(),
   count: z.number().int(),

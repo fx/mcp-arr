@@ -5,6 +5,7 @@ import { isUpstreamError } from "../../http/errors.js";
 import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { safeLabelList, safeReason, safeTaxonomyList, scrubLabel } from "../acquisition/parse.js";
+import { type JudgedDownload, matchesJudgedDownload } from "../activity/media.js";
 import { downloadIdentity, safeText } from "../activity/parse.js";
 import { type MediaApplication, mediaRef } from "../library/model.js";
 import {
@@ -187,7 +188,13 @@ export type UpstreamCandidate = z.infer<typeof candidateSchema>;
 /** The answer a scan or a reprocess gives: every row, candidates and context alike. */
 export const candidateRowsSchema = z.array(candidateSchema);
 
+// Keep the raw state fields for a guarded scan. Only the acted-on row is
+// checked for these, so a sibling's unrelated fields cannot stop the read.
 const queueRowSchema = z.object({
+  albumId: z.unknown().optional(),
+  status: z.unknown().optional(),
+  trackedDownloadStatus: z.unknown().optional(),
+  trackedDownloadState: z.unknown().optional(),
   id: upstreamId,
   downloadId: upstreamText,
   outputPath: upstreamText,
@@ -267,6 +274,13 @@ async function readRecord<TValue>(
   }
 }
 
+interface TrackedScanRequest {
+  readonly queueItemId: number;
+  readonly mediaId?: number | undefined;
+  /** An automatic import follows only the exact queue entry it judged. */
+  readonly expected?: JudgedDownload | undefined;
+}
+
 /**
  * Resolves the scan context of a tracked download from its queue row.
  *
@@ -287,7 +301,7 @@ async function readRecord<TValue>(
 async function readTrackedScanContext(
   client: UpstreamClient,
   application: MediaApplication,
-  request: { readonly queueItemId: number; readonly mediaId?: number | undefined },
+  request: TrackedScanRequest,
 ): Promise<ScanResolution> {
   // Held to the same rule every other retained identifier is, so a scan cannot
   // start from a row number that could never be stored on a reference — which
@@ -317,8 +331,24 @@ async function readTrackedScanContext(
     return { ok: false, reason: "absent" };
   }
 
+  const judgedIdentity = request.expected?.row.origin?.downloadIdentity;
+  if (
+    request.expected !== undefined &&
+    (!matchesJudgedDownload(profile.activity, row, request.expected, client.carriesConfiguredKey) ||
+      rows.some(
+        (other) =>
+          other !== row &&
+          (other.id === row.id || downloadIdentity(other.downloadId) === judgedIdentity),
+      ))
+  ) {
+    return { ok: false, reason: "absent" };
+  }
+
   const folder = text(row.outputPath);
-  const downloadId = text(row.downloadId);
+  // A guarded read compared the identifier verbatim. Use that exact
+  // spelling for the query and command as well.
+  const downloadId =
+    request.expected === undefined ? text(row.downloadId) : (row.downloadId ?? undefined);
   if (folder === undefined && downloadId === undefined) {
     return { ok: false, reason: "unmapped" };
   }
@@ -1049,7 +1079,7 @@ export type CandidateScanResult =
 export async function scanTrackedDownload(
   client: UpstreamClient,
   application: MediaApplication,
-  request: { readonly queueItemId: number; readonly mediaId?: number | undefined },
+  request: TrackedScanRequest,
   window: PageWindow,
 ): Promise<CandidateScanResult> {
   const resolved = await readTrackedScanContext(client, application, request);
@@ -1216,8 +1246,9 @@ export async function recoverCandidateRows(
   application: MediaApplication,
   origin: CandidateOrigin,
   identities: ReadonlySet<string>,
+  expected?: JudgedDownload,
 ): Promise<RecoverRowsResult> {
-  const scanned = await rescan(client, application, origin);
+  const scanned = await rescan(client, application, origin, expected);
   if (scanned.status !== "ok") {
     return scanned;
   }
@@ -1231,6 +1262,9 @@ export async function recoverCandidateRows(
       continue;
     }
     const identity = fileIdentity(path);
+    if (expected !== undefined && candidates.has(identity)) {
+      return { status: "absent", error: scanRefusal(application, "absent") };
+    }
     candidates.set(identity, albumMapping(application, row).albumId);
     if (identities.has(identity)) {
       rows.set(identity, { row, path });
@@ -1273,6 +1307,7 @@ async function rescan(
   client: UpstreamClient,
   application: MediaApplication,
   origin: CandidateOrigin,
+  expected?: JudgedDownload,
 ): Promise<
   | {
       readonly status: "ok";
@@ -1298,6 +1333,7 @@ async function rescan(
       ? await readTrackedScanContext(client, application, {
           queueItemId: anchor,
           mediaId: origin.mediaId,
+          expected,
         })
       : await readLibraryScanContext(client, application, {
           mediaId: anchor,

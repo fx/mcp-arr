@@ -1,11 +1,14 @@
 import { profileFor, readQueueForMedia } from "../../adapters/activity/media.js";
 import { compileQueueTransition } from "../../adapters/activity/transitions.js";
-import { type ImportFileRequest, submitManualImport } from "../../adapters/import/execute.js";
+import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/albums.js";
+import { submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
+  albumRefusalReason,
+  type ConfirmedImport,
   classifyDownload,
   type Download,
   downloadLabel,
@@ -85,7 +88,7 @@ function none(reason: string): Outcome {
  * Submits an import this call has confirmed, keeping the download's claim for
  * as long as the import may still be running.
  *
- * The library's records for every approved movie or episode are read once
+ * The library's records for every approved movie, episode or track are read once
  * more after every file has been recovered, immediately before the command is
  * sent, and a file found there withholds it. A failure before the command is
  * sent proves nothing was started, and is thrown for {@link fixOne} to release.
@@ -95,52 +98,89 @@ function none(reason: string): Outcome {
  * as importing and refusing a second import until then is what keeps a lost
  * answer from becoming two imports.
  */
-async function startImport(
-  scope: FixScope,
-  key: string,
-  files: readonly ImportFileRequest[],
-): Promise<Outcome> {
+async function startImport(scope: FixScope, key: string, plan: ConfirmedImport): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
   const { application, units } = declaredKindProfiles[kind];
-  const episodeIds = [...new Set(files.flatMap((file) => file.approved?.episodeIds ?? []))];
-  const attemptedAt = context.clock.now();
-  let sent = false;
+  const queueItemId =
+    "wholeDownload" in plan ? plan.wholeDownload.row.context.queueItemId : undefined;
+  const unitIds = [
+    ...new Set(
+      "files" in plan
+        ? plan.files.flatMap((file) => file.approved?.episodeIds ?? [])
+        : plan.album.members.flatMap((member) => member.patch.trackIds),
+    ),
+  ];
+  let attemptedAt: number | undefined;
   let gained: string | undefined;
-  let submission: Awaited<ReturnType<typeof submitManualImport>>;
+  let submission: Awaited<ReturnType<typeof submitManualImport>> | AlbumSubmission;
   try {
-    submission = await submitManualImport(adapter.client, application, files, "auto", {
-      confirm: async () => {
-        gained = await libraryFileProblem(
-          adapter,
-          kind,
-          mediaId,
-          units.ofImport(mediaId, episodeIds),
-        );
-        sent = gained === undefined;
-        return sent;
-      },
-    });
+    if ("files" in plan) {
+      const startedAt = context.clock.now();
+      submission = await submitManualImport(adapter.client, application, plan.files, "auto", {
+        confirm: async () => {
+          gained = await libraryFileProblem(
+            adapter,
+            kind,
+            mediaId,
+            units.ofImport(mediaId, unitIds),
+          );
+          if (gained !== undefined) {
+            return false;
+          }
+          attemptedAt = startedAt;
+          return true;
+        },
+      });
+    } else {
+      // Scans and reprocessing can outlast the uncertainty window. Start
+      // that window only when the import command itself goes out.
+      submission = await submitAlbumImport(adapter.client, application, [plan.album], "auto", {
+        wholeDownload: plan.wholeDownload,
+        onDispatch: () => {
+          attemptedAt = context.clock.now();
+        },
+      });
+    }
   } catch (error) {
     const failure = mediaErrorFor(kind, error);
-    if (!sent || toolErrorProvesNoEffect(failure.code)) {
+    if (attemptedAt === undefined || toolErrorProvesNoEffect(failure.code)) {
       throw error;
     }
-    claims.markPending(key, { action: "import", application, attemptedAt, mediaId, episodeIds });
+    claims.markPending(key, {
+      action: "import",
+      application,
+      kind,
+      queueItemId,
+      attemptedAt,
+      mediaId,
+      unitIds,
+    });
     scope.errors.push(failure);
     return none(fixReasons.importUncertain);
   }
   if (submission.status !== "ok") {
     claims.release(key);
-    return none(gained ?? downloadReasons.changed);
+    if ("failed" in submission) {
+      // A request failed before the command: nothing was sent, and nothing
+      // is known about the files either.
+      scope.errors.push(mediaErrorForCode(kind, submission.error.code));
+      return none(fixReasons.requestFailed);
+    }
+    // An album sender's refusal says why, as the confirmation's own would.
+    const refused =
+      "album" in plan ? albumRefusalReason(submission.error.code) : downloadReasons.changed;
+    return none(gained ?? refused);
   }
   claims.markPending(key, {
     action: "import",
     application,
+    kind,
     commandId: submission.command.upstreamId,
-    attemptedAt,
+    attemptedAt: attemptedAt ?? context.clock.now(),
+    queueItemId,
     mediaId,
-    episodeIds,
+    unitIds,
   });
   return { action: "import_started" };
 }
@@ -174,10 +214,11 @@ async function replace(
     context.claims.markPending(key, {
       action: "replace",
       application: declaredKindProfiles[kind].application,
+      kind,
       queueItemId,
       attemptedAt,
       mediaId,
-      episodeIds: [],
+      unitIds: [],
     });
     scope.errors.push(failure);
     return none(fixReasons.replaceUncertain);
@@ -233,7 +274,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
       // may sit beyond it, so nothing is concluded about it.
       return none(fresh.truncated ? downloadReasons.queueIncomplete : fixReasons.noLongerStuck);
     }
-    // An import claims every movie or episode it is for, with the download's
+    // An import claims every movie, episode or album it is for, with the download's
     // own claim, before the library is asked whether they have a file.
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
       others: importingOthers(context, downloads, current),
@@ -275,7 +316,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     }
 
     if (judgement.remedy === "import") {
-      return await startImport(scope, key, judgement.files);
+      return await startImport(scope, key, judgement);
     }
 
     claims.release(key);
