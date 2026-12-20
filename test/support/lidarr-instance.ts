@@ -519,6 +519,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         return;
       }
       case "trackfile": {
+        const ids = query.getAll("trackFileIds");
         const artistId = query.get("artistId");
         const albumId = query.get("albumId");
         send(
@@ -526,6 +527,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           200,
           trackFiles.filter(
             (file) =>
+              (ids.length === 0 || ids.includes(String(file.id))) &&
               (artistId === null || String(file.artistId) === artistId) &&
               (albumId === null || String(file.albumId) === albumId),
           ),
@@ -554,7 +556,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         send(response, 200, commands);
         return;
     }
-    const single = /^(artist|album|trackfile|command)\/(\d+)$/u.exec(route);
+    const single = /^(artist|album|command)\/(\d+)$/u.exec(route);
     if (single !== null) {
       const id = Number(single[2]);
       const record =
@@ -562,9 +564,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           ? artistById(id)
           : single[1] === "album"
             ? albumById(id)
-            : single[1] === "trackfile"
-              ? trackFiles.find((file) => file.id === id)
-              : commands.find((command) => command.id === id);
+            : commands.find((command) => command.id === id);
       if (record === undefined) {
         send(response, 404, { message: "not found" });
         return;

@@ -279,7 +279,7 @@ describe("kindFacts", () => {
         expect(recordRoutes[level.kind]).toBe(level.route);
       }
       expect(fileResourcePath(profile.file.kind, 7)).toBe(`${profile.file.route}/7`);
-      expect(fileParentKinds[profile.file.kind]).toBe(profile.record.kind);
+      expect(fileParentKinds[profile.file.kind]).toBe(profile.file.parent.kind);
     }
   });
 
