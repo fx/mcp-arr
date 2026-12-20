@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createTitleLocks, runWithClaims, titleLockKey } from "../src/state/title-locks.js";
+import {
+  createTitleLocks,
+  folderPrefix,
+  foldersOverlap,
+  parseFolder,
+  runWithClaims,
+  titleLockKey,
+} from "../src/state/title-locks.js";
 
 describe("title locks", () => {
   it("runs one title's actions in order, each after the last has settled", async () => {
@@ -101,5 +108,101 @@ describe("title locks", () => {
     expect(count).toBe(2);
     await new Promise((resolve) => setImmediate(resolve));
     expect(locks.size).toBe(0);
+  });
+});
+
+describe("upstream folder prefixes", () => {
+  it.each([
+    ["/", "/"],
+    ["/music/..", "D:/"],
+    ["/music/Straße", "/music/STRAẞE"],
+    ["/music/İstanbul", "/music/istanbul"],
+    ["/music/ı", "/music/I"],
+    ["/music/İ\u0323", "/music/i\u0323"],
+    ["/music/the artist", "D:/music/The Artist"],
+    ["D:\\music\\artist", "/music/artist"],
+    ["/music/./old/../artist//", "/MUSIC/ARTIST/"],
+    ["/music/ΟΣ", "/MUSIC/οσ"],
+    ["/music/ος", "/MUSIC/οσ"],
+    ["/music/A\u030A", "/music/Å"],
+    ["D:\\music\\old\\..\\artist", "d:/Music/Artist/"],
+  ])("compares %s and %s as one folder", (left, right) => {
+    const prefix = folderPrefix(left);
+    expect(prefix).toMatch(/\/$/u);
+    expect(prefix).toBe(folderPrefix(right));
+  });
+
+  it.each([
+    undefined,
+    null,
+    {},
+    7,
+    "",
+    "music",
+    "/bad\0path",
+    "/music/\u0345",
+    "/music/\u1fb3\u0323",
+    "/music/\u03b1\u0345\u0323",
+    "/music/\uffff",
+    "/music/art\u200cist",
+    "/music/\u034fartist",
+    "/music/artist\ufe0f",
+    "D:/music/artist\u{e0100}",
+    "/music/artist\ud800",
+    "/music/artist\u2028",
+    "/music/artist\u00a0",
+    "D:\\music\\ artist",
+    "/\u00a0music/artist",
+    "D:/music/NUL.txt",
+    "D:/music/com1",
+    "/music/../../artist",
+    "/../music",
+    "/music\\artist",
+    "//music/artists/A/..\\B",
+    "/music/ARTIST~1",
+    "/music/artist. ",
+    "D:music",
+    "D:/../music",
+    "D:/music/ARTIST~1",
+    "D:/music/artist. ",
+    "D:/music/artist:stream",
+    "\\\\?\\D:\\music",
+    "\\\\host",
+    "\\\\host\\share\\music\\artist",
+    "//host/share/music",
+    "//host/./music",
+    "//host/share/../music",
+    "\\\\host\\share\\..\\music",
+  ])("cannot prove separation for %j", (value) => {
+    expect(folderPrefix(value)).toBeUndefined();
+  });
+});
+
+describe("upstream folder overlap", () => {
+  it.each([
+    ["/", "/music", true],
+    ["D:/", "d:/music", true],
+    ["/music/artist", "/music/artist/sub", true],
+    ["/music/artist", "/music/artist2", false],
+    ["/music/artist", "C:/music/artist", true],
+    ["C:/music/artist", "/music/artist/sub", true],
+    ["C:/music/artist", "D:/music/artist", false],
+    ["/music/artist", "D:/music/artist2", false],
+    ["/music/artist", "\\\\host\\share\\music\\artist", true],
+    ["//host/share/music/artist", "/music/artist/sub", true],
+    ["/music/artists/A", "//music/artists/A/..\\B", true],
+    ["/music/artist", "/music/art\u200cist", true],
+    ["D:\\music\\artist", "D:\\music\\ artist", true],
+    ["/music/\u1fb3\u0323", "/music/\u03b1\u0323\u03b9", true],
+    ["/music/\u03b1\u0345\u0323", "/music/\u03b1\u0323\u03b9", true],
+    // Case pairs introduced in Unicode 16 and 17. Older runtimes cannot rule out overlap.
+    ["/music/\ua7cb", "/music/\u0264", true],
+    ["/music/\u{16ea0}", "/music/\u{16ebb}", true],
+    ["/music/artist", null, true],
+  ] as const)("compares %s and %s in either order", (a, b, expected) => {
+    const left = parseFolder(a);
+    const right = parseFolder(b);
+    expect(foldersOverlap(left, right)).toBe(expected);
+    expect(foldersOverlap(right, left)).toBe(expected);
   });
 });

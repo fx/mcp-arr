@@ -40,6 +40,77 @@ export function titleLockKey(kind: string, id: MetadataId): string {
   return `${kind}:${canonicalMetadataId(id)}`;
 }
 
+export interface Folder {
+  readonly drive: string | undefined;
+  readonly prefix: string;
+}
+
+/**
+ * A lexical folder prefix for comparing upstream paths, with a trailing
+ * separator so /artist and /artist2 are disjoint. The volume may ignore case.
+ * Lower then upper also folds distinct forms like final and ordinary sigma.
+ * Ambiguous spellings have no key. We cannot resolve symlinks, mount
+ * aliases or remote path mappings on the upstream filesystem.
+ */
+export function parseFolder(value: unknown): Folder | undefined {
+  // Volumes may ignore characters like the zero-width non-joiner. Code points
+  // unassigned in this runtime can also have case mappings on a newer volume.
+  if (
+    typeof value !== "string" ||
+    /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cn}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
+  ) {
+    return undefined;
+  }
+  // A UNC share can also be the current volume for a rooted path, and //
+  // can start a POSIX path. Neither spelling proves separation here.
+  if (value.startsWith("//") || (value.startsWith("/") && value.includes("\\"))) return undefined;
+  const path = value.replaceAll("\\", "/");
+  const drive = /^[A-Za-z]:\//u.test(path) ? path.slice(0, 2).toUpperCase() : undefined;
+  if (!drive && !value.startsWith("/")) return undefined;
+
+  // Greek iota subscript can move past other marks on decomposition but
+  // becomes a separate letter when folded. Reject both spellings.
+  const rest = path.slice(drive ? 3 : 1).normalize("NFD");
+  if (rest.includes("\u0345")) return undefined;
+  const parts = rest.split("/");
+  const folders: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (folders.length === 0) return undefined;
+      folders.pop();
+      continue;
+    }
+    // Even a path without a drive can be Windows-rooted. Refuse namespaces,
+    // streams, short names, names Windows can trim and reserved devices.
+    if (/[?:*<>|"]|~\d|^\s|[.\s]$/u.test(part)) return undefined;
+    if (/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/iu.test(part)) {
+      return undefined;
+    }
+    folders.push(part);
+  }
+  const prefix = ["", ...folders, ""].join("/");
+  // Include Turkish dotted and dotless I in one key even when another
+  // combining mark separates the dot from the letter.
+  const folded = prefix
+    .toLowerCase()
+    .toUpperCase()
+    .replace(/I\p{M}+/gu, (letter) => letter.replaceAll("\u0307", ""));
+  return { drive, prefix: folded.normalize() };
+}
+
+/** A conservative path key. The current drive can be omitted in a rooted path. */
+export function folderPrefix(value: unknown): string | undefined {
+  return parseFolder(value)?.prefix;
+}
+
+/** Unknown paths may overlap anything. Only explicit drives can prove a drive mismatch. */
+export function foldersOverlap(left: Folder | undefined, right: Folder | undefined): boolean {
+  if (!left || !right) return true;
+  if (left.drive && right.drive && left.drive !== right.drive) return false;
+  return left.prefix.startsWith(right.prefix) || right.prefix.startsWith(left.prefix);
+}
+
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
 
