@@ -1704,8 +1704,17 @@ function unreadable(error: ToolError): Readonly<Record<string, unknown>> {
 function itemObservationsFor(
   prefix: "media" | "file",
   items: readonly SelectedItem[],
+  distinguishRepeats = false,
 ): readonly ReadSetObservation[] {
-  return items.map((item) => ({ key: `${prefix}:${item.reference}`, value: item.observation }));
+  // The plan comparison indexes observations by key. Repeated reads can
+  // fail differently, so the last failure must not hide an earlier one.
+  const seen = new Set<string>();
+  return items.map((item, index) => {
+    const key = `${prefix}:${item.reference}`;
+    const repeated = distinguishRepeats && seen.has(key);
+    if (distinguishRepeats) seen.add(key);
+    return { key: repeated ? `${key}:${index}` : key, value: item.observation };
+  });
 }
 
 /**
@@ -2174,6 +2183,8 @@ async function readDeletePreconditions(
   }
 
   for (const { attempted, targets } of guardedReads.values()) {
+    // With no request for this resource, each read reports its own failure.
+    if (targets.length === 0) continue;
     if (
       attempted > 1 &&
       (targets.length !== attempted ||
@@ -2293,7 +2304,7 @@ async function readDeletePreconditions(
   return {
     status: "ok",
     validated: context,
-    observations: itemObservationsFor("media", items),
+    observations: itemObservationsFor("media", items, guardAdds),
     claims: guard.claims(),
   };
 }

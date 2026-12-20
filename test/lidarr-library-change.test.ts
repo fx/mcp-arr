@@ -2175,7 +2175,96 @@ describe("Lidarr disclosures over a selection naming one record twice", () => {
     );
   });
 
+  it.each(["first", "last"])(
+    "keeps failed duplicates as per-item errors when a valid deletion comes %s",
+    async (order) => {
+      const failed = (await albumRecord(albumOne)).reference;
+      const valid = (await albumRecord(albumTwo)).reference;
+      const first = order === "first";
+      const items = first ? [valid, failed, failed] : [failed, failed, valid];
+      const expected = [
+        { reference: failed, error: { code: "stale_reference" } },
+        { reference: failed, error: { code: "unexpected_response" } },
+      ];
+      const ok = { reference: valid, status: "ok" };
+      const outcomes = first ? [ok, ...expected] : [...expected, ok];
+      // Neither read gives us a deletion target. The failures differ, so
+      // both observations must survive the comparison with a recorded plan.
+      const fail = (status: number) =>
+        lidarr.fail({ method: "GET", route: "album/63", status, body: {}, times: 1 });
+      fail(404);
+      fail(200);
+      const planned = await change({
+        intent: "delete_media",
+        mode: "plan",
+        items,
+        deleteFiles: true,
+        addImportListExclusion: false,
+      });
+      expect(outcome(planned).items).toMatchObject(outcomes);
+      expect(planned.mutation?.plan).toBeDefined();
+      expect(sent("DELETE", /./u)).toEqual([]);
+
+      // Changing only the first error must still invalidate the plan.
+      fail(404); // Advisory claim lookup.
+      fail(200);
+      fail(200);
+      const stale = await change({ mode: "apply", plan: planned.mutation?.plan });
+      expect(errorCode(stale)).toBe("stale_plan");
+      expect(sent("DELETE", /./u)).toEqual([]);
+
+      fail(404); // Advisory claim lookup.
+      fail(404);
+      fail(200);
+      const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+      expect(outcome(applied).items).toMatchObject(outcomes);
+      expect(sent("DELETE", /./u).map(({ route }) => route)).toEqual(["album/64"]);
+    },
+  );
+
+  it("reports each missing album on direct apply when no deletion can be sent", async () => {
+    const selected = (await albumRecord(albumOne)).reference;
+    lidarr.fail({ method: "GET", route: "album/63", status: 404, body: {} });
+    const result = await change({
+      intent: "delete_media",
+      mode: "apply",
+      items: [selected, selected],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+    expect(outcome(result).items).toMatchObject([
+      { reference: selected, error: { code: "stale_reference" } },
+      { reference: selected, error: { code: "stale_reference" } },
+    ]);
+    expect(sent("DELETE", /./u)).toEqual([]);
+  });
+
   for (const mode of ["plan", "apply"]) {
+    it.each([1, 2])(
+      `refuses to ${mode} a deletion when only duplicate read %i fails`,
+      async (failedRead) => {
+        const repeated = (await albumRecord(albumOne)).reference;
+        const valid = (await albumRecord(albumTwo)).reference;
+        let reads = 0;
+        lidarr.onRequest(({ method, route }) => {
+          if (method !== "GET" || route !== "album/63") return;
+          if (++reads === failedRead + (mode === "apply" ? 1 : 0)) {
+            lidarr.fail({ method, route, status: 404, body: {}, times: 1 });
+          }
+        });
+        const result = await change({
+          intent: "delete_media",
+          mode,
+          items: [repeated, valid, repeated],
+          deleteFiles: true,
+          addImportListExclusion: false,
+        });
+        expect(errorCode(result)).toBe("conflict");
+        expect(result.mutation?.plan).toBeUndefined();
+        expect(sent("DELETE", /./u)).toEqual([]);
+      },
+    );
+
     it.each(["folder", "album", "parent", "track path", "track id", "missing path"])(
       `refuses to ${mode} a duplicate deletion with inconsistent reads (%s)`,
       async (changeTo) => {
