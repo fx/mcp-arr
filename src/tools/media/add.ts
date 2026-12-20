@@ -597,6 +597,25 @@ export function parentIdOf(route: KindProfile, candidate: LookupCandidate): stri
 }
 
 /**
+ * A child being added may have no library record yet. Allow a concurrent
+ * removal to discover its parent's claim even if the metadata service goes
+ * down. A hint exists only inside the claim, in this workflow's lock scope.
+ */
+interface AddingChild {
+  readonly key: string;
+  parentId: string | undefined;
+}
+
+const addingChildren = new WeakMap<MediaContext["titleLocks"], Set<AddingChild>>();
+
+export function addingParents(context: MediaContext, kind: DeclaredKind, id: TitleId): string[] {
+  const key = titleLockKey(kind, id);
+  return Array.from(addingChildren.get(context.titleLocks) ?? []).flatMap((child) =>
+    child.key === key && child.parentId !== undefined ? [child.parentId] : [],
+  );
+}
+
+/**
  * Adds a record below a title — an album — under the claim of the title it is
  * filed under, read from the lookup first and confirmed under the claim: a
  * candidate that names another title by then takes that title's claim once
@@ -614,23 +633,38 @@ async function addChild(
   if (!first.ok) {
     return failed(first.error);
   }
-  const firstParent = first.value === undefined ? undefined : parentIdOf(route, first.value);
-  const keys = firstParent === undefined ? [] : [titleLockKey(parent, firstParent)];
+  const child: AddingChild = {
+    key: titleLockKey(kind, request.id),
+    parentId: first.value === undefined ? undefined : parentIdOf(route, first.value),
+  };
+  const keys = child.parentId === undefined ? [] : [titleLockKey(parent, child.parentId)];
   const run = await runWithClaims(context.titleLocks, keys, async (held) => {
-    const read = await readCandidate(adapter, kind, request.id);
-    if (!read.ok) {
-      return failed(read.error);
+    const adding = addingChildren.get(context.titleLocks) ?? new Set<AddingChild>();
+    if (child.parentId !== undefined) {
+      addingChildren.set(context.titleLocks, adding);
+      adding.add(child);
     }
-    const candidate = read.value;
-    if (candidate === undefined) {
-      return failed(mediaError(kind, "not_found"));
+    try {
+      const read = await readCandidate(adapter, kind, request.id);
+      if (!read.ok) {
+        return failed(read.error);
+      }
+      const candidate = read.value;
+      if (candidate === undefined) {
+        return failed(mediaError(kind, "not_found"));
+      }
+      const parentId = parentIdOf(route, candidate);
+      if (parentId === undefined) {
+        return failed(mediaError(kind, "unexpected_response"));
+      }
+      child.parentId = parentId;
+      const missing = unheld(held, [titleLockKey(parent, parentId)]);
+      return missing ?? (await decideChild(context, adapter, request, candidate, parentId, held));
+    } finally {
+      if (adding.delete(child) && adding.size === 0) {
+        addingChildren.delete(context.titleLocks);
+      }
     }
-    const parentId = parentIdOf(route, candidate);
-    if (parentId === undefined) {
-      return failed(mediaError(kind, "unexpected_response"));
-    }
-    const missing = unheld(held, [titleLockKey(parent, parentId)]);
-    return missing ?? decideChild(context, adapter, request, candidate, parentId, held);
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
 }

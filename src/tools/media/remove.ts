@@ -6,7 +6,7 @@ import type { ApplicationAdapter } from "../../adapters/registry.js";
 import { isUpstreamError } from "../../http/errors.js";
 import { isUnheld, runWithClaims, titleLockKey, unheld } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
-import { parentIdOf, settledTitle } from "./add.js";
+import { addingParents, parentIdOf, settledTitle } from "./add.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
 import {
@@ -124,10 +124,36 @@ async function deleteTitle(
 }
 
 /**
- * Name the parent before taking the claim. If no record exists yet an add
- * can still be creating it, so ask the same lookup the add used. All write
- * decisions come from a fresh read under the claim, including a reassignment
- * to a different parent, whose claim must then be acquired too.
+ * A missing record can still be created or monitored by its parent's pending
+ * setup. Check the known parent under its claim just as an add does.
+ */
+async function checkAbsentParent(
+  adapter: ApplicationAdapter,
+  kind: DeclaredKind,
+  removal: ChildRemoval,
+  parentId: string,
+): Promise<MediaError | undefined> {
+  const { application } = declaredKindProfiles[kind];
+  const find = mediaApplicationProfiles[application].findTitle;
+  if (find === undefined) {
+    return mediaError(kind, "unsupported_capability");
+  }
+  try {
+    const parent = await find(adapter.client, application, parentId);
+    if (parent === undefined) {
+      return undefined;
+    }
+    const title = await settledTitle(adapter, kind, removal.parent, parent.id, parentId);
+    return "error" in title ? title.error : undefined;
+  } catch (error) {
+    return mediaErrorFor(kind, error);
+  }
+}
+
+/**
+ * Name the parent from the library or a concurrent add. A lookup can also
+ * identify a parent for a missing album, but a failed metadata lookup cannot
+ * invalidate a library read. Re-read under the claim before deciding.
  */
 async function removeChild(
   context: MediaContext,
@@ -140,8 +166,14 @@ async function removeChild(
   if (!first.ok) {
     return failed(first.error);
   }
-  let parentId = first.record?.parent?.externalId;
-  if (first.record === undefined) {
+  const parents = new Set(addingParents(context, kind, id));
+  if (first.record !== undefined) {
+    const parentId = first.record.parent?.externalId;
+    if (parentId === undefined) {
+      return failed(mediaError(kind, "unexpected_response"));
+    }
+    parents.add(parentId);
+  } else if (parents.size === 0) {
     try {
       const candidate = await readLookupCandidate(
         first.adapter.client,
@@ -149,19 +181,16 @@ async function removeChild(
         route.lookup,
         id,
       );
-      if (candidate === undefined) {
-        return absent(namedTitle(kind, id, undefined));
+      const parentId = candidate === undefined ? undefined : parentIdOf(route, candidate);
+      if (parentId !== undefined) {
+        parents.add(parentId);
       }
-      parentId = parentIdOf(route, candidate);
-    } catch (error) {
-      return failed(mediaErrorFor(kind, error));
+    } catch {
+      // Only a hint. The fresh library read below decides absence.
     }
   }
-  if (parentId === undefined) {
-    return failed(mediaError(kind, "unexpected_response"));
-  }
 
-  const keys = [titleLockKey(removal.parent, parentId)];
+  const keys = [...parents].map((parentId) => titleLockKey(removal.parent, parentId));
   const run = await runWithClaims(context.titleLocks, keys, async (held) => {
     const resolved = await resolveTitle(context, kind, id);
     if (!resolved.ok) {
@@ -170,15 +199,36 @@ async function removeChild(
     const { record, adapter } = resolved;
     const named = namedTitle(kind, id, resolved.title);
     if (record === undefined) {
+      for (const parentId of addingParents(context, kind, id)) {
+        parents.add(parentId);
+      }
+      const missing = unheld(
+        held,
+        [...parents].map((parentId) => titleLockKey(removal.parent, parentId)),
+      );
+      if (missing !== undefined) {
+        return missing;
+      }
+      for (const parentId of parents) {
+        const error = await checkAbsentParent(adapter, kind, removal, parentId);
+        if (error !== undefined) {
+          return failed(error, named);
+        }
+      }
       return absent(named);
     }
     const parent = record.parent;
     if (parent?.externalId === undefined || record.id <= 0) {
       return failed(mediaError(kind, "unexpected_response"), named);
     }
+    parents.add(parent.externalId);
     const missing = unheld(held, [titleLockKey(removal.parent, parent.externalId)]);
     if (missing !== undefined) {
       return missing;
+    }
+    const title = await settledTitle(adapter, kind, removal.parent, parent.id, parent.externalId);
+    if ("error" in title) {
+      return failed(title.error, named);
     }
     try {
       if (!route.library.held(record)) {
@@ -187,10 +237,7 @@ async function removeChild(
     } catch (error) {
       return failed(mediaErrorFor(kind, error), named);
     }
-    const title = await settledTitle(adapter, kind, removal.parent, parent.id, parent.externalId);
-    return "error" in title
-      ? failed(title.error, named)
-      : unmonitor(request, named, adapter, record, removal);
+    return unmonitor(request, named, adapter, record, removal);
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
 }
@@ -245,6 +292,9 @@ async function unmonitor(
   if (failure === undefined || !toolErrorProvesNoEffect(failure.code)) {
     try {
       const after = await route.library.read(client, request.id);
+      if (after === undefined && files.length === 0 && failure === undefined) {
+        return absent(named);
+      }
       if (after?.id === record.id && !route.library.held(after)) {
         return {
           ...named,

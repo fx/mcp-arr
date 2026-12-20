@@ -6,8 +6,8 @@ import type { MediaContext } from "./context.js";
 import { callError, type MediaError } from "./errors.js";
 import { findTitles, maxFoundTitlesPerKind } from "./find.js";
 import { fixTitle } from "./fix.js";
-import { kindProfiles, titleKinds } from "./kinds.js";
-import { removeTitle } from "./remove.js";
+import { declaredKindProfiles, kindProfiles, titleKinds } from "./kinds.js";
+import { type DeclaredRemoveResult, removeTitle } from "./remove.js";
 import {
   type AddResult,
   addInputSchema,
@@ -22,7 +22,6 @@ import {
   fixOutputSchema,
   fixPublishedOutputSchema,
   maxListedEntries,
-  type RemoveResult,
   removeInputSchema,
   removeOutputSchema,
   removePublishedOutputSchema,
@@ -211,18 +210,24 @@ function summarizeSearchAgain(result: MediaResult): string {
 }
 
 function summarizeRemove(result: MediaResult): string {
-  const removal = result as RemoveResult;
+  const removal = result as DeclaredRemoveResult;
   if (result.errors.length > 0 || removal.outcome === undefined) {
     return errorSummary("media_remove", result);
   }
-  const files =
-    removal.outcome === "removed"
-      ? removal.files_deleted === undefined
-        ? ", file deletion unconfirmed"
-        : removal.files_deleted
-          ? ", files deleted"
-          : ", files kept"
-      : "";
+  let files = "";
+  if (removal.outcome === "removed") {
+    if (removal.files_deleted === undefined) {
+      files = ", file deletion unconfirmed";
+    } else if (removal.files_deleted) {
+      files = ", files deleted";
+    } else {
+      // A retry can finish unmonitoring after the first call deleted every file.
+      files =
+        removal.kind !== undefined && declaredKindProfiles[removal.kind].removal.as === "unmonitor"
+          ? ", no files deleted"
+          : ", files kept";
+    }
+  }
   return `media_remove: ${removal.outcome} ${removal.kind ?? ""} ${removal.id ?? ""}${files}${describeWarnings(result)}`;
 }
 
