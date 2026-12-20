@@ -22,6 +22,7 @@ import type { MediaContext } from "./context.js";
 import {
   classifyDownload,
   type Download,
+  downloadConflict,
   downloadLabel,
   downloadReasons,
   groupDownloads,
@@ -33,8 +34,8 @@ import {
   type QueueSnapshotRead,
   queueScopeOf,
   refreshPending,
-  replacementRecovery,
   reportDownload,
+  sourceGuard,
 } from "./downloads.js";
 import {
   distinctErrors,
@@ -216,7 +217,7 @@ async function judgeForStatus(
 ): Promise<Judgement> {
   const claimed = pendingAction(context, download);
   // A regrouped download can also have an import, which takes precedence in its state.
-  const recovery = replacementRecovery(context, download);
+  const recovery = downloadConflict(context, download)?.error;
   if (recovery && !warnings.includes(recovery.remediation)) warnings.push(recovery.remediation);
   // For whole downloads consult the download claim before the entry claims.
   // The download itself may already be held, or its application at capacity.
@@ -227,8 +228,9 @@ async function judgeForStatus(
     complete: siblings.complete,
     claimRefusal: whole ? context.claims.refusal(download.key) : undefined,
     snapshot,
-    reserve: (targets) =>
-      targets.every((target) => !context.claims.targetHeldByOther(download.key, target)),
+    reserve: sourceGuard(context, download.key, "check", ({ remediation }) => {
+      if (!warnings.includes(remediation)) warnings.push(remediation);
+    }),
   };
   try {
     return await judgeDownload(adapter, kind, mediaId, download, claimed, guard);
