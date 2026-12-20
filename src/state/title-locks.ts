@@ -40,6 +40,203 @@ export function titleLockKey(kind: string, id: MetadataId): string {
   return `${kind}:${canonicalMetadataId(id)}`;
 }
 
+/**
+ * A lexical folder prefix for comparing upstream paths, with a trailing
+ * separator so /artist and /artist2 are disjoint. The volume may ignore case.
+ * Lower then upper also folds distinct forms like final and ordinary sigma.
+ * Return undefined wherever we cannot establish separation.
+ */
+export function folderPrefix(value: unknown): string | undefined {
+  if (typeof value !== "string" || /\p{Cc}/u.test(value)) return undefined;
+  const path = value.replaceAll("\\", "/");
+  const unc = path.startsWith("//");
+  const drive = /^[A-Za-z]:\//u.test(path);
+  if (!unc && !drive && (!path.startsWith("/") || value.includes("\\"))) return undefined;
+
+  // A forward-slash UNC spelling could also be POSIX. Keep the server and
+  // share in the prefix for both, and never resolve .. above a share root.
+  const parts = path.slice(unc ? 2 : drive ? 3 : 1).split("/");
+  if (
+    unc &&
+    (!parts[1] || parts.slice(0, 2).some((part) => !part || part === "." || part === ".."))
+  ) {
+    return undefined;
+  }
+  const folders: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (folders.length <= (unc ? 2 : 0)) return undefined;
+      folders.pop();
+      continue;
+    }
+    // Windows namespaces, streams, short names and silently trimmed suffixes.
+    if ((unc || drive) && /[?:*<>|"]|~\d|[. ]$/u.test(part)) return undefined;
+    folders.push(part);
+  }
+  const prefix = [drive ? path.slice(0, 2) : "", ...folders, ""].join("/");
+  return prefix.normalize().toLowerCase().toUpperCase().normalize();
+}
+
+/** Title keys use titleLockKey. Only artist deletion can remove a whole tree. */
+export type FileDeletion =
+  | { readonly artistKey: string; readonly albumKey: string; readonly folder?: never }
+  | { readonly artistKey: string; readonly albumKey?: never; readonly folder: unknown };
+
+interface AddDestination {
+  readonly artistKey: string;
+  readonly albumKey?: string;
+  /** The artist folder, or the entire root if Lidarr will generate the name. */
+  readonly path: unknown;
+  readonly root?: unknown;
+}
+
+interface ReservedAdd {
+  readonly artistKey: string;
+  readonly albumKey: string | undefined;
+  readonly folder: string | undefined;
+}
+
+type Conflict = "files" | "folder";
+
+function conflict(deletion: FileDeletion, add: ReservedAdd): Conflict | undefined {
+  if (deletion.albumKey !== undefined) {
+    // An artist add can search the entire discography. An album add only
+    // targets that album, even if its metadata now names a different artist.
+    const affected =
+      add.albumKey === undefined
+        ? deletion.artistKey === add.artistKey
+        : deletion.albumKey === add.albumKey;
+    return affected ? "files" : undefined;
+  }
+  const removed = folderPrefix(deletion.folder);
+  if (
+    deletion.artistKey === add.artistKey ||
+    add.folder === undefined ||
+    removed === undefined ||
+    add.folder.startsWith(removed) ||
+    removed.startsWith(add.folder)
+  ) {
+    return "folder";
+  }
+  return undefined;
+}
+
+/**
+ * A write can begin before it knows which title to claim. From the first
+ * probe through all claim retries, remember the records whose file deletion
+ * overlapped this call. An independent later call inherits none of them.
+ * A child add publishes its parent as soon as the lookup names one so a
+ * removal can queue behind it even during a metadata outage.
+ */
+export interface TitleWrite {
+  /** Check and reserve in one synchronous step, immediately before sending. */
+  reserveAdd(destination: AddDestination): Conflict | undefined;
+  /** Cancel a reservation only when the upstream response proves no effect. */
+  cancelAdd(): void;
+  /** Start each validation attempt before reading the first record in a batch. */
+  beginDeletionRead(): void;
+  reserveDeletion(deletion: FileDeletion): boolean;
+  /** Cancel just this request after a confirmed refusal, even in a batch. */
+  cancelDeletion(deletion: FileDeletion): void;
+  /** Probe one record only. The final reservation also checks parents and paths. */
+  overlapsFileDeletion(key: string): boolean;
+  /** The metadata source and the library can file one child under different parents. */
+  rememberParent(key: string, parentId: string): void;
+}
+
+interface ActiveWrite {
+  destination?: ReservedAdd;
+  addsSinceRead?: Set<ReservedAdd>;
+  readonly deletingFiles: Set<FileDeletion>;
+  readonly completedDeletions: Set<FileDeletion>;
+  readonly parents: Set<string>;
+  childKey?: string;
+}
+
+const active = new WeakMap<TitleLocks, Set<ActiveWrite>>();
+
+export function addingParents(locks: TitleLocks, kind: string, id: MetadataId): string[] {
+  const key = titleLockKey(kind, id);
+  return Array.from(active.get(locks) ?? []).flatMap((write) =>
+    write.childKey === key ? [...write.parents] : [],
+  );
+}
+
+export async function withTitleWrite<T>(
+  locks: TitleLocks,
+  action: (write: TitleWrite) => Promise<T>,
+): Promise<T> {
+  const writes = active.get(locks) ?? new Set<ActiveWrite>();
+  const write: ActiveWrite = {
+    deletingFiles: new Set(),
+    completedDeletions: new Set(),
+    parents: new Set(),
+  };
+
+  function* overlappingDeletions() {
+    for (const other of writes) yield* other.deletingFiles;
+    yield* write.completedDeletions;
+  }
+
+  const reservation: TitleWrite = {
+    overlapsFileDeletion(key) {
+      for (const deletion of overlappingDeletions()) {
+        if ((deletion.albumKey ?? deletion.artistKey) === key) return true;
+      }
+      return false;
+    },
+    reserveAdd({ artistKey, albumKey, path, root }) {
+      const generated =
+        path === undefined || path === null || (typeof path === "string" && path.trim() === "");
+      const add = { artistKey, albumKey, folder: folderPrefix(generated ? root : path) };
+      for (const deletion of overlappingDeletions()) {
+        const reason = conflict(deletion, add);
+        if (reason) return reason;
+      }
+      write.destination = add;
+      return undefined;
+    },
+    cancelAdd() {
+      delete write.destination;
+    },
+    beginDeletionRead() {
+      // Discard stale observations on a claim retry. A later add can
+      // invalidate this read even if it finishes before DELETE is sent.
+      write.addsSinceRead = new Set();
+    },
+    reserveDeletion(deletion) {
+      for (const other of writes) {
+        if (other.destination && conflict(deletion, other.destination)) return false;
+      }
+      for (const add of write.addsSinceRead ?? []) {
+        if (conflict(deletion, add)) return false;
+      }
+      write.deletingFiles.add(deletion);
+      return true;
+    },
+    cancelDeletion(deletion) {
+      write.deletingFiles.delete(deletion);
+    },
+    rememberParent(key, parentId) {
+      write.childKey = key;
+      write.parents.add(canonicalMetadataId(parentId));
+    },
+  };
+  active.set(locks, writes);
+  writes.add(write);
+  try {
+    return await action(reservation);
+  } finally {
+    writes.delete(write);
+    for (const other of writes) {
+      for (const deletion of write.deletingFiles) other.completedDeletions.add(deletion);
+      if (write.destination) other.addsSinceRead?.add(write.destination);
+    }
+    if (writes.size === 0) active.delete(locks);
+  }
+}
+
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
 
