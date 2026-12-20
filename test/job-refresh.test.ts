@@ -51,14 +51,15 @@ function commandOf(application: ApplicationId, index = 0): RecordedCommand {
 
 interface Instance {
   readonly calls: readonly UpstreamCall[];
-  read(upstreamId: string): Promise<CommandRefresh>;
+  read(upstreamId: string, expectedName?: string): Promise<CommandRefresh>;
 }
 
 function serving(application: ApplicationId, respond: (call: UpstreamCall) => Response): Instance {
   const harness = libraryHarness(application, respond);
   return {
     calls: harness.calls,
-    read: (upstreamId) => readCommandRecord(harness.client, application, upstreamId),
+    read: (upstreamId, expectedName) =>
+      readCommandRecord(harness.client, application, upstreamId, expectedName),
   };
 }
 
@@ -287,6 +288,59 @@ describe("readCommandRecord", () => {
     expect(refresh.status).toBe("refused");
     expect(refresh.status === "refused" && refresh.failure.kind).toBe("validation");
   });
+
+  it("rejects a different command id even without an expected name", async () => {
+    const instance = serving("lidarr", () => jsonResponse({ id: 78, status: "completed" }));
+    expect(await instance.read("77")).toMatchObject({
+      status: "unreachable",
+      failure: { kind: "unexpected-response" },
+    });
+  });
+
+  it("checks the recorded Lidarr command's machine and display names together", async () => {
+    const command = commandOf("lidarr");
+    const instance = serving("lidarr", () => jsonResponse(command));
+    const id = String(command.id);
+    expect(observationOf(await instance.read(id, "RefreshMonitoredDownloads")).state).toBe(
+      command.status,
+    );
+    expect(await instance.read(id, "ManualImport")).toMatchObject({
+      status: "unreachable",
+      failure: { kind: "unexpected-response" },
+    });
+  });
+
+  it.each([
+    { id: 78 },
+    { name: "RefreshArtist" },
+    { commandName: "Refresh Artist" },
+    { body: { name: "RefreshArtist" } },
+    { body: { name: 42 } },
+    { body: "bad" },
+  ])("rejects conflicting or unreadable command identity (%j)", async (fields) => {
+    const command = {
+      id: 77,
+      name: "ManualImport",
+      commandName: "Manual Import",
+      body: { name: "ManualImport" },
+      status: "completed",
+      ...fields,
+    };
+    const instance = serving("lidarr", () => jsonResponse(command));
+    expect(await instance.read("77", "ManualImport")).toMatchObject({
+      status: "unreachable",
+      failure: { kind: "unexpected-response" },
+    });
+  });
+
+  it.each([{}, { name: null, commandName: " ", body: null }, { body: { name: "manualImport" } }])(
+    "accepts a matching id when labels are absent or agree (%j)",
+    async (fields) => {
+      const command = { id: 77, status: "completed", ...fields };
+      const instance = serving("lidarr", () => jsonResponse(command));
+      expect(observationOf(await instance.read("77", "ManualImport")).state).toBe("completed");
+    },
+  );
 
   it("reports an unreadable command record as a failure rather than as no state", async () => {
     // A body this server cannot read is not evidence the command has ended, and

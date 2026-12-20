@@ -457,6 +457,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         ...template,
         id: nextCommandId,
         name: body.name,
+        commandName: body.name,
         body,
         status: "queued",
         result: "unknown",

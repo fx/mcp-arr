@@ -38,7 +38,6 @@ import {
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { ClaimRefusal, PendingAction, PendingOutcome } from "../../state/download-claims.js";
-import type { UpstreamCommandObservation } from "../../state/jobs.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -1031,15 +1030,11 @@ const endedCommandStates = new Set([
   "orphaned",
 ]);
 
-function commandEnded(observation: UpstreamCommandObservation): boolean {
-  const state = observation.state?.toLowerCase();
-  if (state === undefined) {
-    // An instance answers an aged-out command with a 404, which the refresh
-    // reports as an observation with no state and this one warning.
-    return (observation.warnings ?? []).includes(commandGoneWarning);
-  }
-  return endedCommandStates.has(state);
-}
+// A missing album command may never return. Retry at most once a minute
+// on demand. A weak key ties the deadline to this exact pending outcome,
+// so releasing a claim drops its state and a new import never inherits it.
+const missingCommandRetryMs = 60_000;
+const retryMissingCommandAt = new WeakMap<PendingOutcome, number>();
 
 /** How many imports one refresh reads back at a time. */
 const refreshConcurrency = 4;
@@ -1170,8 +1165,33 @@ async function pendingSettled(
     return uncertainImportSettled(context, adapter, key, claimed, snapshot);
   }
   try {
-    const refresh = await readCommandRecord(adapter.client, claimed.application, claimed.commandId);
-    return refresh.status === "observed" && commandEnded(refresh.observation);
+    const { application } = claimed;
+    const byAlbum =
+      isMediaApplication(application) &&
+      mediaApplicationProfiles[application].importUnit === "album";
+    const retryAt = retryMissingCommandAt.get(claimed);
+    if (retryAt !== undefined) {
+      const now = context.clock.now();
+      if (now < retryAt) return false;
+      // Reserve the retry before yielding so concurrent calls share the cooldown.
+      retryMissingCommandAt.set(claimed, now + missingCommandRetryMs);
+    }
+    const refresh = await readCommandRecord(
+      adapter.client,
+      application,
+      claimed.commandId,
+      byAlbum ? manualImportCommandName : undefined,
+    );
+    if (refresh.status !== "observed") return false;
+    const { state, warnings } = refresh.observation;
+    if (state === undefined && warnings?.includes(commandGoneWarning)) {
+      // File imports treat a 404 as an aged-out command. An album stays reserved.
+      if (!byAlbum) return true;
+      retryMissingCommandAt.set(claimed, context.clock.now() + missingCommandRetryMs);
+      return false;
+    }
+    retryMissingCommandAt.delete(claimed);
+    return state !== undefined && endedCommandStates.has(state.toLowerCase());
   } catch {
     return false;
   }
@@ -1179,9 +1199,10 @@ async function pendingSettled(
 
 /**
  * Reads back everything this process is waiting on for one kind's instance,
- * and releases each claim whose import has ended or is gone, or — for an
- * import or a replacement whose answer was lost — is shown to be over or
- * never to have happened.
+ * and releases each claim whose import has ended or whose file import
+ * command has expired. Without a matching terminal record, a known album
+ * import may hold its claim for the life of this process. An import or a
+ * replacement whose answer was lost has its own checks above.
  *
  * It walks the claims themselves rather than the queue, because a finished
  * import's download normally leaves the queue, and a claim found only through
