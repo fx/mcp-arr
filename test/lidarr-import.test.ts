@@ -1445,11 +1445,18 @@ describe("Lidarr album import", () => {
         if (first === "unanswered replacement") {
           expect(onlyOutcome(await run()).error?.code).toBe("conflict");
           queue.shift();
+          const retry = await run();
+          expect(onlyOutcome(retry).error).toMatchObject({
+            code: "conflict",
+            recoverable: false,
+            remediation: expect.stringContaining("restart"),
+          });
+          expect(target.commands).toHaveLength(0);
         } else {
           expect(during).toBe("conflict");
+          expect(target.commands).toHaveLength(0);
+          expect((await run()).status).toBe("ok");
         }
-        expect(target.commands).toHaveLength(0);
-        expect((await run()).status).toBe("ok");
       }
     },
   );

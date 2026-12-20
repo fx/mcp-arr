@@ -266,44 +266,41 @@ describe("media_fix for an album", () => {
     expect(JSON.stringify(result)).not.toContain(instance.apiKey);
   });
 
-  it("settles a replacement whose answer was lost only from a complete read of the whole queue", async () => {
-    // The deletion never took the download out; Lidarr refiled it under
-    // another artist, so the album's own artist no longer lists it.
-    staged.onDelete = (row) => {
-      row.artistId = 7;
-      row.albumId = 32;
-    };
-    instance.loseWriteAnswers(true);
-    const lost = await fix();
-    instance.loseWriteAnswers(false);
+  it.each([404, 500])(
+    "settles a replacement after HTTP %i only from a complete read of the whole queue",
+    async (status) => {
+      // The deletion never took the download out; Lidarr refiled it under
+      // another artist, so the album's own artist no longer lists it.
+      instance.fail({ method: "DELETE", route: "queue/501", status, body: {}, times: 1 });
+      const lost = await fix();
+      staged.queue = [queueRow(501, { artist: 7, album: 32 })];
+      expect(lost.errors[0]?.remediation).not.toContain("restart");
 
-    expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.replaceUncertain }]);
-    expect(claims.pending()).toHaveLength(1);
+      expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.replaceUncertain }]);
+      expect(claims.pending()).toHaveLength(1);
 
-    // Still in the whole queue, under the other artist: the claim is kept.
+      // Still in the whole queue, under the other artist: the claim is kept.
+      await fix();
+      expect(claims.pending()).toHaveLength(1);
+
+      // Gone, but from a read that cannot show the whole queue: still kept.
+      staged.queue = [];
+      staged.total = () => 5_000;
+      await fix();
+      expect(claims.pending()).toHaveLength(1);
+
+      // Gone from a complete read: settled.
+      staged.total = undefined;
+      await fix();
+      expect(claims.pending()).toHaveLength(0);
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  it("keeps a replacement's claim after a 500 while its queue entry is listed with no download id", async () => {
+    instance.fail({ method: "DELETE", route: "queue/501", status: 500, body: {}, times: 1 });
     await fix();
-    expect(claims.pending()).toHaveLength(1);
-
-    // Gone, but from a read that cannot show the whole queue: still kept.
-    staged.queue = [];
-    staged.total = () => 5_000;
-    await fix();
-    expect(claims.pending()).toHaveLength(1);
-
-    // Gone from a complete read: settled.
-    staged.total = undefined;
-    await fix();
-    expect(claims.pending()).toHaveLength(0);
-    expect(writes()).toEqual(["DELETE queue/501"]);
-  });
-
-  it("keeps a lost replacement's claim while its queue entry is listed with no download id", async () => {
-    staged.onDelete = (row) => {
-      row.downloadId = null;
-    };
-    instance.loseWriteAnswers(true);
-    await fix();
-    instance.loseWriteAnswers(false);
+    staged.queue = [{ ...queueRow(501), downloadId: null }];
     expect(claims.pending()).toHaveLength(1);
 
     // The entry the replacement was sent for is still in a complete read of
@@ -312,19 +309,17 @@ describe("media_fix for an album", () => {
     const again = await fix();
     expect(claims.pending()).toHaveLength(1);
     expect(outcomes(again)).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
-    expect(writes()).toEqual(["DELETE queue/501"]);
+    expect(instance.requests.filter((request) => request.method === "DELETE")).toHaveLength(1);
   });
 
-  it("reads the whole queue once to settle every lost replacement", async () => {
+  it("reads the whole queue once to settle every replacement that returned 500", async () => {
     staged.queue = [
       queueRow(501),
       queueRow(502, { download: "example-download-2" }),
       queueRow(503, { download: "example-download-3" }),
     ];
-    staged.onDelete = () => undefined;
-    instance.loseWriteAnswers(true);
+    instance.fail({ method: "DELETE", route: /^queue\//u, status: 500, body: {}, times: 3 });
     await fix();
-    instance.loseWriteAnswers(false);
     expect(claims.pending()).toHaveLength(3);
 
     const before = instance.requests.length;
@@ -1172,6 +1167,55 @@ describe("media_fix importing an album", () => {
     expect(outcomes(await fix())).toEqual([{ action: "replaced" }]);
     expect(writes()).toEqual(["POST command", "DELETE queue/502"]);
   });
+
+  it.each(["disconnect", "timeout", 502, 503, 504, 524] as const)(
+    "holds an unanswered replacement after %s even after the queue empties",
+    async (failure) => {
+      const request = { kind: "album", id: albumMbid } as const;
+      const current = context();
+      staged.queue = [queueRow(502, { download: "example-download-2" })];
+      if (failure === "disconnect") {
+        instance.loseWriteAnswers(true);
+      } else if (failure === "timeout") {
+        const client = current.registry.adapter("lidarr")?.client;
+        if (!client) throw new Error("missing album source");
+        client.delete = async (path) => {
+          throw new UpstreamError("timeout", { application: "lidarr", operation: path });
+        };
+      } else {
+        instance.fail({
+          method: "DELETE",
+          route: "queue/502",
+          status: failure,
+          body: {},
+          times: 1,
+        });
+      }
+      const result = await fixTitle(current, request);
+      instance.loseWriteAnswers(false);
+      expect(outcomes(result)).toEqual([{ action: "none", reason: fixReasons.replaceUncertain }]);
+      staged.queue = [];
+      clock.advance(uncertainHoldMs + 1);
+      await readStatus(context(), request);
+      expect(claims.size).toBe(1);
+      staged.queue = [blocked()];
+      const status = await readStatus(context(), request);
+      expect(status.downloads).toMatchObject([
+        { remedy: "none", reason: downloadReasons.sourceInUse },
+      ]);
+      expect(status.warnings.join(" ")).toContain("restart");
+      const retry = await fix();
+      expect(outcomes(retry)).toEqual([{ action: "none", reason: downloadReasons.sourceInUse }]);
+      for (const call of [result, retry]) {
+        expect(call.errors[0]).toMatchObject({
+          recoverable: false,
+          remediation: expect.stringContaining("restart"),
+        });
+      }
+      expect(sent("POST", "command")).toHaveLength(0);
+      expect(claims.size).toBe(1);
+    },
+  );
 
   it("refuses a media import while another download's replacement is unresolved", async () => {
     const failed = {

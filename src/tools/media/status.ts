@@ -33,6 +33,7 @@ import {
   type QueueSnapshotRead,
   queueScopeOf,
   refreshPending,
+  replacementRecovery,
   reportDownload,
 } from "./downloads.js";
 import {
@@ -899,6 +900,8 @@ async function titleStatus(
     );
   }
   const cut = bounded(reported, downloads.length);
+  const recovery = replacementRecovery(context.claims, application);
+  if (recovery) warnings.push(recovery.remediation);
 
   return {
     ...namedTitle(kind, id, resolved.title),

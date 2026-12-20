@@ -340,10 +340,8 @@ describe("media_status for an album", () => {
   });
 
   it("shares one complete queue across judgements and pending claims, only within status", async () => {
-    staged.keep = true;
-    instance.loseWriteAnswers(true);
+    instance.fail({ method: "DELETE", route: "queue/501", status: 500, body: {}, times: 1 });
     await fixTitle(context(), { kind: "album", id: albumMbid });
-    instance.loseWriteAnswers(false);
     expect(claims.pending()).toHaveLength(1);
     staged.queue.push(
       queueRow(502, { download: "example-download-2" }),

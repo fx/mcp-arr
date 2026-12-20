@@ -22,6 +22,7 @@ import {
   albumRestartRemediation,
   importFileTargets,
   importSourceTargets,
+  replacementRecovery,
   reserveImportTarget,
   sourceBarriers,
 } from "./media/downloads.js";
@@ -548,11 +549,14 @@ export const albumImportHandler = async (
   if (owner === undefined) {
     return {
       status: "ok",
-      unattempted: createToolError({
-        code: "conflict",
-        application,
-        message: `${application}: the album, artist folder or source could not be reserved, so the import was not sent`,
-      }),
+      unattempted: {
+        ...createToolError({
+          code: "conflict",
+          application,
+          message: `${application}: the album, artist folder or source could not be reserved, so the import was not sent`,
+        }),
+        ...replacementRecovery(claims, application),
+      },
     };
   }
   let albumReplyAt: number | undefined;

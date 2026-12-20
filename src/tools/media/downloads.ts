@@ -317,8 +317,7 @@ export function classifyDownload(
     return { state: "importing" };
   }
   if (pending === "replace") {
-    // Replaced, perhaps: the answer was lost, so nothing more is done to it
-    // until a complete read shows whether it left the queue.
+    // Replaced, perhaps. Leave the download alone while its claim stands.
     return { state: "stuck", remedy: "none", reason: downloadReasons.alreadyFixing };
   }
   const verdicts = download.rows.map(rowVerdict);
@@ -1019,6 +1018,21 @@ export const albumRestartRemediation =
 
 type PendingContext = Pick<MediaContext, "claims" | "clock">;
 
+export const unansweredReplacement = {
+  recoverable: false,
+  remediation:
+    "This server blocks album imports until it restarts. Ask the operator to verify that no outstanding replacement can still delete files and all imports have finished before restarting.",
+} as const;
+
+/** A later caller blocked by a lost DELETE needs the same recovery instructions. */
+export function replacementRecovery(claims: MediaContext["claims"], application: MediaApplication) {
+  if (profileFor(application).downloadScope.kind !== "download") return undefined;
+  const { blockedBy } = sourceBarriers(application, "import");
+  return claims.pending(blockedBy).some(([, outcome]) => outcome.albumReplyAt === undefined)
+    ? unansweredReplacement
+    : undefined;
+}
+
 /**
  * Hold the album and its source files through an explicit import. Sibling imports
  * can share the artist folder and the same tracked source.
@@ -1063,8 +1077,8 @@ export async function reserveImportTarget(
 /**
  * Whether a claim whose outcome is unknown is released for want of evidence,
  * its hold bound having passed. Where acting on one entry acts on its whole
- * download it never is. A lost replacement needs a complete queue read,
- * and a lost album import needs a direct reply and a complete command read.
+ * download it never is. Both actions need a direct reply and a complete
+ * read of the queue or command list to resolve an uncertain outcome.
  */
 function holdExpired(context: PendingContext, claimed: PendingOutcome): boolean {
   const application = claimed.application;
@@ -1210,11 +1224,9 @@ async function uncertainImportSettled(
 }
 
 /**
- * Whether a replacement whose answer was lost is settled: a complete read of
- * the queue no longer lists the download, or the hold bound has passed. A
- * read cut short, or one that failed, is no evidence. A download
- * still listed when the bound passes was evidently not removed, so acting on
- * it again is acting on it for the first time.
+ * A whole-download replacement can still delete files after a queue entry
+ * disappears. Only a direct reply lets us rely on a complete queue read.
+ * Single-entry replacements retain their time bound.
  */
 async function uncertainReplacementSettled(
   context: PendingContext,
@@ -1230,8 +1242,12 @@ async function uncertainReplacementSettled(
   if (!isMediaApplication(application)) {
     return false;
   }
+  const activity = profileFor(application);
+  if (activity.downloadScope.kind === "download" && claimed.albumReplyAt === undefined) {
+    return false;
+  }
   try {
-    return await downloadGone(adapter, profileFor(application), claimed, key, snapshot);
+    return await downloadGone(adapter, activity, claimed, key, snapshot);
   } catch {
     return false;
   }
