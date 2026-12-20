@@ -198,6 +198,38 @@ describe("music write reservations", () => {
     });
   });
 
+  it("keeps other artists' overlapping destinations before and across deletion reads", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      await withTitleWrite(locks, async (add) => {
+        expect(add.reserveAdd({ ...other, path: "/music" })).toBeUndefined();
+        add.confirmAdd();
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeArtist)).toBe(false);
+      });
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+      expect(remove.reserveDeletion({ ...removeArtist, folder: "/separate" })).toBe(true);
+    });
+    await withTitleWrite(locks, async (later) => {
+      later.beginDeletionRead();
+      expect(later.reserveDeletion(removeArtist)).toBe(true);
+    });
+  });
+
+  it("checks another artist already accepted when the deletion starts", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (add) => {
+      expect(add.reserveAdd({ ...other, path: "/music" })).toBeUndefined();
+      add.confirmAdd();
+      await withTitleWrite(locks, async (remove) => {
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeArtist)).toBe(false);
+        expect(remove.reserveDeletion({ artistKey: otherKey, folder: "/music" })).toBe(true);
+      });
+    });
+  });
+
   it("keeps a completed deletion across a claim retry for a changed parent", async () => {
     const locks = createTitleLocks();
     const result = await withTitleWrite(locks, (add) =>
@@ -358,7 +390,7 @@ describe("music write reservations", () => {
         }
         expect(remove.reserveDeletion(removeArtist)).toBe(false);
         remove.beginDeletionRead();
-        expect(remove.reserveDeletion(removeArtist)).toBe(confirmed);
+        expect(remove.reserveDeletion(removeArtist)).toBe(false);
       });
     },
   );

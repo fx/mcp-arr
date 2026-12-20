@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type AddMediaRequest,
   addMediaPayload,
@@ -2004,6 +2005,9 @@ async function readDeletePreconditions(
   // Only writes under the per-artist claim participate in the add guard.
   const guardAdds = unconfirmedFiles && profile.pendingAddOptions;
   if (guardAdds) invocation.titleWrite?.beginDeletionRead();
+  // Different references can name the same resource. Every read must
+  // establish the same target for their one deletion, even in plan mode.
+  const guardedReads = new Map<string, { attempted: number; targets: object[] }>();
   const items: SelectedItem[] = [];
   const requests = new Map<string, PendingRequest>();
   const selectedKinds = new Set<MediaRecordKind>();
@@ -2038,6 +2042,11 @@ async function readDeletePreconditions(
     }
 
     const resourcePath = recordResourcePath(checked.value, identity.value.id);
+    if (guardAdds) {
+      const reads = guardedReads.get(resourcePath) ?? { attempted: 0, targets: [] };
+      reads.attempted += 1;
+      guardedReads.set(resourcePath, reads);
+    }
     let resource: UpstreamResource;
     try {
       resource = await readRecordResource(
@@ -2145,10 +2154,16 @@ async function readDeletePreconditions(
       });
     }
     const state = recordDeletionState(resource, choices, application);
+    const observation = files === undefined ? state : { ...state, files };
+    guardedReads.get(resourcePath)?.targets.push({
+      deletion,
+      observation,
+      parentId: child ? titleIdOf(resource, profile) : undefined,
+    });
     items.push({
       reference,
       requestPath: resourcePath,
-      observation: files === undefined ? state : { ...state, files },
+      observation,
       appliedWarnings: [
         choices.deleteFiles ? unconfirmedFileDeletion : filesLeftOnDisk,
         ...deletionCaveats(profile, checked.value, choices, unconfirmedFiles),
@@ -2156,6 +2171,21 @@ async function readDeletePreconditions(
       ],
     });
     selectedKinds.add(checked.value);
+  }
+
+  for (const { attempted, targets } of guardedReads.values()) {
+    if (
+      attempted > 1 &&
+      (targets.length !== attempted ||
+        targets.some((target) => !isDeepStrictEqual(targets[0], target)))
+    ) {
+      return blocked(
+        conflict(
+          invocation,
+          "repeated reads of one deletion target did not agree, and nothing was sent",
+        ),
+      );
+    }
   }
 
   // A record whose title cannot be established could be under any title, so it

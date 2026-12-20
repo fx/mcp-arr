@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MediaDefaults } from "../src/config/environment.js";
 import { addingParents, type TitleLocks, titleLockKey } from "../src/state/title-locks.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
@@ -2175,6 +2175,55 @@ describe("Lidarr disclosures over a selection naming one record twice", () => {
     );
   });
 
+  for (const mode of ["plan", "apply"]) {
+    it.each(["folder", "album", "parent", "track path", "track id", "missing path"])(
+      `refuses to ${mode} a duplicate deletion with inconsistent reads (%s)`,
+      async (changeTo) => {
+        const artist = changeTo === "folder";
+        const selected = artist ? await artistRecord() : await albumRecord(albumOne);
+        const file = lidarr.trackFiles().find((record) => record.albumId === albumOne);
+        if (!file) throw new Error("Expected an album file");
+        let reads = 0;
+        lidarr.onRequest(({ method, route }) => {
+          if (method !== "GET" || route !== (artist ? "artist/17" : "album/63")) return;
+          if (++reads !== (mode === "apply" ? 3 : 2)) return;
+          if (artist) heldArtist().path = "/music/changed";
+          if (changeTo === "album") lidarr.patchAlbum(albumOne, { foreignAlbumId: newAlbum });
+          if (changeTo === "parent") lidarr.patchAlbum(albumOne, { artistId: 18 });
+          if (changeTo === "track path") file.path = "/music/changed/song.flac";
+          if (changeTo === "track id") file.id = 9999;
+          if (changeTo === "missing path") delete file.path;
+        });
+        const result = await change({
+          intent: "delete_media",
+          mode,
+          items: [selected.reference, selected.reference],
+          deleteFiles: true,
+          addImportListExclusion: false,
+        });
+        expect(errorCode(result)).toBe("conflict");
+        expect(result.mutation?.plan).toBeUndefined();
+        expect(sent("DELETE", /./u)).toEqual([]);
+      },
+    );
+  }
+
+  it("plans and applies a repeated album deletion with consistent files once", async () => {
+    const selected = await albumRecord(albumOne);
+    const planned = await change({
+      intent: "delete_media",
+      mode: "plan",
+      items: [selected.reference, selected.reference],
+      deleteFiles: true,
+      addImportListExclusion: false,
+    });
+    expect(planned.status).toBe("ok");
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(applied.status).toBe("ok");
+    expect(outcome(applied).items).toHaveLength(2);
+    expect(sent("DELETE", "album/63")).toHaveLength(1);
+  });
+
   it("fingerprints an album's files whatever order the instance lists them in", async () => {
     const album = await albumRecord(albumOne);
     const planned = await change({
@@ -3497,6 +3546,30 @@ describe("artist folder reuse by a different artist", () => {
   }
 
   for (const toolset of ["arr", "media"] as const) {
+    it(`remembers a confirmed ${toolset} add under another artist during the initial claim lookup`, async () => {
+      const args = await addArgs(newAlbum, "album");
+      const remove = await deletion();
+      heldArtist().path = "/music/shared/child";
+      await editAlbumCandidate(newAlbum, (row) => ({
+        ...row,
+        artist: { ...(row.artist as object), path: "/music/shared" },
+      }));
+      let added = false;
+      lidarr.onRequest(async ({ route }) => {
+        if (route !== "artist/17") return;
+        lidarr.onRequest(undefined);
+        added =
+          toolset === "arr"
+            ? (await change(args)).status === "ok"
+            : (await addTitle(mediaContext(), { kind: "album", id: newAlbum })).outcome === "added";
+      });
+      const result = await change(remove);
+      expect(added).toBe(true);
+      expect(outcome(result).items).toMatchObject([{ error: { code: "conflict" } }]);
+      expect(sent("DELETE", /./u)).toEqual([]);
+      expect((await change(remove)).status).toBe("ok");
+    });
+
     it.each([
       {
         kind: "artist",
@@ -3750,14 +3823,49 @@ describe("artist folder reuse by a different artist", () => {
 
   it("applies the configured write delay after the request hook settles", async () => {
     const remove = await deletion();
-    lidarr.delayWrites(60);
-    let released = 0;
+    const delay = 73;
+    lidarr.delayWrites(delay);
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    let scheduledBeforeRelease: boolean | undefined;
     lidarr.onRequest(async ({ method }) => {
-      if (method === "DELETE") released = performance.now();
+      if (method !== "DELETE") return;
+      await artistRecord();
+      scheduledBeforeRelease = timers.mock.calls.some(([, ms]) => ms === delay);
     });
-    expect((await change(remove)).status).toBe("ok");
-    expect(performance.now() - released).toBeGreaterThanOrEqual(50);
+    try {
+      expect((await change(remove)).status).toBe("ok");
+      expect(scheduledBeforeRelease).toBe(false);
+      expect(timers.mock.calls.some(([, ms]) => ms === delay)).toBe(true);
+    } finally {
+      timers.mockRestore();
+    }
   });
+
+  it.each(["GET", "DELETE", "installed"])(
+    "answers a rejected %s hook and surfaces the error on close",
+    async (scenario) => {
+      const instance = await startLidarrInstance();
+      const failure = new Error("test hook failed");
+      const method = scenario === "GET" ? "GET" : "DELETE";
+      if (scenario === "installed")
+        instance.fail({ method, route: "artist/17", status: 400, body: {} });
+      instance.onRequest(async () => {
+        throw failure;
+      });
+      try {
+        const response = await fetch(`${instance.url}/api/v1/artist/17`, {
+          method,
+          headers: { "X-Api-Key": instance.apiKey },
+          signal: AbortSignal.timeout(3000),
+        });
+        expect(response.status).toBe(500);
+        expect(await response.text()).not.toContain(failure.message);
+        expect(instance.writes).toEqual([]);
+      } finally {
+        await expect(instance.close()).rejects.toBe(failure);
+      }
+    },
+  );
 
   it("waits for a request hook before answering a refused deletion", async () => {
     const args = await deletion();
@@ -3951,7 +4059,7 @@ describe("the files of a deleted album", () => {
           if (route === "album/63" && ++reads === 2) lidarr.patchAlbum(albumOne, { artistId: 18 });
           if (route !== "trackfile" || reads !== 2) return;
           // The deletion must repeat its validation under the new artist.
-          // Only a known add outcome lets that fresh read rule out a late write.
+          // That read cannot see a different artist created under a shared root.
           if (reply === "lost") lidarr.loseWriteAnswers(true);
           if (reply === "refused" || reply === "malformed" || reply === "empty") {
             lidarr.fail({
@@ -3968,7 +4076,7 @@ describe("the files of a deleted album", () => {
         const removed = await change(remove);
         expect(reads).toBe(3);
         expect(sent("POST", "album")).toHaveLength(1);
-        if (reply === "refused" || reply === "accepted") {
+        if (reply === "refused") {
           expect(removed.status).toBe("ok");
         } else {
           expect(outcome(removed).items).toMatchObject([{ error: { code: "conflict" } }]);

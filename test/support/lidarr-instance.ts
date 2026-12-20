@@ -176,6 +176,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let loseAnswers = false;
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
+  const hookFailures: unknown[] = [];
   const staged = new Map<string, (query: URLSearchParams) => unknown>();
   let reprocess: ((sent: readonly Json[]) => unknown) | undefined;
   const deletions: { route: RegExp; apply: (route: string, query: URLSearchParams) => void }[] = [];
@@ -593,10 +594,17 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     const route = url.pathname.slice(apiPrefix.length);
     const method = request.method ?? "GET";
     readBody(request).then(
-      (body) => {
+      async (body) => {
         const arrived = { method, route, query: queryOf(url), body };
         requests.push(arrived);
-        const held = requestHook?.(arrived);
+        try {
+          await requestHook?.(arrived);
+        } catch (error) {
+          // Answer promptly, then surface the original assertion at teardown.
+          hookFailures.push(error);
+          send(response, 500, { message: "request hook failed" });
+          return;
+        }
         if (request.headers["x-api-key"] !== apiKey) {
           send(response, 401, { message: "unauthorized" });
           return;
@@ -612,26 +620,16 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         if (installed !== undefined) {
           installed.remaining -= 1;
           const { delayMs = 0, status, body: answer } = installed.failure;
-          const respond = () => setTimeout(() => send(response, status, answer), delayMs);
-          if (held instanceof Promise) void held.then(respond);
-          else respond();
+          setTimeout(() => send(response, status, answer), delayMs);
           return;
         }
         if (method === "GET") {
-          if (held instanceof Promise) {
-            void held.then(() => handleRead(response, route, url));
-            return;
-          }
           handleRead(response, route, url);
           return;
         }
         const write = () => handleWrite(response, method, route, url, body);
-        const dispatch = () => {
-          if (writeDelay > 0) setTimeout(write, writeDelay);
-          else write();
-        };
-        if (held instanceof Promise) void held.then(dispatch);
-        else dispatch();
+        if (writeDelay > 0) setTimeout(write, writeDelay);
+        else write();
       },
       () => send(response, 400, { message: "unreadable body" }),
     );
@@ -723,7 +721,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     close: () =>
       new Promise<void>((resolve, reject) => {
-        server.close((error) => (error === undefined ? resolve() : reject(error)));
+        server.close((error) => {
+          if (hookFailures.length > 0) reject(hookFailures[0]);
+          else if (error !== undefined) reject(error);
+          else resolve();
+        });
       }),
   };
 }
