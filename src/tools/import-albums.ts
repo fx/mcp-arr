@@ -528,14 +528,14 @@ export const albumImportHandler = async (
   // revalidates the group. Disjoint sibling albums may share the download.
   const { clock, downloadClaims: claims } = invocation.state;
   const { application, album } = context;
-  const { replacements, libraryImports } = sourceBarriers(application);
+  const { shared, blockedBy } = sourceBarriers(application, "import");
   const owner = await reserveImportTarget(
     { clock, claims },
     invocation.adapter,
     declaredKindProfiles.album.units.claimKey(album.albumId),
     [
       folderTarget(application, album.mediaId),
-      ...(context.tracked ? [] : [libraryImports]),
+      shared,
       ...context.group.members.flatMap(({ origin, downloadIdentity }) =>
         origin.queueItemId !== undefined && downloadIdentity !== undefined
           ? importSourceTargets(application, origin.queueItemId, downloadIdentity)
@@ -543,7 +543,7 @@ export const albumImportHandler = async (
       ),
     ],
     importFileTargets(application, context.sourceFiles),
-    context.tracked ? undefined : replacements,
+    blockedBy,
   );
   if (owner === undefined) {
     return {
@@ -585,7 +585,7 @@ export const albumImportHandler = async (
       },
     );
   } catch (error) {
-    const failure = toolErrorForThrown(error, application);
+    const failure = toolErrorForThrown(error, application, "server_composed");
     if (attemptedAt === undefined || toolErrorProvesNoEffect(failure.code)) {
       claims.release(owner);
       return { status: "ok", unattempted: failure };

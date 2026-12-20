@@ -139,7 +139,7 @@ interface StubOptions {
   readonly commandList?: () => readonly Row[];
   readonly albumIdentity?: () => Row;
   /** How the command is answered: accepted, refused, unreadable, or lost. */
-  readonly command?: "accepted" | "failed" | "unreadable" | "lost";
+  readonly command?: "accepted" | "failed" | "unreadable" | "lost" | "routeMissing";
   /** The queue the instance lists, where not the shared one. */
   readonly queue?: readonly Row[];
   /** The release the album has selected, where not 105. */
@@ -230,6 +230,8 @@ function stub(
       const id = options.commandId ?? 76 + commands.length;
       await options.onCommand?.();
       switch (options.command ?? "accepted") {
+        case "routeMissing":
+          return jsonResponse({ message: "not found" }, 404);
         case "failed":
           return jsonResponse({ message: "the instance failed" }, 500);
         case "unreadable":
@@ -1386,26 +1388,45 @@ describe("Lidarr album import", () => {
     },
   );
 
-  it.each(["import", "replacement", "unanswered replacement"])(
-    "guards a library file without a queue identity against replacement (%s first)",
-    async (first) => {
-      const file = { ...row(3, { album: 65, release: 205, tracks: [11076] }), downloadId: null };
+  it.each([
+    ["library", "import"],
+    ["library", "replacement"],
+    ["library", "unanswered replacement"],
+    ["tracked", "import"],
+    ["tracked", "replacement"],
+    ["tracked", "unanswered replacement"],
+  ])(
+    "guards a %s file against replacement without a common queue identity (%s first)",
+    async (source, first) => {
+      const tracked = source === "tracked";
+      const file = {
+        ...row(3, { album: 65, release: 205, tracks: [11076] }),
+        downloadId: tracked ? "example-download-2" : null,
+      };
       const command = { id: 77, name: "ManualImport", status: "queued" };
       let during: string | undefined;
       const queue = [failedDownload()];
-      const target = stub(byDownload({ library: [file] }), undefined, {
-        queue,
-        commandList: () => [command],
-        onDelete: async () => {
-          if (first === "replacement") during = onlyOutcome(await run()).error?.code;
+      // A distinct download id can name the same output directory.
+      if (tracked) queue.push({ ...queueRows[3], albumId: 65, outputPath: queue[0]?.outputPath });
+      const target = stub(
+        byDownload({ [tracked ? "example-download-2" : "library"]: [file] }),
+        undefined,
+        {
+          queue,
+          commandList: () => [command],
+          onDelete: async () => {
+            if (first === "replacement") during = onlyOutcome(await run()).error?.code;
+          },
+          loseDelete: first === "unanswered replacement",
         },
-        loseDelete: first === "unanswered replacement",
-      });
+      );
       const artist = await libraryReference(target.context, { view: "artists" }, artistId);
       const tokens = references(
-        inspection(
-          await call(inspect, target.context, { source: "library_context", media: artist }),
-        ),
+        tracked
+          ? await inspectDownload(target, 504)
+          : inspection(
+              await call(inspect, target.context, { source: "library_context", media: artist }),
+            ),
       );
       const run = () => importAll(target, tokens);
       const fix = () => fixTitle(mediaContext(target), album);
@@ -1422,7 +1443,7 @@ describe("Lidarr album import", () => {
         await fix();
         if (first === "unanswered replacement") {
           expect(onlyOutcome(await run()).error?.code).toBe("conflict");
-          queue.length = 0;
+          queue.shift();
         } else {
           expect(during).toBe("conflict");
         }
@@ -2205,6 +2226,29 @@ describe("Lidarr album import", () => {
     const retried = await importAll(target, references(scanned));
     expect(onlyOutcome(retried).status).toBe("ok");
     expect(target.commands).toHaveLength(1);
+  });
+
+  it("keeps an explicit import and its receipt after a command POST returns 404", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+      command: "routeMissing",
+      queue: [failedDownload()],
+    });
+    const tokens = references(await inspectDownload(target, 501));
+    const first = await importAll(target, tokens);
+    expect(onlyOutcome(first).error).toMatchObject({
+      code: "unexpected_response",
+      recoverable: false,
+      remediation: expect.stringContaining("restart"),
+    });
+    expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect((await importAll(target, tokens)).mutation?.receipt).toEqual(first.mutation?.receipt);
+    const fresh = references(await inspectDownload(target, 501));
+    expect(onlyOutcome(await importAll(target, fresh)).error?.code).toBe("conflict");
+    expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+      { action: "none" },
+    ]);
+    expect(target.commands).toHaveLength(1);
+    expect(target.context.state.downloadClaims.size).toBe(1);
   });
 
   for (const answer of ["failed", "unreadable", "lost"] as const) {

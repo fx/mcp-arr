@@ -846,15 +846,8 @@ export async function judgeDownload(
   // nothing — and held while its outcome is pending, so an entry that comes
   // back under another download identifier is not acted on a second time.
   if (profileFor(application).downloadScope.kind === "download") {
-    const replacing = classified.remedy === "replace";
-    const { replacements, libraryImports } = sourceBarriers(application);
-    if (
-      !guard.reserve(
-        [download.key, ...download.rows.map(queueEntryKey)],
-        replacing ? [replacements] : [],
-        replacing ? libraryImports : undefined,
-      )
-    ) {
+    const { shared, blockedBy } = sourceBarriers(application, classified.remedy);
+    if (!guard.reserve([download.key, ...download.rows.map(queueEntryKey)], [shared], blockedBy)) {
       return { state: "stuck", remedy: "none", reason: downloadReasons.sourceInUse };
     }
   }
@@ -979,15 +972,16 @@ function entryTarget(application: string, queueItemId: number): string {
 }
 
 /**
- * A replacement deletes a download without listing its files. A library scan
- * can name those files without either queue identity. Each side shares a
- * marker with its peers and checks the opposite one before taking it.
+ * A replacement deletes a download without listing its files. Distinct
+ * queue entries and download ids can still refer to the same files. Each
+ * side shares a marker with its peers and checks the opposite one first.
  */
-export function sourceBarriers(application: MediaApplication) {
-  return {
-    replacements: `${application}\u0000replacements`,
-    libraryImports: `${application}\u0000libraryImports`,
-  };
+export function sourceBarriers(application: MediaApplication, action: PendingAction) {
+  const imports = `${application}\u0000imports`;
+  const replacements = `${application}\u0000replacements`;
+  return action === "import"
+    ? { shared: imports, blockedBy: replacements }
+    : { shared: replacements, blockedBy: imports };
 }
 
 /** Keep both identities: a queue entry can be refiled, or a download relisted. */

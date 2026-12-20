@@ -245,6 +245,12 @@ describe("media_fix for an album", () => {
       { action: "none", reason: fixReasons.replaceUncertain },
     ]);
     expect(result.errors).toHaveLength(1);
+    expect(writes()).toEqual(["DELETE queue/501"]);
+    expect(
+      instance.requests
+        .filter((request) => request.method === "DELETE")
+        .map((request) => request.route),
+    ).toEqual(["queue/501", "queue/502"]);
     const published = JSON.stringify(result);
     for (const term of ["/media/example", "example-download", instance.apiKey]) {
       expect(published).not.toContain(term);
@@ -1142,13 +1148,65 @@ describe("media_fix importing an album", () => {
     expect(claims.pending()).toHaveLength(1);
   });
 
-  it("reports a later failure alongside a successful import", async () => {
-    staged.queue = [blocked(), queueRow(502, { download: "example-download-2" })];
+  it("refuses a replacement under another download id until the import ends", async () => {
+    const failed = {
+      ...queueRow(502, { download: "example-download-2" }),
+      outputPath: blocked().outputPath,
+    };
+    staged.queue = [blocked(), failed];
+    expect(outcomes(await fix())).toEqual([
+      { action: "import_started" },
+      { action: "none", reason: downloadReasons.sourceInUse },
+    ]);
+    staged.queue = [failed];
+    const status = await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(status.downloads).toMatchObject([
+      { remedy: "none", reason: downloadReasons.sourceInUse },
+    ]);
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.sourceInUse },
+    ]);
+    expect(sent("DELETE", "queue/502")).toEqual([]);
+    const id = Number(claims.pending()[0]?.[1].commandId);
+    instance.replaceCommands([{ id, name: "ManualImport", status: "completed" }]);
+    expect(outcomes(await fix())).toEqual([{ action: "replaced" }]);
+    expect(writes()).toEqual(["POST command", "DELETE queue/502"]);
+  });
+
+  it("refuses a media import while another download's replacement is unresolved", async () => {
+    const failed = {
+      ...queueRow(502, { download: "example-download-2" }),
+      outputPath: blocked().outputPath,
+    };
+    staged.queue = [failed, blocked()];
     instance.fail({ method: "DELETE", route: "queue/502", status: 500, body: {} });
     const result = await fix();
     expect(outcomes(result)).toEqual([
-      { action: "import_started" },
       { action: "none", reason: fixReasons.replaceUncertain },
+      { action: "none", reason: downloadReasons.sourceInUse },
+    ]);
+    expect(result.errors).toHaveLength(1);
+    const status = await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(status.downloads?.[1]).toMatchObject({
+      remedy: "none",
+      reason: downloadReasons.sourceInUse,
+    });
+    expect(sent("POST", "command")).toHaveLength(0);
+    staged.queue = [blocked()];
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+  });
+
+  it("reports a later queue read failure alongside a successful import", async () => {
+    staged.queue = [blocked(), queueRow(502, { download: "example-download-2" })];
+    instance.onRequest(({ method, route }) => {
+      if (method === "POST" && route === "command") {
+        instance.fail({ method: "GET", route: "queue/details", status: 500, body: {} });
+      }
+    });
+    const result = await fix();
+    expect(outcomes(result)).toEqual([
+      { action: "import_started" },
+      { action: "none", reason: fixReasons.requestFailed },
     ]);
     expect(result.errors).toHaveLength(1);
     expect(writes()).toEqual(["POST command"]);
