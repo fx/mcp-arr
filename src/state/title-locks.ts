@@ -111,6 +111,204 @@ export function foldersOverlap(left: Folder | undefined, right: Folder | undefin
   return left.prefix.startsWith(right.prefix) || right.prefix.startsWith(left.prefix);
 }
 
+/** Keys use titleLockKey. The folder is the artist's even for an album deletion. */
+export type FileDeletion =
+  | { readonly artistKey: string; readonly folder: unknown; readonly albumKey?: never }
+  | {
+      readonly artistKey: string;
+      readonly folder: unknown;
+      readonly albumKey: string;
+      readonly filePaths: readonly unknown[];
+    };
+
+type AddDestination = {
+  readonly artistKey: string;
+  /** The artist folder, or the entire root if Lidarr will generate the name. */
+  readonly path: unknown;
+  readonly root?: unknown;
+} & (
+  | { readonly albumKey?: never; readonly createsArtist?: never }
+  | { readonly albumKey: string; readonly createsArtist: boolean }
+);
+
+interface ReservedDestination {
+  readonly artistKey: string;
+  readonly albumKey: string | undefined;
+  readonly folder: Folder | undefined;
+}
+
+interface ReservedAdd extends ReservedDestination {
+  readonly createsArtist: boolean;
+}
+
+type Conflict = "files" | "folder";
+
+// Editing an artist's folder need not move its tracks. Only use that folder
+// to rule out an overlap when all observed track files are inside it.
+function deletionFolder(deletion: FileDeletion): Folder | undefined {
+  const folder = parseFolder(deletion.folder);
+  if (!folder || deletion.albumKey === undefined) return folder;
+  if (deletion.filePaths.length === 0) return undefined;
+  for (const path of deletion.filePaths) {
+    const file = parseFolder(path);
+    if (!file || file.drive !== folder.drive || !file.prefix.startsWith(folder.prefix)) {
+      return undefined;
+    }
+  }
+  return folder;
+}
+
+function conflict(deletion: ReservedDestination, add: ReservedAdd): Conflict | undefined {
+  if (deletion.albumKey !== undefined) {
+    // The same album can move to another artist. A different album is
+    // independent only under an existing artist: a new artist's first
+    // refresh can recreate other albums admitted by its metadata profile.
+    if (deletion.albumKey === add.albumKey) return "files";
+    if (!add.createsArtist) return undefined;
+  }
+  if (deletion.artistKey === add.artistKey || foldersOverlap(deletion.folder, add.folder)) {
+    return deletion.albumKey === undefined ? "folder" : "files";
+  }
+  return undefined;
+}
+
+/**
+ * A write can begin before it knows which title to claim. From the first
+ * probe through all claim retries, remember the records whose file deletion
+ * overlapped this call. An independent later call inherits none of them.
+ * A child add publishes its parent as soon as the lookup names one so a
+ * removal can queue behind it even during a metadata outage.
+ */
+export interface TitleWrite {
+  /** Check and reserve in one synchronous step, immediately before sending. */
+  reserveAdd(destination: AddDestination): Conflict | undefined;
+  /** Cancel a reservation only when the upstream response proves no effect. */
+  cancelAdd(): void;
+  /** Start each validation attempt before reading the first record in a batch. */
+  beginDeletionRead(): void;
+  reserveDeletion(deletion: FileDeletion): boolean;
+  /** Cancel just this request after a confirmed refusal, even in a batch. */
+  cancelDeletion(deletion: FileDeletion): void;
+  /** Probe one record only. The final reservation also checks parents and paths. */
+  overlapsFileDeletion(key: string): boolean;
+  /** The metadata source and the library can file one child under different parents. */
+  rememberParent(key: string, parentId: string): void;
+}
+
+// A queued call can outlive many unrelated writes. Keep more than one full
+// deletion batch, then refuse to infer separation from a saturated history.
+const historyLimit = 64;
+
+interface ActiveWrite {
+  destination?: ReservedAdd;
+  addsSinceRead?: Set<ReservedAdd>;
+  readonly deletingFiles: Map<FileDeletion, ReservedDestination>;
+  readonly completedDeletions: Set<ReservedDestination>;
+  readonly parents: Set<string>;
+  childKey?: string;
+}
+
+const active = new WeakMap<TitleLocks, Set<ActiveWrite>>();
+
+export function addingParents(locks: TitleLocks, kind: string, id: MetadataId): string[] {
+  const key = titleLockKey(kind, id);
+  return Array.from(active.get(locks) ?? []).flatMap((write) =>
+    write.childKey === key ? [...write.parents] : [],
+  );
+}
+
+export async function withTitleWrite<T>(
+  locks: TitleLocks,
+  action: (write: TitleWrite) => Promise<T>,
+): Promise<T> {
+  const writes = active.get(locks) ?? new Set<ActiveWrite>();
+  const write: ActiveWrite = {
+    deletingFiles: new Map(),
+    completedDeletions: new Set(),
+    parents: new Set(),
+  };
+
+  function* overlappingDeletions() {
+    for (const other of writes) yield* other.deletingFiles.values();
+    yield* write.completedDeletions;
+  }
+
+  const reservation: TitleWrite = {
+    overlapsFileDeletion(key) {
+      if (write.completedDeletions.size >= historyLimit) return true;
+      for (const deletion of overlappingDeletions()) {
+        if ((deletion.albumKey ?? deletion.artistKey) === key) return true;
+      }
+      return false;
+    },
+    reserveAdd({ artistKey, albumKey, createsArtist, path, root }) {
+      if (write.completedDeletions.size >= historyLimit) return "folder";
+      const generated =
+        path === undefined || path === null || (typeof path === "string" && path.trim() === "");
+      const add = {
+        artistKey,
+        albumKey,
+        createsArtist: createsArtist ?? true,
+        folder: parseFolder(generated ? root : path),
+      };
+      for (const deletion of overlappingDeletions()) {
+        const reason = conflict(deletion, add);
+        if (reason) return reason;
+      }
+      write.destination = add;
+      return undefined;
+    },
+    cancelAdd() {
+      delete write.destination;
+    },
+    beginDeletionRead() {
+      // Discard stale observations on a claim retry. A later add can
+      // invalidate this read even if it finishes before DELETE is sent.
+      write.addsSinceRead = new Set();
+    },
+    reserveDeletion(deletion) {
+      if (!write.addsSinceRead || write.addsSinceRead.size >= historyLimit) return false;
+      const destination = {
+        artistKey: deletion.artistKey,
+        albumKey: deletion.albumKey,
+        folder: deletionFolder(deletion),
+      };
+      for (const other of writes) {
+        if (other.destination && conflict(destination, other.destination)) return false;
+      }
+      for (const add of write.addsSinceRead) {
+        if (conflict(destination, add)) return false;
+      }
+      write.deletingFiles.set(deletion, destination);
+      return true;
+    },
+    cancelDeletion(deletion) {
+      write.deletingFiles.delete(deletion);
+    },
+    rememberParent(key, parentId) {
+      write.childKey = key;
+      write.parents.add(canonicalMetadataId(parentId));
+    },
+  };
+  active.set(locks, writes);
+  writes.add(write);
+  try {
+    return await action(reservation);
+  } finally {
+    writes.delete(write);
+    for (const other of writes) {
+      for (const deletion of write.deletingFiles.values()) {
+        if (other.completedDeletions.size >= historyLimit) break;
+        other.completedDeletions.add(deletion);
+      }
+      if (write.destination && other.addsSinceRead && other.addsSinceRead.size < historyLimit) {
+        other.addsSinceRead.add(write.destination);
+      }
+    }
+    if (writes.size === 0) active.delete(locks);
+  }
+}
+
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
 
