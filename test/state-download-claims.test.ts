@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createDownloadClaims,
+  folderTarget,
   maxDownloadClaims,
   type PendingOutcome,
 } from "../src/state/download-claims.js";
@@ -72,6 +73,25 @@ describe("download claims", () => {
     expect(claims.pending()).toEqual([["importing", started("9")]]);
   });
 
+  it("refreshes only conflicting holders and counts a shared source blocker once", () => {
+    const claims = createDownloadClaims();
+    for (const key of ["fix", "sibling", "album"]) claims.tryClaim(key);
+    claims.tryClaimTargets("fix", ["entry", "download"], ["artist"]);
+    claims.tryClaimTargets("sibling", ["other"], ["artist"]);
+    claims.tryClaimTargets("album", ["destination"], ["artist"]);
+    claims.markPending("fix", started("1"));
+    claims.markPending("sibling", started("2"));
+    claims.markPending("album", started("3"));
+    expect(claims.pending("destination", ["entry", "download", "artist"])).toEqual([
+      ["fix", started("1")],
+      ["album", started("3")],
+    ]);
+    expect(claims.pending(["artist", "entry"])).toEqual(claims.pending());
+    expect(claims.pending([], ["artist"])).toEqual([]);
+    // When the claim limit is reached, refresh all owners even with shared keys.
+    expect(claims.pending(undefined, ["entry"])).toEqual(claims.pending());
+  });
+
   it("does not release a claim another call took after an import ended", () => {
     const claims = createDownloadClaims();
     const ended = started("1");
@@ -100,6 +120,72 @@ describe("download claims", () => {
 
     claims.release("one");
     expect(claims.tryClaimTargets("two", ["episode:2", "episode:3"])).toBe(true);
+  });
+
+  it("admits sibling imports but excludes a folder deletion until the last import ends", () => {
+    const claims = createDownloadClaims();
+    for (const key of ["a", "b", "remove"]) claims.tryClaim(key);
+    expect(claims.tryClaimTargets("a", ["album:1"], ["artist:1", "entry:1"])).toBe(true);
+    expect(claims.tryClaimTargets("b", ["album:2"], ["artist:1", "entry:1"])).toBe(true);
+    claims.release("a");
+    expect(claims.tryClaimTargets("remove", ["entry:1"])).toBe(false);
+    expect(claims.tryClaimTargets("remove", ["artist:1"])).toBe(false);
+    claims.release("b");
+    expect(claims.tryClaimTargets("remove", ["artist:1"])).toBe(true);
+    claims.tryClaim("c");
+    expect(claims.targetHeldByOther("c", "album:3", ["artist:1"])).toBe(true);
+    expect(claims.tryClaimTargets("c", ["album:3"], ["artist:1", "entry:1"])).toBe(false);
+    expect(claims.tryClaimTargets("c", ["album:3"], ["artist:2"])).toBe(true);
+  });
+
+  it("only lets an acting owner reserve targets or start waiting for an outcome", () => {
+    const claims = createDownloadClaims(1);
+    claims.tryClaim("one");
+    expect(claims.tryClaim("two")).toBe("full");
+    expect(claims.tryClaimTargets("two", ["album"], ["artist"])).toBe(false);
+    claims.markPending("two", started("2"));
+    expect(claims.size).toBe(1);
+    expect(claims.tryClaimTargets("one", [], ["artist"])).toBe(false);
+    expect(claims.tryClaimTargets("one", ["album"], ["artist"])).toBe(true);
+    const first = started("1");
+    claims.markPending("one", first);
+    expect(claims.tryClaimTargets("one", ["extra"], ["source"])).toBe(false);
+    claims.markPending("one", started("3"));
+    claims.releasePending("one", first);
+    expect(claims.tryClaim("two")).toBe("claimed");
+    expect(claims.tryClaimTargets("two", ["album", "artist", "extra", "source"])).toBe(true);
+  });
+
+  it("reserves nothing on either kind of conflict and never downgrades an exclusive hold", () => {
+    const claims = createDownloadClaims();
+    for (const key of ["a", "b", "c"]) claims.tryClaim(key);
+    expect(claims.tryClaimTargets("a", ["entry"], ["artist"])).toBe(true);
+    expect(claims.tryClaimTargets("a", ["track"], ["entry"])).toBe(true);
+    expect(claims.tryClaimTargets("b", ["album"], ["source", "entry"])).toBe(false);
+    expect(claims.tryClaimTargets("b", ["file", "artist"], ["other"])).toBe(false);
+    expect(claims.tryClaimTargets("c", ["album", "source", "file", "other"])).toBe(true);
+  });
+
+  it("keeps the current shared claim when a refresh of an earlier import arrives late", () => {
+    const claims = createDownloadClaims();
+    const folder = folderTarget("lidarr", 1);
+    const ended = started("1");
+    const current = started("2");
+    claims.tryClaim("sibling");
+    claims.tryClaimTargets("sibling", ["other"], [folder]);
+    for (const outcome of [ended, current]) {
+      claims.tryClaim("key");
+      claims.tryClaimTargets("key", ["album"], [folder]);
+      claims.markPending("key", outcome);
+      claims.releasePending("key", ended);
+    }
+    expect(claims.pendingForTarget(folder)).toBe(current);
+    expect(claims.pending(folder)).toEqual([["key", current]]);
+    expect(claims.targetHeldByOther("sibling", folder)).toBe(true);
+    expect(claims.targetHeldByOther("remove", folderTarget("radarr", 1))).toBe(false);
+    claims.releasePending("key", current);
+    expect(claims.targetHeldByOther("sibling", folder)).toBe(false);
+    expect(claims.pendingForTarget(folder)).toBeUndefined();
   });
 
   it("keeps an importing download's targets until its import is released", () => {
