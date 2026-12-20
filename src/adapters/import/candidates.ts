@@ -5,7 +5,11 @@ import { isUpstreamError } from "../../http/errors.js";
 import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { safeLabelList, safeReason, safeTaxonomyList, scrubLabel } from "../acquisition/parse.js";
-import { type JudgedDownload, matchesJudgedDownload } from "../activity/media.js";
+import {
+  competingAlbumImport,
+  type JudgedDownload,
+  matchesJudgedDownload,
+} from "../activity/media.js";
 import { downloadIdentity, safeText } from "../activity/parse.js";
 import { type MediaApplication, mediaRef } from "../library/model.js";
 import {
@@ -331,14 +335,16 @@ async function readTrackedScanContext(
     return { ok: false, reason: "absent" };
   }
 
-  const judgedIdentity = request.expected?.row.origin?.downloadIdentity;
+  const expected = request.expected;
   if (
-    request.expected !== undefined &&
-    (!matchesJudgedDownload(profile.activity, row, request.expected, client.carriesConfiguredKey) ||
+    expected !== undefined &&
+    (!matchesJudgedDownload(profile.activity, row, expected, client.carriesConfiguredKey) ||
       rows.some(
         (other) =>
           other !== row &&
-          (other.id === row.id || downloadIdentity(other.downloadId) === judgedIdentity),
+          (other.id === row.id ||
+            downloadIdentity(other.downloadId) === expected.row.origin?.downloadIdentity ||
+            competingAlbumImport(profile.activity, other, expected, client.carriesConfiguredKey)),
       ))
   ) {
     return { ok: false, reason: "absent" };

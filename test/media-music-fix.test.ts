@@ -514,7 +514,12 @@ describe("media_fix importing an album", () => {
     const reprocesses = sent("POST", "manualimport");
     const [command] = sent("POST", "command");
     expect(scans).toHaveLength(3);
-    expect(sent("GET", "queue")).toHaveLength(1);
+    expect(sent("GET", "queue")).toHaveLength(2);
+    expect(instance.requests.slice(-3).map(({ method, route }) => `${method} ${route}`)).toEqual([
+      "GET queue",
+      "POST manualimport",
+      "POST command",
+    ]);
     expect(reprocesses).toHaveLength(2);
     expect(reprocesses[0]?.body).toEqual(reprocesses[1]?.body);
     expect((reprocesses[1]?.body as Row[]).map((row) => row.trackIds)).toEqual([
@@ -634,6 +639,109 @@ describe("media_fix importing an album", () => {
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons.changed }]);
     expect(sent("POST", "manualimport")).toHaveLength(1);
     expect(sent("POST", "command")).toEqual([]);
+  });
+
+  // Stage a change while the sender is walking the album's releases. The
+  // earlier confirmation and all three scans have already succeeded.
+  function duringFinalTrackRead(change: () => void) {
+    instance.onRequest(({ route }) => {
+      if (route === "track" && sent("GET", "manualimport").length === 3) {
+        change();
+      }
+    });
+  }
+
+  it("withholds the command when the mapping changes during the final track reads", async () => {
+    duringFinalTrackRead(() => {
+      instance.answerReprocess((rows) =>
+        redecide(scan, rows).map((row) => ({ ...row, tracks: [{ id: 1078 }] })),
+      );
+    });
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.mappingChanged },
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("rechecks the selected release after reading tracks for all releases", async () => {
+    duringFinalTrackRead(() => {
+      instance.patchAlbum(albumId, {
+        releases: [
+          { id: selected, monitored: false },
+          { id: other, monitored: true },
+        ],
+      });
+    });
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a row of another artist sharing the download",
+      queueRow(502, { artist: 18, album: 65 }),
+      "severalEntries",
+    ],
+    [
+      "another download importing into this album",
+      queueRow(502, { download: "example-download-2", state: "importing" }),
+      "albumImporting",
+    ],
+    ["an incomplete snapshot", undefined, "extentUnread"],
+  ] as const)(
+    "rechecks the whole queue before dispatch and refuses %s",
+    async (_case, extra, reason) => {
+      duringFinalTrackRead(() => {
+        if (extra === undefined) {
+          staged.total = () => 5001;
+        } else {
+          staged.snapshot = () => [blocked(), extra];
+        }
+      });
+      expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
+      expect(sent("POST", "command")).toEqual([]);
+      expect(claims.size).toBe(0);
+    },
+  );
+
+  it("refuses to act on a recovered download in the final queue read", async () => {
+    duringFinalTrackRead(() => {
+      staged.snapshot = () => [queueRow(501, { state: "importing" })];
+    });
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.stateChanged },
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("refuses a competing import seen only by the last scan's focused queue read", async () => {
+    instance.answerRead("queue/details", () =>
+      sent("GET", "queue/details").length === 5
+        ? [blocked(), queueRow(502, { download: "example-download-2", state: "importing" })]
+        : staged.queue,
+    );
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+    expect(sent("GET", "manualimport")).toHaveLength(2);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("ignores unrelated imports and unrelated malformed states in fresh queue reads", async () => {
+    instance.onRequest(({ route }) => {
+      if (route === "diskspace") {
+        staged.queue.push(
+          queueRow(502, { album: 65, download: "example-download-2", state: "importing" }),
+        );
+        staged.snapshot = () => [
+          ...staged.queue,
+          {
+            ...queueRow(503, { artist: 18, album: 66, download: "example-download-3" }),
+            trackedDownloadState: 42,
+          },
+        ];
+      }
+    });
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    expect(writes()).toEqual(["POST command"]);
   });
 
   it("rechecks tracks just before sending", async () => {

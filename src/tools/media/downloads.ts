@@ -358,7 +358,12 @@ export type Judgement =
  */
 export type ConfirmedImport =
   | { readonly files: readonly ImportFileRequest[] }
-  | { readonly album: AlbumGroupRequest; readonly wholeDownload: JudgedDownload };
+  | {
+      readonly album: AlbumGroupRequest;
+      readonly wholeDownload: JudgedDownload;
+      /** Recheck the complete queue after the sender's final track reads. */
+      readonly recheckQueue: () => Promise<string | undefined>;
+    };
 
 type Confirmation =
   | ({ readonly ok: true } & ConfirmedImport)
@@ -613,6 +618,10 @@ async function confirmImport(
   return { ok: true, files: approved };
 }
 
+function isImporting(row: QueueItem): boolean {
+  return rowVerdict(row).state === "importing";
+}
+
 /** Why the album import adapter refused a group, as the one sentence a download is explained with. */
 export function albumRefusalReason(code: string): string {
   switch (code) {
@@ -655,7 +664,7 @@ async function confirmAlbumImport(
   if (first === undefined || albumId === undefined || download.verbatimIdentity === undefined) {
     return { ok: false, reason: downloadReasons.filesNotFound };
   }
-  const wholeDownload = { row: first, verbatimIdentity: download.verbatimIdentity };
+  const wholeDownload = { row: first, verbatimIdentity: download.verbatimIdentity, isImporting };
   const scanned = await scanTrackedDownload(
     client,
     application,
@@ -769,7 +778,12 @@ async function confirmAlbumImport(
         room.status === "insufficient" ? downloadReasons.noSpace : downloadReasons.unverifiedSpace,
     };
   }
-  return { ok: true, album, wholeDownload };
+  return {
+    ok: true,
+    album,
+    wholeDownload,
+    recheckQueue: () => extentProblem(adapter, application, mediaId, download, true),
+  };
 }
 
 /** The origin a candidate's file is found again through, as the scan retained it. */
@@ -816,7 +830,13 @@ export async function judgeDownload(
   ) {
     return { state: "stuck", remedy: "none", reason: downloadReasons.alreadyFixing };
   }
-  const extent = await extentProblem(adapter, application, mediaId, download);
+  const extent = await extentProblem(
+    adapter,
+    application,
+    mediaId,
+    download,
+    classified.remedy === "import",
+  );
   if (extent !== undefined) {
     return { state: "stuck", remedy: "none", reason: extent };
   }
@@ -852,6 +872,7 @@ async function extentProblem(
   application: MediaApplication,
   mediaId: number,
   download: Download,
+  importing: boolean,
 ): Promise<string | undefined> {
   const activity = profileFor(application);
   if (activity.downloadScope.kind !== "download") {
@@ -887,8 +908,8 @@ async function extentProblem(
   ) {
     return downloadReasons.extentUnread;
   }
-  // Only the entry acted on has its associations read and checked, and one
-  // that cannot be read is not shown to be the row judged.
+  // Check the acted-on entry first. For an import, the only other states
+  // that matter are those of entries competing for this album.
   let current: QueueItem;
   try {
     current = entry.item();
@@ -902,7 +923,16 @@ async function extentProblem(
   } catch {
     return downloadReasons.extentUnread;
   }
-  return sameQueueState(row, current) ? undefined : downloadReasons.stateChanged;
+  if (!sameQueueState(row, current)) {
+    return downloadReasons.stateChanged;
+  }
+  if (importing) {
+    const expected = { row, verbatimIdentity: entry.verbatimIdentity, isImporting };
+    if (snapshot.rows.some((other) => other !== entry && other.competesWith(expected))) {
+      return downloadReasons.albumImporting;
+    }
+  }
+  return undefined;
 }
 
 /**

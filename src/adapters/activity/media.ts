@@ -167,6 +167,8 @@ const queueRowSchema = queueIdentitySchema.extend({
 export interface JudgedDownload {
   readonly row: QueueItem;
   readonly verbatimIdentity: string;
+  /** The caller's import-state rule, applied to fresh siblings of this album. */
+  readonly isImporting: (item: QueueItem) => boolean;
 }
 
 /** Unknown states cannot establish that the state stayed the same. */
@@ -179,6 +181,26 @@ export function sameQueueState(row: QueueItem, current: QueueItem): boolean {
     [judged.trackedStatus, now.trackedStatus],
   ] as const;
   return compared.every(([was, is]) => was === is && was !== "unknown");
+}
+
+const siblingAlbumSchema = queueRowSchema.pick({ albumId: true });
+
+/** Only a sibling of this album can block an import by its state. */
+export function competingAlbumImport(
+  profile: MediaProfile,
+  record: unknown,
+  expected: JudgedDownload,
+  withhold: ConfiguredKeyCheck,
+): boolean {
+  const album = siblingAlbumSchema.safeParse(record);
+  if (!album.success || String(album.data.albumId) !== expected.row.album?.id) {
+    return false;
+  }
+  const sibling = queueRowSchema.safeParse(record);
+  return (
+    !sibling.success ||
+    expected.isImporting(mapQueueItem(profile, sibling.data, "summary", withhold))
+  );
 }
 
 /** Checks a scan's raw queue entry against the one its remedy was decided from. */
@@ -596,6 +618,8 @@ export interface QueueSnapshotRow {
    * resolution acts on: a malformed state refuses this row, not the read.
    */
   readonly item: () => QueueItem;
+  /** Check a competing import without reading unrelated albums' states. */
+  readonly competesWith: (expected: JudgedDownload) => boolean;
 }
 
 /**
@@ -659,6 +683,8 @@ export async function readQueueSnapshot(
             profile,
             parseActivity(queueAssociationSchema, record, profile.application, route),
           ),
+        competesWith: (expected) =>
+          competingAlbumImport(profile, record, expected, client.carriesConfiguredKey),
         item: () =>
           mapQueueItem(
             profile,

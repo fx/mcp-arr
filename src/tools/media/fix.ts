@@ -113,6 +113,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
   ];
   let attemptedAt: number | undefined;
   let gained: string | undefined;
+  let queueProblem: string | undefined;
   let submission: Awaited<ReturnType<typeof submitManualImport>> | AlbumSubmission;
   try {
     if ("files" in plan) {
@@ -137,6 +138,10 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
       // that window only when the import command itself goes out.
       submission = await submitAlbumImport(adapter.client, application, [plan.album], "auto", {
         wholeDownload: plan.wholeDownload,
+        confirmQueue: async () => {
+          queueProblem = await plan.recheckQueue();
+          return queueProblem === undefined;
+        },
         onDispatch: () => {
           attemptedAt = context.clock.now();
         },
@@ -170,7 +175,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
     // An album sender's refusal says why, as the confirmation's own would.
     const refused =
       "album" in plan ? albumRefusalReason(submission.error.code) : downloadReasons.changed;
-    return none(gained ?? refused);
+    return none(gained ?? queueProblem ?? refused);
   }
   claims.markPending(key, {
     action: "import",
