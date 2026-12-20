@@ -1075,12 +1075,14 @@ function isUnansweredReplacement(claimed: PendingOutcome | undefined): boolean {
   );
 }
 
-/** Report only permanent holds on the resources this caller needs. */
+/** Report only holds on this caller's resources. A lost reply takes priority
+ * over a missing command record, which may still reappear on a later read. */
 export function sourceConflict(
   claims: MediaContext["claims"],
   targets: readonly string[],
   shared?: readonly string[],
 ): MediaError | undefined {
+  let missing = false;
   for (const [, claim] of claims.pending(targets, shared)) {
     if (isUnansweredReplacement(claim)) {
       return {
@@ -1103,24 +1105,30 @@ export function sourceConflict(
         remediation: albumRestartRemediation,
       };
     }
+    if (retryMissingCommandAt.has(claim)) missing = true;
   }
-  return undefined;
+  if (!missing) return undefined;
+  return {
+    code: "conflict",
+    message:
+      "An album import still holds its files and blocks replacements because its command record is missing.",
+    recoverable: true,
+    remediation:
+      "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can start another import before restarting this server.",
+  };
 }
 
 /**
- * A retained download can change its id. Other downloads are affected only
- * when they need the opposite action. Check before allocating a result slot
+ * A retained download can change its id. Other downloads can need the
+ * opposite action or the same album. Check before allocating a result slot
  * so an entire batch of blocked imports cannot starve a replacement.
  */
 export function downloadConflict(context: MediaContext, download: Download) {
   const { claims } = context;
-  const application = download.rows[0]?.application;
-  if (
-    application === undefined ||
-    !isMediaApplication(application) ||
-    profileFor(application).downloadScope.kind !== "download"
-  )
-    return undefined;
+  const [first] = download.rows;
+  if (!first || !isMediaApplication(first.application)) return undefined;
+  const { application } = first;
+  if (profileFor(application).downloadScope.kind !== "download") return undefined;
 
   const pending = pendingAction(context, download);
   if (pending !== undefined) {
@@ -1130,10 +1138,18 @@ export function downloadConflict(context: MediaContext, download: Download) {
   const classified = classifyDownload(download, undefined);
   if (classified.state !== "stuck" || classified.remedy === "none") return undefined;
   const { blockedBy } = sourceBarriers(application, classified.remedy);
-  if (!claims.targetHeldByOther(download.key, blockedBy)) return undefined;
-  const error = sourceConflict(claims, [blockedBy]);
-  if (!error) return undefined;
+  const targets = [blockedBy];
+  // At capacity the normal album check after scanning cannot run. A
+  // library-source import holds the album without either queue identity.
+  const units = declaredKindProfiles.album.units;
+  if (classified.remedy === "import" && download.rows.length === 1) {
+    const albumId = units.ofRow(first);
+    if (albumId !== undefined) targets.push(units.claimKey(albumId));
+  }
+  if (!targets.some((target) => claims.targetHeldByOther(download.key, target))) return undefined;
   const refusal = claims.refusal(download.key);
+  const error = sourceConflict(claims, refusal ? targets : [blockedBy]);
+  if (!error) return undefined;
   return { error, reason: refusal ? claimReasons[refusal] : downloadReasons.sourceInUse };
 }
 

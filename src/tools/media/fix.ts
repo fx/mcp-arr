@@ -450,8 +450,8 @@ export async function fixTitle(
       errors.push(conflict.error);
     } else if (classifyDownload(download, undefined).state === "stuck") stuck.push(download);
   }
-  // A process-lifetime hold cannot progress on a later call. Give it only
-  // spare result slots, keeping both actions and reports in queue order.
+  // A lost reply or missing command prevents further action for now.
+  // Give these holds spare slots, keeping actions and reports in queue order.
   const selected = new Set([...stuck, ...retained.keys()].slice(0, maxListedEntries));
   const considered = downloads.filter((download) => selected.has(download));
 

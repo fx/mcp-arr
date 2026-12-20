@@ -741,11 +741,11 @@ export async function submitAlbumImport(
   try {
     response = await client.post(route, command);
   } catch (error) {
-    // A 500 or an unreadable success counts as a reply. Transport failures
-    // and gateway errors can leave the POST in flight at the instance.
+    // Only an unreadable success counts as a reply. A proxy can send any
+    // 5xx, including 500, while the POST is still in flight at the instance.
     if (isUpstreamError(error) && error.kind === "unexpected-response") {
       const { status } = error;
-      if (status === 500 || (status !== undefined && status >= 200 && status < 300)) {
+      if (status !== undefined && status >= 200 && status < 300) {
         options?.onReply();
       }
     }

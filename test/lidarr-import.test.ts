@@ -1375,7 +1375,7 @@ describe("Lidarr album import", () => {
       }
       expect(target.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
       current = { ...current, id: 77, status: "completed" };
-      if (command === "lost") {
+      if (command === "lost" || command === "failed") {
         expect(onlyOutcome(result).error).toMatchObject({
           recoverable: false,
           remediation: expect.stringContaining("restart"),
@@ -1711,6 +1711,64 @@ describe("Lidarr album import", () => {
     expect(target.context.state.downloadClaims.size).toBe(1);
   });
 
+  it.each(["lost", "failed", "accepted"] as const)(
+    "explains an inaccessible library import blocking the requested album at capacity (%s)",
+    async (command) => {
+      const clock = createManualClock();
+      const claims = createDownloadClaims(1);
+      const queue: Row[] = [{ ...queueRows[0] }];
+      const commands: Row[] = [];
+      const target = stub(
+        byDownload({
+          library: [{ ...row(3), downloadId: null }],
+          "example-download-1": [row(4)],
+        }),
+        { ...createWorkflowState({ clock }), downloadClaims: claims },
+        {
+          command,
+          commandList: () => commands,
+          queue,
+        },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = async () =>
+        references(
+          inspection(
+            await call(inspect, target.context, { source: "library_context", media: artist }),
+          ),
+        );
+      const initial = await importAll(target, await tokens());
+      expect(initial.status).toBe(command === "accepted" ? "ok" : "error");
+      clock.advance(uncertainCommandWindowMs);
+      const context = mediaContext(target);
+      const status = () => readStatus(context, album);
+      const fix = () => fixTitle(context, album);
+      const advice = command === "accepted" ? /missing.*restart/i : /restart/i;
+      expect((await status()).warnings.join(" ")).toMatch(advice);
+      expect((await fix()).errors[0]?.remediation).toMatch(advice);
+      const retry = await importAll(target, await tokens());
+      expect(onlyOutcome(retry).error?.remediation).toMatch(advice);
+      queue[0] = failedDownload();
+      expect((await status()).warnings.join(" ")).toMatch(advice);
+      expect((await fix()).errors[0]?.remediation).toMatch(advice);
+      expect(target.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
+      expect(target.commands).toHaveLength(1);
+      if (command === "accepted") {
+        expect(target.requests.filter((r) => r === "GET command/77")).toHaveLength(1);
+        commands.push({ id: 77, name: "ManualImport", status: "started" });
+        clock.advance(60_000);
+        expect((await status()).warnings.join(" ")).not.toContain("restart");
+        expect((await fix()).downloads).toMatchObject([{ action: "none" }]);
+        commands[0] = { id: 77, name: "ManualImport", status: "completed" };
+        expect((await fix()).downloads).toMatchObject([{ action: "replaced" }]);
+        expect(claims.size).toBe(0);
+      } else {
+        expect(target.requests.some((r) => r.startsWith("GET command"))).toBe(false);
+        expect(claims.size).toBe(1);
+      }
+    },
+  );
+
   it("refreshes an unrelated import at capacity and reuses its slot only after completion", async () => {
     const claims = createDownloadClaims(1);
     const command = { id: 77, name: "ManualImport", status: "started" };
@@ -1805,11 +1863,11 @@ describe("Lidarr album import", () => {
     },
   );
 
-  it("retains a lost import across failed or truncated command reads and admits a new inspection after completion", async () => {
+  it("retains an unreadable import success across failed or truncated command reads and admits a new inspection after completion", async () => {
     const clock = createManualClock();
     const state = createWorkflowState({ clock });
     let commands: Row[] = [{ id: 77, name: "ManualImport", status: "queued" }];
-    let answer: "failed" | "accepted" = "failed";
+    let answer: "unreadable" | "accepted" = "unreadable";
     const options: StubOptions = {
       onCommand: async () => {
         clock.advance(uncertainCommandWindowMs);

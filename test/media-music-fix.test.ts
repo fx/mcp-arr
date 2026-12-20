@@ -1096,7 +1096,21 @@ describe("media_fix importing an album", () => {
     expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
     clock.advance(uncertainHoldMs);
     instance.replaceCommands([]);
-    expect((await status()).downloads).toEqual([expect.objectContaining({ state: "importing" })]);
+    const missing = await status();
+    expect(missing.downloads).toEqual([expect.objectContaining({ state: "importing" })]);
+    expect(missing.warnings.join(" ")).toMatch(/missing.*restart/i);
+    staged.queue = [queueRow(502, { download: "example-download-2" })];
+    const replacement = await fix();
+    expect(outcomes(replacement)).toEqual([
+      { action: "none", reason: downloadReasons.sourceInUse },
+    ]);
+    expect(replacement.errors[0]).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation: expect.stringMatching(/missing.*all imports.*restart/i),
+    });
+    expect(sent("DELETE", "queue/502")).toHaveLength(0);
+    staged.queue = [blocked()];
 
     // A second import should still be refreshed while the first returns 404.
     const sibling = "lidarr\u0000id:sibling";
@@ -1151,6 +1165,19 @@ describe("media_fix importing an album", () => {
     expect(claims.size).toBe(0);
   });
 
+  it("never unlocks replacement after a proxy returns 500 for an in-flight import", async () => {
+    instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+    await fix();
+    staged.queue = [queueRow(502, { download: "example-download-2" })];
+    instance.replaceCommands([]);
+    clock.advance(uncertainHoldMs);
+    const retry = await fix();
+    expect(retry.errors[0]?.remediation).toContain("restart");
+    expect(sent("GET", "command")).toHaveLength(0);
+    expect(sent("DELETE", "queue/502")).toHaveLength(0);
+    expect(claims.size).toBe(1);
+  });
+
   it("excludes a long final validation from the uncertainty window", async () => {
     instance.answerReprocess((rows) => {
       if (sent("POST", "manualimport").length === 2) {
@@ -1158,7 +1185,13 @@ describe("media_fix importing an album", () => {
       }
       return redecide(scan, rows);
     });
-    instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+    instance.fail({
+      method: "POST",
+      route: "command",
+      status: 201,
+      body: Buffer.from("{"),
+      times: 1,
+    });
     instance.replaceCommands([]);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
@@ -1192,7 +1225,7 @@ describe("media_fix importing an album", () => {
     expect(result.errors[0]?.remediation).toContain("restart");
   });
 
-  it.each(["disconnect", 502, 503, 504, 524] as const)(
+  it.each(["disconnect", 500, 501, 502, 503, 504, 524, 599] as const)(
     "keeps the album for this process after %s even with an empty command list",
     async (status) => {
       if (status === "disconnect") instance.loseWriteAnswers(true);
@@ -1211,7 +1244,13 @@ describe("media_fix importing an album", () => {
   );
 
   it("measures the reply window independently of wall-clock changes", async () => {
-    instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+    instance.fail({
+      method: "POST",
+      route: "command",
+      status: 201,
+      body: Buffer.from("{"),
+      times: 1,
+    });
     instance.replaceCommands([]);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
 
@@ -1230,7 +1269,13 @@ describe("media_fix importing an album", () => {
     instance.onRequest(({ route, method }) => {
       if (method === "POST" && route === "command") clock.advance(uncertainCommandWindowMs);
     });
-    instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+    instance.fail({
+      method: "POST",
+      route: "command",
+      status: 201,
+      body: Buffer.from("{"),
+      times: 1,
+    });
     instance.replaceCommands([]);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
     clock.advance(uncertainCommandWindowMs - 1);
@@ -1262,7 +1307,13 @@ describe("media_fix importing an album", () => {
   it.each(["queue disappeared", "files appeared"])(
     "requires a complete terminal command list even when %s",
     async (change) => {
-      instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+      instance.fail({
+        method: "POST",
+        route: "command",
+        status: 201,
+        body: Buffer.from("{"),
+        times: 1,
+      });
       expect(outcomes(await fix())).toEqual([
         { action: "none", reason: fixReasons.importUncertain },
       ]);
