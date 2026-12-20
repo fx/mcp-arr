@@ -1,8 +1,9 @@
 import type { ApplicationId } from "../applications.js";
+import type { DeclaredKind } from "../config/media-kinds.js";
 
 /**
  * The downloads `media_fix` is acting on, or has started an import for, and
- * the movies and episodes those imports are for.
+ * the movies, episodes and albums those imports are for.
  *
  * A `media` call has no plan to apply and no reference to retry, so the one
  * thing that stops two calls acting on one download is this map. A call
@@ -12,8 +13,8 @@ import type { ApplicationId } from "../applications.js";
  * import is seen to finish. Where the answer to either was lost, the claim is
  * kept until there is evidence of what happened, or a bound passes.
  *
- * An import also claims every movie or episode it is for, so two downloads can
- * never be imported into the same one at once. Those claims belong to the
+ * An import also claims every movie, episode or album it is for, so two
+ * downloads cannot be imported into the same one at once. Those claims belong to the
  * download's claim and are released with it.
  *
  * It is process memory and lives exactly as long as the process: one map,
@@ -37,6 +38,8 @@ export type PendingAction = "import" | "replace";
 export interface PendingOutcome {
   readonly action: PendingAction;
   readonly application: ApplicationId;
+  /** Which kind to consult when checking for files after a lost answer. */
+  readonly kind: DeclaredKind;
   /**
    * The upstream command identifier an import was accepted as, or `undefined`
    * where the request was sent and no usable answer came back. A replacement
@@ -44,7 +47,7 @@ export interface PendingOutcome {
    */
   readonly commandId?: string | undefined;
   /**
-   * The queue entry a replacement was sent for, which a read of the queue
+   * The queue entry an action was sent for, which a read of the queue
    * that still holds it under no download identifier still shows present.
    */
   readonly queueItemId?: number | undefined;
@@ -52,8 +55,8 @@ export interface PendingOutcome {
   readonly attemptedAt: number;
   /** The library record the download is filed under. */
   readonly mediaId: number;
-  /** The episodes an import is for; empty for a movie and for a replacement. */
-  readonly episodeIds: readonly number[];
+  /** The tracks or episodes an import is for; empty for a movie and for a replacement. */
+  readonly unitIds: readonly number[];
 }
 
 export type ClaimAttempt = "claimed" | "held" | "full";

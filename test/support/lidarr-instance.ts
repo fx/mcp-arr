@@ -98,6 +98,8 @@ export interface LidarrInstance {
    * `apply` with its route and query, as a write it applied.
    */
   answerDelete(route: RegExp, apply: (route: string, query: URLSearchParams) => void): void;
+  /** Re-decides the rows a manual import reprocess sends. */
+  answerReprocess(answer: (sent: readonly Json[]) => unknown): void;
   /**
    * Makes `album/monitor` answer as usual but change only these albums of the
    * ones it names — none, for an empty list — or every one again, for
@@ -178,6 +180,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
   const staged = new Map<string, (query: URLSearchParams) => unknown>();
+  let reprocess: ((sent: readonly Json[]) => unknown) | undefined;
   const deletions: { route: RegExp; apply: (route: string, query: URLSearchParams) => void }[] = [];
   // Well clear of every identifier the recorded fixtures use, so a created
   // record or a started command is always distinguishable from one that was
@@ -458,6 +461,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       return;
     }
 
+    if (method === "POST" && route === "manualimport" && reprocess !== undefined) {
+      send(response, 202, reprocess(Array.isArray(body) ? body.filter(isRecord) : []));
+      return;
+    }
+
     const deletion = deletions.find((candidate) => candidate.route.test(route));
     if (method === "DELETE" && deletion !== undefined) {
       deletion.apply(route, url.searchParams);
@@ -546,6 +554,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         return;
       }
       case "trackfile": {
+        const ids = query.getAll("trackFileIds");
         const artistId = query.get("artistId");
         const albumId = query.get("albumId");
         send(
@@ -553,6 +562,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           200,
           trackFiles.filter(
             (file) =>
+              (ids.length === 0 || ids.includes(String(file.id))) &&
               (artistId === null || String(file.artistId) === artistId) &&
               (albumId === null || String(file.albumId) === albumId),
           ),
@@ -581,7 +591,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         send(response, 200, commands);
         return;
     }
-    const single = /^(artist|album|trackfile|command)\/(\d+)$/u.exec(route);
+    const single = /^(artist|album|command)\/(\d+)$/u.exec(route);
     if (single !== null) {
       const id = Number(single[2]);
       const record =
@@ -589,9 +599,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           ? artistById(id)
           : single[1] === "album"
             ? albumById(id)
-            : single[1] === "trackfile"
-              ? trackFiles.find((file) => file.id === id)
-              : commands.find((command) => command.id === id);
+            : commands.find((command) => command.id === id);
       if (record === undefined) {
         send(response, 404, { message: "not found" });
         return;
@@ -710,6 +718,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     answerRead(route, answer) {
       staged.set(route, answer);
+    },
+    answerReprocess(answer) {
+      reprocess = answer;
     },
     answerDelete(route, apply) {
       deletions.push({ route, apply });

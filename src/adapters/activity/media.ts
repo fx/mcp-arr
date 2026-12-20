@@ -163,6 +163,66 @@ const queueRowSchema = queueIdentitySchema.extend({
   }).shape,
 });
 
+/** The queue entry an unattended scan must still find before following it. */
+export interface JudgedDownload {
+  readonly row: QueueItem;
+  readonly verbatimIdentity: string;
+  /** The caller's import-state rule, applied to fresh siblings of this album. */
+  readonly isImporting: (item: QueueItem) => boolean;
+}
+
+/** Unknown states cannot establish that the state stayed the same. */
+export function sameQueueState(row: QueueItem, current: QueueItem): boolean {
+  const judged = row.evidence;
+  const now = current.evidence;
+  const compared = [
+    [judged.status, now.status],
+    [judged.trackedState, now.trackedState],
+    [judged.trackedStatus, now.trackedStatus],
+  ] as const;
+  return compared.every(([was, is]) => was === is && was !== "unknown");
+}
+
+const siblingAlbumSchema = queueRowSchema.pick({ albumId: true });
+
+/** Only a sibling of this album can block an import by its state. */
+export function competingAlbumImport(
+  profile: MediaProfile,
+  record: unknown,
+  expected: JudgedDownload,
+  withhold: ConfiguredKeyCheck,
+): boolean {
+  const album = siblingAlbumSchema.safeParse(record);
+  if (!album.success || String(album.data.albumId) !== expected.row.album?.id) {
+    return false;
+  }
+  const sibling = queueRowSchema.safeParse(record);
+  return (
+    !sibling.success ||
+    expected.isImporting(mapQueueItem(profile, sibling.data, "summary", withhold))
+  );
+}
+
+/** Checks a scan's raw queue entry against the one its remedy was decided from. */
+export function matchesJudgedDownload(
+  profile: MediaProfile,
+  record: unknown,
+  { row, verbatimIdentity }: JudgedDownload,
+  withhold: ConfiguredKeyCheck,
+): boolean {
+  const parsed = queueRowSchema.safeParse(record);
+  if (!parsed.success || verbatimOf(parsed.data.downloadId) !== verbatimIdentity) {
+    return false;
+  }
+  const current = mapQueueItem(profile, parsed.data, "summary", withhold);
+  return (
+    current.context.queueItemId === row.context.queueItemId &&
+    current.context.mediaId === row.context.mediaId &&
+    current.album?.id === row.album?.id &&
+    sameQueueState(row, current)
+  );
+}
+
 const queueStatusSchema = z.object({
   totalCount: z.number().int(),
   count: z.number().int(),
@@ -558,6 +618,8 @@ export interface QueueSnapshotRow {
    * resolution acts on: a malformed state refuses this row, not the read.
    */
   readonly item: () => QueueItem;
+  /** Check a competing import without reading unrelated albums' states. */
+  readonly competesWith: (expected: JudgedDownload) => boolean;
 }
 
 /**
@@ -621,6 +683,8 @@ export async function readQueueSnapshot(
             profile,
             parseActivity(queueAssociationSchema, record, profile.application, route),
           ),
+        competesWith: (expected) =>
+          competingAlbumImport(profile, record, expected, client.carriesConfiguredKey),
         item: () =>
           mapQueueItem(
             profile,

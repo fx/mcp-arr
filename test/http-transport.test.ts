@@ -1265,7 +1265,8 @@ describe("HTTP transport toolset selection", () => {
       commandId: "3001",
       attemptedAt: Date.now(),
       mediaId: 12,
-      episodeIds: [1003],
+      kind: "series",
+      unitIds: [1003],
     });
 
     const status = await harness.call(1, "tools/call", {
@@ -1345,7 +1346,8 @@ describe("HTTP transport toolset selection", () => {
       application: "sonarr",
       attemptedAt: state.clock.now(),
       mediaId: 12,
-      episodeIds: [],
+      kind: "series",
+      unitIds: [],
     });
 
     const status = await harness.call(1, "tools/call", {

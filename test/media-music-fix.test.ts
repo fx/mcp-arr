@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
-import { downloadReasons, uncertainHoldMs } from "../src/tools/media/downloads.js";
+import {
+  downloadReasons,
+  uncertainCommandWindowMs,
+  uncertainHoldMs,
+} from "../src/tools/media/downloads.js";
 import { notInLibraryError } from "../src/tools/media/errors.js";
 import { type DeclaredFixResult, fixReasons, fixTitle } from "../src/tools/media/fix.js";
 import {
@@ -49,6 +53,74 @@ function queueRow(
     title: `Example Title ${String(id)}`,
     protocol: "UsenetDownloadProtocol",
   };
+}
+
+/** The album's selected release, and the one it does not select. */
+const selected = 195;
+const other = 196;
+
+/** The file a download holds for one track of the album, as a manual-import row. */
+function scanRow(
+  track: number,
+  options: { release?: number; album?: number | null; context?: boolean } = {},
+): Row {
+  const held = options.context === true;
+  const release = options.release ?? selected;
+  return {
+    id: 800_100 + track,
+    path: `/media/example/${held ? "example-artist" : "example-download-1"}/example-${String(track)}.flac`,
+    name: `example-${String(track)}.flac`,
+    size: 1_000 * track,
+    artist: { id: artistId },
+    album: options.album === null ? null : { id: options.album ?? albumId },
+    albumReleaseId: release,
+    // Each release numbers its own tracks, as the stub's track read does.
+    tracks: [{ id: 1070 + track + (release - selected) * 100 }],
+    quality: {
+      quality: { id: 6, name: "FLAC" },
+      revision: { version: 1, real: 0, isRepack: false },
+    },
+    downloadId: held ? null : "example-download-1",
+    rejections: [],
+    additionalFile: held,
+    replaceExistingFiles: false,
+    disableReleaseSwitching: false,
+  };
+}
+
+/** Lidarr's reprocess, re-deciding each sent row as it was sent, with no rejection. */
+function redecide(scan: readonly Row[], sent: readonly Row[]): readonly Row[] {
+  return sent.map((element) => ({
+    ...scan.find((candidate) => candidate.path === element.path),
+    path: element.path,
+    artist: { id: element.artistId },
+    album: { id: element.albumId },
+    albumReleaseId: element.albumReleaseId,
+    tracks: (element.trackIds as number[]).map((id) => ({ id })),
+    rejections: [],
+    additionalFile: false,
+  }));
+}
+
+/** A track read: each release's ten tracks, or the tracks named, each held or not. */
+function tracksOf(query: URLSearchParams, held: readonly number[]): readonly Row[] {
+  const release = Number(query.get("albumReleaseId"));
+  const ids = query.has("trackIds")
+    ? query.getAll("trackIds").map(Number)
+    : Array.from({ length: 10 }, (_, index) => 1071 + (release - selected) * 100 + index);
+  return ids.map((id) => ({
+    id,
+    albumId,
+    hasFile: held.includes(id),
+    trackFileId: held.includes(id) ? 5_000 + id : 0,
+  }));
+}
+
+/** What a scan of one download answers: its own rows carry it, context rows none. */
+function scanOf(rows: readonly Row[], download: string | null): readonly Row[] {
+  return download === null
+    ? []
+    : rows.map((row) => (row.additionalFile === true ? row : { ...row, downloadId: download }));
 }
 
 interface Staged {
@@ -315,16 +387,17 @@ describe("media_fix for an album", () => {
 
   it.each([
     ["has failed", { trackedDownloadState: "importFailed" }, "importFailed"],
-    ["is blocked", { trackedDownloadState: "importBlocked" }, "importByHand"],
+    ["is blocked", { trackedDownloadState: "importBlocked" }, "noFiles"],
     [
       "is pending with a warning",
       { trackedDownloadState: "importPending", trackedDownloadStatus: "warning" },
-      "importByHand",
+      "noFiles",
     ],
   ] as const)(
     "leaves a download whose import %s to a person even where it reads as failed too",
     async (_case, fields, reason) => {
       staged.queue = [{ ...queueRow(501), ...fields, status: "failed" }];
+      instance.answerRead("manualimport", () => []);
       const result = await fix();
 
       expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
@@ -382,15 +455,6 @@ describe("media_fix for an album", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("leaves a blocked import to a person, scanning nothing", async () => {
-    staged.queue = [queueRow(501, { state: "importBlocked" })];
-    const result = await fix();
-
-    expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.importByHand }]);
-    expect(instance.requests.some((request) => request.route === "manualimport")).toBe(false);
-    expect(writes()).toEqual([]);
-  });
-
   it("acts on none of another album's downloads of the same artist", async () => {
     staged.queue = [queueRow(501, { album: 65 })];
     const result = await fix();
@@ -414,6 +478,383 @@ describe("media_fix for an album", () => {
     expect(result.errors).toEqual([notInLibraryError("album")]);
     expect(result.downloads).toBeUndefined();
     expect(instance.requests.some((request) => request.route.startsWith("queue"))).toBe(false);
+  });
+});
+
+describe("media_fix importing an album", () => {
+  const blocked = () => queueRow(501, { state: "importBlocked" });
+  const sent = (method: string, route: string) =>
+    instance.requests.filter((request) => request.method === method && request.route === route);
+
+  let scan: readonly Row[];
+  let held: number[];
+  beforeEach(() => {
+    staged.queue = [blocked()];
+    held = [1071, 1072];
+    scan = [
+      scanRow(1, { context: true }),
+      scanRow(2, { context: true }),
+      scanRow(3),
+      scanRow(4),
+      scanRow(5),
+    ];
+    instance.answerRead("manualimport", (query) => scanOf(scan, query.get("downloadId")));
+    instance.answerRead("track", (query) => tracksOf(query, held));
+    instance.answerRead("diskspace", () => [
+      { path: "/media/example", freeSpace: 1e12, totalSpace: 2e12 },
+    ]);
+    instance.answerReprocess((rows) => redecide(scan, rows));
+  });
+
+  it("imports only missing tracks 3 to 5, preserving existing tracks 1 and 2 throughout", async () => {
+    const result = await fix();
+
+    expect(outcomes(result)).toEqual([{ action: "import_started" }]);
+    const scans = sent("GET", "manualimport");
+    const reprocesses = sent("POST", "manualimport");
+    const [command] = sent("POST", "command");
+    expect(scans).toHaveLength(3);
+    expect(sent("GET", "queue")).toHaveLength(2);
+    expect(instance.requests.slice(-3).map(({ method, route }) => `${method} ${route}`)).toEqual([
+      "GET queue",
+      "POST manualimport",
+      "POST command",
+    ]);
+    expect(reprocesses).toHaveLength(2);
+    expect(reprocesses[0]?.body).toEqual(reprocesses[1]?.body);
+    expect((reprocesses[1]?.body as Row[]).map((row) => row.trackIds)).toEqual([
+      [1073],
+      [1074],
+      [1075],
+    ]);
+    expect(
+      instance.requests.some((request) =>
+        JSON.stringify(request).includes('"disableReleaseSwitching":true'),
+      ),
+    ).toBe(false);
+    for (const scan of scans) {
+      expect(scan.query.disableReleaseSwitching).not.toBe("true");
+      expect(scan.query.replaceExistingFiles).toBe("false");
+    }
+    for (const element of reprocesses.flatMap((request) => request.body as Row[])) {
+      expect(element).toMatchObject({
+        replaceExistingFiles: false,
+        disableReleaseSwitching: false,
+      });
+    }
+    expect(command?.body).toMatchObject({ name: "ManualImport", replaceExistingFiles: false });
+    expect((command?.body as Row).files).toEqual(reprocesses[1]?.body);
+  });
+
+  it.each([
+    [
+      "changes a file's release",
+      (rows: readonly Row[]) => rows.map((row) => ({ ...row, albumReleaseId: other })),
+      "mappingChanged",
+    ],
+    [
+      "changes a file's track",
+      (rows: readonly Row[]) =>
+        rows.map((row, index) => (index === 1 ? { ...row, tracks: [{ id: 1077 }] } : row)),
+      "mappingChanged",
+    ],
+    ["omits a file", (rows: readonly Row[]) => rows.slice(1), "changed"],
+    ["adds a file", (rows: readonly Row[]) => [...rows, scanRow(6)], "changed"],
+  ] as const)(
+    "imports nothing when the reprocess before the command %s",
+    async (_case, change, reason) => {
+      // The reprocess that confirms the remedy answers as sent; the one the
+      // sender makes immediately before the command does not.
+      instance.answerReprocess((rows) => {
+        const decided = redecide(scan, rows);
+        return sent("POST", "manualimport").length === 2 ? change(decided) : decided;
+      });
+      const result = await fix();
+
+      expect(sent("POST", "manualimport")).toHaveLength(2);
+      expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
+      expect(sent("POST", "command")).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["a mapped track already has a file", [scanRow(1)], "trackHasFile"],
+    ["a track is missing from the release", [scanRow(11)], "tracksUnknown"],
+    ["the release is not selected", [scanRow(3, { release: other })], "otherRelease"],
+    ["another album is named", [scanRow(3), scanRow(4, { album: 65 })], "otherTitle"],
+    ["a file has no path", [{ ...scanRow(3), path: null }], "unidentifiedFiles"],
+    ["a file has no size", [{ ...scanRow(3), size: null }], "unverifiedSpace"],
+    ["the scan is too large", Array.from({ length: 51 }, (_, i) => scanRow(i + 1)), "tooManyFiles"],
+    [
+      "a file is rejected",
+      [{ ...scanRow(3), rejections: [{ reason: "Rejected", type: "permanent" }] }],
+      "refused",
+    ],
+  ] as const)("imports nothing when %s", async (_case, rows, reason) => {
+    scan = rows;
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it.each([
+    [
+      "insufficient space for the combined files",
+      [{ path: "/media/example", freeSpace: 11999 }],
+      "noSpace",
+    ],
+    ["no confirmed free space", [], "unverifiedSpace"],
+  ] as const)("refuses an album with %s", async (_case, disks, reason) => {
+    instance.answerRead("diskspace", () => disks);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("does not import an album with too many releases to check", async () => {
+    instance.patchAlbum(albumId, {
+      releases: Array.from({ length: 26 }, (_, index) => ({
+        id: selected + index,
+        monitored: index === 0,
+      })),
+    });
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.tooManyReleases },
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("leaves a download alone while another is importing into the album", async () => {
+    staged.queue.push(queueRow(502, { download: "example-download-2", state: "importing" }));
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.albumImporting },
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("refuses to correct a changed scan when a reprocess would accept the old mapping", async () => {
+    instance.onRequest(({ route }) => {
+      if (route === "diskspace") {
+        scan = scan.map((file) => ({ ...file, album: { id: 65 } }));
+      }
+    });
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+    expect(sent("POST", "manualimport")).toHaveLength(1);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  // Stage a change while the sender is walking the album's releases. The
+  // earlier confirmation and all three scans have already succeeded.
+  function duringFinalTrackRead(change: () => void) {
+    instance.onRequest(({ route }) => {
+      if (route === "track" && sent("GET", "manualimport").length === 3) {
+        change();
+      }
+    });
+  }
+
+  it("withholds the command when the mapping changes during the final track reads", async () => {
+    duringFinalTrackRead(() => {
+      instance.answerReprocess((rows) =>
+        redecide(scan, rows).map((row) => ({ ...row, tracks: [{ id: 1078 }] })),
+      );
+    });
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.mappingChanged },
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("rechecks the selected release after reading tracks for all releases", async () => {
+    duringFinalTrackRead(() => {
+      instance.patchAlbum(albumId, {
+        releases: [
+          { id: selected, monitored: false },
+          { id: other, monitored: true },
+        ],
+      });
+    });
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a row of another artist sharing the download",
+      queueRow(502, { artist: 18, album: 65 }),
+      "severalEntries",
+    ],
+    [
+      "another download importing into this album",
+      queueRow(502, { download: "example-download-2", state: "importing" }),
+      "albumImporting",
+    ],
+    ["an incomplete snapshot", undefined, "extentUnread"],
+  ] as const)(
+    "rechecks the whole queue before dispatch and refuses %s",
+    async (_case, extra, reason) => {
+      duringFinalTrackRead(() => {
+        if (extra === undefined) {
+          staged.total = () => 5001;
+        } else {
+          staged.snapshot = () => [blocked(), extra];
+        }
+      });
+      expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
+      expect(sent("POST", "command")).toEqual([]);
+      expect(claims.size).toBe(0);
+    },
+  );
+
+  it("refuses to act on a recovered download in the final queue read", async () => {
+    duringFinalTrackRead(() => {
+      staged.snapshot = () => [queueRow(501, { state: "importing" })];
+    });
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.stateChanged },
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("refuses a competing import seen only by the last scan's focused queue read", async () => {
+    instance.answerRead("queue/details", () =>
+      sent("GET", "queue/details").length === 5
+        ? [blocked(), queueRow(502, { download: "example-download-2", state: "importing" })]
+        : staged.queue,
+    );
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+    expect(sent("GET", "manualimport")).toHaveLength(2);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("ignores unrelated imports and unrelated malformed states in fresh queue reads", async () => {
+    instance.onRequest(({ route }) => {
+      if (route === "diskspace") {
+        staged.queue.push(
+          queueRow(502, { album: 65, download: "example-download-2", state: "importing" }),
+        );
+        staged.snapshot = () => [
+          ...staged.queue,
+          {
+            ...queueRow(503, { artist: 18, album: 66, download: "example-download-3" }),
+            trackedDownloadState: 42,
+          },
+        ];
+      }
+    });
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    expect(writes()).toEqual(["POST command"]);
+  });
+
+  it("rechecks tracks just before sending", async () => {
+    instance.onRequest(({ route }) => {
+      if (route === "diskspace") {
+        held.push(1075);
+      }
+    });
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it.each([
+    ["a file of another album", scanRow(6, { album: 65 })],
+    ["a file of no album", scanRow(6, { album: null })],
+    ["a pathless file of another album", { ...scanRow(6, { album: 65 }), path: null }],
+    ["a pathless file of no album", { ...scanRow(6, { album: null }), path: null }],
+  ] as const)("refuses a download which gains %s before sending", async (_case, extra) => {
+    instance.onRequest(({ route }) => {
+      if (route === "diskspace") {
+        scan = [...scan, extra];
+      }
+    });
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it.each([
+    ["album", { albumId: 65 }, 3],
+    ["tracked state", { trackedDownloadState: "importing" }, 4],
+    ["status", { status: "downloading" }, 5],
+    ["tracked status", { trackedDownloadStatus: "ok" }, 5],
+    ["download", { downloadId: "example-download-2" }, 4],
+    ["download spelling", { downloadId: "example-download-1 " }, 5],
+    ["artist", { artistId: undefined }, 5],
+  ] as const)("refuses a change of %s at the scan's queue read", async (_case, fields, ordinal) => {
+    instance.answerRead("queue/details", () =>
+      sent("GET", "queue/details").length >= ordinal ? [{ ...blocked(), ...fields }] : staged.queue,
+    );
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+    expect(sent("GET", "manualimport")).toHaveLength(ordinal - 3);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("reports a failed final reprocess without leaking details or holding the claim", async () => {
+    instance.onRequest(({ method, route }) => {
+      if (route === "manualimport" && method === "POST" && sent(method, route).length === 2) {
+        instance.fail({
+          method,
+          route,
+          status: 500,
+          body: { message: `/media/example/example-download-1 ${instance.apiKey}` },
+          times: 1,
+        });
+      }
+    });
+    const result = await fix();
+    expect(outcomes(result)).toEqual([{ action: "none", reason: fixReasons.requestFailed }]);
+    expect(result.errors).toHaveLength(1);
+    for (const term of ["/media/example", "example-download", instance.apiKey]) {
+      expect(JSON.stringify(result)).not.toContain(term);
+    }
+    expect(sent("POST", "command")).toEqual([]);
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+  });
+
+  it("starts only one import across concurrent and repeated calls", async () => {
+    const both = await Promise.all([fix(), fix()]);
+    expect(both.map(outcomes)).toEqual(
+      expect.arrayContaining([
+        [{ action: "import_started" }],
+        [{ action: "none", reason: fixReasons.alreadyFixing }],
+      ]),
+    );
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(writes()).toEqual(["POST command"]);
+  });
+
+  it("starts the uncertainty window at command dispatch, after a long final validation", async () => {
+    instance.answerReprocess((rows) => {
+      if (sent("POST", "manualimport").length === 2) {
+        clock.advance(uncertainCommandWindowMs);
+      }
+      return redecide(scan, rows);
+    });
+    instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+    instance.replaceCommands([]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(sent("GET", "command")).toHaveLength(0);
+    expect(sent("POST", "command")).toHaveLength(1);
+    clock.advance(uncertainCommandWindowMs);
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+  });
+
+  it("keeps a lost import while its queue entry is listed without an id", async () => {
+    instance.loseWriteAnswers(true);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    staged.queue = [{ ...blocked(), downloadId: null }];
+    await fix();
+    expect(claims.pending()).toHaveLength(1);
+  });
+
+  it("reports a later failure alongside a successful import", async () => {
+    staged.queue = [blocked(), queueRow(502, { download: "example-download-2" })];
+    instance.fail({ method: "DELETE", route: "queue/502", status: 500, body: {} });
+    const result = await fix();
+    expect(outcomes(result)).toEqual([
+      { action: "import_started" },
+      { action: "none", reason: fixReasons.replaceUncertain },
+    ]);
+    expect(result.errors).toHaveLength(1);
+    expect(writes()).toEqual(["POST command"]);
   });
 });
 

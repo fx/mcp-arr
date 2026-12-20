@@ -206,7 +206,8 @@ describe("media_status for one title", () => {
       commandId: "7001",
       attemptedAt: clock.now(),
       mediaId: 12,
-      episodeIds: [1003],
+      kind: "series",
+      unitIds: [1003],
     });
     instances
       .state("sonarr")
