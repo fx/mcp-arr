@@ -36,6 +36,12 @@ describe("music write destinations", () => {
     ["its parent artist even in a new folder", removeAlbum, { ...artist, path: "/new" }, "files"],
     ["a different album under its existing artist", removeAlbum, sibling, undefined],
     [
+      "a sibling album when its existing artist has no known folder",
+      removeAlbum,
+      { ...sibling, path: null, root: "/new" },
+      undefined,
+    ],
+    [
       "a different album creating the same artist in a new folder",
       removeAlbum,
       { ...sibling, createsArtist: true, path: "/new" },
@@ -125,6 +131,18 @@ describe("music write destinations", () => {
       "a generated folder under a separate root",
       removeArtist,
       { artistKey: otherKey, path: undefined, root: "/new" },
+      undefined,
+    ],
+    [
+      "an album with a separate root but no known folder for its existing artist",
+      removeArtist,
+      { ...album, artistKey: otherKey, path: null, root: "/new" },
+      "folder",
+    ],
+    [
+      "an album creating its artist under a separate root",
+      removeArtist,
+      { ...album, artistKey: otherKey, createsArtist: true, path: null, root: "/new" },
       undefined,
     ],
     [

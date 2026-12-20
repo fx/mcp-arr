@@ -123,8 +123,8 @@ export type FileDeletion =
 
 type AddDestination = {
   readonly artistKey: string;
-  /** The artist folder, or the entire root if Lidarr will generate the name. */
   readonly path: unknown;
+  /** Only a new artist's generated folder is known to be under this root. */
   readonly root?: unknown;
 } & (
   | { readonly albumKey?: never; readonly createsArtist?: never }
@@ -241,15 +241,15 @@ export async function withTitleWrite<T>(
       }
       return false;
     },
-    reserveAdd({ artistKey, albumKey, createsArtist, path, root }) {
+    reserveAdd({ artistKey, albumKey, createsArtist = true, path, root }) {
       if (write.completedDeletions.size >= historyLimit) return "folder";
-      const generated =
+      const missingPath =
         path === undefined || path === null || (typeof path === "string" && path.trim() === "");
       const add = {
         artistKey,
         albumKey,
-        createsArtist: createsArtist ?? true,
-        folder: parseFolder(generated ? root : path),
+        createsArtist,
+        folder: parseFolder(createsArtist && missingPath ? root : path),
       };
       for (const deletion of overlappingDeletions()) {
         const reason = conflict(deletion, add);
