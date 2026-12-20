@@ -99,18 +99,24 @@ export type FileDeletion =
       readonly filePaths: readonly unknown[];
     };
 
-interface AddDestination {
+type AddDestination = {
   readonly artistKey: string;
-  readonly albumKey?: string;
   /** The artist folder, or the entire root if Lidarr will generate the name. */
   readonly path: unknown;
   readonly root?: unknown;
-}
+} & (
+  | { readonly albumKey?: never; readonly createsArtist?: never }
+  | { readonly albumKey: string; readonly createsArtist: boolean }
+);
 
 interface ReservedDestination {
   readonly artistKey: string;
   readonly albumKey: string | undefined;
   readonly folder: Folder | undefined;
+}
+
+interface ReservedAdd extends ReservedDestination {
+  readonly createsArtist: boolean;
 }
 
 type Conflict = "files" | "folder";
@@ -130,12 +136,13 @@ function deletionFolder(deletion: FileDeletion): Folder | undefined {
   return folder;
 }
 
-function conflict(deletion: ReservedDestination, add: ReservedDestination): Conflict | undefined {
-  // An album add targets only that album, even if its metadata now names
-  // another artist. An artist add can search the entire discography, including
-  // an album formerly filed under a different artist in the same folder.
-  if (deletion.albumKey !== undefined && add.albumKey !== undefined) {
-    return deletion.albumKey === add.albumKey ? "files" : undefined;
+function conflict(deletion: ReservedDestination, add: ReservedAdd): Conflict | undefined {
+  if (deletion.albumKey !== undefined) {
+    // The same album can move to another artist. A different album is
+    // independent only under an existing artist: a new artist's first
+    // refresh can recreate other albums admitted by its metadata profile.
+    if (deletion.albumKey === add.albumKey) return "files";
+    if (!add.createsArtist) return undefined;
   }
   if (deletion.artistKey === add.artistKey || foldersOverlap(deletion.folder, add.folder)) {
     return deletion.albumKey === undefined ? "folder" : "files";
@@ -171,8 +178,8 @@ export interface TitleWrite {
 const historyLimit = 64;
 
 interface ActiveWrite {
-  destination?: ReservedDestination;
-  addsSinceRead?: Set<ReservedDestination>;
+  destination?: ReservedAdd;
+  addsSinceRead?: Set<ReservedAdd>;
   readonly deletingFiles: Map<FileDeletion, ReservedDestination>;
   readonly completedDeletions: Set<ReservedDestination>;
   readonly parents: Set<string>;
@@ -212,11 +219,16 @@ export async function withTitleWrite<T>(
       }
       return false;
     },
-    reserveAdd({ artistKey, albumKey, path, root }) {
+    reserveAdd({ artistKey, albumKey, createsArtist, path, root }) {
       if (write.completedDeletions.size >= historyLimit) return "folder";
       const generated =
         path === undefined || path === null || (typeof path === "string" && path.trim() === "");
-      const add = { artistKey, albumKey, folder: parseFolder(generated ? root : path) };
+      const add = {
+        artistKey,
+        albumKey,
+        createsArtist: createsArtist ?? true,
+        folder: parseFolder(generated ? root : path),
+      };
       for (const deletion of overlappingDeletions()) {
         const reason = conflict(deletion, add);
         if (reason) return reason;

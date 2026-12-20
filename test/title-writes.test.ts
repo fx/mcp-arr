@@ -12,8 +12,8 @@ const artistKey = titleLockKey("artist", "a");
 const albumKey = titleLockKey("album", "b");
 const otherKey = titleLockKey("artist", "c");
 const artist = { artistKey, path: "/music/artist" };
-const album = { ...artist, albumKey };
-const sibling = { ...artist, albumKey: titleLockKey("album", "d") };
+const album = { ...artist, albumKey, createsArtist: false };
+const sibling = { ...album, albumKey: titleLockKey("album", "d") };
 const other = { artistKey: otherKey, path: "/music/artist2" };
 const removeAlbum = {
   artistKey,
@@ -26,9 +26,33 @@ const removeArtist = { artistKey, folder: artist.path };
 describe("music write destinations", () => {
   it.each([
     ["the deleted album", removeAlbum, album, "files"],
-    ["the deleted album under another artist", removeAlbum, { ...other, albumKey }, "files"],
+    ["the deleted album under another artist", removeAlbum, { ...album, ...other }, "files"],
+    [
+      "the deleted album creating another artist",
+      removeAlbum,
+      { ...album, ...other, createsArtist: true },
+      "files",
+    ],
     ["its parent artist even in a new folder", removeAlbum, { ...artist, path: "/new" }, "files"],
-    ["a different album under its artist", removeAlbum, sibling, undefined],
+    ["a different album under its existing artist", removeAlbum, sibling, undefined],
+    [
+      "a different album creating the same artist in a new folder",
+      removeAlbum,
+      { ...sibling, createsArtist: true, path: "/new" },
+      "files",
+    ],
+    [
+      "a different album creating another artist in the same folder",
+      removeAlbum,
+      { ...sibling, createsArtist: true, artistKey: otherKey },
+      "files",
+    ],
+    [
+      "a different album creating another artist in a separate folder",
+      removeAlbum,
+      { ...sibling, ...other, createsArtist: true },
+      undefined,
+    ],
     ["a different artist", removeAlbum, other, undefined],
     [
       "a new parent using an album's old track location",
@@ -74,7 +98,7 @@ describe("music write destinations", () => {
     ],
     ["a new parent with unknown album location", { ...removeAlbum, folder: null }, other, "files"],
     [
-      "a different album under a new parent in the same folder",
+      "a different album under another existing parent in the same folder",
       removeAlbum,
       { ...sibling, artistKey: otherKey },
       undefined,
@@ -191,20 +215,26 @@ describe("music write destinations", () => {
     });
   });
 
-  it("invalidates a deletion read when an artist add settles during validation", async () => {
-    const locks = createTitleLocks();
-    await withTitleWrite(locks, async (remove) => {
-      expect(remove.reserveDeletion(removeAlbum)).toBe(false);
-      remove.beginDeletionRead();
-      await withTitleWrite(locks, async (add) => {
-        expect(add.reserveAdd(artist)).toBeUndefined();
+  it.each([
+    ["artist", artist],
+    ["album", { ...sibling, createsArtist: true }],
+  ] as const)(
+    "invalidates a deletion read when an %s add creates its artist during validation",
+    async (_, destination) => {
+      const locks = createTitleLocks();
+      await withTitleWrite(locks, async (remove) => {
+        expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+        remove.beginDeletionRead();
+        await withTitleWrite(locks, async (add) => {
+          expect(add.reserveAdd(destination)).toBeUndefined();
+        });
+        expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+        // After retaking claims, a fresh read sees what the add left.
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeAlbum)).toBe(true);
       });
-      expect(remove.reserveDeletion(removeAlbum)).toBe(false);
-      // After retaking claims, a fresh read sees what the add left.
-      remove.beginDeletionRead();
-      expect(remove.reserveDeletion(removeAlbum)).toBe(true);
-    });
-  });
+    },
+  );
 
   it("releases a refused add without invalidating the deletion read", async () => {
     const locks = createTitleLocks();
