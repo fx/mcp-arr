@@ -229,6 +229,25 @@ describe("music write destinations", () => {
     expect(result).toEqual({ conflict: "files" });
   });
 
+  it("invalidates a deletion read when an overlapping add loses its response", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      remove.beginDeletionRead();
+      await expect(
+        withTitleWrite(locks, async (add) => {
+          expect(add.reserveAdd(album)).toBeUndefined();
+          throw new Error("lost");
+        }),
+      ).rejects.toThrow("lost");
+      expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(removeAlbum)).toBe(true);
+    });
+    await withTitleWrite(locks, async (retry) => {
+      expect(retry.reserveAdd(album)).toBeUndefined();
+    });
+  });
+
   it("releases a refused add without invalidating the deletion read", async () => {
     const locks = createTitleLocks();
     await withTitleWrite(locks, async (remove) => {
