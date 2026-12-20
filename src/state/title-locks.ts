@@ -40,6 +40,66 @@ export function titleLockKey(kind: string, id: MetadataId): string {
   return `${kind}:${canonicalMetadataId(id)}`;
 }
 
+export interface Folder {
+  readonly drive: string | undefined;
+  readonly prefix: string;
+}
+
+/**
+ * A lexical folder prefix for comparing upstream paths, with a trailing
+ * separator so /artist and /artist2 are disjoint. The volume may ignore case.
+ * Lower then upper also folds distinct forms like final and ordinary sigma.
+ * Ambiguous spellings have no key. We cannot resolve symlinks, mount
+ * aliases or remote path mappings on the upstream filesystem.
+ */
+export function parseFolder(value: unknown): Folder | undefined {
+  // A volume may ignore characters such as the zero-width non-joiner.
+  if (
+    typeof value !== "string" ||
+    /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
+  ) {
+    return undefined;
+  }
+  // A UNC share can also be the current volume for a rooted path, and //
+  // can start a POSIX path. Neither spelling proves separation here.
+  if (value.startsWith("//") || (value.startsWith("/") && value.includes("\\"))) return undefined;
+  const path = value.replaceAll("\\", "/");
+  const drive = /^[A-Za-z]:\//u.test(path) ? path.slice(0, 2).toUpperCase() : undefined;
+  if (!drive && !value.startsWith("/")) return undefined;
+
+  const parts = path.slice(drive ? 3 : 1).split("/");
+  const folders: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (folders.length === 0) return undefined;
+      folders.pop();
+      continue;
+    }
+    // Even a path without a drive can be Windows-rooted. Refuse namespaces,
+    // streams, short names, trimmed suffixes and reserved devices.
+    if (/[?:*<>|"]|~\d|[.\s]$/u.test(part)) return undefined;
+    if (/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/iu.test(part)) {
+      return undefined;
+    }
+    folders.push(part);
+  }
+  const prefix = ["", ...folders, ""].join("/");
+  return { drive, prefix: prefix.normalize().toLowerCase().toUpperCase().normalize() };
+}
+
+/** A conservative path key. The current drive can be omitted in a rooted path. */
+export function folderPrefix(value: unknown): string | undefined {
+  return parseFolder(value)?.prefix;
+}
+
+/** Unknown paths may overlap anything. Only explicit drives can prove a drive mismatch. */
+export function foldersOverlap(left: Folder | undefined, right: Folder | undefined): boolean {
+  if (!left || !right) return true;
+  if (left.drive && right.drive && left.drive !== right.drive) return false;
+  return left.prefix.startsWith(right.prefix) || right.prefix.startsWith(left.prefix);
+}
+
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
 
