@@ -1,5 +1,7 @@
+import { posix } from "node:path";
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
+import { UpstreamError } from "../../http/errors.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import type { JudgedDownload } from "../activity/media.js";
@@ -18,6 +20,7 @@ import {
   candidateRowsSchema,
   contextRows,
   decidedAlbumRow,
+  fileIdentity,
   type ImportScanContext,
   importFileFields,
   isContextRow,
@@ -32,12 +35,13 @@ import {
   type UpstreamMappingPatch,
 } from "./candidates.js";
 import type { ImportMode } from "./execute.js";
-import type {
-  ImportAlbumGroup,
-  ImportCandidate,
-  ImportContextRow,
-  QualityRevision,
-  SelectedMapping,
+import {
+  type ImportAlbumGroup,
+  type ImportCandidate,
+  type ImportContextRow,
+  isRecordIdentifier,
+  type QualityRevision,
+  type SelectedMapping,
 } from "./model.js";
 
 /**
@@ -308,7 +312,11 @@ export interface AlbumImportOptions {
 }
 
 export type AlbumValidation =
-  | { readonly status: "ok"; readonly members: readonly ValidatedAlbumMember[] }
+  | {
+      readonly status: "ok";
+      readonly members: readonly ValidatedAlbumMember[];
+      readonly sourceFiles: readonly string[];
+    }
   | { readonly status: "refused"; readonly error: ToolError };
 
 function refusal(
@@ -494,6 +502,7 @@ export async function validateAlbumImport(
     }
   }
 
+  const sourceFiles = new Set<string>();
   const validated: ValidatedAlbumMember[] = [];
   for (const group of groups) {
     const prepared: ValidatedAlbumMember[] = [];
@@ -536,6 +545,15 @@ export async function validateAlbumImport(
           "a file of this album changed since it was inspected; inspect it again",
         );
       }
+      // Keep exact path matching for the command. For reservations, err on
+      // the side of contention across equivalent names on a remote filesystem.
+      const source = fileIdentity(
+        posix.normalize(found.path.replaceAll("\\", "/")).normalize("NFC").toLowerCase(),
+      );
+      if (sourceFiles.has(source)) {
+        return refusal(application, "conflict", "two selected paths may name the same file");
+      }
+      sourceFiles.add(source);
       const element = albumElement(found.context, found.row, found.path, member.patch);
       // Automatic imports cannot correct a file whose fresh scan now
       // rejects it or maps it differently, even if a reprocess would accept
@@ -626,7 +644,7 @@ export async function validateAlbumImport(
     }
     validated.push(...prepared);
   }
-  return { status: "ok", members: validated };
+  return { status: "ok", members: validated, sourceFiles: [...sourceFiles] };
 }
 
 /**
@@ -720,6 +738,11 @@ export async function submitAlbumImport(
     route,
     client.carriesConfiguredKey,
   );
+  // A missing record at an invalid id would say nothing about this import.
+  // Report a lost answer so both callers retain their reservations.
+  if (!isRecordIdentifier(Number(accepted.upstreamId))) {
+    throw new UpstreamError("unexpected-response", { application, operation: route });
+  }
   return {
     status: "ok",
     command: {

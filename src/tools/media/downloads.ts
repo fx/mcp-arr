@@ -778,6 +778,9 @@ async function confirmAlbumImport(
   if (validated.status !== "ok") {
     return { ok: false, reason: albumRefusalReason(validated.error.code) };
   }
+  if (!guard.reserve(importFileTargets(application, validated.sourceFiles))) {
+    return { ok: false, reason: downloadReasons.alreadyFixing };
+  }
   let total = 0;
   for (const member of album.members) {
     if (member.sizeBytes === undefined) {
@@ -990,10 +993,18 @@ export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScop
   return ownsDownloads(kind) ? ownRows(title) : undefined;
 }
 
+/** Each source file stays exclusive even across changes of album, artist or download. */
+export function importFileTargets(
+  application: MediaApplication,
+  files: readonly string[],
+): string[] {
+  return files.map((digest) => `${application}\u0000file:${digest}`);
+}
+
 type PendingContext = Pick<MediaContext, "claims" | "clock">;
 
 /**
- * Hold the album exclusively through an explicit import. Sibling imports
+ * Hold the album and its source files through an explicit import. Sibling imports
  * can share the artist folder and the same tracked source.
  * Only contention or exhausted capacity warrants checking pending commands.
  */
@@ -1002,8 +1013,10 @@ export async function reserveImportTarget(
   adapter: ApplicationAdapter,
   target: string,
   shared: readonly string[],
+  files: readonly string[] = [],
 ): Promise<string | undefined> {
   const { claims } = context;
+  const exclusive = [target, ...files];
   const owner = `${target}\u0000import`;
   let attempt = claims.tryClaim(owner);
   const refreshed = attempt !== "claimed";
@@ -1012,7 +1025,7 @@ export async function reserveImportTarget(
       context,
       adapter,
       undefined,
-      attempt === "full" ? undefined : target,
+      attempt === "full" ? undefined : exclusive,
       shared,
     );
     attempt = claims.tryClaim(owner);
@@ -1020,10 +1033,10 @@ export async function reserveImportTarget(
   if (attempt !== "claimed") return undefined;
   let reserved = false;
   try {
-    reserved = claims.tryClaimTargets(owner, [target], shared);
+    reserved = claims.tryClaimTargets(owner, exclusive, shared);
     if (!reserved && !refreshed) {
-      await refreshPending(context, adapter, undefined, target, shared);
-      reserved = claims.tryClaimTargets(owner, [target], shared);
+      await refreshPending(context, adapter, undefined, exclusive, shared);
+      reserved = claims.tryClaimTargets(owner, exclusive, shared);
     }
     return reserved ? owner : undefined;
   } finally {
@@ -1274,7 +1287,7 @@ export async function refreshPending(
   context: PendingContext,
   adapter: ApplicationAdapter,
   readSnapshot: QueueSnapshotRead = (activity) => readQueueSnapshot(adapter.client, activity),
-  target?: string,
+  target?: string | readonly string[],
   shared?: readonly string[],
 ): Promise<void> {
   const { application } = adapter;

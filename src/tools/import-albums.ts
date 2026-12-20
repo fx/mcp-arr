@@ -18,7 +18,7 @@ import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { createToolError, toolErrorForThrown, toolErrorProvesNoEffect } from "./errors.js";
 import { type CandidateReferenceContext, resolveCandidateReference } from "./import-references.js";
 import { projectJob } from "./jobs.js";
-import { importSourceTargets, reserveImportTarget } from "./media/downloads.js";
+import { importFileTargets, importSourceTargets, reserveImportTarget } from "./media/downloads.js";
 import { declaredKindProfiles } from "./media/kinds.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
@@ -64,6 +64,7 @@ export interface AlbumImportContext {
   readonly application: MediaApplication;
   readonly importMode: ImportMode;
   readonly group: AlbumGroupRequest;
+  readonly sourceFiles: readonly string[];
   readonly references: readonly string[];
   readonly album: AlbumPlan;
   readonly tracked: boolean;
@@ -363,6 +364,7 @@ export async function albumImportPreconditions(
     application,
     importMode,
     group: sent,
+    sourceFiles: validation.sourceFiles,
     references: selected.map((candidate) => candidate.reference),
     album: plan,
     tracked: selected.some((candidate) => candidate.retained.sourceKind === "tracked_download"),
@@ -516,8 +518,8 @@ export const albumImportHandler = async (
     };
   }
 
-  // Every validated member belongs to the same album and artist. Reserve
-  // both before the sender revalidates the group, through command completion.
+  // Reserve every selected file alongside the album before the sender
+  // revalidates the group. Disjoint sibling albums may share the download.
   const { clock, downloadClaims: claims } = invocation.state;
   const { application, album } = context;
   const owner = await reserveImportTarget(
@@ -532,6 +534,7 @@ export const albumImportHandler = async (
           : [],
       ),
     ],
+    importFileTargets(application, context.sourceFiles),
   );
   if (owner === undefined) {
     return {
