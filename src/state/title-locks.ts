@@ -40,18 +40,25 @@ export function titleLockKey(kind: string, id: MetadataId): string {
   return `${kind}:${canonicalMetadataId(id)}`;
 }
 
+interface Folder {
+  readonly drive: string | undefined;
+  readonly prefix: string;
+}
+
 /**
  * A lexical folder prefix for comparing upstream paths, with a trailing
  * separator so /artist and /artist2 are disjoint. The volume may ignore case.
  * Lower then upper also folds distinct forms like final and ordinary sigma.
  * Return undefined wherever we cannot establish separation.
  */
-export function folderPrefix(value: unknown): string | undefined {
+function parseFolder(value: unknown): Folder | undefined {
   if (typeof value !== "string" || /\p{Cc}/u.test(value)) return undefined;
+  // Even // can start a POSIX path, where a backslash is a literal character.
+  if (value.startsWith("/") && value.includes("\\")) return undefined;
   const path = value.replaceAll("\\", "/");
   const unc = path.startsWith("//");
-  const drive = /^[A-Za-z]:\//u.test(path);
-  if (!unc && !drive && (!path.startsWith("/") || value.includes("\\"))) return undefined;
+  const drive = /^[A-Za-z]:\//u.test(path) ? path.slice(0, 2).toUpperCase() : undefined;
+  if (!unc && !drive && !value.startsWith("/")) return undefined;
 
   // A forward-slash UNC spelling could also be POSIX. Keep the server and
   // share in the prefix for both, and never resolve .. above a share root.
@@ -70,18 +77,32 @@ export function folderPrefix(value: unknown): string | undefined {
       folders.pop();
       continue;
     }
-    // Windows namespaces, streams, short names and silently trimmed suffixes.
-    if ((unc || drive) && /[?:*<>|"]|~\d|[. ]$/u.test(part)) return undefined;
+    // Even a path without a drive can be Windows-rooted. Refuse namespaces,
+    // streams, short names and silently trimmed suffixes.
+    if (/[?:*<>|"]|~\d|[. ]$/u.test(part)) return undefined;
     folders.push(part);
   }
-  const prefix = [drive ? path.slice(0, 2) : "", ...folders, ""].join("/");
-  return prefix.normalize().toLowerCase().toUpperCase().normalize();
+  const prefix = ["", ...folders, ""].join("/");
+  return { drive, prefix: prefix.normalize().toLowerCase().toUpperCase().normalize() };
 }
 
-/** Title keys use titleLockKey. Only artist deletion can remove a whole tree. */
-export type FileDeletion =
-  | { readonly artistKey: string; readonly albumKey: string; readonly folder?: never }
-  | { readonly artistKey: string; readonly albumKey?: never; readonly folder: unknown };
+/** A conservative path key. The current drive can be omitted in a rooted path. */
+export function folderPrefix(value: unknown): string | undefined {
+  return parseFolder(value)?.prefix;
+}
+
+function foldersOverlap(left: Folder | undefined, right: Folder | undefined): boolean {
+  if (!left || !right) return true;
+  if (left.drive && right.drive && left.drive !== right.drive) return false;
+  return left.prefix.startsWith(right.prefix) || right.prefix.startsWith(left.prefix);
+}
+
+/** Keys use titleLockKey. The folder is the artist's even for an album deletion. */
+export interface FileDeletion {
+  readonly artistKey: string;
+  readonly albumKey?: string;
+  readonly folder: unknown;
+}
 
 interface AddDestination {
   readonly artistKey: string;
@@ -94,30 +115,23 @@ interface AddDestination {
 interface ReservedAdd {
   readonly artistKey: string;
   readonly albumKey: string | undefined;
-  readonly folder: string | undefined;
+  readonly folder: Folder | undefined;
 }
 
 type Conflict = "files" | "folder";
 
 function conflict(deletion: FileDeletion, add: ReservedAdd): Conflict | undefined {
-  if (deletion.albumKey !== undefined) {
-    // An artist add can search the entire discography. An album add only
-    // targets that album, even if its metadata now names a different artist.
-    const affected =
-      add.albumKey === undefined
-        ? deletion.artistKey === add.artistKey
-        : deletion.albumKey === add.albumKey;
-    return affected ? "files" : undefined;
+  // An album add targets only that album, even if its metadata now names
+  // another artist. An artist add can search the entire discography, including
+  // an album formerly filed under a different artist in the same folder.
+  if (deletion.albumKey !== undefined && add.albumKey !== undefined) {
+    return deletion.albumKey === add.albumKey ? "files" : undefined;
   }
-  const removed = folderPrefix(deletion.folder);
   if (
     deletion.artistKey === add.artistKey ||
-    add.folder === undefined ||
-    removed === undefined ||
-    add.folder.startsWith(removed) ||
-    removed.startsWith(add.folder)
+    foldersOverlap(parseFolder(deletion.folder), add.folder)
   ) {
-    return "folder";
+    return deletion.albumKey === undefined ? "folder" : "files";
   }
   return undefined;
 }
@@ -189,7 +203,7 @@ export async function withTitleWrite<T>(
     reserveAdd({ artistKey, albumKey, path, root }) {
       const generated =
         path === undefined || path === null || (typeof path === "string" && path.trim() === "");
-      const add = { artistKey, albumKey, folder: folderPrefix(generated ? root : path) };
+      const add = { artistKey, albumKey, folder: parseFolder(generated ? root : path) };
       for (const deletion of overlappingDeletions()) {
         const reason = conflict(deletion, add);
         if (reason) return reason;

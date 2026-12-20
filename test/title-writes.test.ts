@@ -15,7 +15,7 @@ const artist = { artistKey, path: "/music/artist" };
 const album = { ...artist, albumKey };
 const sibling = { ...artist, albumKey: titleLockKey("album", "d") };
 const other = { artistKey: otherKey, path: "/music/artist2" };
-const removeAlbum = { artistKey, albumKey };
+const removeAlbum = { artistKey, albumKey, folder: artist.path };
 const removeArtist = { artistKey, folder: artist.path };
 
 describe("music write destinations", () => {
@@ -25,6 +25,25 @@ describe("music write destinations", () => {
     ["its parent artist even in a new folder", removeAlbum, { ...artist, path: "/new" }, "files"],
     ["a different album under its artist", removeAlbum, sibling, undefined],
     ["a different artist", removeAlbum, other, undefined],
+    [
+      "a new parent in the deleted album's folder",
+      removeAlbum,
+      { ...other, path: artist.path },
+      "files",
+    ],
+    [
+      "a new parent in a generated folder",
+      removeAlbum,
+      { ...other, path: null, root: "/music" },
+      "files",
+    ],
+    ["a new parent with unknown album location", { ...removeAlbum, folder: null }, other, "files"],
+    [
+      "a different album under a new parent in the same folder",
+      removeAlbum,
+      { ...sibling, artistKey: otherKey },
+      undefined,
+    ],
     ["the deleted artist", removeArtist, { ...artist, path: "/new" }, "folder"],
     ["an album of the deleted artist", removeArtist, album, "folder"],
     ["another artist in the same folder", removeArtist, { ...other, path: artist.path }, "folder"],
@@ -35,6 +54,36 @@ describe("music write destinations", () => {
       "folder",
     ],
     ["another artist in a sibling folder", removeArtist, other, undefined],
+    [
+      "a POSIX backslash in a double-slash path",
+      { artistKey, folder: "/music/artists/A" },
+      { ...other, path: "//music/artists/A/..\\B" },
+      "folder",
+    ],
+    [
+      "a drive omitted by the deletion",
+      removeArtist,
+      { ...other, path: "C:/music/artist" },
+      "folder",
+    ],
+    [
+      "a drive omitted by the add",
+      { artistKey, folder: "C:/music/artist" },
+      { ...other, path: "/music/artist/sub" },
+      "folder",
+    ],
+    [
+      "the same path on separate known drives",
+      { artistKey, folder: "C:/music/artist" },
+      { ...other, path: "D:/music/artist" },
+      undefined,
+    ],
+    [
+      "a different path with an omitted drive",
+      removeArtist,
+      { ...other, path: "D:/music/artist2" },
+      undefined,
+    ],
     ["an unknown destination", removeArtist, { ...other, path: null }, "folder"],
     ["an unknown deleted folder", { artistKey, folder: null }, other, "folder"],
     [
@@ -168,6 +217,7 @@ describe("music write destinations", () => {
 describe("upstream folder prefixes", () => {
   it.each([
     ["/", "/"],
+    ["D:\\music\\artist", "/music/artist"],
     ["/music/./old/../artist//", "/MUSIC/ARTIST/"],
     ["/music/ΟΣ", "/MUSIC/οσ"],
     ["/music/ος", "/MUSIC/οσ"],
@@ -191,6 +241,9 @@ describe("upstream folder prefixes", () => {
     "/bad\0path",
     "/../music",
     "/music\\artist",
+    "//music/artists/A/..\\B",
+    "/music/ARTIST~1",
+    "/music/artist. ",
     "D:music",
     "D:/../music",
     "D:/music/ARTIST~1",
