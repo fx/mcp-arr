@@ -993,6 +993,7 @@ describe("media_fix importing an album", () => {
     instance.replaceCommands([{ id: 77, name: "ManualImport", status: "queued" }]);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
     expect(sent("POST", "command")).toHaveLength(0);
+    expect(result.errors[0]).toMatchObject({ code: "timeout", recoverable: false });
     expect(result.errors[0]?.remediation).toContain("restart");
   });
 
@@ -1001,9 +1002,10 @@ describe("media_fix importing an album", () => {
     async (status) => {
       if (status === "disconnect") instance.loseWriteAnswers(true);
       else instance.fail({ method: "POST", route: "command", status, body: {}, times: 1 });
-      expect(outcomes(await fix())).toEqual([
-        { action: "none", reason: fixReasons.importUncertain },
-      ]);
+      const result = await fix();
+      expect(outcomes(result)).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+      expect(result.errors[0]?.recoverable).toBe(false);
+      expect(result.errors[0]?.remediation).toContain("restart");
       instance.loseWriteAnswers(false);
       instance.replaceCommands([]);
       clock.advance(uncertainHoldMs);
@@ -1012,6 +1014,22 @@ describe("media_fix importing an album", () => {
       expect(sent("GET", "command")).toHaveLength(0);
     },
   );
+
+  it("measures the reply window independently of wall-clock changes", async () => {
+    instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+    instance.replaceCommands([]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+
+    const start = clock.now();
+    clock.set(start + uncertainHoldMs);
+    clock.advance(uncertainCommandWindowMs - 1);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(sent("GET", "command")).toHaveLength(0);
+    clock.set(start - uncertainHoldMs);
+    clock.advance(1);
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    expect(sent("GET", "command")).toHaveLength(1);
+  });
 
   it("waits two minutes from a slow command reply before considering an empty list", async () => {
     instance.onRequest(({ route, method }) => {
@@ -1098,7 +1116,7 @@ describe("media_fix importing an album", () => {
         kind: "album",
         unitIds: [],
         attemptedAt: clock.now(),
-        albumReplyAt: clock.now(),
+        albumReplyAt: clock.elapsedMs(),
       });
     }
     // The last request crosses its window while the first batch reads.

@@ -1231,7 +1231,7 @@ export async function refreshPending(
   };
   // Queue rows can vanish and files appear mid-import. Share a command list
   // only across albums whose reply window had passed before this read began.
-  const cutoff = context.clock.now() - uncertainCommandWindowMs;
+  const cutoff = context.clock.elapsedMs() - uncertainCommandWindowMs;
   let ended: Promise<boolean> | undefined;
   const albumSettled = async (claimed: PendingOutcome) => {
     if (claimed.albumReplyAt === undefined || claimed.albumReplyAt > cutoff) return false;

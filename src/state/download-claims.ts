@@ -53,7 +53,7 @@ export interface PendingOutcome {
   readonly queueItemId?: number | undefined;
   /** When the action was sent, by the context's clock. */
   readonly attemptedAt: number;
-  /** When the album POST answered without a usable id. No reply means no safe retry window. */
+  /** Monotonic milliseconds at the album reply. No reply means no safe retry window. */
   readonly albumReplyAt?: number | undefined;
   /** The library record the download is filed under. */
   readonly mediaId: number;

@@ -146,7 +146,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
           attemptedAt = context.clock.now();
         },
         onReply: () => {
-          albumReplyAt = context.clock.now();
+          albumReplyAt = context.clock.elapsedMs();
         },
       });
     }
@@ -168,6 +168,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
     if ("album" in plan && albumReplyAt === undefined) {
       scope.errors.push({
         ...failure,
+        recoverable: false,
         remediation:
           "This server will hold the album until it restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.",
       });
