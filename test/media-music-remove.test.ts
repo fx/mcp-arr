@@ -132,6 +132,39 @@ describe("artist removal", () => {
     expect(result).not.toHaveProperty("files_deleted");
   });
 
+  it("refuses to delete a merged artist under the old id's claim", async () => {
+    // An unobserved merge. The artist list carries only the current id,
+    // while asking for its old id still resolves the same stored artist.
+    const previous = "abcdefff-0000-4000-8000-000000000083";
+    lidarr.answerRead("artist", (query) =>
+      query.get("mbId") === previous
+        ? lidarr.artists().filter((row) => row.id === 17)
+        : lidarr.artists(),
+    );
+    const result = await removeTitle(context, { kind: "artist", id: previous, deleteFiles: true });
+    expect(result.errors).toMatchObject([{ code: "conflict", recoverable: true }]);
+    expect(result.outcome).toBeUndefined();
+    expect(
+      lidarr.requests
+        .filter((request) => request.route === "artist")
+        .map((request) => request.query),
+    ).toEqual([{}, { mbId: previous }]);
+    expect(writes()).toEqual([]);
+  });
+
+  it("does not confirm a lost deletion by exact absence alone when the id now resolves to a merged artist", async () => {
+    lidarr.loseWriteAnswers(true);
+    lidarr.answerRead("artist", (query) =>
+      query.get("mbId") === artist
+        ? lidarr.artists().filter((row) => row.id === 18)
+        : lidarr.artists(),
+    );
+    const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    expect(result.outcome).toBeUndefined();
+    expect(result.errors).toHaveLength(1);
+    expect(writes()).toMatchObject([{ route: "artist/17" }]);
+  });
+
   it("refuses a library record that names no MusicBrainz id", async () => {
     lidarr.answerRead("artist", () => [{ id: 17, artistName: "Example" }]);
     const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
@@ -157,6 +190,7 @@ describe("album removal", () => {
       ]),
     );
     expect(lidarr.requests.filter((request) => request.route === "trackfile")).toMatchObject([
+      { query: { albumId: "64" } },
       { query: { albumId: "64" } },
     ]);
     expect(writes()).toMatchObject([
@@ -284,6 +318,51 @@ describe("album removal", () => {
     const failed = await removeAlbum(false);
     expect(failed.outcome).toBeUndefined();
     expect(failed.errors).toMatchObject([{ code: "unexpected_response" }]);
+  });
+
+  it.each([true, false])(
+    "leaves an album monitored when files arrive after a listing (initially empty: %s)",
+    async (empty) => {
+      // Simulate an import racing the removal. One or more of the recorded
+      // files appear only after the first listing has been answered.
+      let reads = 0;
+      lidarr.answerRead("trackfile", () => {
+        const current = lidarr.trackFiles().filter((row) => row.albumId === 64);
+        return ++reads === 1 ? (empty ? [] : current.slice(0, -1)) : current;
+      });
+      const failed = await removeAlbum();
+      expect(failed.outcome).toBeUndefined();
+      expect(failed.files_deleted).toBeUndefined();
+      expect(failed.errors).toMatchObject([
+        { code: empty ? "conflict" : "partial_failure", recoverable: true },
+      ]);
+      expect(monitored()).toBe(true);
+      expect(writes().map((request) => request.route)).toEqual(empty ? [] : ["trackfile/bulk"]);
+      const remaining = files();
+      expect(remaining).toHaveLength(empty ? 7 : 1);
+      expect(await removeAlbum()).toMatchObject({
+        outcome: "removed",
+        files_deleted: true,
+        errors: [],
+      });
+      expect(writes().slice(-2)).toMatchObject([
+        { route: "trackfile/bulk", body: { trackFileIds: remaining } },
+        { route: "album/monitor" },
+      ]);
+      expect(files()).toEqual([]);
+    },
+  );
+
+  it("reports partial failure and leaves monitoring alone when the post-delete listing is unreadable", async () => {
+    let reads = 0;
+    lidarr.answerRead("trackfile", () => (++reads === 2 ? [{ id: 404 }] : lidarr.trackFiles()));
+    const failed = await removeAlbum();
+    expect(failed.outcome).toBeUndefined();
+    expect(failed.errors[0]).toMatchObject({ code: "partial_failure", recoverable: true });
+    expect(monitored()).toBe(true);
+    expect(files()).toEqual([]);
+    expect(writes()).toMatchObject([{ route: "trackfile/bulk" }]);
+    expectNoFilesDeleted(await removeAlbum());
   });
 
   it("does not claim a deletion when there were no files", async () => {

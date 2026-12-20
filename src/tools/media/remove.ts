@@ -70,11 +70,31 @@ export async function removeTitle(
       }
       const named = namedTitle(kind, id, resolved.title);
       return resolved.record === undefined
-        ? absent(named)
+        ? confirmAbsence(resolved.adapter, named)
         : deleteTitle(request, named, resolved.adapter, resolved.record, removal.files);
     });
   }
   return removeChild(context, request, removal);
+}
+
+/**
+ * Absence from an exact match is not final for an artist: the bounded
+ * mbId query also resolves old ids merged into another artist's current
+ * one. That artist is held under a different claim. Refuse the request
+ * rather than delete under the old claim or report a false absence.
+ */
+async function confirmAbsence(
+  adapter: ApplicationAdapter,
+  named: Named,
+): Promise<DeclaredRemoveResult> {
+  const { kind, id } = named;
+  const { heldUnmarked } = declaredKindProfiles[kind].library;
+  try {
+    const held = await heldUnmarked?.(adapter.client, [id]);
+    return held?.has(id) ? failed(mediaError(kind, "conflict"), named) : absent(named);
+  } catch (error) {
+    return failed(mediaErrorFor(kind, error), named);
+  }
 }
 
 /** Only a confirmed record removal can have requested background file deletion. */
@@ -96,7 +116,7 @@ async function deleteTitle(
     );
   } catch (error) {
     if (isUpstreamError(error) && error.kind === "not-found") {
-      return absent(named);
+      return confirmAbsence(adapter, named);
     }
     const failure = mediaErrorFor(kind, error);
     if (toolErrorProvesNoEffect(failure.code)) {
@@ -104,7 +124,10 @@ async function deleteTitle(
     }
     // An answer lost after the delete can be confirmed by absence.
     try {
-      if ((await route.library.read(client, id)) !== undefined) {
+      if (
+        (await route.library.read(client, id)) !== undefined ||
+        (await confirmAbsence(adapter, named)).outcome !== "not_in_library"
+      ) {
         return failed(failure, named);
       }
     } catch {
@@ -278,6 +301,21 @@ async function unmonitor(
         }
       }
       return failed(mediaErrorFor(kind, error), named);
+    }
+
+    // Imports do not take this claim. A new file can arrive during a
+    // successful deletion or after an empty listing. Keep monitoring on
+    // until a fresh listing shows no files, so a retry can remove the rest.
+    try {
+      if ((await removal.files(client, record.id)).length > 0) {
+        return failed(mediaError(kind, files.length > 0 ? "partial_failure" : "conflict"), named);
+      }
+    } catch (error) {
+      const failure = mediaErrorFor(kind, error);
+      if (files.length === 0) {
+        return failed(failure, named);
+      }
+      return { ...named, warnings: [], errors: [mediaError(kind, "partial_failure"), failure] };
     }
   }
 
