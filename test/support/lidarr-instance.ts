@@ -96,6 +96,8 @@ export interface LidarrInstance {
    * `apply` with its route and query, as a write it applied.
    */
   answerDelete(route: RegExp, apply: (route: string, query: URLSearchParams) => void): void;
+  /** Re-decides the rows a manual import reprocess sends. */
+  answerReprocess(answer: (sent: readonly Json[]) => unknown): void;
   /**
    * Makes `album/monitor` answer as usual but change only these albums of the
    * ones it names — none, for an empty list — or every one again, for
@@ -175,6 +177,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
   const staged = new Map<string, (query: URLSearchParams) => unknown>();
+  let reprocess: ((sent: readonly Json[]) => unknown) | undefined;
   const deletions: { route: RegExp; apply: (route: string, query: URLSearchParams) => void }[] = [];
   // Well clear of every identifier the recorded fixtures use, so a created
   // record or a started command is always distinguishable from one that was
@@ -431,6 +434,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       return;
     }
 
+    if (method === "POST" && route === "manualimport" && reprocess !== undefined) {
+      send(response, 202, reprocess(Array.isArray(body) ? body.filter(isRecord) : []));
+      return;
+    }
+
     const deletion = deletions.find((candidate) => candidate.route.test(route));
     if (method === "DELETE" && deletion !== undefined) {
       deletion.apply(route, url.searchParams);
@@ -680,6 +688,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     answerRead(route, answer) {
       staged.set(route, answer);
+    },
+    answerReprocess(answer) {
+      reprocess = answer;
     },
     answerDelete(route, apply) {
       deletions.push({ route, apply });

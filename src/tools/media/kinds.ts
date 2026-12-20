@@ -26,6 +26,7 @@ import {
   readEpisodeStates,
   readRecordTitleByExternalId,
   readRecordTitleById,
+  readTrackStates,
 } from "../../adapters/library/titles.js";
 import {
   episodesOf,
@@ -124,28 +125,30 @@ export interface KindLibrary<TId extends TitleId = TitleId> {
 
 /** What a title of a kind is counted, searched, and claimed by. */
 export interface KindUnits {
-  /** The library record one unit is: the movie itself, or an episode. */
+  /** The library record one unit is: the movie itself, an episode or an album. */
   readonly kind: MediaRecordKind;
   /** The units of a title, from its library record: a movie reads nothing more. */
   read(client: UpstreamClient, title: LibraryTitle): Promise<readonly TitleUnit[]>;
   /**
    * Whether the library has a file for each unit of the record with this
-   * library identifier, read from the records themselves; absent where the
-   * record does not say.
+   * library identifier — or, for a kind that imports by track, for each of
+   * these tracks — read from the records themselves; absent where the record
+   * does not say.
    */
   fileStates(
     client: UpstreamClient,
     mediaId: number,
+    unitIds: readonly number[],
   ): Promise<ReadonlyMap<number, boolean | undefined>>;
   /** The vertical resolution of every file the title holds, where the file names one. */
   fileResolutions(client: UpstreamClient, title: LibraryTitle): Promise<readonly number[]>;
   /** The unit one queue row is for, where it names one. */
   ofRow(row: QueueItem): number | undefined;
   /**
-   * The units an import into a record is for, given the episodes its files are
-   * approved for: the movie itself, or those episodes.
+   * The targets an import needs a file check for, given the tracks or episodes
+   * its files are approved for. A movie is its own target.
    */
-  ofImport(mediaId: number, episodeIds: readonly number[]): readonly number[];
+  ofImport(mediaId: number, unitIds: readonly number[]): readonly number[];
   /** The claim key of one unit an import is for, which keeps two imports out of it. */
   claimKey(unitId: number): string;
   /** The search that asks for exactly these units, and nothing else. */
@@ -556,15 +559,13 @@ function musicBrainzIdOf(value: string | undefined): string | undefined {
 /**
  * What the music kinds share: the album is the unit both count and search by,
  * since it is what the application monitors, lists as wanted, searches for,
- * and queues; neither has a label or a quality axis. Which files an import
- * fills is read by the change that serves importing a music download.
+ * and queues; neither has a label or a quality axis. An import fills tracks,
+ * so whether the library has their files is read from those tracks.
  */
-function musicUnits(application: MediaApplication): Omit<KindUnits, "claimKey" | "read"> {
+function musicUnits(): Omit<KindUnits, "claimKey" | "read"> {
   return {
     kind: "album",
-    fileStates: () => {
-      throw new UnservedOperationError(application, "reading a music title's track files");
-    },
+    fileStates: (client, _mediaId, trackIds) => readTrackStates(client, trackIds),
     fileResolutions: async () => [],
     ofRow: (row) => albumOf(row.album),
     ofImport: (_mediaId, trackIds) => trackIds,
@@ -651,7 +652,7 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
       },
     },
     units: {
-      ...musicUnits(profile.application),
+      ...musicUnits(),
       read: async (client, title) =>
         (await readAlbumTitles(client, { artistId: title.id })).map((album) =>
           albumUnit(album, title.monitored),
@@ -713,7 +714,7 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
   },
   library: albumLibrary(profile.application),
   units: {
-    ...musicUnits(profile.application),
+    ...musicUnits(),
     read: async (_client, title) => [albumUnit(title, title.parent?.monitored)],
   },
   // The queue files an album's rows under its artist.
