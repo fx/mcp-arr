@@ -40,6 +40,74 @@ export function titleLockKey(kind: string, id: MetadataId): string {
   return `${kind}:${canonicalMetadataId(id)}`;
 }
 
+/**
+ * A write can begin before it knows which title to claim. From the first
+ * probe through all claim retries, remember the records whose file deletion
+ * overlapped this call. An independent later call inherits none of them.
+ * A child add publishes its parent as soon as the lookup names one so a
+ * removal can queue behind it even during a metadata outage.
+ */
+export interface TitleWrite {
+  /** Keys this selection may be deleting, from dispatch until the last item settles. */
+  readonly deletingFiles: Set<string>;
+  overlapsFileDeletion(key: string): boolean;
+  /** The metadata source and the library can file one child under different parents. */
+  rememberParent(key: string, parentId: string): void;
+}
+
+interface ActiveWrite extends TitleWrite {
+  readonly fileDeletions: Set<string>;
+  readonly parents: Set<string>;
+  childKey?: string;
+}
+
+const active = new WeakMap<TitleLocks, Set<ActiveWrite>>();
+
+export function addingParents(locks: TitleLocks, kind: string, id: MetadataId): string[] {
+  const key = titleLockKey(kind, id);
+  return Array.from(active.get(locks) ?? []).flatMap((write) =>
+    write.childKey === key ? [...write.parents] : [],
+  );
+}
+
+/** Carry the deletion forward for every still-running call, even if the answer was lost. */
+export function noteFileDeletion(locks: TitleLocks, key: string): void {
+  for (const write of active.get(locks) ?? []) write.fileDeletions.add(key);
+}
+
+export async function withTitleWrite<T>(
+  locks: TitleLocks,
+  action: (write: TitleWrite) => Promise<T>,
+): Promise<T> {
+  const writes = active.get(locks) ?? new Set<ActiveWrite>();
+  const write: ActiveWrite = {
+    deletingFiles: new Set(),
+    fileDeletions: new Set(),
+    overlapsFileDeletion(key) {
+      // A deleted album can already resolve to a different artist, and
+      // therefore a different claim, before its DELETE has even answered.
+      for (const other of writes) {
+        if (other.deletingFiles.has(key)) return true;
+      }
+      return this.fileDeletions.has(key);
+    },
+    parents: new Set(),
+    rememberParent(key, parentId) {
+      this.childKey = key;
+      this.parents.add(canonicalMetadataId(parentId));
+    },
+  };
+  active.set(locks, writes);
+  writes.add(write);
+  try {
+    return await action(write);
+  } finally {
+    writes.delete(write);
+    for (const key of write.deletingFiles) noteFileDeletion(locks, key);
+    if (writes.size === 0) active.delete(locks);
+  }
+}
+
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
 

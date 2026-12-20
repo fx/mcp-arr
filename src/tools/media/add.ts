@@ -26,9 +26,11 @@ import type { UpstreamClient } from "../../http/client.js";
 import {
   isUnheld,
   runWithClaims,
+  type TitleWrite,
   titleLockKey,
   type Unheld,
   unheld,
+  withTitleWrite,
 } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
@@ -458,7 +460,9 @@ export async function addTitle(
   if (!canPublishTitleId(context, request.id)) {
     return failed(mediaError(request.kind, "invalid_input"));
   }
-  const { title: upstreamTitle, ...result } = await settleAdd(context, request);
+  const { title: upstreamTitle, ...result } = await withTitleWrite(context.titleLocks, (write) =>
+    settleAdd(context, request, write),
+  );
   const title = upstreamTitle === undefined ? undefined : publishedText(context, upstreamTitle);
   return title === undefined ? result : { ...result, title };
 }
@@ -472,7 +476,11 @@ export async function addTitle(
  * overlapping adds of one new title, or of two records below it, then never
  * both find it absent.
  */
-async function settleAdd(context: MediaContext, request: AddRequest): Promise<DeclaredAddResult> {
+async function settleAdd(
+  context: MediaContext,
+  request: AddRequest,
+  write: TitleWrite,
+): Promise<DeclaredAddResult> {
   const route = declaredKindProfiles[request.kind];
   const served = await kindAdapter(context, request.kind);
   if (!served.ok) {
@@ -480,14 +488,25 @@ async function settleAdd(context: MediaContext, request: AddRequest): Promise<De
   }
   const adapter = served.adapter;
   if (route.add.as === "child") {
-    return addChild(context, adapter, request, route.add.parent);
+    return addChild(context, adapter, request, route.add.parent, write);
   }
   if (!mediaApplicationProfiles[route.application].pendingAddOptions) {
     return addTitleRecord(context, adapter, request);
   }
-  return context.titleLocks.run(titleLockKey(route.add.record, request.id), () =>
-    addTitleRecord(context, adapter, request),
+  const key = titleLockKey(route.add.record, request.id);
+  return context.titleLocks.run(key, async () =>
+    write.overlapsFileDeletion(key)
+      ? folderConflict(request.kind)
+      : addTitleRecord(context, adapter, request),
   );
+}
+
+function folderConflict(kind: DeclaredKind): DeclaredAddResult {
+  return failed({
+    ...mediaError(kind, "conflict"),
+    message: "A concurrent removal may still be deleting this folder.",
+    remediation: "Wait for folder deletion to finish before retrying the add.",
+  });
 }
 
 /**
@@ -611,6 +630,7 @@ async function addChild(
   adapter: ApplicationAdapter,
   request: AddRequest,
   parent: TitleRecordKind,
+  write: TitleWrite,
 ): Promise<DeclaredAddResult> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
@@ -618,9 +638,12 @@ async function addChild(
   if (!first.ok) {
     return failed(first.error);
   }
-  const firstParent = first.value === undefined ? undefined : parentIdOf(route, first.value);
-  const keys = firstParent === undefined ? [] : [titleLockKey(parent, firstParent)];
+  const key = titleLockKey(kind, request.id);
+  const initial = first.value === undefined ? undefined : parentIdOf(route, first.value);
+  if (initial !== undefined) write.rememberParent(key, initial);
+  const keys = initial === undefined ? [] : [titleLockKey(parent, initial)];
   const run = await runWithClaims(context.titleLocks, keys, async (held) => {
+    if (held.some((key) => write.overlapsFileDeletion(key))) return folderConflict(kind);
     const read = await readCandidate(adapter, kind, request.id);
     if (!read.ok) {
       return failed(read.error);
@@ -633,8 +656,9 @@ async function addChild(
     if (parentId === undefined) {
       return failed(mediaError(kind, "unexpected_response"));
     }
+    write.rememberParent(key, parentId);
     const missing = unheld(held, [titleLockKey(parent, parentId)]);
-    return missing ?? decideChild(context, adapter, request, candidate, parentId, held);
+    return missing ?? decideChild(context, adapter, request, candidate, parentId, held, write);
   });
   return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
 }
@@ -660,6 +684,7 @@ async function decideChild(
   candidate: LookupCandidate,
   parentId: string,
   held: readonly string[],
+  write: TitleWrite,
 ): Promise<DeclaredAddResult | Unheld> {
   const kind = request.kind;
   const route = declaredKindProfiles[kind];
@@ -672,7 +697,15 @@ async function decideChild(
   const parentKind = route.add.parent;
   const client = adapter.client;
 
+  const key = titleLockKey(kind, request.id);
   const record = await attempt(kind, () => readChild(adapter, request, candidate));
+  if (write.overlapsFileDeletion(key)) {
+    return failed({
+      ...mediaError(kind, "conflict"),
+      message: "A concurrent removal may still be deleting this album's files.",
+      remediation: "Wait for file deletion to finish before retrying the add.",
+    });
+  }
   if (!record.ok) {
     return failed(record.error);
   }
@@ -689,6 +722,7 @@ async function decideChild(
     if (filed?.externalId === undefined) {
       return failed(mediaError(kind, "unexpected_response"));
     }
+    write.rememberParent(key, filed.externalId);
     const missing = unheld(held, [titleLockKey(parentKind, filed.externalId)]);
     if (missing !== undefined) {
       return missing;
