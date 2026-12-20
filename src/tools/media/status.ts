@@ -748,7 +748,10 @@ export type DeclaredStatusResult = Omit<Declared<StatusResult>, "downloads"> & {
   readonly downloads?: readonly Declared<ReportedDownload>[] | undefined;
 };
 
-/** One title's status. Every read is a GET, and a title not in the library is an answer. */
+/**
+ * One title's status. A blocked album import may need a reprocess to check
+ * its mapping, but only a fix sends an import command.
+ */
 async function titleStatus(
   context: MediaContext,
   kind: DeclaredKind,

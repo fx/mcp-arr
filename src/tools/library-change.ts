@@ -42,13 +42,16 @@ import {
   moveCommandPayload,
   type NamedOption,
   type RenameProposal,
+  readDeletionFile,
   readFileResource,
   readLanguageOptions,
+  readParentFiles,
   readQualityOptions,
   readRenameProposals,
   recordDeletionQuery,
   recordDeletionState,
   recordPathState,
+  recordTitle,
   renameCommandPayload,
   rewriteFileResource,
   startCommand,
@@ -70,6 +73,7 @@ import {
 } from "../adapters/library/model.js";
 import {
   type ChildAddParent,
+  levelOf,
   lookupOf,
   type MediaApplicationProfile,
   type MediaChildAddProfile,
@@ -77,6 +81,8 @@ import {
   modelsSeasons,
 } from "../adapters/media-application.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
+import { isUpstreamError } from "../http/errors.js";
+import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { titleLockKey } from "../state/title-locks.js";
 import {
@@ -216,6 +222,11 @@ interface SelectedItem {
   readonly requestPath?: string | undefined;
   readonly error?: ToolError | undefined;
   readonly warnings?: readonly string[] | undefined;
+  /**
+   * What the item reports once its request has succeeded, and only then: an
+   * outcome a plan must not read as already true.
+   */
+  readonly appliedWarnings?: readonly string[] | undefined;
   /** What this item contributes to the read set, failures included. */
   readonly observation: Readonly<Record<string, unknown>>;
 }
@@ -230,7 +241,14 @@ interface RequestsContext {
   readonly intent: "delete_media" | "delete_file" | "update_file_metadata";
   readonly items: readonly SelectedItem[];
   readonly requests: readonly PendingRequest[];
+  /** Call-level notes the plan and the apply both repeat. */
   readonly warnings: readonly string[];
+  /**
+   * What the plan says its requests will do, where the apply does not repeat
+   * it: a file deletion, which each item whose request succeeded reports for
+   * itself, so a refused request claims nothing.
+   */
+  readonly planWarnings: readonly string[];
   readonly effects: readonly Effect[];
 }
 
@@ -1204,6 +1222,10 @@ function titleIdOf(
  * Every title found settled is also a claim the write must hold, by its
  * metadata identifier, so a title that names none fails the items resting on
  * it: nothing could serialize a write to it with another.
+ *
+ * A deletion or a rename does not race an add's pending actions, so it reads
+ * its titles only for their claims: with `settles` false, a pending title is
+ * not refused and nothing joins the read set.
  */
 interface SettledGuard {
   /** The refusal of one record of a kind, or `undefined` once its title has settled. */
@@ -1214,19 +1236,23 @@ interface SettledGuard {
   observations(): readonly ReadSetObservation[];
   /** The claim key of every title found settled. */
   claims(): readonly string[];
+  /** The failure of a read of one title, where its read failed. */
+  unread(titleId: number): ToolError | undefined;
 }
 
 function settledGuard(
   invocation: OperationInvocation,
   application: MediaApplication,
+  settles = true,
 ): SettledGuard {
   const profile = mediaApplicationProfiles[application];
   const titles = new Map<number, Promise<Resolved<UpstreamResource>>>();
+  const unread = new Map<number, ToolError>();
   const settled = new Map<number, string>();
   let refused: ToolError | undefined;
 
   const accept = (title: UpstreamResource): ToolError | undefined => {
-    if (hasPendingAddOptions(title)) {
+    if (settles && hasPendingAddOptions(title)) {
       refused ??= pendingAddConflict(invocation, profile);
       return refused;
     }
@@ -1262,10 +1288,11 @@ function settledGuard(
         id,
       ).then(
         (value): Resolved<UpstreamResource> => ({ ok: true, value }),
-        (error: unknown): Resolved<UpstreamResource> => ({
-          ok: false,
-          error: toolErrorForThrown(error, application),
-        }),
+        (error: unknown): Resolved<UpstreamResource> => {
+          const failure = toolErrorForThrown(error, application);
+          unread.set(id, failure);
+          return { ok: false, error: failure };
+        },
       );
       titles.set(id, read);
     }
@@ -1284,7 +1311,9 @@ function settledGuard(
       if (titleId === undefined) {
         return conflict(
           invocation,
-          `this record names no ${profile.record.kind}, so whether that ${profile.record.kind} has finished being added cannot be read`,
+          settles
+            ? `this record names no ${profile.record.kind}, so whether that ${profile.record.kind} has finished being added cannot be read`
+            : `this record names no ${profile.record.kind}, so a write to it cannot be serialized with others to that ${profile.record.kind}`,
         );
       }
       const title = await readTitle(titleId);
@@ -1292,11 +1321,12 @@ function settledGuard(
     },
     refusal: () => refused,
     observations: () =>
-      [...settled.keys()].map((id) => ({
+      [...(settles ? settled.keys() : [])].map((id) => ({
         key: `settled:${profile.record.kind}:${id}`,
         value: { pendingAdd: false },
       })),
     claims: () => [...new Set(settled.values())],
+    unread: (titleId) => unread.get(titleId),
   };
 }
 
@@ -1622,8 +1652,16 @@ function itemObservationsFor(
   return items.map((item) => ({ key: `${prefix}:${item.reference}`, value: item.observation }));
 }
 
-function describeSelection(items: readonly SelectedItem[], noun: string): string {
-  return `${items.filter((item) => item.error === undefined).length} ${noun}(s)`;
+/**
+ * Counts each deletion once, however many references name the thing it acts
+ * on; a file-metadata edit counts its references, as it always has.
+ */
+function describeSelection(items: readonly SelectedItem[], noun: string, deletion = true): string {
+  const selected = items.filter((item) => item.error === undefined);
+  const count = deletion
+    ? new Set(selected.map((item) => item.requestPath ?? item.reference)).size
+    : selected.length;
+  return `${count} ${noun}(s)`;
 }
 
 /**
@@ -1861,9 +1899,11 @@ function describeEffects(
  * A season and an episode are parts of a series rather than resources of their
  * own, and a collection is a grouping Radarr keeps for movies it does not own
  * outright, so none of them is something a delete could remove without deciding
- * on the caller's behalf what else went with it.
+ * on the caller's behalf what else went with it. A Lidarr album is a resource
+ * of its own with its own deletion, and what it leaves behind — the album
+ * returning at its artist's next refresh unless excluded — is disclosed.
  */
-const deletableKinds: readonly MediaRecordKind[] = ["series", "movie"];
+const deletableKinds: readonly MediaRecordKind[] = ["series", "movie", "artist", "album"];
 
 /**
  * Validates a deletion before anything is removed.
@@ -1883,8 +1923,25 @@ async function readDeletePreconditions(
     deleteFiles: intent.deleteFiles,
     addImportListExclusion: intent.addImportListExclusion,
   };
+  const profile = mediaApplicationProfiles[application];
+  // Only a deletion that asked for the files, of an application that deletes
+  // them after answering, has files whose deletion nothing here can confirm.
+  const unconfirmedFiles = choices.deleteFiles && profile.recordFileDeletion === "after_answer";
   const items: SelectedItem[] = [];
   const requests = new Map<string, PendingRequest>();
+  const selectedKinds = new Set<MediaRecordKind>();
+  // The titles selected themselves, and the titles of the records selected
+  // under one, to refuse a selection naming both. A title is counted from its
+  // reference, before it is read, so one whose read fails still counts.
+  const selectedTitles = new Set<number>();
+  const childTitles = new Set<number>();
+  // The selected titles whose own read failed, by that read's failure.
+  const unreadTitles = new Map<number, ToolError>();
+  // A record below a title whose own record names no title, and one whose read
+  // established neither its title nor that it is gone.
+  let unfiledChild = false;
+  let unreadChild: ToolError | undefined;
+  const guard = settledGuard(invocation, application, false);
 
   for (const reference of intent.items) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -1898,6 +1955,11 @@ async function readDeletePreconditions(
       continue;
     }
 
+    const child = levelOf(profile, checked.value) !== undefined;
+    if (checked.value === profile.record.kind) {
+      selectedTitles.add(identity.value.id);
+    }
+
     const resourcePath = recordResourcePath(checked.value, identity.value.id);
     let resource: UpstreamResource;
     try {
@@ -1909,8 +1971,68 @@ async function readDeletePreconditions(
       );
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
+      // A 404 establishes that the record is gone, and so under no title.
+      if (child && !(isUpstreamError(error) && error.kind === "not-found")) {
+        unreadChild ??= failure;
+      }
+      if (checked.value === profile.record.kind) {
+        unreadTitles.set(identity.value.id, failure);
+      }
       items.push({ reference, error: failure, observation: unreadable(failure) });
       continue;
+    }
+    if (child) {
+      const titleId = titleIdOf(resource, profile);
+      if (titleId === undefined) {
+        // Nothing is sent for it either way; it refuses the whole selection
+        // only where the selection also names a title its deletion could reach.
+        unfiledChild = true;
+        const failure = createToolError({
+          code: "unexpected_response",
+          message: `${application}: this record could not be read as under any ${profile.record.kind}, and nothing was sent for it`,
+          application,
+        });
+        items.push({ reference, error: failure, observation: unreadable(failure) });
+        continue;
+      }
+      childTitles.add(titleId);
+    }
+    const unclaimed = await guard.check(resource, checked.value);
+    if (unclaimed !== undefined) {
+      items.push({ reference, error: unclaimed, observation: unreadable(unclaimed) });
+      continue;
+    }
+
+    // A record files are grouped under has no folder of its own to observe, so
+    // where the profile observes deletion paths, the files it would take are
+    // observed instead, each where it is written to be: one moved since the
+    // plan must not be deleted from where it now is.
+    let files: readonly (readonly unknown[])[] | undefined;
+    if (choices.deleteFiles && profile.deletionObservesPath) {
+      let paths: readonly unknown[];
+      if (checked.value === profile.file.parent.kind) {
+        try {
+          // By id, so the same files listed in another order are the same files.
+          const held = [
+            ...(await readParentFiles(invocation.adapter.client, application, identity.value.id)),
+          ].sort((left, right) => left.id - right.id);
+          files = held.map((file) => [file.id, file.path]);
+          paths = held.map((file) => file.path);
+        } catch (error) {
+          const failure = toolErrorForThrown(error, application);
+          items.push({ reference, error: failure, observation: unreadable(failure) });
+          continue;
+        }
+      } else {
+        paths = [resource.path];
+      }
+      // A path the plan cannot observe is not observed as absent: the files
+      // under it could be anywhere, so the deletion is refused instead.
+      if (!paths.every(namesPath)) {
+        const failure = unlocatedFiles(application);
+        items.push({ reference, error: failure, observation: unreadable(failure) });
+        continue;
+      }
     }
 
     // Two references naming the same record ask for one deletion, not two: the
@@ -1923,22 +2045,106 @@ async function readDeletePreconditions(
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),
       });
     }
+    const state = recordDeletionState(resource, choices, application);
     items.push({
       reference,
       requestPath: resourcePath,
-      observation: recordDeletionState(resource, choices),
+      observation: files === undefined ? state : { ...state, files },
+      appliedWarnings: [
+        choices.deleteFiles ? unconfirmedFileDeletion : filesLeftOnDisk,
+        ...deletionCaveats(profile, checked.value, choices, unconfirmedFiles),
+      ],
     });
+    selectedKinds.add(checked.value);
+  }
+
+  // A record whose title cannot be established could be under any title, so it
+  // is never taken as unrelated. One whose read failed sends nothing itself,
+  // and refuses a selection that also names a title its deletion could reach,
+  // with the read's own failure, so whether retrying can help is kept. One
+  // whose record names none sends nothing either, and refuses a selection
+  // only where it names a title too.
+  if (unreadChild !== undefined && selectedTitles.size > 0) {
+    return blocked(unreadChild);
+  }
+  const refusal = guard.refusal();
+  if (refusal !== undefined) {
+    return blocked(refusal);
+  }
+  if (unfiledChild && selectedTitles.size > 0) {
+    return blocked(
+      createToolError({
+        code: "unexpected_response",
+        message: `${application}: a record this selection names could not be read as under any ${profile.record.kind}, so whether the selection also names its ${profile.record.kind} cannot be checked, and nothing was sent`,
+        application,
+      }),
+    );
+  }
+  // Deleting a title deletes everything under it, so a selection naming both
+  // would depend on which request went first: the title's would remove the
+  // record under it, and that record's own deletion — with whatever exclusion
+  // it asked for — would then fail. It is refused whole, nothing sent, for the
+  // caller to name one or the other. A title whose own read failed refuses it
+  // with that failure instead, so whether retrying can help is kept, whichever
+  // of the overlapping titles it is.
+  const overlaps = [...childTitles].filter((id) => selectedTitles.has(id));
+  if (overlaps.length > 0) {
+    // A title's own read, or the read of it made for a record under it.
+    const unread = overlaps
+      .map((id) => unreadTitles.get(id) ?? guard.unread(id))
+      .find((error) => error !== undefined);
+    if (unread !== undefined) {
+      return blocked(unread);
+    }
+    return blocked(
+      invalid(
+        invocation,
+        `this selection names a ${profile.record.kind} and records under it; deleting the ${profile.record.kind} deletes them too, so name one or the other`,
+      ),
+    );
   }
 
   const scope = describeSelection(items, "record");
   const effects: Effect[] = [
     effect(application, `remove ${scope} from the library`, "destructive"),
-    ...(choices.deleteFiles
-      ? [effect(application, `delete the files of ${scope} from disk`, "destructive")]
-      : []),
+    ...(!choices.deleteFiles
+      ? []
+      : unconfirmedFiles
+        ? [
+            effect(
+              application,
+              `request that the application delete the files of ${scope} from disk after it answers; this server cannot confirm that they are deleted`,
+              "destructive",
+            ),
+          ]
+        : [effect(application, `delete the files of ${scope} from disk`, "destructive")]),
     ...(choices.addImportListExclusion
       ? [effect(application, `exclude ${scope} from future import-list additions`)]
       : []),
+  ];
+
+  const titleKind = profile.record.kind;
+  const warnings = [
+    !choices.deleteFiles
+      ? "the library records are removed and their files are left on disk"
+      : unconfirmedFiles
+        ? "the application deletes the files of the selected records after it answers, on a background task whose failure it only logs, so a successful deletion confirms the records are gone and nothing about their files"
+        : "the files of the selected records are deleted from disk by this change",
+    ...(unconfirmedFiles && selectedKinds.has(titleKind)
+      ? [
+          `the application skips deleting a ${titleKind}'s files when its folder is, or contains, another ${titleKind}'s folder`,
+        ]
+      : []),
+    // A record below the title that is deleted without an exclusion is one the
+    // title's next refresh finds in its metadata source again.
+    ...(choices.addImportListExclusion
+      ? []
+      : [...selectedKinds]
+          .filter((kind) => levelOf(profile, kind) !== undefined)
+          .map(
+            (kind) =>
+              `a deleted ${kind} without an import-list exclusion returns at its ${titleKind}'s next refresh`,
+          )),
   ];
 
   const context: RequestsContext = {
@@ -1947,15 +2153,76 @@ async function readDeletePreconditions(
     intent: "delete_media",
     items,
     requests: [...requests.values()],
-    warnings: [
-      choices.deleteFiles
-        ? "the files of the selected records are deleted from disk by this change"
-        : "the library records are removed and their files are left on disk",
-    ],
+    // The result reports each record removed on its own item, so the call's
+    // wording, which no refused or failed record may borrow, is the plan's.
+    warnings: [],
+    planWarnings: warnings,
     effects,
   };
 
-  return { status: "ok", validated: context, observations: itemObservationsFor("media", items) };
+  return {
+    status: "ok",
+    validated: context,
+    observations: itemObservationsFor("media", items),
+    claims: guard.claims(),
+  };
+}
+
+/** Whether an upstream value names a path at all: a string that is not blank. */
+function namesPath(value: unknown): boolean {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+/**
+ * The refusal of a deletion whose files a plan cannot locate, because the
+ * instance reports no path for them.
+ */
+function unlocatedFiles(application: MediaApplication): ToolError {
+  return createToolError({
+    code: "unexpected_response",
+    message: `${application}: the instance reports no path for files this deletion would take, so where they are cannot be checked, and nothing was sent for it`,
+    application,
+  });
+}
+
+/**
+ * What a record deletion that asked for its files reports once it succeeded.
+ * Sonarr and Lidarr delete them only after answering, and even where Radarr's
+ * profile says it deletes them first, the answer to the deletion is all this
+ * server observes, so for every application the item says only that the
+ * deletion was requested.
+ */
+const unconfirmedFileDeletion =
+  "the record was removed; deletion of its files was requested and is unconfirmed";
+
+/** What a record deletion that kept its files reports once it succeeded. */
+const filesLeftOnDisk = "the record was removed; its files were left on disk";
+
+/**
+ * What else one removed record reports, so a direct apply and a replay of its
+ * receipt say what its plan did: that a record below the title deleted without
+ * an exclusion returns at the title's next refresh, and that an application
+ * deleting a title's files after answering skips a folder it shares.
+ */
+function deletionCaveats(
+  profile: MediaApplicationProfile,
+  kind: MediaRecordKind,
+  choices: DeletionChoices,
+  unconfirmedFiles: boolean,
+): readonly string[] {
+  const title = profile.record.kind;
+  if (kind === title) {
+    return unconfirmedFiles
+      ? [
+          `the application skips deleting this ${title}'s files when its folder is, or contains, another ${title}'s folder`,
+        ]
+      : [];
+  }
+  return choices.addImportListExclusion || levelOf(profile, kind) === undefined
+    ? []
+    : [
+        `the ${kind} returns at its ${title}'s next refresh, since no import-list exclusion was added`,
+      ];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2049,6 +2316,11 @@ interface SelectedFile {
 interface ReadFilesResult {
   readonly items: readonly SelectedItem[];
   readonly selected: readonly SelectedFile[];
+  /**
+   * Every file whose parent is known, the refused ones too, so a selection is
+   * grouped by every record it names and not only by the files it keeps.
+   */
+  readonly grouped: readonly { readonly kind: MediaFileKind; readonly parentId: number }[];
 }
 
 /**
@@ -2066,6 +2338,9 @@ async function readFiles(
 ): Promise<ReadFilesResult> {
   const items: SelectedItem[] = [];
   const selected: SelectedFile[] = [];
+  const grouped: { kind: MediaFileKind; parentId: number }[] = [];
+  const observesPath =
+    depends === "identity" && mediaApplicationProfiles[application].deletionObservesPath;
 
   for (const reference of references) {
     const identity = resolveFileIdentity(invocation, application, reference);
@@ -2074,21 +2349,29 @@ async function readFiles(
       continue;
     }
 
+    const { kind, id } = identity.value;
     let resource: FileResource;
     try {
-      resource = await readFileResource(
-        invocation.adapter.client,
-        application,
-        identity.value.kind,
-        identity.value.id,
-      );
+      const read = depends === "identity" ? readDeletionFile : readFileResource;
+      resource = await read(invocation.adapter.client, application, kind, id);
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       items.push({ reference, error: failure, observation: unreadable(failure) });
       continue;
     }
 
-    const parentId = fileParentId(identity.value.kind, resource);
+    const parentId = fileParentId(kind, resource);
+
+    // Count the album even when this file must be refused for its path.
+    if (parentId !== undefined) {
+      grouped.push({ kind, parentId });
+    }
+    if (observesPath && !namesPath(resource.path)) {
+      const failure = unlocatedFiles(application);
+      items.push({ reference, error: failure, observation: unreadable(failure) });
+      continue;
+    }
+
     if (parentId === undefined) {
       const failure = conflict(
         invocation,
@@ -2102,7 +2385,7 @@ async function readFiles(
     items.push({ reference, observation: fileState(identity.value.kind, resource, depends) });
   }
 
-  return { items, selected };
+  return { items, selected, grouped };
 }
 
 /**
@@ -2117,7 +2400,7 @@ async function readFiles(
  */
 function checkSingleParent(
   invocation: OperationInvocation,
-  selected: readonly SelectedFile[],
+  selected: readonly { readonly kind: MediaFileKind; readonly parentId: number }[],
 ): ToolError | undefined {
   const kind = selected[0]?.kind;
   if (kind === undefined) {
@@ -2223,9 +2506,32 @@ async function readFilePreconditions(
     intent.files,
     intent.intent === "delete_file" ? "identity" : "metadata",
   );
-  const grouping = checkSingleParent(invocation, read.selected);
+  const grouping = checkSingleParent(invocation, read.grouped);
   if (grouping !== undefined) {
     return blocked(grouping);
+  }
+
+  // A file deletion is claimed by the title of the one record its files are
+  // grouped under: a Lidarr track file's album's artist.
+  const profile = mediaApplicationProfiles[application];
+  const guard = settledGuard(invocation, application, false);
+  const parentId = read.selected[0]?.parentId;
+  if (intent.intent === "delete_file" && profile.pendingAddOptions && parentId !== undefined) {
+    let parent: UpstreamResource;
+    try {
+      parent = await readRecordResource(
+        invocation.adapter.client,
+        application,
+        profile.file.parent.kind,
+        parentId,
+      );
+    } catch (error) {
+      return blocked(toolErrorForThrown(error, application));
+    }
+    const unclaimed = await guard.check(parent, profile.file.parent.kind);
+    if (unclaimed !== undefined) {
+      return blocked(unclaimed);
+    }
   }
 
   let resolved: ResolvedFileChanges = { changes: {}, observations: [] };
@@ -2252,7 +2558,7 @@ async function readFilePreconditions(
           send: (client) => deleteFileResource(client, file.kind, file.id),
         });
       }
-      return { ...item, requestPath: path };
+      return { ...item, requestPath: path, appliedWarnings: ["the file was deleted from disk"] };
     }
 
     const rewrite = rewriteFileResource(file.resource, resolved.changes);
@@ -2275,14 +2581,15 @@ async function readFilePreconditions(
     return { ...item, requestPath: path };
   });
 
-  const scope = describeSelection(items, "file");
+  const scope = describeSelection(items, "file", intent.intent === "delete_file");
   const context: RequestsContext = {
     kind: contextKind,
     form: "requests",
     intent: intent.intent,
     items,
     requests: [...requests.values()],
-    warnings:
+    warnings: [],
+    planWarnings:
       intent.intent === "delete_file"
         ? ["the selected files are deleted from disk by this change"]
         : [],
@@ -2296,6 +2603,7 @@ async function readFilePreconditions(
     status: "ok",
     validated: context,
     observations: [...resolved.observations, ...itemObservationsFor("file", items)],
+    claims: guard.claims(),
   };
 }
 
@@ -2323,7 +2631,7 @@ function fileChangeEffects(
 /* -------------------------------------------------------------------------- */
 
 /** The records whose files an instance will propose a rename for. */
-const renamableKinds: readonly MediaRecordKind[] = ["series", "season", "movie"];
+const renamableKinds: readonly MediaRecordKind[] = ["series", "season", "movie", "artist", "album"];
 
 /** The records that own a folder of their own, and so can be moved. */
 const movableKinds: readonly MediaRecordKind[] = ["series", "movie"];
@@ -2350,12 +2658,33 @@ const maxRenameProposals = maxBulkItems;
  * {@link maxRenameProposals} already refused anything that would not fit: what
  * an apply sends is exactly what this listed.
  */
-function describeProposals(proposals: readonly RenameProposal[]): readonly string[] {
+function describeProposals(
+  proposals: readonly RenameProposal[],
+  withhold: ConfiguredKeyCheck,
+): readonly string[] {
   return proposals.map((proposal) => {
-    const from = proposal.existingPath ?? "a path this instance did not report";
-    const to = proposal.newPath ?? "a path this instance did not report";
+    const from =
+      shownUpstream(proposal.existingPath, withhold) ?? "a path this instance did not report";
+    const to = shownUpstream(proposal.newPath, withhold) ?? "a path this instance did not report";
     return `rename ${from} to ${to}`;
   });
+}
+
+/**
+ * A name or path a rename discloses: exactly as the instance wrote it, so the
+ * plan names exactly the record and files it acts on, unless it carries a
+ * configured key. These are the operator's own library names and paths,
+ * returned to that operator; hardening them further is one change for every
+ * application.
+ */
+function shownUpstream(
+  value: string | undefined,
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  return withhold(value) ? withheldMarker(withhold) : value;
 }
 
 /**
@@ -2380,33 +2709,57 @@ async function readRenamePreconditions(
     return blocked(checked.error);
   }
 
-  const parentKind = checked.value === "season" ? "series" : checked.value;
+  // A season is read through its series. A record below the title — a Lidarr
+  // album — is read as itself, and the preview is asked of its title narrowed
+  // to it, because that is the one form the rename route takes.
+  const profile = mediaApplicationProfiles[application];
+  const child = levelOf(profile, checked.value) !== undefined;
+  const readKind = checked.value === "season" ? "series" : checked.value;
   const resource = await readRecordResource(
     invocation.adapter.client,
     application,
-    parentKind,
+    readKind,
     identity.value.id,
   );
+  const titleId = child ? titleIdOf(resource, profile) : identity.value.id;
+  if (titleId === undefined) {
+    return blocked(
+      conflict(invocation, `this record names no ${profile.record.kind} to rename its files under`),
+    );
+  }
+  const guard = settledGuard(invocation, application, false);
+  const unclaimed = await guard.check(resource, readKind);
+  if (unclaimed !== undefined) {
+    return blocked(unclaimed);
+  }
   const proposals = await readRenameProposals(invocation.adapter.client, application, {
-    kind: parentKind,
-    id: identity.value.id,
+    kind: child ? profile.record.kind : readKind,
+    id: titleId,
     seasonNumber: identity.value.seasonNumber,
+    childId: child ? identity.value.id : undefined,
   });
   if (proposals.length > maxRenameProposals) {
+    // A whole title's preview can be narrowed to one of the parts a rename may
+    // select below it: a Sonarr series to a season, a Lidarr artist to an album.
+    const narrower =
+      checked.value !== profile.record.kind
+        ? undefined
+        : modelsSeasons(profile)
+          ? "season"
+          : profile.children.find((level) => renamableKinds.includes(level.kind))?.kind;
     return blocked(
       invalid(
         invocation,
         `this instance proposes ${proposals.length} renames for that selection and one call may disclose at most ${maxRenameProposals}${
-          modelsSeasons(mediaApplicationProfiles[application]) &&
-          identity.value.seasonNumber === undefined
-            ? "; select a single season instead"
-            : ""
+          narrower === undefined ? "" : `; select a single ${narrower} instead`
         }`,
       ),
     );
   }
 
-  const title = typeof resource.title === "string" ? resource.title : "the selected record";
+  const title =
+    shownUpstream(recordTitle(resource), invocation.adapter.client.carriesConfiguredKey) ??
+    "the selected record";
   const scope = `${proposals.length} file(s)`;
   const context: CommandContext = {
     kind: contextKind,
@@ -2419,14 +2772,14 @@ async function readRenamePreconditions(
       : {
           payload: renameCommandPayload(
             application,
-            identity.value.id,
+            titleId,
             proposals.map((proposal) => proposal.fileId),
           ),
         }),
     warnings: [
       ...(proposals.length === 0
         ? ["this instance proposes no rename for the selected record"]
-        : describeProposals(proposals)),
+        : describeProposals(proposals, invocation.adapter.client.carriesConfiguredKey)),
     ],
     effects:
       proposals.length === 0
@@ -2438,7 +2791,15 @@ async function readRenamePreconditions(
     status: "ok",
     validated: context,
     observations: [
-      { key: `media:${intent.media}`, value: recordPathState(resource, "record") },
+      {
+        key: `media:${intent.media}`,
+        // A record below the title is renamed by a command addressed to its
+        // title, so the title it is filed under is part of what the plan rests
+        // on: one filed under another since would be renamed by another's.
+        value: child
+          ? { ...recordPathState(resource, "record"), [profile.record.field]: titleId }
+          : recordPathState(resource, "record"),
+      },
       {
         key: `rename:${intent.media}`,
         // Every proposal is fingerprinted, in the order the instance returned
@@ -2451,6 +2812,7 @@ async function readRenamePreconditions(
         ]),
       },
     ],
+    claims: guard.claims(),
   };
 }
 
@@ -2509,7 +2871,7 @@ async function readMovePreconditions(
     return blocked(conflict(invocation, "this record's current path names no folder to move"));
   }
   const settled = destinationPath === sourcePath;
-  const title = typeof resource.title === "string" ? resource.title : "the selected record";
+  const title = recordTitle(resource) ?? "the selected record";
   const context: CommandContext = {
     kind: contextKind,
     form: "command",
@@ -2597,10 +2959,11 @@ export const libraryChangePreconditions: PreconditionReader = async (invocation)
  * record needs them, because only there can a write race what an add left
  * pending. For it, an add takes the claim of the title it creates or files
  * under, so two overlapping adds of one new artist's albums cannot both find
- * the artist absent and both create it; and a monitoring change and an edit
- * take one claim per title they touch — the artist an artist reference names,
- * or the one an album reference is filed under — so two writes to one artist,
- * or a write and a removal of it, run one after the other.
+ * the artist absent and both create it; and a monitoring change, an edit, a
+ * deletion, and a rename take one claim per title they touch — the artist an
+ * artist reference names, the one an album reference is filed under, or the
+ * one a track file's album is — so two writes to one artist, or a write and a
+ * removal of it, run one after the other.
  *
  * The keys are read here, before they are held, and read again by the
  * precondition read under them, which reports the titles it decided on. Every
@@ -2615,17 +2978,10 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     return [];
   }
   const intent = parseIntent(invocation);
-  if (intent.ok && intent.value.intent === "add_media") {
-    return addClaims(invocation, application.value, intent.value.lookup);
-  }
-  if (
-    !intent.ok ||
-    (intent.value.intent !== "set_monitoring" && intent.value.intent !== "edit_media")
-  ) {
+  if (!intent.ok) {
     return [];
   }
   const profile = mediaApplicationProfiles[application.value];
-  const kinds = intent.value.intent === "edit_media" ? editableKinds : monitorableKinds;
   const reads = new Map<string, Promise<UpstreamResource | undefined>>();
   const read = (kind: MediaRecordKind, id: number): Promise<UpstreamResource | undefined> => {
     const path = recordResourcePath(kind, id);
@@ -2639,18 +2995,10 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     return answer;
   };
 
-  const claimOf = async (reference: string): Promise<string | undefined> => {
-    const identity = resolveMediaIdentity(invocation, reference, "items");
-    // The kinds the intent accepts, as `readItems` checks them, so an item it
-    // refuses by its kind claims nothing.
-    const checked = identity.ok
-      ? checkItemKind(invocation, application.value, kinds, identity.value.kind)
-      : undefined;
-    if (!identity.ok || checked === undefined || !checked.ok) {
-      return undefined;
-    }
-    const kind = checked.value;
-    const record = await read(kind, identity.value.id);
+  const claimOfRecord = async (
+    kind: MediaRecordKind,
+    record: UpstreamResource | undefined,
+  ): Promise<string | undefined> => {
     const titleId = record === undefined ? undefined : titleIdOf(record, profile);
     const title =
       kind === profile.record.kind
@@ -2660,17 +3008,73 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
           : await read(profile.record.kind, titleId);
     return title === undefined ? undefined : titleClaim(profile, title);
   };
+  // The kinds the intent accepts, as its precondition read checks them, so an
+  // item it refuses by its kind claims nothing.
+  const recordClaim =
+    (kinds: readonly MediaRecordKind[]) =>
+    async (reference: string): Promise<string | undefined> => {
+      const identity = resolveMediaIdentity(invocation, reference, "items");
+      const checked = identity.ok
+        ? checkItemKind(invocation, application.value, kinds, identity.value.kind)
+        : undefined;
+      if (!identity.ok || checked === undefined || !checked.ok) {
+        return undefined;
+      }
+      return claimOfRecord(checked.value, await read(checked.value, identity.value.id));
+    };
+  // A file is claimed by the title of the record its files are grouped under.
+  const fileClaim = async (reference: string): Promise<string | undefined> => {
+    const identity = resolveFileIdentity(invocation, application.value, reference);
+    if (!identity.ok) {
+      return undefined;
+    }
+    const file = identity.value;
+    const body = await readDeletionFile(
+      invocation.adapter.client,
+      application.value,
+      file.kind,
+      file.id,
+    ).catch(() => undefined);
+    const parentId = fileParentId(file.kind, body);
+    const kind = profile.file.parent.kind;
+    return parentId === undefined ? undefined : claimOfRecord(kind, await read(kind, parentId));
+  };
 
-  // Every read above settles rather than rejects, so a batch never abandons
-  // a read still in flight.
+  switch (intent.value.intent) {
+    case "set_monitoring":
+      return claimsInBatches(intent.value.items, recordClaim(monitorableKinds));
+    case "edit_media":
+      return claimsInBatches(intent.value.items, recordClaim(editableKinds));
+    case "delete_media":
+      return claimsInBatches(intent.value.items, recordClaim(deletableKinds));
+    case "rename":
+      return claimsInBatches([intent.value.media], recordClaim(renamableKinds));
+    case "delete_file":
+      return claimsInBatches(intent.value.files, fileClaim);
+    case "add_media":
+      return addClaims(invocation, application.value, intent.value.lookup);
+    case "update_file_metadata":
+    case "move_media":
+      return [];
+  }
+};
+
+/**
+ * Looks up each reference's claim a few at a time, and returns the keys in
+ * reference order, whichever read answers first. Every lookup settles rather
+ * than rejects, so a batch never abandons a read still in flight.
+ */
+async function claimsInBatches(
+  references: readonly string[],
+  claimOf: (reference: string) => Promise<string | undefined>,
+): Promise<readonly string[]> {
   const keys: string[] = [];
-  const items = intent.value.items;
-  for (let index = 0; index < items.length; index += claimConcurrency) {
-    const found = await Promise.all(items.slice(index, index + claimConcurrency).map(claimOf));
+  for (let index = 0; index < references.length; index += claimConcurrency) {
+    const found = await Promise.all(references.slice(index, index + claimConcurrency).map(claimOf));
     keys.push(...found.filter((key) => key !== undefined));
   }
   return keys;
-};
+}
 
 /**
  * The claim an add is expected to need: the title a title lookup names, or the
@@ -2859,7 +3263,13 @@ async function applyRequests(
     try {
       await request.send(invocation.adapter.client);
     } catch (error) {
-      const failure = toolErrorForThrown(error, application);
+      // A file deletion answered 409 is one the instance refused as
+      // conflicting with its own state: nothing was deleted, and a retry may
+      // succeed once that state has moved on.
+      const failure =
+        context.intent === "delete_file" && isUpstreamError(error) && error.status === 409
+          ? conflict(invocation, "the instance refused to delete this file, and it was not deleted")
+          : toolErrorForThrown(error, application);
       failures.set(request.path, failure);
       if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
         unresolved = failure;
@@ -2872,7 +3282,11 @@ async function applyRequests(
       return itemOutcome(item.reference, item.error, []);
     }
     const failure = item.requestPath === undefined ? undefined : failures.get(item.requestPath);
-    return itemOutcome(item.reference, failure, failure === undefined ? (item.warnings ?? []) : []);
+    return itemOutcome(
+      item.reference,
+      failure,
+      failure === undefined ? [...(item.warnings ?? []), ...(item.appliedWarnings ?? [])] : [],
+    );
   });
 
   return { outcomes, unresolved, dispatched };
@@ -2889,6 +3303,22 @@ async function applyRequests(
  */
 function unattemptedFailure(applied: AppliedItems): ToolError | undefined {
   return applied.dispatched === 0 &&
+    applied.outcomes.length > 0 &&
+    applied.outcomes.every((item) => item.status === "error")
+    ? applied.outcomes[0]?.error
+    : undefined;
+}
+
+/**
+ * The failure of a deletion every item of which failed while nothing it sent
+ * is unresolved, so its receipt settles `failed` and the same call can be
+ * retried. An item that failed before its request sent nothing, whatever its
+ * error, and one whose request failed is counted only when that failure proves
+ * nothing changed: a request whose answer was lost leaves the outcome unknown
+ * instead.
+ */
+function refusedFailure(applied: AppliedItems): ToolError | undefined {
+  return applied.unresolved === undefined &&
     applied.outcomes.length > 0 &&
     applied.outcomes.every((item) => item.status === "error")
     ? applied.outcomes[0]?.error
@@ -2986,6 +3416,7 @@ function planForRequests(context: RequestsContext): {
     requestedEffects: context.effects,
     predictedEffects: context.requests.length === 0 ? [] : context.effects,
     warnings: [
+      ...context.planWarnings,
       ...context.warnings,
       ...(context.requests.length === 0 ? ["nothing in this selection needs to be sent"] : []),
       ...(failing === 0
@@ -3090,7 +3521,9 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     }
 
     const sent = await applyRequests(invocation, application.value, context);
-    const unattempted = unattemptedFailure(sent);
+    const unattempted =
+      unattemptedFailure(sent) ??
+      (context.intent === "update_file_metadata" ? undefined : refusedFailure(sent));
     return {
       status: "ok",
       items: sent.outcomes,

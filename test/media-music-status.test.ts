@@ -256,11 +256,12 @@ describe("media_status for an album", () => {
       downloadReasons.stateChanged,
     ],
     [
-      "a blocked import",
+      "a blocked import with no files",
       () => {
         staged.queue = [queueRow(501, { state: "importBlocked" })];
+        instance.answerRead("manualimport", () => []);
       },
-      downloadReasons.importByHand,
+      downloadReasons.noFiles,
     ],
     [
       "a failed import",

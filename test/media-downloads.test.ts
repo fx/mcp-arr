@@ -391,9 +391,7 @@ describe("judgeDownload", () => {
     const judgement = await judged();
 
     expect(judgement).toMatchObject({ state: "stuck", remedy: "import" });
-    expect(
-      judgement.state === "stuck" && judgement.remedy === "import" ? judgement.files : [],
-    ).toHaveLength(1);
+    expect("files" in judgement ? judgement.files : []).toHaveLength(1);
     expect(instances.mutations()).toEqual([]);
   });
 

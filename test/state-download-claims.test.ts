@@ -13,7 +13,8 @@ function started(commandId: string | undefined): PendingOutcome {
     commandId,
     attemptedAt: 0,
     mediaId: 12,
-    episodeIds: [1003],
+    kind: "series",
+    unitIds: [1003],
   };
 }
 
@@ -135,7 +136,8 @@ describe("download claims", () => {
         application: "lidarr",
         attemptedAt: 0,
         mediaId: 1,
-        episodeIds: [],
+        kind: "album",
+        unitIds: [],
       });
     }
 

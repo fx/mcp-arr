@@ -91,6 +91,19 @@ describe("the music kinds", () => {
     }
   });
 
+  it("checks only the named tracks for an unsettled import", async () => {
+    const body = await fixtureBody<UpstreamRecord[]>("lidarr", "track");
+    const { client, calls } = libraryHarness("lidarr", () => jsonResponse(body));
+    const states = await musicKindProfiles.album.units.fileStates(client, 17, [1782, 1783, 1782]);
+    expect([...states]).toEqual([
+      [1782, true],
+      [1783, true],
+    ]);
+    expect(calls.map(({ url }) => url.pathname + url.search)).toEqual([
+      "/api/v1/track?trackIds=1782&trackIds=1783",
+    ]);
+  });
+
   it("accept a lower-case MusicBrainz id and no other form", () => {
     const schema = musicKindProfiles.artist.identity.schema;
     const written = "abcdef01-2345-4678-89ab-cdef01234567";

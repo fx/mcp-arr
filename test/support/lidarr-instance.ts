@@ -64,6 +64,8 @@ export interface LidarrInstance {
   settle(artistId: number): void;
   /** Puts add options back on an artist, as an add that has not yet been applied leaves them. */
   rearm(artistId: number, addOptions?: Json): void;
+  /** The rename proposals `rename` answers with, filtered as Lidarr filters them. */
+  proposeRenames(proposals: readonly Json[]): void;
   /**
    * Answers each of the next album lookups with the next of these candidate
    * sets, and every later one with the last: a metadata source whose answer
@@ -94,6 +96,8 @@ export interface LidarrInstance {
    * `apply` with its route and query, as a write it applied.
    */
   answerDelete(route: RegExp, apply: (route: string, query: URLSearchParams) => void): void;
+  /** Re-decides the rows a manual import reprocess sends. */
+  answerReprocess(answer: (sent: readonly Json[]) => unknown): void;
   /**
    * Makes `album/monitor` answer as usual but change only these albums of the
    * ones it names — none, for an empty list — or every one again, for
@@ -156,6 +160,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let albumCandidates = await recordedList("album/lookup");
   let queuedAlbumCandidates: Json[][] = [];
   let commands = await recordedList("command");
+  let renames = await recordedList("rename");
   const configuration = new Map<string, unknown>(
     await Promise.all(
       ["system/status", "rootfolder", "qualityprofile", "metadataprofile", "tag"].map(
@@ -172,6 +177,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
   const staged = new Map<string, (query: URLSearchParams) => unknown>();
+  let reprocess: ((sent: readonly Json[]) => unknown) | undefined;
   const deletions: { route: RegExp; apply: (route: string, query: URLSearchParams) => void }[] = [];
   // Well clear of every identifier the recorded fixtures use, so a created
   // record or a started command is always distinguishable from one that was
@@ -428,6 +434,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       return;
     }
 
+    if (method === "POST" && route === "manualimport" && reprocess !== undefined) {
+      send(response, 202, reprocess(Array.isArray(body) ? body.filter(isRecord) : []));
+      return;
+    }
+
     const deletion = deletions.find((candidate) => candidate.route.test(route));
     if (method === "DELETE" && deletion !== undefined) {
       deletion.apply(route, url.searchParams);
@@ -516,6 +527,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         return;
       }
       case "trackfile": {
+        const ids = query.getAll("trackFileIds");
         const artistId = query.get("artistId");
         const albumId = query.get("albumId");
         send(
@@ -523,8 +535,27 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           200,
           trackFiles.filter(
             (file) =>
+              (ids.length === 0 || ids.includes(String(file.id))) &&
               (artistId === null || String(file.artistId) === artistId) &&
               (albumId === null || String(file.albumId) === albumId),
+          ),
+        );
+        return;
+      }
+      case "rename": {
+        const artistId = query.get("artistId");
+        const albumId = query.get("albumId");
+        if (artistId === null) {
+          send(response, 400, { message: "artistId is required" });
+          return;
+        }
+        send(
+          response,
+          200,
+          renames.filter(
+            (proposal) =>
+              String(proposal.artistId) === artistId &&
+              (albumId === null || String(proposal.albumId) === albumId),
           ),
         );
         return;
@@ -533,7 +564,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         send(response, 200, commands);
         return;
     }
-    const single = /^(artist|album|trackfile|command)\/(\d+)$/u.exec(route);
+    const single = /^(artist|album|command)\/(\d+)$/u.exec(route);
     if (single !== null) {
       const id = Number(single[2]);
       const record =
@@ -541,9 +572,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           ? artistById(id)
           : single[1] === "album"
             ? albumById(id)
-            : single[1] === "trackfile"
-              ? trackFiles.find((file) => file.id === id)
-              : commands.find((command) => command.id === id);
+            : commands.find((command) => command.id === id);
       if (record === undefined) {
         send(response, 404, { message: "not found" });
         return;
@@ -648,6 +677,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       }
       delete artist.addOptions;
     },
+    proposeRenames(proposals) {
+      renames = proposals.map((proposal) => structuredClone(proposal));
+    },
     replaceCommands(records) {
       commands = records.map((record) => structuredClone(record));
     },
@@ -656,6 +688,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     answerRead(route, answer) {
       staged.set(route, answer);
+    },
+    answerReprocess(answer) {
+      reprocess = answer;
     },
     answerDelete(route, apply) {
       deletions.push({ route, apply });

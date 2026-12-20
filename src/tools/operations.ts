@@ -126,13 +126,9 @@ export type OperationOutcome =
        * attempt from a receipt for a mutation that never happened, and a
        * transient failure would become permanent for that exact input.
        *
-       * "Can show" is the whole of the contract, and there are exactly two ways
-       * to show it: no upstream request was dispatched, or one was dispatched
-       * and a re-read of the authoritative upstream state established that it
-       * did not apply. The second is why this says "had no effect" rather than
-       * "was never sent" — a reconciliation that found the record untouched
-       * proves the same thing a request never sent does, and proving it is
-       * worth more to a caller than leaving it unknown.
+       * The handler must account for every selection. Either it dispatched
+       * no request, the upstream refusal proves no effect, or a re-read of
+       * authoritative upstream state established that the write did not apply.
        *
        * What a handler may never do is infer either from an aggregate of item
        * failures, which is equally true of a single write that timed out, or
@@ -409,8 +405,7 @@ const everyRead = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
  * The media applications the library writes below that name `libraryWrites`
  * serve: Sonarr, Radarr, and Lidarr. Written out for the same reason, so a
  * library write extended to Lidarr is one named here, and one that is not — a
- * deletion, a file deletion, a rename, a move, a file-metadata edit — still
- * refuses it.
+ * file-metadata edit, a move — still refuses it.
  */
 const libraryWrites = ["sonarr", "radarr", "lidarr"] as const;
 
@@ -1040,7 +1035,7 @@ const definitions = [
     "library.change.delete_media",
     "arr_library_change",
     "delete_media",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),
@@ -1056,7 +1051,7 @@ const definitions = [
     "library.change.delete_file",
     "arr_library_change",
     "delete_file",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),
@@ -1064,7 +1059,7 @@ const definitions = [
     "library.change.rename",
     "arr_library_change",
     "rename",
-    media,
+    libraryWrites,
     "destructive",
     libraryChange,
   ),

@@ -17,11 +17,11 @@ import {
  * Lidarr is served for reads — import inspection and reprocessing of a download
  * or an artist's folder among them — for release searches, grabs, and automatic
  * searches, for queue resolution, for history and blocklist changes, for the
- * guarded album import, for adds of an artist or one album, for monitoring and
- * editing the library records it already holds, and for the job tools that
- * follow and cancel the commands it runs. Every operation that deletes,
- * renames, or moves a record, or deletes or edits a file, leaves it off its
- * list, so a caller naming Lidarr for one is refused as an unsupported
+ * guarded album import, for adding an artist or one album, for the writes to
+ * existing library records its profile has builders for, and for the job tools
+ * that follow and cancel the commands it runs. Every operation that moves a
+ * record or edits a file's metadata leaves it off its list, so a caller naming
+ * Lidarr for one is refused as an unsupported
  * capability before anything is read.
  */
 
@@ -62,6 +62,9 @@ const servedWrites = [
   "library.change.add_media",
   "library.change.set_monitoring",
   "library.change.edit_media",
+  "library.change.delete_media",
+  "library.change.delete_file",
+  "library.change.rename",
   "job.cancel",
 ];
 
@@ -132,6 +135,9 @@ describe("the operations Lidarr is served by", () => {
       "library.change.add_media",
       "library.change.set_monitoring",
       "library.change.edit_media",
+      "library.change.delete_media",
+      "library.change.delete_file",
+      "library.change.rename",
       "job.cancel",
     ]);
   });
@@ -145,13 +151,7 @@ describe("the operations Lidarr is served by", () => {
         expect(refused, operation.id).toContain(operation);
       }
     }
-    for (const id of [
-      "library.change.delete_media",
-      "library.change.update_file_metadata",
-      "library.change.delete_file",
-      "library.change.rename",
-      "library.change.move_media",
-    ]) {
+    for (const id of ["library.change.update_file_metadata", "library.change.move_media"]) {
       expect(
         refused.map((operation) => operation.id),
         id,
@@ -195,13 +195,16 @@ describe("arr_capabilities for a configured Lidarr", () => {
       "arr_library_change",
       "arr_library_change",
       "arr_library_change",
+      "arr_library_change",
+      "arr_library_change",
+      "arr_library_change",
       "arr_job_cancel",
     ]);
     expect(report?.supportedOperations.map((operation) => operation.variant)).toContain(
       "metadata_profiles",
     );
     // An operation whose list leaves Lidarr out is not offered for it at all:
-    // no deletion, rename, move, or file write.
+    // no move or file-metadata edit.
     expect(new Set(report?.supportedOperations.map((operation) => operation.tool))).toEqual(
       new Set([
         "arr_library_query",

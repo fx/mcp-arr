@@ -105,20 +105,29 @@ describe("mediaApplicationProfiles", () => {
     }
   });
 
-  it("sets Lidarr's album monitoring in one request, and still serves no deletion, rename, or move", () => {
+  it("builds Lidarr's writes with its own fields, and still serves no move", () => {
     const profile = mediaApplicationProfiles.lidarr;
+    expect(profile.bulkFileBody(7, [1, 2])).toEqual({ artistId: 7, files: [1, 2] });
+    // A move is not served: the command never saves the artist's new path.
+    expect(() =>
+      profile.moveBody({ recordId: 7, sourcePath: "/a", destinationPath: "/b" }),
+    ).toThrow("lidarr: moving a title is not available");
+    // An album narrows the preview of its artist rather than naming a route of its own.
+    expect(profile.renameQuery({ kind: "artist", id: 7 })).toEqual({ artistId: 7 });
+    expect(profile.renameQuery({ kind: "artist", id: 7, childId: 9 })).toEqual({
+      artistId: 7,
+      albumId: 9,
+    });
+    // Both choices, false included, so the instance's own default decides neither.
+    expect(profile.deletionQuery({ deleteFiles: false, addImportListExclusion: false })).toEqual({
+      deleteFiles: false,
+      addImportListExclusion: false,
+    });
     expect(profile.childMonitoring?.body([3, 4], false)).toEqual({
       albumIds: [3, 4],
       monitored: false,
     });
-    for (const unserved of [
-      () => profile.deletionQuery({ deleteFiles: false, addImportListExclusion: false }),
-      () => profile.renameQuery({ kind: "artist", id: 7 }),
-      () => profile.bulkFileBody(7, [1, 2]),
-      () => profile.moveBody({ recordId: 7, sourcePath: "/a", destinationPath: "/b" }),
-    ]) {
-      expect(unserved).toThrow("is not available");
-    }
+    expect(profile.file.parent).toEqual({ kind: "album", field: "albumId" });
   });
 
   it("adds a Lidarr artist with its monitor selection, and an album with only that album monitored", () => {
@@ -270,7 +279,7 @@ describe("kindFacts", () => {
         expect(recordRoutes[level.kind]).toBe(level.route);
       }
       expect(fileResourcePath(profile.file.kind, 7)).toBe(`${profile.file.route}/7`);
-      expect(fileParentKinds[profile.file.kind]).toBe(profile.record.kind);
+      expect(fileParentKinds[profile.file.kind]).toBe(profile.file.parent.kind);
     }
   });
 

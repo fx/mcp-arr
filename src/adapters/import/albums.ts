@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
+import type { JudgedDownload } from "../activity/media.js";
 import { downloadIdentity } from "../activity/parse.js";
 import type { MediaApplication } from "../library/model.js";
 import { queryDigest } from "../library/paging.js";
@@ -299,6 +300,13 @@ function elementDigest(element: UpstreamBody): string {
   ]);
 }
 
+export interface AlbumImportOptions {
+  /** An automatic import must still cover exactly this download, without corrections. */
+  readonly wholeDownload?: JudgedDownload | undefined;
+  /** The sender checks the whole queue after the track walk, just before reprocessing. */
+  readonly confirmQueue?: () => Promise<boolean>;
+}
+
 export type AlbumValidation =
   | { readonly status: "ok"; readonly members: readonly ValidatedAlbumMember[] }
   | { readonly status: "refused"; readonly error: ToolError };
@@ -368,6 +376,34 @@ function mappingMatches(element: UpstreamBody, answered: UpstreamCandidate): boo
   );
 }
 
+/** Refuse any drift from the held tracks the caller checked. */
+async function heldTracksChanged(
+  client: UpstreamClient,
+  application: MediaApplication,
+  group: AlbumGroupRequest,
+  recheckSelection: boolean,
+): Promise<AlbumValidation | undefined> {
+  const [named] = group.members;
+  if (group.held !== undefined && named !== undefined) {
+    const held = await readHeldTracks(
+      client,
+      application,
+      group.albumId,
+      named.patch.releaseId,
+      group.members.flatMap((member) => member.patch.trackIds),
+      recheckSelection,
+    );
+    if (held.status !== "ok" || heldKey(held.reading) !== group.held) {
+      return refusal(
+        application,
+        "stale_reference",
+        "the tracks of this album the library holds a file for changed since this import was validated; plan it again",
+      );
+    }
+  }
+  return undefined;
+}
+
 /**
  * Everything an album import is checked against before its command is sent,
  * sending nothing but the reprocess each album needs.
@@ -385,6 +421,7 @@ export async function validateAlbumImport(
   client: UpstreamClient,
   application: MediaApplication,
   groups: readonly AlbumGroupRequest[],
+  options: AlbumImportOptions = {},
 ): Promise<AlbumValidation> {
   if (mediaApplicationProfiles[application].importUnit !== "album") {
     throw new UnservedOperationError(application, "an album manual import");
@@ -412,7 +449,13 @@ export async function validateAlbumImport(
     }
   >();
   for (const [key, entry] of byOrigin) {
-    const found = await recoverCandidateRows(client, application, entry.origin, entry.identities);
+    const found = await recoverCandidateRows(
+      client,
+      application,
+      entry.origin,
+      entry.identities,
+      options.wholeDownload,
+    );
     if (found.status !== "ok") {
       return { status: "refused", error: found.error };
     }
@@ -426,6 +469,16 @@ export async function validateAlbumImport(
     );
     if (changed !== undefined) {
       return refusal(application, changed.code, changed.message);
+    }
+    if (
+      options.wholeDownload !== undefined &&
+      (found.pathless.size > 0 || [...found.candidates.keys()].some((id) => !named.has(id)))
+    ) {
+      return refusal(
+        application,
+        "stale_reference",
+        "this download now holds a file the import does not name; inspect it again",
+      );
     }
     for (const identity of entry.identities) {
       const match = found.rows.get(identity);
@@ -483,6 +536,19 @@ export async function validateAlbumImport(
         );
       }
       const element = albumElement(found.context, found.row, found.path, member.patch);
+      // Automatic imports cannot correct a file whose fresh scan now
+      // rejects it or maps it differently, even if a reprocess would accept
+      // the original mapping as a correction.
+      if (
+        options.wholeDownload !== undefined &&
+        (!fresh?.importable || !mappingMatches(element, found.row))
+      ) {
+        return refusal(
+          application,
+          "stale_reference",
+          "a file of this download changed since it was checked",
+        );
+      }
       const digest = elementDigest(element);
       if (member.element !== undefined && member.element !== digest) {
         return refusal(
@@ -494,6 +560,22 @@ export async function validateAlbumImport(
       prepared.push({ identity: member.identity, element, digest });
     }
 
+    // For an automatic import the reprocess must be the last request
+    // before dispatch. The walk of the releases can take many requests.
+    if (options.wholeDownload !== undefined) {
+      const changed = await heldTracksChanged(client, application, group, true);
+      if (changed !== undefined) {
+        return changed;
+      }
+      if (options.confirmQueue !== undefined && !(await options.confirmQueue())) {
+        return refusal(
+          application,
+          "stale_reference",
+          "the download changed while its files were checked",
+        );
+      }
+    }
+
     const answered = parseUpstream(
       candidateRowsSchema,
       await client.post(
@@ -503,6 +585,13 @@ export async function validateAlbumImport(
       application,
       manualImportRoute,
     ).filter((row) => !isContextRow(row));
+    if (options.wholeDownload !== undefined && answered.length !== prepared.length) {
+      return refusal(
+        application,
+        "stale_reference",
+        "the application validated a different set of files",
+      );
+    }
     for (const { element } of prepared) {
       const row = answered.find((candidate) => candidate.path === element.path);
       if (row === undefined) {
@@ -527,21 +616,11 @@ export async function validateAlbumImport(
         );
       }
     }
-    const [named] = group.members;
-    if (group.held !== undefined && named !== undefined) {
-      const held = await readHeldTracks(
-        client,
-        application,
-        group.albumId,
-        named.patch.releaseId,
-        group.members.flatMap((member) => member.patch.trackIds),
-      );
-      if (held.status !== "ok" || heldKey(held.reading) !== group.held) {
-        return refusal(
-          application,
-          "stale_reference",
-          "the tracks of this album the library holds a file for changed since this import was validated; plan it again",
-        );
+    // Explicit imports retain their plan's last check, after reprocessing.
+    if (options.wholeDownload === undefined) {
+      const changed = await heldTracksChanged(client, application, group, false);
+      if (changed !== undefined) {
+        return changed;
       }
     }
     validated.push(...prepared);
@@ -590,8 +669,12 @@ function groupGuard(groups: readonly AlbumGroupRequest[]): string | undefined {
 
 export type AlbumSubmission =
   | { readonly status: "ok"; readonly command: StartedCommand }
-  /** Refused, or failed before the command was sent: nothing was. */
-  | { readonly status: "unattempted"; readonly error: ToolError };
+  /**
+   * Refused, or failed before the command was sent: nothing was. `failed` is
+   * set where a request failed — a timeout, an unreadable answer — rather than
+   * the validation refusing what it read.
+   */
+  | { readonly status: "unattempted"; readonly error: ToolError; readonly failed?: true };
 
 /**
  * Submits one `ManualImport` of whole albums, after validating each exactly
@@ -604,28 +687,35 @@ export async function submitAlbumImport(
   application: MediaApplication,
   groups: readonly AlbumGroupRequest[],
   importMode: ImportMode,
+  options?: {
+    readonly wholeDownload: JudgedDownload;
+    readonly confirmQueue: () => Promise<boolean>;
+    readonly onDispatch: () => void;
+  },
 ): Promise<AlbumSubmission> {
   // Whatever stops the validation — a refusal, a timeout, an unreadable
   // answer — stops it before the command, so nothing was sent.
-  const validated = await validateAlbumImport(client, application, groups).catch(
-    (error: unknown) =>
-      ({
-        status: "refused",
-        error: toolErrorForThrown(error, application, "server_composed"),
-      }) as const,
-  );
+  let validated: AlbumValidation;
+  try {
+    validated = await validateAlbumImport(client, application, groups, options);
+  } catch (error) {
+    return {
+      status: "unattempted",
+      error: toolErrorForThrown(error, application, "server_composed"),
+      failed: true,
+    };
+  }
   if (validated.status !== "ok") {
     return { status: "unattempted", error: validated.error };
   }
   const route = "command";
+  const command = mediaApplicationProfiles[application].importCommand(
+    validated.members.map((member) => member.element),
+    importMode,
+  );
+  options?.onDispatch();
   const accepted = readAcceptedCommand(
-    await client.post(
-      route,
-      mediaApplicationProfiles[application].importCommand(
-        validated.members.map((member) => member.element),
-        importMode,
-      ),
-    ),
+    await client.post(route, command),
     application,
     route,
     client.carriesConfiguredKey,
@@ -694,6 +784,7 @@ export async function readHeldTracks(
   albumId: number,
   releaseId: number,
   mapped: readonly number[],
+  recheckSelection = false,
 ): Promise<HeldTracksReading> {
   const profile = mediaApplicationProfiles[application];
   const album = levelOf(profile, "album");
@@ -702,8 +793,9 @@ export async function readHeldTracks(
     throw new UnservedOperationError(application, "reading an album's tracks");
   }
   const route = `${album.route}/${String(albumId)}`;
-  const listed =
+  const readReleases = async () =>
     parseUpstream(albumReleasesSchema, await client.get(route), application, route).releases ?? [];
+  const listed = await readReleases();
   if (listed.length > maxAlbumReleases) {
     return { status: "too_many_releases" };
   }
@@ -745,6 +837,21 @@ export async function readHeldTracks(
           switched.push(entry.id);
         }
       }
+    }
+  }
+  if (recheckSelection) {
+    // Re-read the selection and the set of releases. An added release
+    // would also mean the track walk above was no longer complete.
+    const after = await readReleases();
+    const before = new Map(listed.map(({ id, monitored }) => [id, monitored]));
+    if (after.length !== listed.length || before.size !== listed.length) {
+      return { status: "unknown" };
+    }
+    for (const { id, monitored } of after) {
+      if (!before.has(id) || before.get(id) !== monitored) {
+        return { status: "unknown" };
+      }
+      before.delete(id);
     }
   }
   return {
