@@ -9,6 +9,7 @@ import { type DeclaredKind, declaredKindProfiles, type TitleKind, titleKinds } f
 import { configuredKinds, kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import type { FindResult, FoundTitle } from "./schemas.js";
+import { canPublishTitleId } from "./titles.js";
 import type { TitleId } from "./units.js";
 
 /** The most titles `media_find` returns for one kind. */
@@ -75,8 +76,11 @@ function foundTitle(
   | { readonly result: LookupResult; readonly found: Omit<DeclaredFoundTitle, "in_library"> }
   | undefined {
   const id = metadataId(kind, result);
+  if (id === undefined || !canPublishTitleId(context, id)) {
+    return undefined;
+  }
   const title = publishedText(context, declaredKindProfiles[kind].identity.titleOf(result));
-  if (id === undefined || title === undefined) {
+  if (title === undefined) {
     return undefined;
   }
   return {

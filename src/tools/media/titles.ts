@@ -8,6 +8,14 @@ import { publishedText } from "./published-text.js";
 import type { TitleId } from "./units.js";
 
 /**
+ * A title id must be safe to publish verbatim. Every tool names a title by
+ * the same id, so a result cannot redact part of one and still be usable.
+ */
+export function canPublishTitleId(context: MediaContext, id: TitleId): boolean {
+  return typeof id !== "string" || !context.registry.idCarriesConfiguredKey(id);
+}
+
+/**
  * A title named by kind and id, resolved to the library record it is filed
  * as — or to nothing, for a title that is not in the library.
  */
@@ -34,9 +42,7 @@ export async function resolveTitle(
   kind: DeclaredKind,
   id: TitleId,
 ): Promise<ResolvedTitle> {
-  // Every successful resolution publishes the caller's id verbatim, even
-  // when there is no library record. Redacting it would name another title.
-  if (typeof id === "string" && context.registry.idCarriesConfiguredKey(id)) {
+  if (!canPublishTitleId(context, id)) {
     return { ok: false, error: mediaError(kind, "invalid_input") };
   }
   const served = await kindAdapter(context, kind);
