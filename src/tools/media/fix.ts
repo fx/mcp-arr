@@ -113,6 +113,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
     ),
   ];
   let attemptedAt: number | undefined;
+  let albumReplyAt: number | undefined;
   let gained: string | undefined;
   let queueProblem: string | undefined;
   let submission: Awaited<ReturnType<typeof submitManualImport>> | AlbumSubmission;
@@ -135,8 +136,6 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
         },
       });
     } else {
-      // Scans and reprocessing can outlast the uncertainty window. Start
-      // that window only when the import command itself goes out.
       submission = await submitAlbumImport(adapter.client, application, [plan.album], "auto", {
         wholeDownload: plan.wholeDownload,
         confirmQueue: async () => {
@@ -145,6 +144,9 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
         },
         onDispatch: () => {
           attemptedAt = context.clock.now();
+        },
+        onReply: () => {
+          albumReplyAt = context.clock.elapsedMs();
         },
       });
     }
@@ -155,6 +157,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
     }
     claims.markPending(key, {
       action: "import",
+      albumReplyAt,
       application,
       kind,
       queueItemId,
@@ -162,7 +165,16 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
       mediaId,
       unitIds,
     });
-    scope.errors.push(failure);
+    if ("album" in plan && albumReplyAt === undefined) {
+      scope.errors.push({
+        ...failure,
+        recoverable: false,
+        remediation:
+          "This server will hold the album until it restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.",
+      });
+    } else {
+      scope.errors.push(failure);
+    }
     return none(fixReasons.importUncertain);
   }
   if (submission.status !== "ok") {

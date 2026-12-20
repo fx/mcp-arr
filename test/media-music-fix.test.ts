@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { defaultScanLimit } from "../src/adapters/library/paging.js";
+import { UpstreamError } from "../src/http/errors.js";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
 import {
@@ -954,7 +956,7 @@ describe("media_fix importing an album", () => {
     expect(claims.size).toBe(0);
   });
 
-  it("starts the uncertainty window at command dispatch, after a long final validation", async () => {
+  it("excludes a long final validation from the uncertainty window", async () => {
     instance.answerReprocess((rows) => {
       if (sent("POST", "manualimport").length === 2) {
         clock.advance(uncertainCommandWindowMs);
@@ -969,6 +971,165 @@ describe("media_fix importing an album", () => {
     expect(sent("POST", "command")).toHaveLength(1);
     clock.advance(uncertainCommandWindowMs);
     expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+  });
+
+  it("keeps the album when a POST times out before the command becomes visible", async () => {
+    const current = context();
+    const client = current.registry.adapter("lidarr")?.client;
+    if (!client) throw new Error("missing album source");
+    const post = client.post;
+    client.post = async (path, body, query) => {
+      if (path !== "command") return post(path, body, query);
+      const timeoutMs = uncertainCommandWindowMs + 1;
+      clock.advance(timeoutMs);
+      throw new UpstreamError("timeout", { application: "lidarr", operation: path, timeoutMs });
+    };
+    instance.replaceCommands([]);
+    const result = await fixTitle(current, { kind: "album", id: albumMbid });
+    expect(outcomes(result)).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    clock.advance(uncertainHoldMs);
+    await readStatus(context(), { kind: "album", id: albumMbid });
+    instance.replaceCommands([{ id: 77, name: "ManualImport", status: "queued" }]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(sent("POST", "command")).toHaveLength(0);
+    expect(result.errors[0]).toMatchObject({ code: "timeout", recoverable: false });
+    expect(result.errors[0]?.remediation).toContain("restart");
+  });
+
+  it.each(["disconnect", 502, 503, 504, 524] as const)(
+    "keeps the album for this process after %s even with an empty command list",
+    async (status) => {
+      if (status === "disconnect") instance.loseWriteAnswers(true);
+      else instance.fail({ method: "POST", route: "command", status, body: {}, times: 1 });
+      const result = await fix();
+      expect(outcomes(result)).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+      expect(result.errors[0]?.recoverable).toBe(false);
+      expect(result.errors[0]?.remediation).toContain("restart");
+      instance.loseWriteAnswers(false);
+      instance.replaceCommands([]);
+      clock.advance(uncertainHoldMs);
+      expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+      expect(sent("POST", "command")).toHaveLength(1);
+      expect(sent("GET", "command")).toHaveLength(0);
+    },
+  );
+
+  it("measures the reply window independently of wall-clock changes", async () => {
+    instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+    instance.replaceCommands([]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+
+    const start = clock.now();
+    clock.set(start + uncertainHoldMs);
+    clock.advance(uncertainCommandWindowMs - 1);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(sent("GET", "command")).toHaveLength(0);
+    clock.set(start - uncertainHoldMs);
+    clock.advance(1);
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    expect(sent("GET", "command")).toHaveLength(1);
+  });
+
+  it("waits two minutes from a slow command reply before considering an empty list", async () => {
+    instance.onRequest(({ route, method }) => {
+      if (method === "POST" && route === "command") clock.advance(uncertainCommandWindowMs);
+    });
+    instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+    instance.replaceCommands([]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    clock.advance(uncertainCommandWindowMs - 1);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(sent("GET", "command")).toHaveLength(0);
+    clock.advance(1);
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+  });
+
+  it.each([
+    { id: 0 },
+    { id: -1 },
+    { id: 78, name: "RefreshArtist" },
+    { id: 78, name: "ManualImport", commandName: "Refresh Artist" },
+    { id: 78, commandName: "Manual Import", body: { name: "RefreshArtist" } },
+    { id: 78, body: { name: 42 } },
+  ])("treats an invalid import acknowledgement as an unknown command (%j)", async (body) => {
+    instance.fail({ method: "POST", route: "command", status: 201, body, times: 1 });
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+    expect(sent("GET", `command/${body.id}`)).toHaveLength(0);
+    expect(sent("POST", "command")).toHaveLength(1);
+    instance.replaceCommands([]);
+    clock.advance(uncertainCommandWindowMs);
+    await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(claims.size).toBe(0);
+  });
+
+  it.each(["queue disappeared", "files appeared"])(
+    "requires a complete terminal command list even when %s",
+    async (change) => {
+      instance.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+      expect(outcomes(await fix())).toEqual([
+        { action: "none", reason: fixReasons.importUncertain },
+      ]);
+      if (change === "files appeared") held.push(1073, 1074, 1075);
+      else staged.queue = [];
+      await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(claims.size).toBe(1);
+      clock.advance(uncertainHoldMs);
+      const done = { id: 77, name: "ManualImport", status: "completed" };
+      instance.fail({ method: "GET", route: "command", status: 500, body: {}, times: 1 });
+      for (const commands of [
+        [],
+        [{ ...done, status: "started" }],
+        [done, { id: 78, status: "queued", commandName: "Manual Import" }],
+        [{ id: 77, name: "RefreshArtist", status: "started" }],
+        [{ id: 77, status: "unknown" }],
+        [{ id: 77 }],
+        [{ ...done, id: 0 }],
+        [{ ...done, id: "77" }],
+        [done, done],
+        Array.from({ length: defaultScanLimit + 1 }, (_, i) => ({ ...done, id: i + 1 })),
+      ]) {
+        instance.replaceCommands(commands);
+        await readStatus(context(), { kind: "album", id: albumMbid });
+        expect(claims.size).toBe(1);
+      }
+      instance.replaceCommands([
+        done,
+        { id: 78, status: "canceled" },
+        { id: 79, status: "cancelled" },
+      ]);
+      await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(claims.size).toBe(0);
+    },
+  );
+
+  it("shares a command list only across albums ready for it when the refresh began", async () => {
+    for (const id of [61, 62, 63, 64, 65]) {
+      if (id === 65) clock.advance(uncertainCommandWindowMs);
+      const key = `lidarr\u0000id:${id}`;
+      claims.tryClaim(key);
+      claims.markPending(key, {
+        application: "lidarr",
+        action: "import",
+        mediaId: id,
+        kind: "album",
+        unitIds: [],
+        attemptedAt: clock.now(),
+        albumReplyAt: clock.elapsedMs(),
+      });
+    }
+    // The last request crosses its window while the first batch reads.
+    instance.onRequest(({ route }) => {
+      if (route === "command") clock.advance(uncertainCommandWindowMs);
+    });
+    instance.replaceCommands([]);
+    await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(claims.size).toBe(1);
+    expect(sent("GET", "command")).toHaveLength(1);
+    await readStatus(context(), { kind: "album", id: albumMbid });
+    expect(claims.size).toBe(0);
+    expect(sent("GET", "command")).toHaveLength(2);
   });
 
   it("keeps a lost import while its queue entry is listed without an id", async () => {

@@ -1,9 +1,11 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
+import { isUpstreamError, UpstreamError } from "../../http/errors.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import type { JudgedDownload } from "../activity/media.js";
 import { downloadIdentity } from "../activity/parse.js";
+import { matchesCommandName } from "../activity/shared.js";
 import type { MediaApplication } from "../library/model.js";
 import { queryDigest } from "../library/paging.js";
 import { count, optionalUpstreamId, parseUpstream, upstreamId } from "../library/parse.js";
@@ -32,12 +34,13 @@ import {
   type UpstreamMappingPatch,
 } from "./candidates.js";
 import type { ImportMode } from "./execute.js";
-import type {
-  ImportAlbumGroup,
-  ImportCandidate,
-  ImportContextRow,
-  QualityRevision,
-  SelectedMapping,
+import {
+  type ImportAlbumGroup,
+  type ImportCandidate,
+  type ImportContextRow,
+  isRecordIdentifier,
+  type QualityRevision,
+  type SelectedMapping,
 } from "./model.js";
 
 /**
@@ -691,6 +694,7 @@ export async function submitAlbumImport(
     readonly wholeDownload: JudgedDownload;
     readonly confirmQueue: () => Promise<boolean>;
     readonly onDispatch: () => void;
+    readonly onReply: () => void;
   },
 ): Promise<AlbumSubmission> {
   // Whatever stops the validation — a refusal, a timeout, an unreadable
@@ -714,12 +718,30 @@ export async function submitAlbumImport(
     importMode,
   );
   options?.onDispatch();
-  const accepted = readAcceptedCommand(
-    await client.post(route, command),
-    application,
-    route,
-    client.carriesConfiguredKey,
-  );
+  let response: unknown;
+  try {
+    response = await client.post(route, command);
+  } catch (error) {
+    // A 500 or an unreadable success counts as a reply. Transport failures
+    // and gateway errors can leave the POST in flight at the instance.
+    if (isUpstreamError(error) && error.kind === "unexpected-response") {
+      const { status } = error;
+      if (status === 500 || (status !== undefined && status >= 200 && status < 300)) {
+        options?.onReply();
+      }
+    }
+    throw error;
+  }
+  options?.onReply();
+  const accepted = readAcceptedCommand(response, application, route, client.carriesConfiguredKey);
+  // Neither a missing record at an invalid id nor the end of a different
+  // command would say anything about this import. Treat either as a lost answer.
+  if (
+    !isRecordIdentifier(Number(accepted.upstreamId)) ||
+    !matchesCommandName(response, manualImportCommandName)
+  ) {
+    throw new UpstreamError("unexpected-response", { application, operation: route });
+  }
   return {
     status: "ok",
     command: {
