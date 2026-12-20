@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  addingParents,
   addTarget,
+  createTitleLocks,
   deletionTarget,
   destinationConflict,
+  type FileDeletion,
+  runWithClaims,
   titleLockKey,
+  withTitleWrite,
 } from "../src/state/title-locks.js";
 
 const artistKey = titleLockKey("artist", "a");
@@ -94,5 +99,283 @@ describe("music write destinations", () => {
   it("cannot rule out overlap with an unknown deleted folder", () => {
     const deletion = deletionTarget({ artistKey, folder: null });
     expect(destinationConflict(deletion, addTarget(other))).toBe("folder");
+  });
+});
+
+describe("music write reservations", () => {
+  it.each([
+    ["the same album", removeAlbum, album, "files"],
+    ["its parent", removeAlbum, artist, "files"],
+    ["an album in a shared folder", removeArtist, { ...album, artistKey: otherKey }, "folder"],
+    ["a separate folder", removeArtist, other, undefined],
+    ["a sibling", removeAlbum, sibling, undefined],
+  ] as const)("checks %s in either dispatch order", async (_, deletion, destination, reason) => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(deletion)).toBe(true);
+      await withTitleWrite(locks, async (add) => {
+        expect(add.reserveAdd(destination)).toBe(reason);
+      });
+    });
+    await withTitleWrite(locks, async (add) => {
+      expect(add.reserveAdd(destination)).toBeUndefined();
+      await withTitleWrite(locks, async (remove) => {
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(deletion)).toBe(reason === undefined);
+      });
+    });
+  });
+
+  it("checks deletions that settled during an add's lookup, including a lost response", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (add) => {
+      expect(add.overlapsFileDeletion(albumKey)).toBe(false);
+      await expect(
+        withTitleWrite(locks, async (remove) => {
+          remove.beginDeletionRead();
+          expect(remove.reserveDeletion(removeAlbum)).toBe(true);
+          expect(add.overlapsFileDeletion(albumKey)).toBe(true);
+          throw new Error("lost");
+        }),
+      ).rejects.toThrow("lost");
+      expect(add.overlapsFileDeletion(albumKey)).toBe(true);
+      expect(add.overlapsFileDeletion(artistKey)).toBe(false);
+      expect(add.reserveAdd(artist)).toBe("files");
+    });
+    await withTitleWrite(locks, async (retry) => {
+      expect(retry.overlapsFileDeletion(albumKey)).toBe(false);
+      expect(retry.reserveAdd(artist)).toBeUndefined();
+    });
+  });
+
+  it.each([
+    ["artist", artist],
+    ["album", { ...sibling, createsArtist: true }],
+  ] as const)(
+    "invalidates a deletion read when an %s add creates its artist during validation",
+    async (_, destination) => {
+      const locks = createTitleLocks();
+      await withTitleWrite(locks, async (remove) => {
+        expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+        remove.beginDeletionRead();
+        await withTitleWrite(locks, async (add) => {
+          expect(add.reserveAdd(destination)).toBeUndefined();
+          add.confirmAdd();
+        });
+        expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+        // After retaking claims, a fresh read sees what the add left.
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeAlbum)).toBe(true);
+      });
+    },
+  );
+
+  it("keeps a completed deletion across a claim retry for a changed parent", async () => {
+    const locks = createTitleLocks();
+    const result = await withTitleWrite(locks, (add) =>
+      runWithClaims(locks, [artistKey], async (held) => {
+        if (!held.includes(otherKey)) {
+          await withTitleWrite(locks, async (remove) => {
+            remove.beginDeletionRead();
+            expect(remove.reserveDeletion(removeAlbum)).toBe(true);
+          });
+          return { unheld: [...held, otherKey] };
+        }
+        return { conflict: add.reserveAdd({ ...album, ...other }) };
+      }),
+    );
+    expect(result).toEqual({ conflict: "files" });
+  });
+
+  it.each(["throw", "return"])(
+    "keeps an uncertain add from before the first deletion read through retries (%s)",
+    async (outcome) => {
+      const locks = createTitleLocks();
+      await withTitleWrite(locks, async (remove) => {
+        const pending = withTitleWrite(locks, async (add) => {
+          expect(add.reserveAdd(album)).toBeUndefined();
+          if (outcome === "throw") throw new Error("lost");
+          return { ok: false };
+        });
+        if (outcome === "throw") await expect(pending).rejects.toThrow("lost");
+        else await expect(pending).resolves.toEqual({ ok: false });
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeArtist)).toBe(false);
+        expect(remove.reserveDeletion({ artistKey: otherKey, folder: other.path })).toBe(true);
+      });
+      await withTitleWrite(locks, async (retry) => {
+        retry.beginDeletionRead();
+        expect(retry.reserveDeletion(removeAlbum)).toBe(true);
+      });
+    },
+  );
+
+  it("keeps an uncertain add during validation across a change of parent claim", async () => {
+    const locks = createTitleLocks();
+    const result = await withTitleWrite(locks, (remove) =>
+      runWithClaims(locks, [artistKey], async (held) => {
+        remove.beginDeletionRead();
+        if (!held.includes(otherKey)) {
+          await withTitleWrite(locks, async (add) => {
+            expect(add.reserveAdd({ ...album, ...other })).toBeUndefined();
+          });
+          expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+          return { unheld: [...held, otherKey] };
+        }
+        return { allowed: remove.reserveDeletion({ ...removeAlbum, artistKey: otherKey }) };
+      }),
+    );
+    expect(result).toEqual({ allowed: false });
+  });
+
+  it("keeps an earlier add for the overlapping call alone, even while that call is open", async () => {
+    const locks = createTitleLocks();
+    const pending = withTitleWrite(locks, async (add) => {
+      expect(add.reserveAdd(artist)).toBeUndefined();
+      expect(add.reserveAdd(other)).toBe("folder");
+    });
+    await withTitleWrite(locks, async (remove) => {
+      await pending;
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(removeArtist)).toBe(false);
+      await withTitleWrite(locks, async (later) => {
+        later.beginDeletionRead();
+        expect(later.reserveDeletion(removeArtist)).toBe(true);
+      });
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(removeArtist)).toBe(false);
+    });
+  });
+
+  it("releases a refused add without invalidating the deletion read", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      remove.beginDeletionRead();
+      await withTitleWrite(locks, async (add) => {
+        expect(add.reserveAdd(artist)).toBeUndefined();
+        add.cancelAdd();
+      });
+      expect(remove.reserveDeletion(removeArtist)).toBe(true);
+    });
+  });
+
+  it("cancels only the refused deletion in a batch", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (add) => {
+      await withTitleWrite(locks, async (remove) => {
+        remove.beginDeletionRead();
+        const rejected: FileDeletion = { artistKey: otherKey, folder: other.path };
+        expect(remove.reserveDeletion(removeAlbum)).toBe(true);
+        expect(remove.reserveDeletion(rejected)).toBe(true);
+        remove.cancelDeletion(rejected);
+        expect(add.overlapsFileDeletion(otherKey)).toBe(false);
+      });
+      expect(add.overlapsFileDeletion(albumKey)).toBe(true);
+      expect(add.reserveAdd(other)).toBeUndefined();
+    });
+  });
+
+  it("refuses an oversized deletion batch without evicting the first reservation", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(removeArtist)).toBe(true);
+      expect(remove.reserveDeletion(removeArtist)).toBe(false);
+      for (let id = 0; id < 100; id += 1) {
+        if (!remove.reserveDeletion({ artistKey: titleLockKey("artist", id), folder: "/other" }))
+          break;
+      }
+      expect(remove.reserveDeletion(removeAlbum)).toBe(false);
+      await withTitleWrite(locks, async (add) => {
+        expect(add.reserveAdd(artist)).toBe("folder");
+      });
+    });
+  });
+
+  it("refuses an add after too many completed deletions until a fresh call", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (add) => {
+      for (let id = 0; id < 100; id += 1) {
+        await withTitleWrite(locks, async (remove) => {
+          remove.beginDeletionRead();
+          expect(
+            remove.reserveDeletion({ artistKey: titleLockKey("artist", id), folder: "/other" }),
+          ).toBe(true);
+        });
+      }
+      expect(add.overlapsFileDeletion(artistKey)).toBe(true);
+      expect(add.reserveAdd(artist)).toBe("folder");
+    });
+    await withTitleWrite(locks, async (retry) => {
+      expect(retry.overlapsFileDeletion(artistKey)).toBe(false);
+      expect(retry.reserveAdd(artist)).toBeUndefined();
+    });
+  });
+
+  it.each([true, false])(
+    "fails closed on a full add history (confirmed: %s)",
+    async (confirmed) => {
+      const locks = createTitleLocks();
+      await withTitleWrite(locks, async (remove) => {
+        remove.beginDeletionRead();
+        for (let id = 0; id < 100; id += 1) {
+          await withTitleWrite(locks, async (add) => {
+            expect(
+              add.reserveAdd({ artistKey: titleLockKey("artist", id), path: "/other" }),
+            ).toBeUndefined();
+            if (confirmed) add.confirmAdd();
+          });
+        }
+        expect(remove.reserveDeletion(removeArtist)).toBe(false);
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeArtist)).toBe(confirmed);
+      });
+    },
+  );
+
+  it("refuses a partial list of parent claims when too many parents overlap", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (first) => {
+      for (let id = 0; id < 40; id += 1) first.rememberParent(albumKey, String(id));
+      await withTitleWrite(locks, async (second) => {
+        for (let id = 40; id < 80; id += 1) second.rememberParent(albumKey, String(id));
+        expect(addingParents(locks, "album", "b")).toBeUndefined();
+      });
+      expect(addingParents(locks, "album", "b")).toHaveLength(40);
+      for (let id = 40; id < 100; id += 1) first.rememberParent(albumKey, String(id));
+      expect(addingParents(locks, "album", "b")).toBeUndefined();
+      expect(first.reserveAdd(album)).toBe("folder");
+    });
+    expect(addingParents(locks, "album", "b")).toEqual([]);
+  });
+
+  it("publishes canonical parent hints only for the active add and its own locks", async () => {
+    const locks = createTitleLocks();
+    const independent = createTitleLocks();
+    await expect(
+      withTitleWrite(locks, async (add) => {
+        add.rememberParent(albumKey, " A ");
+        add.rememberParent(albumKey, "a");
+        add.rememberParent(albumKey, "c");
+        expect(addingParents(locks, "album", " B ")).toEqual(["a", "c"]);
+        expect(addingParents(locks, "album", "d")).toEqual([]);
+        expect(addingParents(independent, "album", "b")).toEqual([]);
+        expect(add.reserveAdd(album)).toBeUndefined();
+        expect(JSON.stringify(add)).toBe("{}");
+        await withTitleWrite(independent, async (remove) => {
+          remove.beginDeletionRead();
+          expect(remove.reserveDeletion(removeArtist)).toBe(true);
+        });
+        throw new Error("lost");
+      }),
+    ).rejects.toThrow("lost");
+    expect(addingParents(locks, "album", "b")).toEqual([]);
+    await withTitleWrite(locks, async (remove) => {
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(removeArtist)).toBe(true);
+    });
   });
 });

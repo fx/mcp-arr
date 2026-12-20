@@ -197,6 +197,174 @@ export function destinationConflict(deletion: MusicTarget, add: AddTarget): Conf
   return undefined;
 }
 
+/**
+ * A write can begin before it knows which title to claim. From the first
+ * probe through all claim retries, remember the records whose file deletion
+ * overlapped this call. An independent later call inherits none of them.
+ * A child add publishes its parent as soon as the lookup names one so a
+ * removal can queue behind it even during a metadata outage.
+ */
+export interface TitleWrite {
+  /** Check and reserve in one synchronous step, immediately before sending. */
+  reserveAdd(destination: AddDestination): Conflict | undefined;
+  /** Only a confirmed acceptance makes a fresh deletion read safe. */
+  confirmAdd(): void;
+  /** Cancel a reservation only when the upstream response proves no effect. */
+  cancelAdd(): void;
+  /** Start each validation attempt before reading the first record in a batch. */
+  beginDeletionRead(): void;
+  reserveDeletion(deletion: FileDeletion): boolean;
+  /** Cancel just this request after a confirmed refusal, even in a batch. */
+  cancelDeletion(deletion: FileDeletion): void;
+  /** Probe one record only. The final reservation also checks parents and paths. */
+  overlapsFileDeletion(key: string): boolean;
+  /** The metadata source and the library can file one child under different parents. */
+  rememberParent(key: string, parentId: string): void;
+}
+
+// A queued call can outlive many unrelated writes. Keep more than one full
+// deletion batch, then refuse to infer separation from a saturated history.
+const historyLimit = 64;
+
+interface ActiveWrite {
+  add?: { readonly target: AddTarget; accepted: boolean };
+  readonly uncertainAdds: AddTarget[];
+  acceptedSinceRead?: AddTarget[];
+  readonly deletingFiles: Map<FileDeletion, MusicTarget>;
+  readonly completedDeletions: MusicTarget[];
+  readonly parents: { key: string; id: string }[];
+}
+
+const active = new WeakMap<TitleLocks, Set<ActiveWrite>>();
+
+/** All active adds' hints for this child. Refuse the operation if the list is incomplete. */
+export function addingParents(
+  locks: TitleLocks,
+  kind: string,
+  id: MetadataId,
+): string[] | undefined {
+  const key = titleLockKey(kind, id);
+  const parents = new Set<string>();
+  for (const write of active.get(locks) ?? []) {
+    if (write.parents.length >= historyLimit) return undefined;
+    for (const parent of write.parents) {
+      if (parent.key !== key) continue;
+      parents.add(parent.id);
+      if (parents.size >= historyLimit) return undefined;
+    }
+  }
+  return [...parents];
+}
+
+// Transfer only to calls already in flight. Neither returning nor throwing
+// tells us whether the upstream write took effect.
+function rememberOverlap(other: ActiveWrite, finished: ActiveWrite): void {
+  for (const deletion of finished.deletingFiles.values()) {
+    if (other.completedDeletions.length >= historyLimit) break;
+    other.completedDeletions.push(deletion);
+  }
+  if (finished.add) {
+    const history = finished.add.accepted ? other.acceptedSinceRead : other.uncertainAdds;
+    if (history && history.length < historyLimit) history.push(finished.add.target);
+  }
+}
+
+/** Wrap one add or a deletion batch, including the initial lookup and all claim attempts. */
+export async function withTitleWrite<T>(
+  locks: TitleLocks,
+  action: (write: TitleWrite) => Promise<T>,
+): Promise<T> {
+  const writes = active.get(locks) ?? new Set<ActiveWrite>();
+  const write: ActiveWrite = {
+    uncertainAdds: [],
+    deletingFiles: new Map(),
+    completedDeletions: [],
+    parents: [],
+  };
+
+  function* overlappingDeletions() {
+    for (const other of writes) yield* other.deletingFiles.values();
+    yield* write.completedDeletions;
+  }
+
+  const reservation: TitleWrite = {
+    overlapsFileDeletion(key) {
+      if (write.completedDeletions.length >= historyLimit) return true;
+      for (const deletion of overlappingDeletions()) {
+        if ((deletion.albumKey ?? deletion.artistKey) === key) return true;
+      }
+      return false;
+    },
+    reserveAdd(destination) {
+      if (
+        write.add ||
+        write.completedDeletions.length >= historyLimit ||
+        write.parents.length >= historyLimit
+      ) {
+        return "folder";
+      }
+      const target = addTarget(destination);
+      for (const deletion of overlappingDeletions()) {
+        const reason = destinationConflict(deletion, target);
+        if (reason) return reason;
+      }
+      write.add = { target, accepted: false };
+      return undefined;
+    },
+    confirmAdd() {
+      if (write.add) write.add.accepted = true;
+    },
+    cancelAdd() {
+      if (!write.add?.accepted) delete write.add;
+    },
+    beginDeletionRead() {
+      // A fresh read can see accepted adds. An add with a lost response
+      // could still take effect after that read, however often we retry.
+      write.acceptedSinceRead = [];
+    },
+    reserveDeletion(deletion) {
+      if (
+        !write.acceptedSinceRead ||
+        write.acceptedSinceRead.length >= historyLimit ||
+        write.uncertainAdds.length >= historyLimit ||
+        write.deletingFiles.size >= historyLimit ||
+        write.deletingFiles.has(deletion)
+      ) {
+        return false;
+      }
+      const target = deletionTarget(deletion);
+      for (const other of writes) {
+        if (other.add && destinationConflict(target, other.add.target)) return false;
+      }
+      const conflicts = (add: AddTarget) => destinationConflict(target, add) !== undefined;
+      if (write.uncertainAdds.some(conflicts) || write.acceptedSinceRead.some(conflicts)) {
+        return false;
+      }
+      write.deletingFiles.set(deletion, target);
+      return true;
+    },
+    cancelDeletion(deletion) {
+      write.deletingFiles.delete(deletion);
+    },
+    rememberParent(key, parentId) {
+      if (write.parents.length >= historyLimit) return;
+      const id = canonicalMetadataId(parentId);
+      if (!write.parents.some((parent) => parent.key === key && parent.id === id)) {
+        write.parents.push({ key, id });
+      }
+    },
+  };
+  active.set(locks, writes);
+  writes.add(write);
+  try {
+    return await action(reservation);
+  } finally {
+    writes.delete(write);
+    for (const other of writes) rememberOverlap(other, write);
+    if (writes.size === 0) active.delete(locks);
+  }
+}
+
 export function createTitleLocks(): TitleLocks {
   const tails = new Map<string, Promise<unknown>>();
 
