@@ -5,6 +5,7 @@ import {
   heldKey,
   maxAlbumReleases,
   readHeldTracks,
+  sourcePathRemediation,
   submitAlbumImport,
   validateAlbumImport,
 } from "../adapters/import/albums.js";
@@ -79,6 +80,7 @@ function fail(
   invocation: OperationInvocation,
   code: "invalid_input" | "conflict" | "stale_reference",
   message: string,
+  remediation?: string,
 ): PreconditionRead {
   return {
     status: "blocked",
@@ -86,6 +88,7 @@ function fail(
       code,
       message: `${invocation.application}: ${message}`,
       application: invocation.application,
+      remediation,
     }),
   };
 }
@@ -192,6 +195,7 @@ export async function albumImportPreconditions(
         invocation,
         "invalid_input",
         "the same file is named by more than one candidate; name it once",
+        sourcePathRemediation,
       );
     }
     selected.push(candidate);

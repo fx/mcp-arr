@@ -701,6 +701,39 @@ describe("media_fix importing an album", () => {
     instance.answerReprocess((rows) => redecide(scan, rows));
   });
 
+  it.each([
+    ["C:/downloads/Track One.flac", "C:/downloads/TRACKO~1.FLA"],
+    ["//example/share/song.flac", "//example/share/song.flac."],
+    ["/downloads/song.flac", "/downloads/next.flac "],
+    ["/downloads/song.flac", "/downloads/song.flac "],
+  ])("explains unsafe album paths in both status and fix (%s, %s)", async (first, second) => {
+    scan = [
+      { ...scanRow(3), path: first },
+      { ...scanRow(4), path: second },
+    ];
+    const status = await readStatus(context(), { kind: "album", id: albumMbid });
+    const result = await fix();
+    expect(status.downloads).toMatchObject([
+      { remedy: "none", reason: expect.stringMatching(/rename|manually/i) },
+    ]);
+    expect(outcomes(result)).toEqual([{ action: "none", reason: status.downloads?.[0]?.reason }]);
+    expect(JSON.stringify([status, result])).not.toMatch(/song\.flac|downloads\/|TRACKO~1/i);
+    expect(sent("POST", "manualimport")).toHaveLength(0);
+    expect(sent("POST", "command")).toHaveLength(0);
+  });
+
+  it.each(["\\\\example\\share\\", "/downloads/Artist: Deluxe/"])(
+    "imports distinct sources under %s",
+    async (folder) => {
+      scan = [
+        { ...scanRow(3), path: `${folder}03.flac` },
+        { ...scanRow(4), path: `${folder}04.flac` },
+      ];
+      expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+      expect(sent("POST", "command")).toHaveLength(1);
+    },
+  );
+
   it("reports an import without starting it, then reports the import a fix started", async () => {
     const request = { kind: "album", id: albumMbid } as const;
     const status = await readStatus(context(), request);

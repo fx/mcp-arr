@@ -190,7 +190,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
     }
     // An album sender's refusal says why, as the confirmation's own would.
     const refused =
-      "album" in plan ? albumRefusalReason(submission.error.code) : downloadReasons.changed;
+      "album" in plan ? albumRefusalReason(submission.error) : downloadReasons.changed;
     return none(gained ?? queueProblem ?? refused);
   }
   claims.markPending(key, {
