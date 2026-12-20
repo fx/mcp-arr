@@ -8,7 +8,7 @@ import {
   sameQueueState,
 } from "../../adapters/activity/media.js";
 import type { QueueItem } from "../../adapters/activity/model.js";
-import { readCommands } from "../../adapters/activity/shared.js";
+import { noUnfinishedCommand, readCommands } from "../../adapters/activity/shared.js";
 import {
   type AlbumGroupRequest,
   heldKey,
@@ -975,9 +975,8 @@ export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScop
 /**
  * Whether a claim whose outcome is unknown is released for want of evidence,
  * its hold bound having passed. Where acting on one entry acts on its whole
- * download it never is: only a complete read of the whole queue without the
- * download releases it, and until then doubt keeps it, as the claim map's
- * bound caps.
+ * download it never is. A lost replacement needs a complete queue read,
+ * and a lost album import needs a complete command read.
  */
 function holdExpired(context: MediaContext, claimed: PendingOutcome): boolean {
   const application = claimed.application;
@@ -1045,7 +1044,7 @@ function commandEnded(observation: UpstreamCommandObservation): boolean {
 const refreshConcurrency = 4;
 
 /**
- * How long an import or a replacement whose answer was lost is held with no
+ * How long a file import or single-entry replacement whose answer was lost is held with no
  * evidence either way, from when it was sent. Long enough for a queued import to run on an
  * instance working through its backlog; short enough that a lost answer
  * cannot hold a download, and a place in the bounded map, for the life of
@@ -1075,7 +1074,7 @@ async function everyTargetHasFile(
 }
 
 /**
- * Whether there is evidence that an import whose answer was lost is over, or
+ * Whether there is evidence that a file import whose answer was lost is over, or
  * never arrived: its download has left the queue, the library has a file for
  * everything it was for, or — once the request has had time to arrive — the
  * instance lists no unfinished import at all. Past the hold bound it is
@@ -1155,6 +1154,24 @@ async function uncertainReplacementSettled(
   }
 }
 
+/**
+ * Tracking can disappear and tracks can acquire files while an album import
+ * is still running. With no command id, only a complete list ruling out any
+ * unfinished manual import can release the album reservation.
+ */
+async function albumImportsEnded(adapter: ApplicationAdapter): Promise<boolean> {
+  try {
+    return await noUnfinishedCommand(
+      adapter.client,
+      adapter.application,
+      manualImportCommandName,
+      endedCommandStates,
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Whether what one claim is waiting on is over, or shown never to have happened; doubt keeps it. */
 async function pendingSettled(
   context: MediaContext,
@@ -1188,7 +1205,7 @@ async function pendingSettled(
  * the queue would then never be released — the map would fill and refuse every
  * fix. Anything else — still queued or running, a state nobody recognizes, or a
  * read that failed — keeps its claim, because releasing one is what would let a
- * second import start; the map's bound, and the hold bound on an import whose
+ * second import start; the map's bound, and the hold bound on a file import whose
  * answer was lost, cap what doubt can hold. Both `media_status` and
  * `media_fix` run it before they judge anything, so within a call whether a
  * download is waited on is {@link pendingAction}.
@@ -1198,6 +1215,17 @@ export async function refreshPending(
   adapter: ApplicationAdapter,
   readSnapshot: QueueSnapshotRead = (activity) => readQueueSnapshot(adapter.client, activity),
 ): Promise<void> {
+  const { application } = adapter;
+  const byAlbum =
+    isMediaApplication(application) && mediaApplicationProfiles[application].importUnit === "album";
+  // A list shared by the batch proves nothing for requests whose arrival
+  // window had not yet elapsed when this refresh started.
+  const cutoff = context.clock.now() - uncertainCommandWindowMs;
+  let ended: Promise<boolean> | undefined;
+  const checkImports = () => {
+    ended ??= albumImportsEnded(adapter);
+    return ended;
+  };
   const pending = context.claims
     .pending()
     .filter(([, claimed]) => claimed.application === adapter.application);
@@ -1211,7 +1239,12 @@ export async function refreshPending(
   for (let index = 0; index < pending.length; index += refreshConcurrency) {
     await Promise.all(
       pending.slice(index, index + refreshConcurrency).map(async ([key, claimed]) => {
-        if (await pendingSettled(context, adapter, key, claimed, snapshot)) {
+        const unknownAlbum =
+          byAlbum && claimed.action === "import" && claimed.commandId === undefined;
+        const settled = unknownAlbum
+          ? claimed.attemptedAt <= cutoff && (await checkImports())
+          : await pendingSettled(context, adapter, key, claimed, snapshot);
+        if (settled) {
           context.claims.releasePending(key, claimed);
         }
       }),

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
+import { UpstreamError } from "../../http/errors.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import type { JudgedDownload } from "../activity/media.js";
@@ -32,12 +33,13 @@ import {
   type UpstreamMappingPatch,
 } from "./candidates.js";
 import type { ImportMode } from "./execute.js";
-import type {
-  ImportAlbumGroup,
-  ImportCandidate,
-  ImportContextRow,
-  QualityRevision,
-  SelectedMapping,
+import {
+  type ImportAlbumGroup,
+  type ImportCandidate,
+  type ImportContextRow,
+  isRecordIdentifier,
+  type QualityRevision,
+  type SelectedMapping,
 } from "./model.js";
 
 /**
@@ -720,6 +722,11 @@ export async function submitAlbumImport(
     route,
     client.carriesConfiguredKey,
   );
+  // A missing record at an invalid id would say nothing about this import.
+  // Treat the missing identity like a lost response.
+  if (!isRecordIdentifier(Number(accepted.upstreamId))) {
+    throw new UpstreamError("unexpected-response", { application, operation: route });
+  }
   return {
     status: "ok",
     command: {

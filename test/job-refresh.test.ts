@@ -288,6 +288,14 @@ describe("readCommandRecord", () => {
     expect(refresh.status === "refused" && refresh.failure.kind).toBe("validation");
   });
 
+  it("rejects the terminal state of a different command", async () => {
+    const instance = serving("lidarr", () => jsonResponse({ id: 78, status: "completed" }));
+    expect(await instance.read("77")).toMatchObject({
+      status: "unreachable",
+      failure: { kind: "unexpected-response" },
+    });
+  });
+
   it("reports an unreadable command record as a failure rather than as no state", async () => {
     // A body this server cannot read is not evidence the command has ended, and
     // reading it as an absent state would degrade a running job to `unknown`.
