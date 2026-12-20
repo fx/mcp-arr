@@ -3,8 +3,14 @@ import {
   type AlbumGroupRequest,
   type AlbumMemberRequest,
   submitAlbumImport,
+  validateAlbumImport,
 } from "../src/adapters/import/albums.js";
-import { importFileFields, maxAlbumGroupMembers } from "../src/adapters/import/candidates.js";
+import {
+  fileIdentity,
+  importFileFields,
+  maxAlbumGroupMembers,
+  scanTrackedDownload,
+} from "../src/adapters/import/candidates.js";
 import { submitManualImport } from "../src/adapters/import/execute.js";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { describeApplication } from "../src/applications.js";
@@ -1292,6 +1298,117 @@ function references(result: Inspection): readonly string[] {
 }
 
 describe("Lidarr album import", () => {
+  it.each([
+    ["C:/downloads/song.flac", "C:/downloads/song.flac."],
+    ["C:/downloads/song.flac", "C:/downloads/other.flac "],
+    ["C:/downloads/song.flac", "C:/downloads. /song.flac"],
+    ["C:/downloads/song.flac", "C:/DOWNLO~1/song.flac"],
+    ["C:/downloads/long track.flac", "C:/downloads/LONGTR~1.FLA"],
+    ["C:/downloads/song.flac", "C:/downloads/song.flac::$DATA"],
+    ["C:/downloads/song.flac", "C:song.flac"],
+    ["C:/downloads/song.flac", "\\downloads\\SONG.flac"],
+    ["C:/downloads/song.flac", "/downloads/SONG.flac"],
+    ["C:/downloads/song.flac", "\\\\?\\C:\\downloads\\song.flac"],
+    ["C:/downloads/song.flac", "\\\\.\\C:\\downloads\\song.flac"],
+    ["/downloads/song.flac", "/downloads/song.flac."],
+    ["/downloads/song.flac", "/downloads/song.flac::$DATA"],
+    ["C:/downloads/song.flac", "/downloads/song.flac:stream"],
+    ["/downloads/song.flac:stream", "/downloads/song.flac"],
+    ["/downloads/song.flac", "/downloads/02: Track.flac."],
+    ["/downloads/song.flac", "/downloads/02: Track\u200c.flac"],
+    ["/downloads/song.flac", "\\downloads\\.\\song.flac"],
+    ["/downloads/song.flac", "/downloads/./SONG.flac"],
+    ["/downloads/οσ.flac", "/downloads/old/../ΟΣ.flac"],
+    ["//example/share/song.flac", "\\\\example\\share\\song.flac."],
+    ["//example/share/song.flac", "//example/share/./song.flac"],
+    ["//example/share/song.flac", "//example/share/SONG.FLAC"],
+    ["//example/share/song.flac", "//example/share/../share/song.flac"],
+    ["//example/share/song.flac", "/song.flac"],
+    ["//example/share/song.flac", "C:/song.flac"],
+    ["//example/share/song.flac", "\\\\?\\UNC\\example\\share\\song.flac"],
+    ["//example/share/song.flac", "//example/share/DOWNLO~1/song.flac"],
+    ["/downloads/Artist: Deluxe/song.flac", "/downloads/Artist: Deluxe/SONG.flac"],
+  ])("refuses ambiguous album paths %s and %s before reprocessing", async (first, second) => {
+    const files = [
+      { ...row(1), path: first },
+      { ...row(2), path: second },
+    ];
+    const target = stub(byDownload({ "example-download-1": files }));
+    const result = await importAll(target, references(await inspectDownload(target, 501)));
+    expect(onlyOutcome(result).error).toMatchObject({
+      code: "conflict",
+      remediation: expect.stringMatching(/rename|manually/i),
+    });
+    expect(JSON.stringify(result)).not.toMatch(/downloads|song\.flac|example-download-1/i);
+    expect(target.reprocessed).toEqual([]);
+    expect(target.commands).toEqual([]);
+  });
+
+  it.each([
+    ["C:/downloads/01.flac", "C:\\downloads\\02.flac"],
+    ["\\\\example\\share\\disc1\\01.flac", "\\\\example\\share\\disc2\\01.flac"],
+    ["//example/share/01.flac", "//example/share/02.flac"],
+    ["/downloads/Artist - Album: Deluxe/01.flac", "/downloads/Artist - Album: Deluxe/02.flac"],
+    ["/downloads/01: Title.flac", "/downloads/02: Title.flac"],
+  ])("sends distinct album paths %s and %s exactly as scanned", async (first, second) => {
+    const files = [
+      { ...row(1), path: first },
+      { ...row(2), path: second },
+    ];
+    const target = stub(byDownload({ "example-download-1": files }));
+    const result = await importAll(target, references(await inspectDownload(target, 501)));
+    expect(result.status).toBe("ok");
+    expect(target.commands).toMatchObject([{ files: [{ path: first }, { path: second }] }]);
+    expect(JSON.stringify(result)).not.toMatch(/downloads|example-download-1/i);
+  });
+
+  it("gives path guidance when trimming also makes two candidate identities coincide", async () => {
+    const files = [
+      { ...row(1), path: "C:/downloads/song.flac" },
+      { ...row(2), path: "C:/downloads/song.flac " },
+    ];
+    const target = stub(byDownload({ "example-download-1": files }));
+    const result = await importAll(target, references(await inspectDownload(target, 501)));
+    expect(onlyOutcome(result).error).toMatchObject({
+      code: "invalid_input",
+      remediation: expect.stringMatching(/rename|manually/i),
+    });
+    expect(target.reprocessed).toEqual([]);
+    expect(target.commands).toEqual([]);
+  });
+
+  it.each([
+    ["C:\\downloads\\Album\\..\\01.flac", fileIdentity("/DOWNLOADS/01.FLAC/")],
+    ["/downloads/01.flac", fileIdentity("/DOWNLOADS/01.FLAC/")],
+    ["//example/share/01.flac", undefined],
+    ["/downloads/Album: Deluxe/01.flac", undefined],
+  ] as const)("returns only portable source keys for %s", async (path, key) => {
+    const target = stub(byDownload({ "example-download-1": [{ ...row(1), path }] }));
+    const client = target.context.registry.adapter("lidarr")?.client;
+    if (!client) throw new Error("Expected a Lidarr adapter");
+    const result = await scanTrackedDownload(
+      client,
+      "lidarr",
+      { queueItemId: 501, mediaId: artistId },
+      { offset: 0, pageSize: 10 },
+    );
+    if (result.status !== "ok") throw new Error("Expected a successful scan");
+    const members = result.scan.items.map(({ context }) => ({
+      origin: { sourceKind: "tracked_download", queueItemId: 501, mediaId: artistId } as const,
+      identity: context.fileIdentity,
+      downloadIdentity: context.downloadIdentity,
+      sizeBytes: context.sizeBytes,
+      inspected: context.selected,
+      revision: context.revision,
+      patch: { mediaId: artistId, albumId, releaseId: 105, trackIds: [1071] },
+    }));
+    const validation = await validateAlbumImport(client, "lidarr", [{ albumId, members }]);
+    expect(validation).toMatchObject({
+      status: "ok",
+      sourceFiles: key === undefined ? undefined : [key],
+    });
+  });
+
   it("imports the missing tracks of a partly held album without the library's own", async () => {
     const download = [row(3), row(4), row(5)];
     const held = [row(1, { context: true }), row(2, { context: true })];

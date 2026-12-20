@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import { isUpstreamError, UpstreamError } from "../../http/errors.js";
+import { folderPrefix } from "../../state/title-locks.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import type { JudgedDownload } from "../activity/media.js";
@@ -20,6 +21,7 @@ import {
   candidateRowsSchema,
   contextRows,
   decidedAlbumRow,
+  fileIdentity,
   type ImportScanContext,
   importFileFields,
   isContextRow,
@@ -311,17 +313,91 @@ export interface AlbumImportOptions {
 }
 
 export type AlbumValidation =
-  | { readonly status: "ok"; readonly members: readonly ValidatedAlbumMember[] }
+  | {
+      readonly status: "ok";
+      readonly members: readonly ValidatedAlbumMember[];
+      /** Undefined when the batch can be compared only in its own path context. */
+      readonly sourceFiles: readonly string[] | undefined;
+    }
   | { readonly status: "refused"; readonly error: ToolError };
+
+export const sourcePathRemediation =
+  "Select each file once, rename ambiguous source paths and scan again, or import the files manually.";
+
+/**
+ * Portable paths use the same conservative comparison as artist folders.
+ * UNC names are comparable within one share only. Never assume a share
+ * is disjoint from a rooted path, a mapped drive or another share.
+ */
+function albumSources(
+  rows: Iterable<{ row: UpstreamCandidate; path: string }>,
+): readonly string[] | "exclusive" | "ambiguous" {
+  const keys = new Set<string>();
+  let portable = true;
+  let volume: string | undefined;
+  for (const { row, path } of rows) {
+    // Never send a truncated name or the scan's relative fallback.
+    if (path !== row.path || /[\\/]\.{0,2}$/u.test(path)) return "ambiguous";
+    const normalized = path.replaceAll("\\", "/");
+    let root = "";
+    let prefix = folderPrefix(path);
+    if (prefix === undefined) {
+      portable = false;
+      if (normalized.startsWith("//")) {
+        const [server, share, ...rest] = normalized.slice(2).split("/");
+        if (
+          !server ||
+          !share ||
+          !rest.length ||
+          [server, share].some((part) => part === "." || part === "..")
+        ) {
+          return "ambiguous";
+        }
+        const authority = folderPrefix(`/${server}/${share}`);
+        if (authority === undefined) return "ambiguous";
+        root = authority;
+        prefix = folderPrefix(`/${rest.join("/")}`);
+      } else if (path.startsWith("\\")) {
+        // A current-volume path can also name a drive-qualified file.
+        prefix = folderPrefix(normalized);
+      } else if (path.startsWith("/") && !path.includes("\\")) {
+        // A POSIX filename may contain a colon. A rooted Windows path
+        // can name a stream of the same file, so compare the base names
+        // and mask Windows punctuation only for this batch.
+        if (path.startsWith("/??/") || /::|:(?:\/|$)/u.test(path)) return "ambiguous";
+        const stream = path.indexOf(":", path.lastIndexOf("/") + 1);
+        const masked = path.replace(/[?:*<>|"]/gu, "_");
+        prefix = folderPrefix(masked);
+        if (prefix !== undefined && stream >= 0) {
+          const base = masked.slice(0, stream);
+          if (/\/\.{0,2}$/u.test(base)) return "ambiguous";
+          prefix = folderPrefix(base);
+        }
+      }
+    }
+    if (prefix === undefined || (volume !== undefined && volume !== root)) return "ambiguous";
+    volume = root;
+    const key = fileIdentity(prefix);
+    if (keys.has(key)) return "ambiguous";
+    keys.add(key);
+  }
+  return portable ? [...keys] : "exclusive";
+}
 
 function refusal(
   application: MediaApplication,
   code: "stale_reference" | "conflict" | "upstream_rejection" | "invalid_input",
   message: string,
+  remediation?: string,
 ): AlbumValidation {
   return {
     status: "refused",
-    error: createToolError({ code, message: `${application}: ${message}`, application }),
+    error: createToolError({
+      code,
+      message: `${application}: ${message}`,
+      application,
+      remediation,
+    }),
   };
 }
 
@@ -435,6 +511,14 @@ export async function validateAlbumImport(
   }
   const members = groups.flatMap((group) => group.members);
   const named = new Set(members.map((member) => member.identity));
+  if (named.size !== members.length) {
+    return refusal(
+      application,
+      "invalid_input",
+      "the same file is named more than once",
+      sourcePathRemediation,
+    );
+  }
   const byOrigin = new Map<string, { origin: CandidateOrigin; identities: Set<string> }>();
   for (const member of members) {
     const key = originKey(member.origin);
@@ -496,6 +580,15 @@ export async function validateAlbumImport(
     }
   }
 
+  const sources = albumSources(recovered.values());
+  if (sources === "ambiguous") {
+    return refusal(
+      application,
+      "conflict",
+      "the scan cannot identify distinct source paths safely",
+      sourcePathRemediation,
+    );
+  }
   const validated: ValidatedAlbumMember[] = [];
   for (const group of groups) {
     const prepared: ValidatedAlbumMember[] = [];
@@ -628,7 +721,11 @@ export async function validateAlbumImport(
     }
     validated.push(...prepared);
   }
-  return { status: "ok", members: validated };
+  return {
+    status: "ok",
+    members: validated,
+    sourceFiles: sources === "exclusive" ? undefined : sources,
+  };
 }
 
 /**
@@ -641,12 +738,8 @@ function groupGuard(groups: readonly AlbumGroupRequest[]): string | undefined {
   if (groups.length === 0) {
     return "an import names no album";
   }
-  const files = groups.flatMap((group) => group.members.map((member) => member.identity));
   if (new Set(groups.map((group) => group.albumId)).size !== groups.length) {
     return "an album is named as more than one group";
-  }
-  if (new Set(files).size !== files.length) {
-    return "the same file is named more than once";
   }
   for (const group of groups) {
     const one = (value: (member: AlbumMemberRequest) => unknown) =>

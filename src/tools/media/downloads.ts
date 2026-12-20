@@ -13,6 +13,7 @@ import {
   type AlbumGroupRequest,
   heldKey,
   readHeldTracks,
+  sourcePathRemediation,
   validateAlbumImport,
 } from "../../adapters/import/albums.js";
 import {
@@ -38,6 +39,7 @@ import {
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { ClaimRefusal, PendingAction, PendingOutcome } from "../../state/download-claims.js";
+import type { ToolError } from "../errors.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -631,7 +633,8 @@ function isImporting(row: QueueItem): boolean {
 }
 
 /** Why the album import adapter refused a group, as the one sentence a download is explained with. */
-export function albumRefusalReason(code: string): string {
+export function albumRefusalReason({ code, remediation }: ToolError): string {
+  if (remediation === sourcePathRemediation) return sourcePathRemediation;
   switch (code) {
     case "upstream_rejection":
       return downloadReasons.refused;
@@ -769,7 +772,7 @@ async function confirmAlbumImport(
     wholeDownload,
   });
   if (validated.status !== "ok") {
-    return { ok: false, reason: albumRefusalReason(validated.error.code) };
+    return { ok: false, reason: albumRefusalReason(validated.error) };
   }
   let total = 0;
   for (const member of album.members) {
