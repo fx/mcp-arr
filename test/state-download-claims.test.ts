@@ -138,6 +138,24 @@ describe("download claims", () => {
     expect(claims.tryClaimTargets("c", ["album:3"], ["artist:2"])).toBe(true);
   });
 
+  it("upgrades a shared folder claim only after its last sibling releases it", () => {
+    const claims = createDownloadClaims();
+    const folder = folderTarget("lidarr", 1);
+    for (const key of ["a", "b", "c"]) claims.tryClaim(key);
+    expect(claims.tryClaimTargets("a", ["album:1"], [folder])).toBe(true);
+    expect(claims.tryClaimTargets("b", ["album:2"], [folder])).toBe(true);
+
+    expect(claims.tryClaimTargets("a", ["file", folder], ["source"])).toBe(false);
+    expect(claims.tryClaimTargets("b", ["file", "source"])).toBe(true);
+    claims.release("b");
+    expect(claims.tryClaimTargets("c", [folder])).toBe(false);
+
+    expect(claims.tryClaimTargets("a", [folder])).toBe(true);
+    expect(claims.tryClaimTargets("c", ["album:3"], [folder])).toBe(false);
+    claims.release("a");
+    expect(claims.tryClaimTargets("c", [folder, "album:1"])).toBe(true);
+  });
+
   it("only lets an acting owner reserve targets or start waiting for an outcome", () => {
     const claims = createDownloadClaims(1);
     claims.tryClaim("one");
