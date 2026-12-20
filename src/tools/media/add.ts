@@ -2,6 +2,7 @@ import { searchCommandName, startSearchCommand } from "../../adapters/acquisitio
 import {
   addMediaPayload,
   type ConfigurationRecord,
+  confirmedAddTitleId,
   createChildRecord,
   createRecord,
   hasPendingAddOptions,
@@ -606,7 +607,9 @@ async function addTitleRecord(
   if (created === undefined) {
     return settleUnconfirmed(adapter, request, profiles, undefined);
   }
-  write?.confirmAdd();
+  write?.confirmAdd(
+    confirmedAddTitleId(mediaApplicationProfiles[route.application], created, candidate),
+  );
   // A confirmed create is described by the record the instance returned, and
   // that record's own profile is the one reported. It is the profile this call
   // sent unless the instance says otherwise.
@@ -902,8 +905,16 @@ async function createChild(
   });
   if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   try {
-    if ((await createChildRecord(adapter.client, childAdd.kind, payload)) !== undefined) {
-      write.confirmAdd();
+    const created = await createChildRecord(adapter.client, childAdd.kind, payload);
+    if (created !== undefined) {
+      write.confirmAdd(
+        confirmedAddTitleId(
+          mediaApplicationProfiles[route.application],
+          created,
+          candidate,
+          destination,
+        ),
+      );
       return succeeded(request, candidate, "added", undefined, warnings);
     }
     return settleChild(adapter, request, candidate, undefined, warnings);
@@ -977,6 +988,14 @@ async function monitorChild(
   if (confirmed.ok && confirmed.value?.held !== true) {
     return failed(failure ?? mediaError(kind, "unexpected_response"));
   }
+  // The same metadata lookup may now find another album or local artist.
+  const current = confirmed.ok ? confirmed.value?.record : undefined;
+  const artistId =
+    current?.id === record.id &&
+    current.parent?.id === record.parent?.id &&
+    current.parent?.externalId === record.parent?.externalId
+      ? current.parent?.id
+      : undefined;
   // Monitored, or perhaps monitored: either way it is searched for now, since
   // a retry finding it monitored would report it in the library and start
   // nothing.
@@ -984,13 +1003,13 @@ async function monitorChild(
     await startSearchCommand(adapter.client, route.application, search, name);
     // Keep the reservation through the search, and leave a lost write
     // unresolved even if a read found the requested state in the meantime.
-    if (failure === undefined && confirmed.ok) write.confirmAdd();
+    if (failure === undefined && confirmed.ok) write.confirmAdd(artistId);
   } catch (error) {
     if (confirmed.ok) {
       // A refused search leaves the accepted monitoring change in place.
       // A fresh deletion read can see it, but an older one is still stale.
       if (failure === undefined && toolErrorProvesNoEffect(mediaErrorFor(kind, error).code)) {
-        write.confirmAdd();
+        write.confirmAdd(artistId);
       }
       return {
         ...succeeded(request, candidate, "added", undefined, [

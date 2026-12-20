@@ -112,14 +112,14 @@ export function foldersOverlap(left: Folder | undefined, right: Folder | undefin
 }
 
 /** Keys use titleLockKey. The folder is the artist's even for an album deletion. */
-export type FileDeletion =
-  | { readonly artistKey: string; readonly folder: unknown; readonly albumKey?: never }
-  | {
-      readonly artistKey: string;
-      readonly folder: unknown;
-      readonly albumKey: string;
-      readonly filePaths: readonly unknown[];
-    };
+export type FileDeletion = {
+  readonly artistKey: string;
+  readonly artistId: number;
+  readonly folder: unknown;
+} & (
+  | { readonly albumKey?: never }
+  | { readonly albumKey: string; readonly filePaths: readonly unknown[] }
+);
 
 export type AddDestination = {
   readonly artistKey: string;
@@ -207,8 +207,8 @@ export function destinationConflict(deletion: MusicTarget, add: AddTarget): Conf
 export interface TitleWrite {
   /** Check and reserve in one synchronous step, immediately before sending. */
   reserveAdd(destination: AddDestination): Conflict | undefined;
-  /** A fresh read can account for a confirmed add under the same artist. */
-  confirmAdd(): void;
+  /** A fresh read can only account for a confirmed add under the same local artist. */
+  confirmAdd(artistId: number | undefined): void;
   /** Cancel a reservation only when the upstream response proves no effect. */
   cancelAdd(): void;
   /** Start each validation attempt before reading the first record in a batch. */
@@ -226,10 +226,14 @@ export interface TitleWrite {
 // deletion batch, then refuse to infer separation from a saturated history.
 const historyLimit = 64;
 
+interface ConfirmedAdd extends AddTarget {
+  readonly artistId: number;
+}
+
 interface ActiveWrite {
-  add?: { readonly target: AddTarget; accepted: boolean };
+  add?: { readonly target: AddTarget; accepted?: ConfirmedAdd };
   readonly uncertainAdds: AddTarget[];
-  readonly acceptedAdds: AddTarget[];
+  readonly acceptedAdds: ConfirmedAdd[];
   acceptedBeforeRead?: number;
   readonly deletingFiles: Map<FileDeletion, MusicTarget>;
   readonly completedDeletions: MusicTarget[];
@@ -286,7 +290,7 @@ export async function withTitleWrite<T>(
   // An accepted add may still be finishing when a deletion starts.
   for (const other of writes) {
     if (write.acceptedAdds.length >= historyLimit) break;
-    if (other.add?.accepted) write.acceptedAdds.push(other.add.target);
+    if (other.add?.accepted) write.acceptedAdds.push(other.add.accepted);
   }
 
   function* overlappingDeletions() {
@@ -315,14 +319,17 @@ export async function withTitleWrite<T>(
         const reason = destinationConflict(deletion, target);
         if (reason) return reason;
       }
-      write.add = { target, accepted: false };
+      write.add = { target };
       return undefined;
     },
-    confirmAdd() {
+    confirmAdd(artistId) {
       if (!write.add || write.add.accepted || !writes.has(write)) return;
-      write.add.accepted = true;
+      // A reply without a reliable local id cannot prove which record was
+      // added. Its reservation stays uncertain throughout overlapping calls.
+      if (artistId === undefined || !Number.isSafeInteger(artistId) || artistId <= 0) return;
+      write.add.accepted = { ...write.add.target, artistId };
       for (const other of writes) {
-        if (other.acceptedAdds.length < historyLimit) other.acceptedAdds.push(write.add.target);
+        if (other.acceptedAdds.length < historyLimit) other.acceptedAdds.push(write.add.accepted);
       }
     },
     cancelAdd() {
@@ -354,10 +361,12 @@ export async function withTitleWrite<T>(
       const conflicts = (add: AddTarget) => destinationConflict(target, add) !== undefined;
       if (
         write.uncertainAdds.some(conflicts) ||
-        write.acceptedAdds.some(
-          (add, index) =>
-            (index >= beforeRead || add.artistKey !== target.artistKey) && conflicts(add),
-        )
+        write.acceptedAdds.some((add, index) => {
+          // Two local records can share one normalized MusicBrainz id.
+          const sameArtist =
+            add.artistKey === target.artistKey && add.artistId === deletion.artistId;
+          return (index >= beforeRead || !sameArtist) && conflicts(add);
+        })
       ) {
         return false;
       }

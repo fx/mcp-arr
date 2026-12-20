@@ -3,6 +3,7 @@ import {
   type AddMediaRequest,
   addMediaPayload,
   type ConfigurationRecord,
+  confirmedAddTitleId,
   createChildRecord,
   createMedia,
   currentTagIds,
@@ -21,6 +22,7 @@ import {
   relocatePath,
   rewriteResource,
   supportsMonitorSelection,
+  titleIdOf,
   type UpstreamResource,
   withoutAddOptions,
   writeResource,
@@ -1233,18 +1235,6 @@ function pendingAddConflict(
 }
 
 /**
- * The title a record below one names: the artist an album is filed under, by
- * the field the application's rows name their title in.
- */
-function titleIdOf(
-  resource: UpstreamResource,
-  profile: MediaApplicationProfile,
-): number | undefined {
-  const id = resource[profile.record.field];
-  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
-}
-
-/**
  * The pending-add guard of one monitoring change or edit.
  *
  * Where the application keeps an added title's pending add actions on its
@@ -1979,14 +1969,15 @@ function fileDeletionFor(
   files: readonly (readonly [number, unknown])[] | undefined,
 ): FileDeletion | undefined {
   const child = kind !== profile.record.kind;
-  const id = child ? titleIdOf(resource, profile) : resource.id;
-  const title = id === undefined ? undefined : guard.title(id);
+  const artistId = child ? titleIdOf(resource, profile) : resource.id;
+  if (artistId === undefined) return undefined;
+  const title = guard.title(artistId);
   if (!title) return undefined;
   const { key: artistKey, folder } = title;
-  if (!child) return { artistKey, folder };
+  if (!child) return { artistKey, artistId, folder };
   const albumKey = titleClaim(profile, resource, kind);
   if (!albumKey || !files) return undefined;
-  return { artistKey, folder, albumKey, filePaths: files.map(([, path]) => path) };
+  return { artistKey, artistId, folder, albumKey, filePaths: files.map(([, path]) => path) };
 }
 
 /**
@@ -2164,11 +2155,7 @@ async function readDeletePreconditions(
     }
     const state = recordDeletionState(resource, choices, application);
     const observation = files === undefined ? state : { ...state, files };
-    guardedReads.get(resourcePath)?.targets.push({
-      deletion,
-      observation,
-      parentId: child ? titleIdOf(resource, profile) : undefined,
-    });
+    guardedReads.get(resourcePath)?.targets.push({ deletion, observation });
     items.push({
       reference,
       requestPath: resourcePath,
@@ -3678,7 +3665,11 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
             child.profile.kind,
             child.profile.payload(context.candidate, child.parent, context.request),
           );
-    if (profile.pendingAddOptions && created !== undefined) invocation.titleWrite?.confirmAdd();
+    if (profile.pendingAddOptions && created !== undefined) {
+      invocation.titleWrite?.confirmAdd(
+        confirmedAddTitleId(profile, created, context.candidate, child?.parent),
+      );
+    }
     return {
       status: "ok",
       effects,

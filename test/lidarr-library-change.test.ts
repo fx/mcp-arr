@@ -3634,7 +3634,136 @@ describe("artist folder reuse by a different artist", () => {
     };
   }
 
+  it.each(["duplicate", "moved", "same"])(
+    "checks the local artist of a monitored album when the normalized artist id is unchanged (%s)",
+    async (scenario) => {
+      const remove = await deletion();
+      const second = lidarr.artists().find((artist) => artist.id === 18);
+      if (!second) throw new Error("Expected another artist");
+      second.foreignArtistId = heldArtist().foreignArtistId;
+      heldArtist().foreignArtistId = ` ${String(second.foreignArtistId)} `;
+      second.path = heldArtist().path;
+      const id = String(lidarr.albums().find((album) => album.id === albumOne)?.foreignAlbumId);
+      lidarr.patchAlbum(albumOne, {
+        artistId: scenario === "duplicate" ? 18 : 17,
+        monitored: false,
+      });
+      let added = false;
+      lidarr.onRequest(async ({ route }) => {
+        if (route !== "artist/17") return;
+        lidarr.onRequest(({ method }) => {
+          if (scenario === "moved" && method === "PUT")
+            lidarr.patchAlbum(albumOne, { artistId: 18 });
+        });
+        added = (await addTitle(mediaContext(), { kind: "album", id })).outcome === "added";
+      });
+      const result = await change(remove);
+      expect(added).toBe(true);
+      expect(sent("PUT", "album/monitor")).toHaveLength(1);
+      if (scenario === "same") expect(result.status).toBe("ok");
+      else {
+        expect(outcome(result).items).toMatchObject([{ error: { code: "conflict" } }]);
+        expect(sent("DELETE", /./u)).toEqual([]);
+      }
+    },
+  );
+
   for (const toolset of ["arr", "media"] as const) {
+    it.each([
+      "artist",
+      "new parent",
+      "existing parent",
+      "same parent",
+      "missing id",
+      "conflicting id",
+      "wrong album",
+    ] as const)(
+      `checks the confirmed local artist for the ${toolset} add before deleting a normalized match (%s)`,
+      async (scenario) => {
+        const remove = await deletion();
+        const kind = scenario === "artist" ? "artist" : "album";
+        const id = kind === "artist" ? newArtist : newAlbum;
+        const args = await addArgs(id, kind);
+        const old = heldArtist();
+        const duplicate = ["artist", "new parent", "existing parent"].includes(scenario);
+        old.foreignArtistId = duplicate
+          ? ` ${kind === "artist" ? newArtist : newAlbumArtist} `
+          : newAlbumArtist;
+        old.path = "/media/example/example-1/example-2/private";
+        if (scenario === "existing parent") {
+          const second = lidarr.artists().find((artist) => artist.id === 18);
+          if (!second) throw new Error("Expected another artist");
+          second.foreignArtistId = newAlbumArtist;
+          second.path = old.path;
+        }
+        if (
+          scenario === "missing id" ||
+          scenario === "conflicting id" ||
+          scenario === "wrong album"
+        ) {
+          lidarr.fail({
+            method: "POST",
+            route: "album",
+            status: 201,
+            body: {
+              id: 201,
+              foreignAlbumId: scenario === "wrong album" ? otherNewAlbum : newAlbum,
+              artistId: scenario === "missing id" ? undefined : 17,
+              artist:
+                scenario === "missing id"
+                  ? undefined
+                  : { ...old, id: scenario === "conflicting id" ? 18 : 17 },
+            },
+          });
+        }
+        let added = false;
+        lidarr.onRequest(async ({ route }) => {
+          if (route !== "artist/17") return;
+          lidarr.onRequest(undefined);
+          added =
+            toolset === "arr"
+              ? (await change(args)).status === "ok"
+              : (await addTitle(mediaContext(), { kind, id })).outcome === "added";
+        });
+        const result = await change(remove);
+        expect(added).toBe(true);
+        expect(sent("POST", kind)).toHaveLength(1);
+        if (scenario === "same parent") {
+          expect(result.status).toBe("ok");
+          expect(sent("DELETE", "artist/17")).toHaveLength(1);
+        } else {
+          expect(outcome(result).items).toMatchObject([{ error: { code: "conflict" } }]);
+          expect(sent("DELETE", /./u)).toEqual([]);
+        }
+      },
+    );
+
+    it.each(["artist", "album"] as const)(
+      `recognizes the local artist created by the ${toolset} %s add on a fresh read`,
+      async (kind) => {
+        const remove = { ...(await deletion()), items: [(await albumRecord(albumOne)).reference] };
+        const id = kind === "artist" ? newArtist : newAlbum;
+        const args = await addArgs(id, kind);
+        let added = false;
+        lidarr.onRequest(async ({ route }) => {
+          if (route !== `album/${albumOne}`) return;
+          lidarr.onRequest(undefined);
+          added =
+            toolset === "arr"
+              ? (await change(args)).status === "ok"
+              : (await addTitle(mediaContext(), { kind, id })).outcome === "added";
+          const artistId = Number(heldBy(kind === "artist" ? newArtist : newAlbumArtist).id);
+          lidarr.settle(artistId);
+          lidarr.patchAlbum(albumOne, { artistId });
+        });
+        const result = await change(remove);
+        expect(added).toBe(true);
+        expect(sent("POST", kind)).toHaveLength(1);
+        expect(result.status).toBe("ok");
+        expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
+      },
+    );
+
     it(`remembers a confirmed ${toolset} add under another artist during the initial claim lookup`, async () => {
       const args = await addArgs(newAlbum, "album");
       const remove = await deletion();
