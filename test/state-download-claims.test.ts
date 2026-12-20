@@ -33,9 +33,12 @@ describe("download claims", () => {
   it("keeps a claim for the import it started until that very import is released", () => {
     const claims = createDownloadClaims();
     const first = started("7001");
+    expect(claims.acting("key")).toBe(false);
     claims.tryClaim("key");
+    expect(claims.acting("key")).toBe(true);
     claims.markPending("key", first);
 
+    expect(claims.acting("key")).toBe(false);
     expect(claims.pendingOf("key")).toBe(first);
     expect(claims.tryClaim("key")).toBe("held");
 

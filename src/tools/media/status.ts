@@ -2,9 +2,11 @@ import type { MediaQueueRows } from "../../adapters/activity/media.js";
 import {
   type MediaProfile,
   profileFor,
+  type QueueSnapshot,
   readMediaHistory,
   readQueue,
   readQueueForMedia,
+  readQueueSnapshot,
 } from "../../adapters/activity/media.js";
 import type { HistoryEventType, HistoryRecord, QueueItem } from "../../adapters/activity/model.js";
 import { readQualityProfiles } from "../../adapters/library/changes.js";
@@ -28,6 +30,7 @@ import {
   type Judgement,
   judgeDownload,
   pendingAction,
+  type QueueSnapshotRead,
   queueScopeOf,
   refreshPending,
   reportDownload,
@@ -208,14 +211,19 @@ async function judgeForStatus(
   download: Download,
   siblings: { readonly downloads: readonly Download[]; readonly complete: boolean },
   warnings: string[],
+  snapshot?: QueueSnapshotRead,
 ): Promise<Judgement> {
   const claimed = pendingAction(context, download.key);
-  // Status acts on nothing, so it reserves nothing: it asks only whether a
-  // fix would find another download holding one of the import's targets.
+  // A fix that acts on a whole download may already own its entries. Asking
+  // only whether another download holds one would miss that fix.
+  const whole =
+    profileFor(declaredKindProfiles[kind].application).downloadScope.kind === "download";
   const guard: ImportGuard = {
     others: importingOthers(context, siblings.downloads, download),
     complete: siblings.complete,
+    snapshot,
     reserve: (targets) =>
+      (!whole || !context.claims.acting(download.key)) &&
       targets.every((target) => !context.claims.targetHeldByOther(download.key, target)),
   };
   try {
@@ -770,7 +778,18 @@ async function titleStatus(
     };
   }
   const adapter = resolved.adapter;
-  await refreshPending(context, adapter);
+  // Refresh and the subsequent judgements can share one complete read of
+  // this application's queue. A failed or incomplete read leaves the next
+  // download free to try again. A fix always takes its own fresh read.
+  let whole: QueueSnapshot | undefined;
+  const snapshot: QueueSnapshotRead = async (activity) => {
+    const read = whole ?? (await readQueueSnapshot(adapter.client, activity));
+    if (read.status === "complete") {
+      whole = read;
+    }
+    return read;
+  };
+  await refreshPending(context, adapter, snapshot);
   const application = declared.application;
   const axis = declared.qualityAxis;
   const now = context.clock.now();
@@ -862,6 +881,7 @@ async function titleStatus(
       download,
       { downloads, complete: !rows.truncated },
       warnings,
+      snapshot,
     );
     reported.push(
       reportDownload(
@@ -873,11 +893,12 @@ async function titleStatus(
     );
   }
   const cut = bounded(reported, downloads.length);
+  const monitored = declared.library.monitored(record);
 
   return {
     ...namedTitle(kind, id, resolved.title),
     in_library: true,
-    ...(record.monitored === undefined ? {} : { monitored: record.monitored }),
+    ...(monitored === undefined ? {} : { monitored }),
     ...(target === undefined ? {} : { resolution: target }),
     ...(files === undefined ? {} : { file_resolutions: files }),
     have,

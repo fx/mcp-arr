@@ -1,7 +1,7 @@
 import type { LibraryTitle } from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaContext } from "./context.js";
-import { type MediaError, mediaErrorFor } from "./errors.js";
+import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
 import { type DeclaredKind, declaredKindProfiles } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
@@ -34,6 +34,11 @@ export async function resolveTitle(
   kind: DeclaredKind,
   id: TitleId,
 ): Promise<ResolvedTitle> {
+  // Every successful resolution publishes the caller's id verbatim, even
+  // when there is no library record. Redacting it would name another title.
+  if (typeof id === "string" && context.registry.withholdSecrets(id) !== id) {
+    return { ok: false, error: mediaError(kind, "invalid_input") };
+  }
   const served = await kindAdapter(context, kind);
   if (!served.ok) {
     return served;

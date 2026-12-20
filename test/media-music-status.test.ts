@@ -142,6 +142,47 @@ function missingAlbum(): void {
 }
 
 describe("media_status for an album", () => {
+  it.each([true, false])("refuses an id carrying a configured key (held: %s)", async (held) => {
+    const key = "deadbeef";
+    const id = `${key}-0000-4000-8000-000000000005`;
+    if (held) {
+      instance.patchAlbum(albumId, { foreignAlbumId: id });
+      missingAlbum();
+    }
+    const configured = createMediaContext({ fetch }, noMediaDefaults, {
+      ...lidarrInstanceEnvironment(instance),
+      RADARR_URL: "https://radarr.example.invalid",
+      RADARR_API_KEY: key,
+    });
+    const request = { kind: "album", id } as const;
+    for (const result of [
+      await readStatus(configured, request),
+      await searchAgain(configured, request),
+      await fixTitle(configured, request),
+    ]) {
+      expect(JSON.stringify(result)).not.toContain(key);
+      expect(result.errors.map((error) => error.code)).toEqual(["invalid_input"]);
+    }
+    expect(instance.requests).toEqual([]);
+  });
+
+  it("counts a held album under an unmonitored artist as unmonitored", async () => {
+    const artist = instance.artists().find((record) => record.id === artistId);
+    if (artist === undefined) {
+      throw new Error("missing recorded artist");
+    }
+    artist.monitored = false;
+    missingAlbum();
+    expect(await status()).toMatchObject({
+      in_library: true,
+      monitored: false,
+      missing: 0,
+      errors: [],
+    });
+    expect(await search()).toMatchObject({ searched: 0, errors: [] });
+    expect(writes()).toEqual([]);
+  });
+
   it("reports the album and its download, with the remedy a fix applies", async () => {
     const reported = await status();
 
@@ -224,6 +265,69 @@ describe("media_status for an album", () => {
       { state: "stuck", remedy: "none", reason: downloadReasons.alreadyFixing },
     ]);
     expect(claims.pending()).toHaveLength(1);
+    expect(writes()).toEqual(["DELETE queue/501"]);
+  });
+
+  it("reports a fix still checking the download as already acting on it", async () => {
+    let during: Awaited<ReturnType<typeof status>> | undefined;
+    instance.onRequest(async (request) => {
+      if (request.route === "queue") {
+        instance.onRequest(undefined);
+        during = await status();
+      }
+    });
+    const fixed = await fixTitle(context(), { kind: "album", id: albumMbid });
+
+    expect(during && remedies(during)).toEqual([
+      { state: "stuck", remedy: "none", reason: downloadReasons.alreadyFixing },
+    ]);
+    expect(fixed.downloads?.map((download) => download.action)).toEqual(["replaced"]);
+    expect(writes()).toEqual(["DELETE queue/501"]);
+    expect(claims.size).toBe(0);
+  });
+
+  it("shares one complete queue across judgements and pending claims, only within status", async () => {
+    staged.keep = true;
+    instance.loseWriteAnswers(true);
+    await fixTitle(context(), { kind: "album", id: albumMbid });
+    instance.loseWriteAnswers(false);
+    expect(claims.pending()).toHaveLength(1);
+    staged.queue.push(
+      queueRow(502, { download: "example-download-2" }),
+      queueRow(503, { download: "example-download-3" }),
+    );
+    const since = instance.requests.length;
+    expect(remedies(await status())?.map((item) => item.remedy)).toEqual([
+      "none",
+      "replace",
+      "replace",
+    ]);
+    expect(queueReads(since)).toBe(2); // the artist's rows and one whole queue
+
+    staged.snapshot = () => [
+      ...staged.queue,
+      queueRow(504, { artist: 18, album: 75, download: "example-download-3" }),
+    ];
+    expect(remedies(await status())?.map((item) => item.remedy)).toEqual([
+      "none",
+      "replace",
+      "none",
+    ]);
+    expect(queueReads(since)).toBe(4);
+  });
+
+  it("rechecks the whole queue for each write even when status could replace both", async () => {
+    staged.queue.push(queueRow(502, { download: "example-download-2" }));
+    expect(remedies(await status())?.map((item) => item.remedy)).toEqual(["replace", "replace"]);
+    staged.snapshot = () =>
+      writes().length === 0
+        ? staged.queue
+        : [
+            ...staged.queue,
+            queueRow(503, { artist: 18, album: 75, download: "example-download-2" }),
+          ];
+    const fixed = await fixTitle(context(), { kind: "album", id: albumMbid });
+    expect(fixed.downloads?.map((download) => download.action)).toEqual(["replaced", "none"]);
     expect(writes()).toEqual(["DELETE queue/501"]);
   });
 

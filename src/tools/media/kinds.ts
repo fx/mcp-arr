@@ -111,6 +111,8 @@ export interface KindLibrary<TId extends TitleId = TitleId> {
    * the application holds it, and an album when it holds it monitored.
    */
   held(title: LibraryTitle): boolean;
+  /** Effective monitoring, which can depend on a parent even for a held record. */
+  monitored(title: LibraryTitle): boolean | undefined;
   /** Of the records some lookup results already are, by library identifier, those it holds. */
   heldOf(client: UpstreamClient, ids: readonly number[]): Promise<ReadonlySet<number>>;
   /**
@@ -366,6 +368,7 @@ function titleRecordLibrary<TId extends TitleId>(record: TitleRecordKind): KindL
   return {
     read: (client, id) => readRecordTitleByExternalId(client, record, id),
     held: () => true,
+    monitored: (title) => title.monitored,
     heldOf: async (_client, ids) => new Set(ids),
   };
 }
@@ -533,15 +536,17 @@ const series: PublishedKindProfile = declareKind("series", "sonarr", ({ served, 
   };
 });
 
-/**
- * One album as a unit: it has its file when every track of its selected
- * release has one, and is monitored only when it and its artist both are.
- */
+/** An album is monitored only when it and its artist both are. */
+function albumMonitored(album: LibraryTitle, artistMonitored: boolean | undefined): boolean {
+  return album.monitored === true && artistMonitored === true;
+}
+
+/** One album as a unit: it has its file when every track of its selected release has one. */
 function albumUnit(album: LibraryTitle, artistMonitored: boolean | undefined): TitleUnit {
   return {
     id: album.id,
     hasFile: album.hasFile,
-    monitored: album.monitored === true && artistMonitored === true,
+    monitored: albumMonitored(album, artistMonitored),
     released: (now) => album.releaseDates.some((date) => passed(date, now)),
     dates: album.releaseDates,
   };
@@ -602,6 +607,7 @@ function albumLibrary(application: MediaApplication): KindLibrary<string> {
   return {
     read,
     held,
+    monitored: (title) => albumMonitored(title, title.parent?.monitored),
     heldOf: async (client, ids) =>
       new Set(
         (await readAlbumTitles(client, { albumIds: ids })).filter(held).map((title) => title.id),

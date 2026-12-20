@@ -61,6 +61,8 @@ export type ClaimAttempt = "claimed" | "held" | "full";
 export interface DownloadClaims {
   /** Claims a download, or says why it could not: someone holds it, or the map is full. */
   tryClaim(key: string): ClaimAttempt;
+  /** Whether a fix holds the download and has yet to report its outcome. */
+  acting(key: string): boolean;
   /** Releases a claim, whatever it held, and every target it claimed. */
   release(key: string): void;
   /** Keeps a held claim until the outcome of what it sent is known. */
@@ -132,6 +134,9 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
       }
       claims.set(key, { kind: "acting" });
       return "claimed";
+    },
+    acting(key) {
+      return claims.get(key)?.kind === "acting";
     },
     release(key) {
       drop(key);

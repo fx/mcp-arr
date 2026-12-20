@@ -433,6 +433,8 @@ function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileReq
  */
 export interface ImportGuard {
   readonly others: readonly Download[];
+  /** Only a read-only judgement may reuse a whole queue from this call. */
+  readonly snapshot?: QueueSnapshotRead | undefined;
   /**
    * Whether `others` came from a read of the title's whole queue. One cut
    * short by its bound cannot rule out another download for the same movie or
@@ -634,7 +636,7 @@ export async function judgeDownload(
   ) {
     return { state: "stuck", remedy: "none", reason: downloadReasons.alreadyFixing };
   }
-  const extent = await extentProblem(adapter, application, mediaId, download);
+  const extent = await extentProblem(adapter, application, mediaId, download, guard.snapshot);
   if (extent !== undefined) {
     return { state: "stuck", remedy: "none", reason: extent };
   }
@@ -673,6 +675,7 @@ async function extentProblem(
   application: MediaApplication,
   mediaId: number,
   download: Download,
+  readSnapshot: QueueSnapshotRead = (activity) => readQueueSnapshot(adapter.client, activity),
 ): Promise<string | undefined> {
   const activity = profileFor(application);
   if (activity.downloadScope.kind !== "download") {
@@ -686,7 +689,7 @@ async function extentProblem(
   if (row === undefined || identity === undefined) {
     return downloadReasons.extentUnread;
   }
-  const snapshot = await readQueueSnapshot(adapter.client, activity);
+  const snapshot = await readSnapshot(activity);
   if (snapshot.status !== "complete") {
     return downloadReasons.extentUnread;
   }
@@ -774,7 +777,7 @@ function holdExpired(context: MediaContext, claimed: PendingOutcome): boolean {
 }
 
 /** One read of the whole queue, shared by every check that asks for it. */
-type QueueSnapshotRead = (activity: MediaProfile) => Promise<QueueSnapshot>;
+export type QueueSnapshotRead = (activity: MediaProfile) => Promise<QueueSnapshot>;
 
 /**
  * Whether a download is shown gone from its application's queue. Where acting
@@ -984,6 +987,7 @@ async function pendingSettled(
 export async function refreshPending(
   context: MediaContext,
   adapter: ApplicationAdapter,
+  readSnapshot: QueueSnapshotRead = (activity) => readQueueSnapshot(adapter.client, activity),
 ): Promise<void> {
   const pending = context.claims
     .pending()
@@ -992,7 +996,7 @@ export async function refreshPending(
   // taken when first asked for, answers every absence check of this refresh.
   let whole: Promise<QueueSnapshot> | undefined;
   const snapshot: QueueSnapshotRead = (activity) => {
-    whole ??= readQueueSnapshot(adapter.client, activity);
+    whole ??= readSnapshot(activity);
     return whole;
   };
   for (let index = 0; index < pending.length; index += refreshConcurrency) {
