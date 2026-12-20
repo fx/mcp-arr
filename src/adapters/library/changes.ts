@@ -1,9 +1,11 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import {
+  type ChildAddParent,
   kindFacts,
   kindOwners,
   kindsOf,
+  type MediaApplicationProfile,
   type MediaLookupProfile,
   mediaApplicationProfiles,
   perMediaApplication,
@@ -517,6 +519,62 @@ async function createOnRoute(
   }
   const created = parseUpstream(resourceSchema, body, application, route);
   return created.id > 0 ? created : undefined;
+}
+
+/**
+ * The title a record below one names: the artist an album is filed under, by
+ * the field the application's rows name their title in.
+ */
+export function titleIdOf(
+  resource: UpstreamResource,
+  profile: MediaApplicationProfile,
+): number | undefined {
+  const id = resource[profile.record.field];
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/**
+ * The local artist a create reply confirms, for a later deletion read.
+ * An album id belongs to the album, and a lookup's nested artist can be
+ * stale. Use the parent id on the created record only when the record
+ * matches the candidate and any other artist identities agree.
+ */
+export function confirmedAddTitleId(
+  profile: MediaApplicationProfile,
+  created: UpstreamResource,
+  candidate: LookupCandidate,
+  parent?: ChildAddParent,
+): number | undefined {
+  const child = profile.childAdd;
+  if (!child) return undefined;
+  const metadataId = created[parent ? child.metadataIdField : child.parentMetadataIdField];
+  if (
+    typeof metadataId !== "string" ||
+    canonicalMetadataId(metadataId) !== canonicalMetadataId(candidate.metadataId)
+  ) {
+    return undefined;
+  }
+  if (!parent) return created.id;
+  const id = titleIdOf(created, profile);
+  if (id === undefined || (parent.status === "existing" && id !== parent.resource.id))
+    return undefined;
+  const nested = created[child.parentResource];
+  if (nested !== undefined && nested !== null) {
+    if (typeof nested !== "object" || Array.isArray(nested)) return undefined;
+    const artist = nested as Record<string, unknown>;
+    if (artist.id !== undefined && artist.id !== id) return undefined;
+    const reported = artist[child.parentMetadataIdField];
+    const expected = parent.resource[child.parentMetadataIdField];
+    if (
+      reported !== undefined &&
+      (typeof reported !== "string" ||
+        typeof expected !== "string" ||
+        canonicalMetadataId(reported) !== canonicalMetadataId(expected))
+    ) {
+      return undefined;
+    }
+  }
+  return id;
 }
 
 /**

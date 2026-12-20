@@ -112,14 +112,14 @@ export function foldersOverlap(left: Folder | undefined, right: Folder | undefin
 }
 
 /** Keys use titleLockKey. The folder is the artist's even for an album deletion. */
-export type FileDeletion =
-  | { readonly artistKey: string; readonly folder: unknown; readonly albumKey?: never }
-  | {
-      readonly artistKey: string;
-      readonly folder: unknown;
-      readonly albumKey: string;
-      readonly filePaths: readonly unknown[];
-    };
+export type FileDeletion = {
+  readonly artistKey: string;
+  readonly artistId: number;
+  readonly folder: unknown;
+} & (
+  | { readonly albumKey?: never }
+  | { readonly albumKey: string; readonly filePaths: readonly unknown[] }
+);
 
 export type AddDestination = {
   readonly artistKey: string;
@@ -207,8 +207,8 @@ export function destinationConflict(deletion: MusicTarget, add: AddTarget): Conf
 export interface TitleWrite {
   /** Check and reserve in one synchronous step, immediately before sending. */
   reserveAdd(destination: AddDestination): Conflict | undefined;
-  /** Only a confirmed acceptance makes a fresh deletion read safe. */
-  confirmAdd(): void;
+  /** A fresh read can only account for a confirmed add under the same local artist. */
+  confirmAdd(artistId: number | undefined): void;
   /** Cancel a reservation only when the upstream response proves no effect. */
   cancelAdd(): void;
   /** Start each validation attempt before reading the first record in a batch. */
@@ -226,10 +226,15 @@ export interface TitleWrite {
 // deletion batch, then refuse to infer separation from a saturated history.
 const historyLimit = 64;
 
+interface ConfirmedAdd extends AddTarget {
+  readonly artistId: number;
+}
+
 interface ActiveWrite {
-  add?: { readonly target: AddTarget; accepted: boolean };
+  add?: { readonly target: AddTarget; accepted?: ConfirmedAdd };
   readonly uncertainAdds: AddTarget[];
-  acceptedSinceRead?: AddTarget[];
+  readonly acceptedAdds: ConfirmedAdd[];
+  acceptedBeforeRead?: number;
   readonly deletingFiles: Map<FileDeletion, MusicTarget>;
   readonly completedDeletions: MusicTarget[];
   readonly parents: { key: string; id: string }[];
@@ -276,10 +281,17 @@ export async function withTitleWrite<T>(
   const writes = active.get(locks) ?? new Set<ActiveWrite>();
   const write: ActiveWrite = {
     uncertainAdds: [],
+    acceptedAdds: [],
     deletingFiles: new Map(),
     completedDeletions: [],
     parents: [],
   };
+
+  // An accepted add may still be finishing when a deletion starts.
+  for (const other of writes) {
+    if (write.acceptedAdds.length >= historyLimit) break;
+    if (other.add?.accepted) write.acceptedAdds.push(other.add.accepted);
+  }
 
   function* overlappingDeletions() {
     for (const other of writes) yield* other.deletingFiles.values();
@@ -307,31 +319,33 @@ export async function withTitleWrite<T>(
         const reason = destinationConflict(deletion, target);
         if (reason) return reason;
       }
-      write.add = { target, accepted: false };
+      write.add = { target };
       return undefined;
     },
-    confirmAdd() {
+    confirmAdd(artistId) {
       if (!write.add || write.add.accepted || !writes.has(write)) return;
-      // Later reads can see the accepted add even while its caller is
-      // still working. Invalidate only the reads already under way.
-      write.add.accepted = true;
+      // A reply without a reliable local id cannot prove which record was
+      // added. Its reservation stays uncertain throughout overlapping calls.
+      if (artistId === undefined || !Number.isSafeInteger(artistId) || artistId <= 0) return;
+      write.add.accepted = { ...write.add.target, artistId };
       for (const other of writes) {
-        const history = other.acceptedSinceRead;
-        if (history && history.length < historyLimit) history.push(write.add.target);
+        if (other.acceptedAdds.length < historyLimit) other.acceptedAdds.push(write.add.accepted);
       }
     },
     cancelAdd() {
       if (!write.add?.accepted) delete write.add;
     },
     beginDeletionRead() {
-      // A fresh read can see accepted adds. An add with a lost response
-      // could still take effect after that read, however often we retry.
-      write.acceptedSinceRead = [];
+      // A fresh read sees its own artist, never another artist that could
+      // share the same folder. Keep both across retries until we know which
+      // artist this read found. A lost reply stays uncertain throughout.
+      write.acceptedBeforeRead = write.acceptedAdds.length;
     },
     reserveDeletion(deletion) {
+      const beforeRead = write.acceptedBeforeRead;
       if (
-        !write.acceptedSinceRead ||
-        write.acceptedSinceRead.length >= historyLimit ||
+        beforeRead === undefined ||
+        write.acceptedAdds.length >= historyLimit ||
         write.uncertainAdds.length >= historyLimit ||
         write.deletingFiles.size >= historyLimit ||
         write.deletingFiles.has(deletion)
@@ -345,7 +359,15 @@ export async function withTitleWrite<T>(
         }
       }
       const conflicts = (add: AddTarget) => destinationConflict(target, add) !== undefined;
-      if (write.uncertainAdds.some(conflicts) || write.acceptedSinceRead.some(conflicts)) {
+      if (
+        write.uncertainAdds.some(conflicts) ||
+        write.acceptedAdds.some((add, index) => {
+          // Two local records can share one normalized MusicBrainz id.
+          const sameArtist =
+            add.artistKey === target.artistKey && add.artistId === deletion.artistId;
+          return (index >= beforeRead || !sameArtist) && conflicts(add);
+        })
+      ) {
         return false;
       }
       write.deletingFiles.set(deletion, target);
