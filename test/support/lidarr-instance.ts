@@ -41,6 +41,7 @@ export interface LidarrFailure {
   readonly method: string;
   readonly route: string | RegExp;
   readonly status: number;
+  /** A buffer is sent verbatim, including malformed JSON. */
   readonly body: unknown;
   /** Answers this many requests with the failure, then lets the route answer again. */
   readonly times?: number;
@@ -111,7 +112,7 @@ export interface LidarrInstance {
   delayWrites(ms: number): void;
   /**
    * Runs `hook` on each request as it arrives, before it is answered, so a test
-   * can change the library between two reads; `undefined` removes it. A read
+   * can change the library between two reads; `undefined` removes it. A request
    * whose hook returns a promise is answered once that promise settles.
    */
   onRequest(hook: RequestHook | undefined): void;
@@ -176,6 +177,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let loseAnswers = false;
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
+  const hookFailures: unknown[] = [];
   const staged = new Map<string, (query: URLSearchParams) => unknown>();
   let reprocess: ((sent: readonly Json[]) => unknown) | undefined;
   const deletions: { route: RegExp; apply: (route: string, query: URLSearchParams) => void }[] = [];
@@ -271,7 +273,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       return;
     }
     response.writeHead(status, { "Content-Type": "application/json" });
-    response.end(JSON.stringify(body));
+    response.end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
 
   /** Answers a write this instance has already applied, or loses the answer. */
@@ -593,10 +595,17 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     const route = url.pathname.slice(apiPrefix.length);
     const method = request.method ?? "GET";
     readBody(request).then(
-      (body) => {
+      async (body) => {
         const arrived = { method, route, query: queryOf(url), body };
         requests.push(arrived);
-        const held = requestHook?.(arrived);
+        try {
+          await requestHook?.(arrived);
+        } catch (error) {
+          // Answer promptly, then surface the original assertion at teardown.
+          hookFailures.push(error);
+          send(response, 500, { message: "request hook failed" });
+          return;
+        }
         if (request.headers["x-api-key"] !== apiKey) {
           send(response, 401, { message: "unauthorized" });
           return;
@@ -616,18 +625,12 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           return;
         }
         if (method === "GET") {
-          if (held instanceof Promise) {
-            void held.then(() => handleRead(response, route, url));
-            return;
-          }
           handleRead(response, route, url);
           return;
         }
-        if (writeDelay > 0) {
-          setTimeout(() => handleWrite(response, method, route, url, body), writeDelay);
-          return;
-        }
-        handleWrite(response, method, route, url, body);
+        const write = () => handleWrite(response, method, route, url, body);
+        if (writeDelay > 0) setTimeout(write, writeDelay);
+        else write();
       },
       () => send(response, 400, { message: "unreadable body" }),
     );
@@ -719,7 +722,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     close: () =>
       new Promise<void>((resolve, reject) => {
-        server.close((error) => (error === undefined ? resolve() : reject(error)));
+        server.close((error) => {
+          if (hookFailures.length > 0) reject(hookFailures[0]);
+          else if (error !== undefined) reject(error);
+          else resolve();
+        });
       }),
   };
 }

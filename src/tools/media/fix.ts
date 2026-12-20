@@ -4,6 +4,7 @@ import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/a
 import { submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
+import { isUpstreamError } from "../../http/errors.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -21,6 +22,8 @@ import {
   pendingAction,
   queueScopeOf,
   refreshPending,
+  replacementRecovery,
+  unansweredReplacement,
 } from "./downloads.js";
 import {
   distinctErrors,
@@ -204,15 +207,25 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
 }
 
 /**
+ * A missing queue entry or unreadable success is a reply. A proxy can send
+ * a 500 while the original DELETE is still in flight.
+ */
+function hasReplacementReply(error: unknown): boolean {
+  if (!isUpstreamError(error)) return false;
+  if (error.kind === "not-found") return true;
+  const { status } = error;
+  return (
+    error.kind === "unexpected-response" && status !== undefined && status >= 200 && status < 300
+  );
+}
+
+/**
  * Sends one replacement and releases the download's claim, unless the answer
  * leaves whether it took effect unknown.
  *
  * A refusal that proves nothing was done is thrown for {@link fixOne} to
- * release. A lost answer, or one that could not be read, may follow a removal
- * that happened, and a download whose removal has not yet shown in the queue
- * still looks stuck; so the claim is kept, waiting on that replacement, until
- * a complete read of the title's queue shows the download gone or the hold
- * bound passes — the same rule an import whose answer was lost is held by.
+ * release. A whole-download replacement without a direct reply can
+ * outlive the queue row, so the claim lasts for this process.
  */
 async function replace(
   scope: FixScope,
@@ -229,20 +242,36 @@ async function replace(
     if (toolErrorProvesNoEffect(failure.code)) {
       throw error;
     }
+    const { application } = declaredKindProfiles[kind];
+    const whole = profileFor(application).downloadScope.kind === "download";
+    const replied = hasReplacementReply(error);
     context.claims.markPending(key, {
       action: "replace",
-      application: declaredKindProfiles[kind].application,
+      application,
+      albumReplyAt: whole && replied ? context.clock.elapsedMs() : undefined,
       kind,
       queueItemId,
       attemptedAt,
       mediaId,
       unitIds: [],
     });
-    scope.errors.push(failure);
+    scope.errors.push(whole && !replied ? { ...failure, ...unansweredReplacement } : failure);
     return none(fixReasons.replaceUncertain);
   }
   context.claims.release(key);
   return { action: "replaced" };
+}
+
+const replacementConflict: MediaError = {
+  code: "conflict",
+  message: "An unanswered replacement is holding a download for this title.",
+  ...unansweredReplacement,
+};
+
+function refusedDownload(scope: FixScope, download: Download, reason: string): Outcome {
+  // A concurrent replacement may have lost its reply since the first read.
+  if (replacementRecovery(scope.context, download)) scope.errors.push(replacementConflict);
+  return none(reason);
 }
 
 /**
@@ -264,7 +293,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
   const key = download.key;
   const attempt = claims.tryClaim(key);
   if (attempt !== "claimed") {
-    return none(claimReasons[attempt]);
+    return refusedDownload(scope, download, claimReasons[attempt]);
   }
 
   const application = declaredKindProfiles[kind].application;
@@ -289,7 +318,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     // A retained entry may belong to a different claim after an id change.
     if (pendingAction(context, current) !== undefined) {
       claims.release(key);
-      return none(fixReasons.alreadyFixing);
+      return refusedDownload(scope, current, fixReasons.alreadyFixing);
     }
     // An import claims every movie, episode or album it is for, with the download's
     // own claim, before the library is asked whether they have a file.
@@ -349,11 +378,9 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
  * Fixes the stuck downloads of one title, at most ten per call, in the order
  * the queue lists them, one at a time.
  *
- * Which downloads are considered is decided from a first reading, without
- * regard to claims, so a download another call is already fixing is reported
- * as such rather than silently skipped. Everything that decides what is done
- * to a download comes from the reading {@link fixOne} takes once it holds the
- * claim.
+ * The first read selects stuck downloads and any still held after an
+ * unanswered replacement, even if they now appear to be making progress.
+ * The fresh read {@link fixOne} takes under the claim decides what to do.
  */
 export function fixTitle(
   context: MediaContext,
@@ -417,10 +444,16 @@ export async function fixTitle(
   } catch (error) {
     return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
   }
-  const stuck = downloads.filter(
-    (download) => classifyDownload(download, undefined).state === "stuck",
-  );
-  const considered = stuck.slice(0, maxListedEntries);
+  const stuck: Download[] = [];
+  const retained = new Set<Download>();
+  for (const download of downloads) {
+    if (replacementRecovery(context, download)) retained.add(download);
+    else if (classifyDownload(download, undefined).state === "stuck") stuck.push(download);
+  }
+  // A process-lifetime hold cannot progress on a later call. Give it only
+  // spare result slots, keeping both actions and reports in queue order.
+  const selected = new Set([...stuck, ...retained].slice(0, maxListedEntries));
+  const considered = downloads.filter((download) => selected.has(download));
 
   const warnings: string[] = truncated ? [truncatedQueueWarning] : [];
   let parts: UnitParts | undefined;
@@ -439,12 +472,15 @@ export async function fixTitle(
     kind,
     mediaId: queue?.mediaId ?? record.id,
     includes: (row) => queue?.includes(row) ?? false,
-    errors: [],
+    // Even a full batch of independent work must disclose the held downloads.
+    errors: retained.size > 0 ? [replacementConflict] : [],
   };
   const outcomes: FixedDownload[] = [];
   for (const download of considered) {
     const episodes = downloadLabel(kind, download, parts, warnings);
-    const outcome = await fixOne(scope, download);
+    const outcome = retained.has(download)
+      ? none(fixReasons.alreadyFixing)
+      : await fixOne(scope, download);
     outcomes.push({
       ...(resolved.title === undefined ? {} : { title: resolved.title }),
       ...(episodes === undefined ? {} : { episodes }),
