@@ -6,6 +6,7 @@ import type {
 import { meetsMinimumVersion } from "../adapters/version.js";
 import type { ApplicationId, MediaApplication } from "../applications.js";
 import type { PlanRecord, PreconditionRead } from "../state/plans.js";
+import type { TitleWrite } from "../state/title-locks.js";
 import type { WorkflowState } from "../state/workflow.js";
 import {
   releaseGrabHandler,
@@ -69,6 +70,8 @@ export interface OperationInvocation {
   readonly input: unknown;
   /** The process-local stores; the only mutable state a handler may touch. */
   readonly state: WorkflowState;
+  /** Kept across the claim lookup and every validation of a title write. */
+  readonly titleWrite?: TitleWrite | undefined;
   /** Set when this invocation is applying a recorded plan. */
   readonly plan?: PlanRecord | undefined;
   /**

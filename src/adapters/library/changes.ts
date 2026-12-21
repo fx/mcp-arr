@@ -533,6 +533,19 @@ export function titleIdOf(
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
+/** Only a reply for the requested record can establish its local id. */
+export function confirmedAddRecordId(
+  created: UpstreamResource,
+  candidate: LookupCandidate,
+  metadataIdField: string,
+): number | undefined {
+  const metadataId = created[metadataIdField];
+  return typeof metadataId === "string" &&
+    canonicalMetadataId(metadataId) === canonicalMetadataId(candidate.metadataId)
+    ? created.id
+    : undefined;
+}
+
 /**
  * The local artist a create reply confirms, for a later deletion read.
  * An album id belongs to the album, and a lookup's nested artist can be
@@ -547,14 +560,9 @@ export function confirmedAddTitleId(
 ): number | undefined {
   const child = profile.childAdd;
   if (!child) return undefined;
-  const metadataId = created[parent ? child.metadataIdField : child.parentMetadataIdField];
-  if (
-    typeof metadataId !== "string" ||
-    canonicalMetadataId(metadataId) !== canonicalMetadataId(candidate.metadataId)
-  ) {
+  if (!parent) return confirmedAddRecordId(created, candidate, child.parentMetadataIdField);
+  if (confirmedAddRecordId(created, candidate, child.metadataIdField) === undefined)
     return undefined;
-  }
-  if (!parent) return created.id;
   const id = titleIdOf(created, profile);
   if (id === undefined || (parent.status === "existing" && id !== parent.resource.id))
     return undefined;
