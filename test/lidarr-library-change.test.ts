@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MediaDefaults } from "../src/config/environment.js";
+import { UpstreamError } from "../src/http/errors.js";
 import { folderTarget } from "../src/state/download-claims.js";
 import {
   addingParents,
@@ -10,7 +11,13 @@ import {
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import { addTitle } from "../src/tools/media/add.js";
-import { sourceBarriers } from "../src/tools/media/downloads.js";
+import {
+  refreshPending,
+  removalMayStillRun,
+  reserveAlbumRemoval,
+  reserveImportTarget,
+  sourceBarriers,
+} from "../src/tools/media/downloads.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
@@ -442,6 +449,240 @@ describe("the settled-artist guard", () => {
     expect((await change({ ...args, mode: "apply" })).status).toBe("ok");
     // Once to find the artist's claim, and once under it by the guard.
     expect(artistReads(before)).toHaveLength(2);
+  });
+});
+
+describe("unanswered album removals", () => {
+  const advice = /removal.*operator.*verify.*before restarting/i;
+  function heldAlbum() {
+    const row = lidarr.albums().find(({ id }) => id === albumTwo);
+    return {
+      metadataId: String(row?.foreignAlbumId),
+      album: { id: albumTwo, parent: { id: 17, externalId: String(heldArtist().foreignArtistId) } },
+    };
+  }
+
+  function sharedContext() {
+    return { ...mediaContext(), claims: context.state.downloadClaims, clock: context.state.clock };
+  }
+
+  function adapter() {
+    const instance = context.registry.adapter("lidarr");
+    if (!instance) throw new Error("Expected adapter");
+    return instance;
+  }
+
+  async function reserve(files = true) {
+    const { metadataId, album } = heldAlbum();
+    const held = await reserveAlbumRemoval(sharedContext(), adapter(), metadataId, album, files);
+    if (!held.ok) throw new Error("Expected album reservation");
+    return held;
+  }
+
+  async function holdFiles(ids: readonly number[], folder: unknown = heldArtist().path) {
+    const { metadataId, album } = heldAlbum();
+    const held = await reserve();
+    held.retain(ids, {
+      artistKey: titleLockKey("artist", album.parent.externalId),
+      artistId: album.parent.id,
+      folder,
+      albumKey: titleLockKey("album", metadataId),
+      albumId: album.id,
+      filePaths: lidarr
+        .trackFiles()
+        .filter((f) => ids.includes(Number(f.id)))
+        .map((f) => f.path),
+    });
+    held.release();
+  }
+
+  it.each([408, 500, 502, 503, 504])("treats a gateway %s as uncertain", (status) => {
+    const details = { application: "lidarr" as const, status };
+    expect(removalMayStillRun(new UpstreamError("unexpected-response", details))).toBe(true);
+  });
+
+  it("distinguishes refused writes from lost replies", () => {
+    const details = { application: "lidarr" as const };
+    expect(removalMayStillRun(new UpstreamError("validation", { ...details, status: 409 }))).toBe(
+      false,
+    );
+    expect(removalMayStillRun(new UpstreamError("timeout", details))).toBe(true);
+    expect(removalMayStillRun(new UpstreamError("unavailable", details))).toBe(true);
+    expect(removalMayStillRun(new Error())).toBe(true);
+  });
+
+  it("blocks disabling and enabling monitoring until the delayed unmonitor lands", async () => {
+    const { downloadClaims: claims } = context.state;
+    const held = await reserve(false);
+    held.retain();
+    held.release();
+    const ref = await albumRecord(albumTwo);
+    const monitor = (monitored: boolean) =>
+      change({
+        intent: "set_monitoring",
+        mode: "apply",
+        items: [ref.reference],
+        monitored,
+      });
+
+    for (const value of [false, true]) {
+      const result = await monitor(value);
+      expect(outcome(result).items?.[0]?.error).toMatchObject({
+        code: "conflict",
+        remediation: expect.stringMatching(advice),
+      });
+    }
+    expect(sent("PUT", "album/monitor")).toEqual([]);
+    lidarr.patchAlbum(albumTwo, { monitored: false });
+    expect((await monitor(true)).status).toBe("ok");
+    expect(sent("PUT", "album/monitor")).toHaveLength(1);
+    expect(claims.size).toBe(0);
+  });
+
+  it("preserves plan validation and refuses only the held record, even if unchanged", async () => {
+    const two = await albumRecord(albumTwo);
+    const one = await albumRecord(albumOne);
+    lidarr.patchAlbum(albumOne, { monitored: false });
+    const planned = await change({
+      intent: "set_monitoring",
+      mode: "plan",
+      items: [one.reference, two.reference],
+      monitored: true,
+    });
+    const held = await reserve();
+    held.retain();
+    held.release();
+    const result = await change({ mode: "apply", plan: planned.mutation?.plan });
+    expect(outcome(result).items).toMatchObject([
+      { status: "ok" },
+      { status: "error", error: { remediation: expect.stringMatching(advice) } },
+    ]);
+    expect(bodyOf(sent("PUT", "album/monitor")[0])).toMatchObject({ albumIds: [albumOne] });
+  });
+
+  it.each(["DELETE", "PUT"])(
+    "guards album adds and record deletions after a lost %s",
+    async (method) => {
+      const { metadataId } = heldAlbum();
+      const row = lidarr.albums().find((r) => r.id === albumTwo);
+      lidarr.queueAlbumCandidates([[{ ...row, artist: heldArtist() }]]);
+      const args = await addArgs(metadataId, "album");
+      const artist = await artistRecord();
+      const record = await albumRecord(albumTwo);
+      if (method === "DELETE") await holdFiles([404, 405]);
+      else {
+        const held = await reserve(false);
+        held.retain();
+        held.release();
+      }
+      expect(outcome(await change(args)).error?.remediation).toMatch(advice);
+      expect(
+        (await addTitle(sharedContext(), { kind: "album", id: metadataId })).errors[0]?.remediation,
+      ).toMatch(advice);
+      for (const item of [record, artist]) {
+        const refused = await change({
+          intent: "delete_media",
+          mode: "apply",
+          items: [item.reference],
+          deleteFiles: false,
+          addImportListExclusion: false,
+        });
+        expect(outcome(refused).items?.[0]?.error?.remediation).toMatch(advice);
+      }
+      expect(writesSince(0)).toEqual([]);
+    },
+  );
+
+  it("blocks both toolsets from creating an artist at an uncertain destination", async () => {
+    await holdFiles([404], null);
+    const args = await addArgs(newArtist, "artist");
+    expect(outcome(await change(args)).error?.remediation).toMatch(advice);
+    expect(
+      (await addTitle(sharedContext(), { kind: "artist", id: newArtist })).errors[0]?.remediation,
+    ).toMatch(advice);
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it("lets sibling imports proceed once the only uncertainty is a PUT", async () => {
+    const barrier = sourceBarriers("lidarr", "import");
+    const sibling = () =>
+      reserveImportTarget(
+        sharedContext(),
+        adapter(),
+        "lidarr\u0000album:63",
+        [folderTarget("lidarr", 17), barrier.shared],
+        [],
+        barrier.blockedBy,
+      );
+    const held = await reserve();
+    expect((await sibling()).ok).toBe(false);
+    held.retain();
+    held.release();
+    const imported = await sibling();
+    if (!imported.ok) throw new Error("Expected sibling reservation");
+    context.state.downloadClaims.release(imported.owner);
+    expect(context.state.downloadClaims.size).toBe(1);
+  });
+
+  it("a single file deletion cannot make an unanswered bulk deletion look finished", async () => {
+    const files = await view({ view: "track_files", artist: (await artistRecord()).reference });
+    const held = files.find(({ id }) => id === "404");
+    const other = files.find(({ id }) => id === "405");
+    const plan = await change({
+      intent: "delete_file",
+      mode: "plan",
+      files: [held?.reference, other?.reference],
+    });
+    await holdFiles([404]);
+    const applied = await change({ mode: "apply", plan: plan.mutation?.plan });
+    expect(outcome(applied).items).toMatchObject([
+      { status: "error", error: { code: "conflict", remediation: expect.stringMatching(advice) } },
+      { status: "ok" },
+    ]);
+    expect(sent("DELETE", /trackfile/u).map(({ route }) => route)).toEqual(["trackfile/405"]);
+  });
+
+  it("holds after a partial deletion and a file moving until every original id is gone", async () => {
+    const ids = [404, 405];
+    await holdFiles(ids);
+    const rows = lidarr.trackFiles().filter((file) => ids.includes(Number(file.id)));
+    const [first, second] = rows;
+    if (!first || !second) throw new Error("Expected files");
+    first.id = 777;
+    second.albumId = albumOne;
+    const { metadataId, album } = heldAlbum();
+    const retry = () => reserveAlbumRemoval(sharedContext(), adapter(), metadataId, album, true);
+    expect(await retry()).toMatchObject({
+      ok: false,
+      error: { remediation: expect.stringMatching(advice) },
+    });
+    expect(sent("GET", "trackfile")[0]?.query.trackFileIds).toEqual(["404", "405"]);
+    second.id = 778;
+    lidarr.fail({ method: "GET", route: "trackfile", status: 200, body: {}, times: 1 });
+    expect((await retry()).ok).toBe(false);
+    lidarr.patchAlbum(albumTwo, { artistId: 18 });
+    expect((await retry()).ok).toBe(false);
+    lidarr.patchAlbum(albumTwo, { artistId: 17 });
+    const next = await retry();
+    if (!next.ok) throw new Error("Expected reservation after readback");
+    next.release();
+    expect(context.state.downloadClaims.size).toBe(0);
+  });
+
+  it("checks all batches and retains only bounded deletion evidence", async () => {
+    const ids = Array.from({ length: 51 }, (_, i) => 1000 + i);
+    ids[50] = 405;
+    await holdFiles(ids);
+    await refreshPending(sharedContext(), adapter());
+    expect(sent("GET", "trackfile")).toHaveLength(2);
+    expect(context.state.downloadClaims.size).toBe(1);
+    const [entry] = context.state.downloadClaims.pending();
+    if (!entry) throw new Error("Expected pending removal");
+    context.state.downloadClaims.releasePending(...entry);
+    await holdFiles(Array.from({ length: 5001 }, (_, i) => 1000 + i));
+    await refreshPending(sharedContext(), adapter());
+    expect(context.state.downloadClaims.pending()[0]?.[1]).toMatchObject({ files: { ids: null } });
+    expect(sent("GET", "trackfile")).toHaveLength(2);
   });
 });
 

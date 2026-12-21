@@ -223,6 +223,23 @@ export async function readAlbumTrackFiles(
   return files.filter((file) => file.albumId === albumId).map(({ id, path }) => ({ id, path }));
 }
 
+/** A moved file no longer appears under the album but a late DELETE still names its id. */
+export async function trackFilesGone(
+  client: UpstreamClient,
+  ids: readonly number[],
+): Promise<boolean> {
+  if (ids.length === 0) return false;
+  // Bound the URL even for an album containing many tracks.
+  const batch = 50;
+  for (let offset = 0; offset < ids.length; offset += batch) {
+    const body = await client.get(lidarrRoutes.trackFile, {
+      trackFileIds: ids.slice(offset, offset + batch),
+    });
+    if (!Array.isArray(body) || body.length !== 0) return false;
+  }
+  return true;
+}
+
 /** Lidarr deletes the selected files synchronously before answering. */
 export async function deleteTrackFiles(
   client: UpstreamClient,

@@ -1,8 +1,9 @@
 import type { ApplicationId } from "../applications.js";
 import type { DeclaredKind } from "../config/media-kinds.js";
+import type { MusicTarget } from "./title-locks.js";
 
 /**
- * Downloads under repair, explicit album imports and
+ * Downloads under repair, explicit album imports, album removals and
  * the movies, episodes and albums those imports are for.
  *
  * A `media` call has no plan to apply and no reference to retry, so the one
@@ -35,7 +36,7 @@ export type PendingAction = "import" | "replace";
  * What a claim is waiting on: an import that was started, or an action that
  * was sent and whose answer was lost, so whether it took effect is not known.
  */
-export interface PendingOutcome {
+export interface PendingDownload {
   readonly action: PendingAction;
   readonly application: ApplicationId;
   /** Which kind to consult when checking for files after a lost answer. */
@@ -60,6 +61,22 @@ export interface PendingOutcome {
   /** The tracks or episodes an import is for; empty for a movie and for a replacement. */
   readonly unitIds: readonly number[];
 }
+
+/** A late unmonitor or synchronous file deletion has no command record. */
+export interface PendingAlbumRemoval {
+  readonly action: "remove";
+  readonly application: ApplicationId;
+  readonly metadataId: string;
+  readonly album: {
+    readonly id: number;
+    readonly parent: { readonly id: number; readonly externalId: string };
+  };
+  /** Absent for a PUT. A null list exceeds the bound for automatic recovery. */
+  readonly files?: { readonly ids: readonly number[] | null; readonly target: MusicTarget };
+  readonly commandId?: never;
+}
+
+export type PendingOutcome = PendingDownload | PendingAlbumRemoval;
 
 /** An album import shares its artist with sibling imports. Removing the artist needs it exclusively. */
 export function folderTarget(application: ApplicationId, mediaId: number): string {

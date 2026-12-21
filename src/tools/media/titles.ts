@@ -64,6 +64,19 @@ export async function resolveTitle(
   }
 }
 
+/** A local record or its artist can change while an album write is outstanding. */
+export function sameAlbum(
+  current: LibraryTitle | undefined,
+  expected: Pick<LibraryTitle, "id" | "parent">,
+): current is LibraryTitle & { parent: { id: number; externalId: string } } {
+  return (
+    current?.id === expected.id &&
+    current.parent?.externalId !== undefined &&
+    current.parent.id === expected.parent?.id &&
+    current.parent.externalId === expected.parent.externalId
+  );
+}
+
 /** The title fields a result names a title with. */
 export function namedTitle<TKind extends DeclaredKind, TId extends TitleId>(
   kind: TKind,
