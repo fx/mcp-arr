@@ -454,11 +454,60 @@ describe("media_status for an album", () => {
 });
 
 describe("media_status for an artist", () => {
-  it("is not served yet, and reads no queue or claim", async () => {
-    const reported = await status("artist");
+  it("counts albums and names each download by its album, including on concurrent reads", async () => {
+    missingAlbum();
+    instance.patchAlbum(64, { title: "First Album" });
+    instance.patchAlbum(65, { title: "Second Album", releaseDate: "2030-01-01T00:00:00Z" });
+    instance.patchAlbum(66, { monitored: false, releaseDate: "2020-01-01T00:00:00Z" });
+    staged.queue.push(queueRow(502, { album: 65, download: "second" }));
+    const [reported, concurrent] = await Promise.all([status("artist"), status("artist")]);
+    expect(concurrent).toEqual(reported);
+    expect(await status("artist")).toEqual(reported);
+    expect(reported).toMatchObject({
+      kind: "artist",
+      id: artistMbid,
+      monitored: true,
+      in_library: true,
+      have: 1,
+      missing: 1,
+      next_due: "2030-01-01T00:00:00.000Z",
+      errors: [],
+      downloads: [
+        {
+          kind: "album",
+          id: albumMbid,
+          title: expect.stringMatching(/ – First Album$/),
+          remedy: "replace",
+        },
+        {
+          kind: "album",
+          id: instance.albums().find(({ id }) => id === 65)?.foreignAlbumId,
+          title: expect.stringMatching(/ – Second Album$/),
+          remedy: "replace",
+        },
+      ],
+    });
+    for (const item of reported.downloads ?? []) expect(item).not.toHaveProperty("episodes");
+    expect(writes()).toEqual([]);
+  });
 
-    expect(reported.errors.map((error) => error.code)).toEqual(["unsupported_capability"]);
-    expect(queueReads()).toBe(0);
+  it("reports available titles and remedies when a sibling cannot be checked", async () => {
+    instance.patchAlbum(albumId, { title: `First ${instance.apiKey}` });
+    staged.queue.push(queueRow(502, { album: 65, download: "second", state: "importBlocked" }));
+    instance.fail({
+      method: "GET",
+      route: "manualimport",
+      status: 500,
+      body: { message: instance.apiKey },
+    });
+    const result = await status("artist");
+    expect(result.downloads).toMatchObject([
+      { remedy: "replace" },
+      { remedy: "none", reason: downloadReasons.checkFailed },
+    ]);
+    expect(result.warnings).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain(instance.apiKey);
+    expect(writes()).toEqual([]);
   });
 });
 

@@ -39,7 +39,6 @@ import {
   type TitleRecordKind,
   titleRecordOf,
 } from "../../adapters/media-application.js";
-import { UnservedOperationError } from "../../adapters/unserved.js";
 import { mediaApplicationIds } from "../../applications.js";
 import {
   type DeclaredKind,
@@ -195,6 +194,10 @@ export interface QueueScope {
   readonly mediaId: number;
   /** Whether a row filed under that record is this title's. */
   includes(row: QueueItem): boolean;
+  /** A download may name a title of its own, below the one the caller asked for. */
+  readonly reportAs?: DeclaredKind;
+  /** Re-read the record being fixed after reserving it, including its membership. */
+  readTarget?(client: UpstreamClient, unitId: number): Promise<LibraryTitle | undefined>;
 }
 
 /**
@@ -253,8 +256,7 @@ export interface KindProfile<TId extends TitleId = TitleId> {
   readonly units: KindUnits;
   /**
    * The queue rows of a title of this kind, or `undefined` for a record that
-   * names no title record to read them under; it throws for a kind whose
-   * downloads are not served yet. Absent for a kind whose rows are every row
+   * names no title record to read them under. Absent for a kind whose rows are every row
    * filed under its own record, wherever it owns its application's downloads.
    */
   readonly queueScope?: ((title: LibraryTitle) => QueueScope | undefined) | undefined;
@@ -708,11 +710,16 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
         );
       },
     },
-    // Fixing an artist's downloads — each named by its own album — is served
-    // by the change that serves importing them.
-    queueScope: () => {
-      throw new UnservedOperationError(profile.application, "fixing an artist's downloads");
-    },
+    queueScope: (title) => ({
+      ...ownRows(title),
+      reportAs: "album",
+      readTarget: async (client, id) => {
+        const [album] = await readAlbumTitles(client, { albumIds: [id] });
+        return album?.parent?.id === title.id && album.parent.externalId === title.externalId
+          ? album
+          : undefined;
+      },
+    }),
     scope: wholeTitle,
     describeScope: () => "",
     // Every album, and every album its source reports later; the choice of
@@ -773,7 +780,18 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
   queueScope: (title) =>
     title.parent === undefined
       ? undefined
-      : { mediaId: title.parent.id, includes: (row) => albumOf(row.album) === title.id },
+      : {
+          mediaId: title.parent.id,
+          includes: (row) => albumOf(row.album) === title.id,
+          readTarget: async (client, id) => {
+            const [current] = await readAlbumTitles(client, { albumIds: [id] });
+            return current !== undefined &&
+              current.externalId === title.externalId &&
+              current.parent?.id === title.parent?.id
+              ? current
+              : undefined;
+          },
+        },
   scope: wholeTitle,
   describeScope: () => "",
   // The album alone, never the rest of its artist's discography.
