@@ -39,7 +39,7 @@ import {
 } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
-import { removalPending, reserveMusicAdd, sourceConflict } from "./downloads.js";
+import { removalPending, reserveAlbumMembership, reserveMusicAdd } from "./downloads.js";
 import {
   type DeploymentProblem,
   deploymentError,
@@ -612,11 +612,11 @@ async function addTitleRecord(
   const record = titleRecordOfAdd(route);
   const conflict =
     write &&
-    (await reserveMusicAdd(context, adapter, write, {
+    reserveMusicAdd(context.claims, adapter, write, {
       artistKey: titleLockKey(record, request.id),
       path: candidate.resource.path,
       root: chosen.rootFolder,
-    }));
+    });
   if (typeof conflict === "object") return failed(conflict);
   if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   let created: Awaited<ReturnType<typeof createRecord>>;
@@ -743,8 +743,7 @@ async function decideChild(
   const client = adapter.client;
 
   const key = titleLockKey(kind, request.id);
-  // Refresh before checking membership. A late PUT could undo an apparent no-op.
-  const pending = await removalPending(context, adapter, key);
+  const pending = removalPending(context.claims, key);
   if (pending) return failed(pending);
   const record = await attempt(kind, () => readChild(adapter, request, candidate));
   if (write.overlapsFileDeletion(key)) return albumFileConflict(kind);
@@ -772,22 +771,25 @@ async function decideChild(
     }
     if (write.overlapsFileDeletion(filedKey)) return folderConflict(kind);
     const local = route.units.claimKey(stored.record.id);
-    if (context.claims.pendingForTarget(local)?.action === "remove") {
-      return failed(sourceConflict(context.claims, [local]) ?? mediaError(kind, "conflict"));
+    const check = reserveAlbumMembership(context.claims, local);
+    if (check.error) return failed(check.error);
+    try {
+      if (stored.held) {
+        return succeeded(request, candidate, "already_in_library", undefined);
+      }
+      const title = await settledTitle(adapter, kind, parentKind, filed.id, filed.externalId);
+      if ("error" in title) return failed(title.error);
+      return await monitorChild(context, adapter, request, candidate, stored.record, write, {
+        albumKey: key,
+        albumId: stored.record.id,
+        artistKey: filedKey,
+        artistId: filed.id,
+        createsArtist: false,
+        path: title.resource.path,
+      });
+    } finally {
+      check.release();
     }
-    if (stored.held) {
-      return succeeded(request, candidate, "already_in_library", undefined);
-    }
-    const title = await settledTitle(adapter, kind, parentKind, filed.id, filed.externalId);
-    if ("error" in title) return failed(title.error);
-    return monitorChild(context, adapter, request, candidate, stored.record, write, {
-      albumKey: key,
-      albumId: stored.record.id,
-      artistKey: filedKey,
-      artistId: filed.id,
-      createsArtist: false,
-      path: title.resource.path,
-    });
   }
 
   if (write.overlapsFileDeletion(titleLockKey(parentKind, parentId))) return folderConflict(kind);
@@ -927,7 +929,7 @@ async function createChild(
     searchOnAdd: true,
   });
   const warnings = parent.status === "existing" ? parent.warnings : [];
-  const conflict = await reserveMusicAdd(context, adapter, write, {
+  const conflict = reserveMusicAdd(context.claims, adapter, write, {
     artistKey: titleLockKey(
       mediaApplicationProfiles[route.application].record.kind,
       parent.parentId,
@@ -1013,7 +1015,7 @@ async function monitorChild(
   }
   // A local album may have moved even while we awaited its artist.
   // Its id protects both monitoring and search through any reassignment.
-  const conflict = await reserveMusicAdd(context, adapter, write, destination);
+  const conflict = reserveMusicAdd(context.claims, adapter, write, destination);
   if (typeof conflict === "object") return failed(conflict);
   if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   let failure: MediaError | undefined;

@@ -66,11 +66,6 @@ export interface PendingDownload {
 export interface PendingAlbumRemoval {
   readonly action: "remove";
   readonly application: ApplicationId;
-  readonly metadataId: string;
-  readonly album: {
-    readonly id: number;
-    readonly parent: { readonly id: number; readonly externalId: string };
-  };
   /** Only an unanswered file deletion can still affect this destination. */
   readonly files?: MusicTarget;
   readonly commandId?: never;

@@ -100,13 +100,14 @@ import {
 import {
   libraryFileBarrier,
   removalPending,
+  reserveAlbumMembership,
   reserveImportTarget,
   reserveLibraryRemoval,
   reserveMusicAdd,
   sourceBarriers,
   sourceConflict,
 } from "./media/downloads.js";
-import type { MediaError } from "./media/errors.js";
+import { type MediaError, mediaError } from "./media/errors.js";
 import { declaredKindProfiles } from "./media/kinds.js";
 import type {
   ClaimReader,
@@ -1052,9 +1053,7 @@ async function readAddPreconditions(
     // or not, is never added again.
     const key = titleLockKey(childProfile.kind, candidate.metadataId);
     if (typeof parentId === "string") write?.rememberParent(key, parentId);
-    const { clock, downloadClaims } = invocation.state;
-    const pending =
-      write && (await removalPending({ clock, claims: downloadClaims }, invocation.adapter, key));
+    const pending = write && removalPending(invocation.state.downloadClaims, key);
     if (pending) return blocked(removalConflict(invocation, pending));
     const held =
       candidate.existingId !== undefined ||
@@ -1583,14 +1582,15 @@ async function readItems(
 
     let original = originals.get(resourcePath);
     if (original === undefined) {
-      // Neither monitoring value may supply false evidence that a delayed
-      // unmonitor finished. Check before reading even an apparent no-op,
-      // but keep contention out of the read set of a recorded plan.
+      // Check the local id before reading even an apparent no-op, but
+      // keep contention out of the read set of a recorded plan.
       if (invocation.mode === "apply" && bulk?.kind === kind && profile.importUnit === "album") {
-        const { clock, downloadClaims: claims } = invocation.state;
         const target = declaredKindProfiles.album.units.claimKey(identity.value.id);
-        const pending = await removalPending({ clock, claims }, invocation.adapter, target);
-        if (pending) pendingRemovals.set(identity.value.id, pending);
+        const check =
+          invocation.onRelease && reserveAlbumMembership(invocation.state.downloadClaims, target);
+        if (check?.release) invocation.onRelease?.(check.release);
+        else
+          pendingRemovals.set(identity.value.id, check?.error ?? mediaError("album", "conflict"));
       }
       try {
         original = await readRecordResource(
@@ -3093,8 +3093,6 @@ async function readMovePreconditions(
     return blocked(checked.error);
   }
 
-  const busy = reserveFileWrite(invocation, application);
-  if (busy) return blocked(busy);
   const dependencies = await readDependencies(invocation, application, [
     { token: intent.rootFolder, kind: "root_folder", property: "rootFolder" },
   ]);
@@ -3489,6 +3487,15 @@ async function sendItems(
     if (!write.changed) {
       continue;
     }
+    // Every artist PUT queues a move, even when only monitoring changes.
+    // The bulk child monitoring route does not update the artist.
+    if (mediaApplicationProfiles[application].recordWriteQueuesMove && !write.confirm) {
+      const busy = reserveFileWrite(invocation, application);
+      if (busy) {
+        failures.set(write.path, busy);
+        continue;
+      }
+    }
     dispatched += 1;
     try {
       await writeResource(invocation.adapter.client, write.path, write.payload);
@@ -3825,9 +3832,8 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
       if (!invocation.titleWrite) {
         return { status: "error", error: conflict(invocation, "the add has no title reservation") };
       }
-      const { clock, downloadClaims: claims } = invocation.state;
-      const overlap = await reserveMusicAdd(
-        { clock, claims },
+      const overlap = reserveMusicAdd(
+        invocation.state.downloadClaims,
         invocation.adapter,
         invocation.titleWrite,
         child === undefined

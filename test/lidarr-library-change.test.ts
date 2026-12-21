@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readAlbumTitles } from "../src/adapters/library/titles.js";
 import type { MediaDefaults } from "../src/config/environment.js";
 import { UpstreamError } from "../src/http/errors.js";
 import { folderTarget } from "../src/state/download-claims.js";
@@ -512,7 +513,7 @@ describe("unanswered album removals", () => {
     expect(removalMayStillRun(new Error())).toBe(true);
   });
 
-  it("blocks disabling and enabling monitoring until the delayed unmonitor lands", async () => {
+  it("keeps blocking both monitoring values even when another PUT unmonitored the album", async () => {
     const { downloadClaims: claims } = context.state;
     const held = await reserve(false);
     held.retain();
@@ -535,9 +536,99 @@ describe("unanswered album removals", () => {
     }
     expect(sent("PUT", "album/monitor")).toEqual([]);
     lidarr.patchAlbum(albumTwo, { monitored: false });
-    expect((await monitor(true)).status).toBe("ok");
-    expect(sent("PUT", "album/monitor")).toHaveLength(1);
-    expect(claims.size).toBe(0);
+    await refreshPending(sharedContext(), adapter());
+    expect(outcome(await monitor(true)).items?.[0]?.error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: expect.stringMatching(advice),
+    });
+    expect(sent("PUT", "album/monitor")).toEqual([]);
+    expect(claims.size).toBe(1);
+  });
+
+  it("checks active local reservations before reporting membership or unchanged monitoring under a new artist", async () => {
+    const held = await reserve(false);
+    lidarr.patchAlbum(albumTwo, { artistId: 18, foreignAlbumId: newAlbum });
+    const artist = lidarr.artists().find((row) => row.id === 18);
+    const album = lidarr.albums().find((row) => row.id === albumTwo);
+    lidarr.queueAlbumCandidates([[{ ...album, artist }]]);
+    const moved = await albumRecord(albumTwo, (await artistRecord("18")).reference);
+    const unchanged = () =>
+      change({
+        intent: "set_monitoring",
+        mode: "apply",
+        items: [moved.reference],
+        monitored: true,
+      });
+    const add = () => addTitle(sharedContext(), { kind: "album", id: newAlbum });
+    expect(outcome(await unchanged()).items?.[0]?.error?.code).toBe("conflict");
+    expect((await add()).errors[0]?.code).toBe("conflict");
+    held.release();
+    expect((await unchanged()).status).toBe("ok");
+    expect((await add()).errors).toEqual([]);
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it.each([
+    "unavailable",
+    "malformed",
+    "missing",
+    "new album id",
+    "new artist id",
+    "new artist MusicBrainz id",
+  ])("retains an unanswered unmonitor despite a library read showing %s", async (state) => {
+    const { metadataId } = heldAlbum();
+    const ref = await albumRecord(albumTwo);
+    const held = await reserve(false);
+    held.retain();
+    held.release();
+    const row = lidarr.albums().find((r) => r.id === albumTwo);
+    lidarr.queueAlbumCandidates([[{ ...row, artist: heldArtist() }]]);
+    const read = () => readAlbumTitles(adapter().client, { foreignAlbumId: metadataId });
+    lidarr.patchAlbum(albumTwo, { monitored: false });
+    if (state === "unavailable" || state === "malformed") {
+      lidarr.fail({
+        method: "GET",
+        route: "album",
+        status: state === "unavailable" ? 503 : 200,
+        body: {},
+      });
+      await expect(read()).rejects.toThrow();
+    } else if (state === "missing") {
+      lidarr.answerRead("album", () => []);
+      expect(await read()).toEqual([]);
+    } else if (state === "new album id") {
+      lidarr.answerRead("album", () => [{ ...row, artist: heldArtist(), id: 9001 }]);
+      expect(await read()).toMatchObject([{ id: 9001 }]);
+    } else if (state === "new artist id") {
+      lidarr.patchAlbum(albumTwo, { artistId: 18 });
+      expect(await read()).toMatchObject([{ parent: { id: 18 } }]);
+    } else {
+      heldArtist().foreignArtistId = newArtist;
+      expect(await read()).toMatchObject([{ parent: { externalId: newArtist } }]);
+    }
+    const before = lidarr.requests.length;
+    await refreshPending(sharedContext(), adapter());
+    expect(lidarr.requests).toHaveLength(before);
+    const result = await change({
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [ref.reference],
+      monitored: true,
+    });
+    expect(outcome(result).items?.[0]?.error?.code).toBe("conflict");
+    expect(
+      (await addTitle(sharedContext(), { kind: "album", id: metadataId })).errors[0]?.remediation,
+    ).toMatch(advice);
+    const imported = await reserveImportTarget(sharedContext(), adapter(), "lidarr\u0000album:64", [
+      folderTarget("lidarr", 17),
+    ]);
+    expect(imported).toMatchObject({
+      ok: false,
+      error: { remediation: expect.stringMatching(advice) },
+    });
+    expect(context.state.downloadClaims.size).toBe(1);
+    expect(writesSince(0)).toEqual([]);
   });
 
   it("preserves plan validation and refuses only the held record, even if unchanged", async () => {
@@ -627,6 +718,15 @@ describe("unanswered album removals", () => {
 
   async function competingWrite(kind: string) {
     const artist = await artistRecord();
+    if (kind === "edit") {
+      const { rootFolder } = await configuration();
+      heldArtist().path = "/media/example/elsewhere/example-3";
+      heldArtist().rootFolderPath = "/media/example/elsewhere";
+      return { intent: "edit_media", items: [artist.reference], changes: { rootFolder } };
+    }
+    if (kind === "artist monitoring") {
+      return { intent: "set_monitoring", items: [artist.reference], monitored: false };
+    }
     const sibling = await albumRecord(albumOne);
     const files = await view({ view: "track_files", artist: artist.reference });
     const file = lidarr.trackFiles().find(({ id }) => id === 404);
@@ -658,7 +758,7 @@ describe("unanswered album removals", () => {
     };
   }
 
-  it.each(["file", "album", "artist", "rename"])(
+  it.each(["file", "album", "artist", "rename", "edit", "artist monitoring"])(
     "blocks %s writes during and after an unanswered bulk deletion",
     async (kind) => {
       const held = await reserve();
@@ -666,7 +766,11 @@ describe("unanswered album removals", () => {
       const plan = await change({ ...args, mode: "plan" });
       expect(plan.status).toBe("ok");
       const apply = () => change({ mode: "apply", plan: plan.mutation?.plan });
-      expect(errorCode(await apply())).toBe("conflict");
+      const refusal = async () => {
+        const result = outcome(await apply());
+        return result.items?.[0]?.error ?? result.error;
+      };
+      expect((await refusal())?.code).toBe("conflict");
       const { metadataId, album } = heldAlbum();
       held.retain({
         artistKey: titleLockKey("artist", album.parent.externalId),
@@ -677,7 +781,7 @@ describe("unanswered album removals", () => {
         filePaths: [lidarr.trackFiles().find((f) => f.id === 404)?.path],
       });
       held.release();
-      expect(outcome(await apply()).error).toMatchObject({
+      expect(await refusal()).toMatchObject({
         code: "conflict",
         recoverable: false,
         remediation: expect.stringMatching(advice),
@@ -686,7 +790,7 @@ describe("unanswered album removals", () => {
     },
   );
 
-  it.each(["file", "album", "artist", "rename"])(
+  it.each(["file", "album", "artist", "rename", "edit", "artist monitoring"])(
     "excludes bulk deletion through %s dispatch and releases after the reply",
     async (kind) => {
       const args = await competingWrite(kind);

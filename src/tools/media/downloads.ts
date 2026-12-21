@@ -74,7 +74,7 @@ import {
 import { publishedText } from "./published-text.js";
 import { type Resolution, resolutionOf } from "./resolution.js";
 import type { DownloadState, ReportedDownload } from "./schemas.js";
-import { canPublishTitleId, namedTitle, sameAlbum } from "./titles.js";
+import { canPublishTitleId, namedTitle } from "./titles.js";
 import type { NumberedPart, TitleId, UnitParts } from "./units.js";
 
 export { episodesLabel } from "./units.js";
@@ -1281,7 +1281,7 @@ export function reserveLibraryRemoval(
   const files = libraryFileBarrier(adapter.application);
   if (album) {
     shared.push(album.folder);
-    exclusive.push(album.key);
+    exclusive.push(album.key, membershipTarget(target));
     if (excludeAllImports) exclusive.push(files);
   } else {
     // Record deletions can share this marker with each other, including
@@ -1306,9 +1306,9 @@ export function removalMayStillRun(error: unknown): boolean {
 const pendingRemovalConflict: MediaError = {
   code: "conflict",
   message: "An earlier album removal may still be running.",
-  recoverable: true,
+  recoverable: false,
   remediation:
-    "Retry after the album removal finishes. If it stays blocked, ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.",
+    "An unanswered album removal holds its album and artist folder until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.",
 };
 
 const pendingFileRemoval: MediaError = {
@@ -1325,7 +1325,10 @@ export async function reserveAlbumRemoval(
   context: PendingContext,
   adapter: ApplicationAdapter,
   metadataId: string,
-  album: PendingAlbumRemoval["album"],
+  album: {
+    readonly id: number;
+    readonly parent: { readonly id: number; readonly externalId: string };
+  },
   deleteFiles: boolean,
 ) {
   const { claims } = context;
@@ -1342,7 +1345,7 @@ export async function reserveAlbumRemoval(
     owner,
     retain(deletion?: FileDeletion) {
       if (!active) return;
-      const request: PendingAlbumRemoval = { action: "remove", application, metadataId, album };
+      const request: PendingAlbumRemoval = { action: "remove", application };
       if (deletion) {
         claims.markPending(owner, { ...request, files: deletionTarget(deletion) });
       } else {
@@ -1360,60 +1363,57 @@ export async function reserveAlbumRemoval(
   };
 }
 
-/** A later add can know only the metadata key, or only the local id. Check
- * new artists against outstanding deletions at their destination as well. */
-export async function reserveMusicAdd(
-  context: PendingContext,
+const activeRemovalConflict: MediaError = {
+  code: "conflict",
+  message: "An album removal is in progress.",
+  recoverable: true,
+  remediation: "Wait for the removal to finish before retrying.",
+};
+
+/** The removal alone takes the album's MusicBrainz key in the download claims. */
+export function removalPending(
+  claims: MediaContext["claims"],
+  key: string,
+): MediaError | undefined {
+  for (const holder of claims.blockingClaims([key], [])) {
+    return (holder.pending && recoveryFor(holder.pending)) ?? activeRemovalConflict;
+  }
+  return undefined;
+}
+
+function membershipTarget(local: string): string {
+  return `${local}\u0000membership`;
+}
+
+/** A moved album can be under a different artist lock. Exclude removals
+ * during the membership decision, even for a no-op. Imports can coexist. */
+export function reserveAlbumMembership(claims: MediaContext["claims"], local: string) {
+  const key = membershipTarget(local);
+  const release = claims.tryShareTarget(key);
+  return release ? { release } : { error: sourceConflict(claims, [key]) ?? activeRemovalConflict };
+}
+
+/** Recheck the metadata key at dispatch. A new artist can also be
+ * created over the destination of an unanswered bulk deletion. */
+export function reserveMusicAdd(
+  claims: MediaContext["claims"],
   adapter: ApplicationAdapter,
   write: TitleWrite,
   destination: AddDestination,
 ) {
-  const target = addTarget(destination);
-  const conflicts = () =>
-    context.claims.pending().flatMap(([, pending]) => {
-      if (pending.action !== "remove" || pending.application !== adapter.application) return [];
-      const key = titleLockKey("album", pending.metadataId);
-      return (pending.files && destinationConflict(pending.files, target)) ||
-        target.albumId === pending.album.id ||
-        target.albumKey === key
-        ? [key]
-        : [];
-    });
-  const keys = conflicts();
-  if (keys.length) {
-    await refreshPending(context, adapter, undefined, keys);
-    const remaining = conflicts();
-    if (remaining.length)
-      return sourceConflict(context.claims, remaining) ?? pendingRemovalConflict;
+  if (destination.albumKey) {
+    const pending = removalPending(claims, destination.albumKey);
+    if (pending) return pending;
+  }
+  const bulk = claims.pendingForTarget(libraryFileBarrier(adapter.application));
+  if (
+    bulk?.action === "remove" &&
+    bulk.files &&
+    destinationConflict(bulk.files, addTarget(destination))
+  ) {
+    return pendingFileRemoval;
   }
   return write.reserveAdd(destination);
-}
-
-export async function removalPending(
-  context: PendingContext,
-  adapter: ApplicationAdapter,
-  key: string,
-): Promise<MediaError | undefined> {
-  if (context.claims.pendingForTarget(key)?.action !== "remove") return undefined;
-  await refreshPending(context, adapter, undefined, key);
-  const current = context.claims.pendingForTarget(key);
-  return current?.action === "remove" ? recoveryFor(current) : undefined;
-}
-
-async function removalSettled(
-  adapter: ApplicationAdapter,
-  pending: PendingAlbumRemoval,
-): Promise<boolean> {
-  // The trackFileIds list route throws if any id is missing. An empty
-  // album can also mean the files moved. Neither proves a DELETE is over.
-  if (pending.files) return false;
-  const { library } = declaredKindProfiles.album;
-  try {
-    const current = await library.read(adapter.client, pending.metadataId);
-    return sameAlbum(current, pending.album) && !library.held(current);
-  } catch {
-    return false;
-  }
 }
 
 export const unansweredReplacement = {
@@ -1976,7 +1976,9 @@ async function pendingSettled(
   snapshot: QueueSnapshotRead,
   albumSettled: (claimed: PendingDownload) => Promise<boolean>,
 ): Promise<boolean> {
-  if (claimed.action === "remove") return removalSettled(adapter, claimed);
+  // A different PUT can supply matching monitoring state. Moved files
+  // can look deleted. Neither read proves an unanswered removal finished.
+  if (claimed.action === "remove") return false;
   if (claimed.action === "replace") {
     return uncertainReplacementSettled(context, adapter, key, claimed, snapshot);
   }
