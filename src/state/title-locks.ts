@@ -117,23 +117,28 @@ export type FileDeletion = {
   readonly artistId: number;
   readonly folder: unknown;
 } & (
-  | { readonly albumKey?: never }
-  | { readonly albumKey: string; readonly filePaths: readonly unknown[] }
+  | { readonly albumKey?: never; readonly albumId?: never }
+  | { readonly albumKey: string; readonly albumId: number; readonly filePaths: readonly unknown[] }
 );
 
 export type AddDestination = {
   readonly artistKey: string;
+  /** The local parent when adding or monitoring under an existing artist. */
+  readonly artistId?: number | undefined;
   readonly path: unknown;
   /** Only a new artist's generated folder is known to be under this root. */
   readonly root?: unknown;
 } & (
-  | { readonly albumKey?: never; readonly createsArtist?: never }
-  | { readonly albumKey: string; readonly createsArtist: boolean }
+  | { readonly albumKey?: never; readonly albumId?: never; readonly createsArtist?: never }
+  | { readonly albumKey: string; readonly albumId?: number; readonly createsArtist: boolean }
 );
 
 export interface MusicTarget {
   readonly artistKey: string;
+  readonly artistId: number | undefined;
   readonly albumKey: string | undefined;
+  /** Monitoring and search target a local id even if the metadata changes. */
+  readonly albumId: number | undefined;
   readonly folder: Folder | undefined;
 }
 
@@ -158,17 +163,26 @@ function deletionFolder(deletion: FileDeletion): Folder | undefined {
   return folder;
 }
 
+function localId(id: number | undefined, expected?: number): number | undefined {
+  if (expected !== undefined && expected !== id) return undefined;
+  return id !== undefined && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
 export function deletionTarget(deletion: FileDeletion): MusicTarget {
   return {
     artistKey: deletion.artistKey,
+    artistId: deletion.artistId,
     albumKey: deletion.albumKey,
+    albumId: deletion.albumId,
     folder: deletionFolder(deletion),
   };
 }
 
 export function addTarget({
   artistKey,
+  artistId,
   albumKey,
+  albumId,
   createsArtist = true,
   path,
   root,
@@ -177,7 +191,9 @@ export function addTarget({
     path === undefined || path === null || (typeof path === "string" && path.trim() === "");
   return {
     artistKey,
+    artistId: localId(artistId),
     albumKey,
+    albumId: localId(albumId),
     createsArtist,
     folder: parseFolder(createsArtist && missingPath ? root : path),
   };
@@ -188,10 +204,24 @@ export function destinationConflict(deletion: MusicTarget, add: AddTarget): Conf
     // The same album can move to another artist. A different album is
     // independent only under an existing artist: a new artist's first
     // refresh can recreate other albums admitted by its metadata profile.
-    if (deletion.albumKey === add.albumKey) return "files";
+    if (
+      deletion.albumKey === add.albumKey ||
+      (add.albumId !== undefined && deletion.albumId === add.albumId)
+    ) {
+      return "files";
+    }
     if (!add.createsArtist) return undefined;
+  } else if (add.albumId !== undefined) {
+    // An existing album may have moved into the deleted artist's folder.
+    // Neither its last known parent nor the artist read proves separation.
+    return "folder";
   }
-  if (deletion.artistKey === add.artistKey || foldersOverlap(deletion.folder, add.folder)) {
+  if (
+    deletion.artistKey === add.artistKey ||
+    deletion.artistId === add.artistId ||
+    (!add.createsArtist && add.artistId === undefined) ||
+    foldersOverlap(deletion.folder, add.folder)
+  ) {
     return deletion.albumKey === undefined ? "folder" : "files";
   }
   return undefined;
@@ -207,8 +237,8 @@ export function destinationConflict(deletion: MusicTarget, add: AddTarget): Conf
 export interface TitleWrite {
   /** Check and reserve in one synchronous step, immediately before sending. */
   reserveAdd(destination: AddDestination): Conflict | undefined;
-  /** A fresh read can only account for a confirmed add under the same local artist. */
-  confirmAdd(artistId: number | undefined): void;
+  /** Record the one upstream reply, even if it only establishes a partial identity. */
+  confirmAdd(artistId: number | undefined, createdAlbumId?: number): void;
   /** Cancel a reservation only when the upstream response proves no effect. */
   cancelAdd(): void;
   /** Start each validation attempt before reading the first record in a batch. */
@@ -226,15 +256,21 @@ export interface TitleWrite {
 // deletion batch, then refuse to infer separation from a saturated history.
 const historyLimit = 64;
 
-interface ConfirmedAdd extends AddTarget {
+interface ConfirmedArtist extends AddTarget {
   readonly artistId: number;
 }
 
+// Only a pending add can receive a reply. Album adds and uncertain
+// artist adds stay reserved for the full lifetime of overlapping calls.
+type AddReservation =
+  | { readonly status: "pending" | "retained"; readonly target: AddTarget }
+  | { readonly status: "confirmedArtist"; readonly target: ConfirmedArtist };
+
 interface ActiveWrite {
-  add?: { readonly target: AddTarget; accepted?: ConfirmedAdd };
-  readonly uncertainAdds: AddTarget[];
-  readonly acceptedAdds: ConfirmedAdd[];
-  acceptedBeforeRead?: number;
+  add?: AddReservation;
+  readonly retainedAdds: AddTarget[];
+  readonly confirmedArtists: ConfirmedArtist[];
+  artistsBeforeRead?: number;
   readonly deletingFiles: Map<FileDeletion, MusicTarget>;
   readonly completedDeletions: MusicTarget[];
   readonly parents: { key: string; id: string }[];
@@ -268,8 +304,12 @@ function rememberOverlap(other: ActiveWrite, finished: ActiveWrite): void {
     if (other.completedDeletions.length >= historyLimit) break;
     other.completedDeletions.push(deletion);
   }
-  if (finished.add && !finished.add.accepted && other.uncertainAdds.length < historyLimit) {
-    other.uncertainAdds.push(finished.add.target);
+  if (
+    finished.add &&
+    finished.add.status !== "confirmedArtist" &&
+    other.retainedAdds.length < historyLimit
+  ) {
+    other.retainedAdds.push(finished.add.target);
   }
 }
 
@@ -280,17 +320,17 @@ export async function withTitleWrite<T>(
 ): Promise<T> {
   const writes = active.get(locks) ?? new Set<ActiveWrite>();
   const write: ActiveWrite = {
-    uncertainAdds: [],
-    acceptedAdds: [],
+    retainedAdds: [],
+    confirmedArtists: [],
     deletingFiles: new Map(),
     completedDeletions: [],
     parents: [],
   };
 
-  // An accepted add may still be finishing when a deletion starts.
+  // A confirmed artist add may still be finishing when a deletion starts.
   for (const other of writes) {
-    if (write.acceptedAdds.length >= historyLimit) break;
-    if (other.add?.accepted) write.acceptedAdds.push(other.add.accepted);
+    if (write.confirmedArtists.length >= historyLimit) break;
+    if (other.add?.status === "confirmedArtist") write.confirmedArtists.push(other.add.target);
   }
 
   function* overlappingDeletions() {
@@ -315,54 +355,69 @@ export async function withTitleWrite<T>(
         return "folder";
       }
       const target = addTarget(destination);
+      if (destination.artistId !== target.artistId) return "folder";
+      if (destination.albumId !== target.albumId) return "files";
       for (const deletion of overlappingDeletions()) {
         const reason = destinationConflict(deletion, target);
         if (reason) return reason;
       }
-      write.add = { target };
+      write.add = { status: "pending", target };
       return undefined;
     },
-    confirmAdd(artistId) {
-      if (!write.add || write.add.accepted || !writes.has(write)) return;
-      // A reply without a reliable local id cannot prove which record was
-      // added. Its reservation stays uncertain throughout overlapping calls.
-      if (artistId === undefined || !Number.isSafeInteger(artistId) || artistId <= 0) return;
-      write.add.accepted = { ...write.add.target, artistId };
+    confirmAdd(artistId, createdAlbumId) {
+      if (write.add?.status !== "pending" || !writes.has(write)) return;
+      const target = write.add.target;
+      const parent = localId(artistId, target.artistId);
+      if (target.albumKey !== undefined || parent === undefined) {
+        // A local album id can distinguish siblings. No artist read can
+        // establish where that album and its tracks are now.
+        const albumId = localId(createdAlbumId ?? target.albumId, target.albumId);
+        write.add = { status: "retained", target: { ...target, artistId: parent, albumId } };
+        return;
+      }
+      const accepted = { ...target, artistId: parent };
+      write.add = { status: "confirmedArtist", target: accepted };
       for (const other of writes) {
-        if (other.acceptedAdds.length < historyLimit) other.acceptedAdds.push(write.add.accepted);
+        if (other.confirmedArtists.length < historyLimit) other.confirmedArtists.push(accepted);
       }
     },
     cancelAdd() {
-      if (!write.add?.accepted) delete write.add;
+      if (write.add?.status === "pending") delete write.add;
     },
     beginDeletionRead() {
       // A fresh read sees its own artist, never another artist that could
       // share the same folder. Keep both across retries until we know which
       // artist this read found. A lost reply stays uncertain throughout.
-      write.acceptedBeforeRead = write.acceptedAdds.length;
+      write.artistsBeforeRead = write.confirmedArtists.length;
     },
     reserveDeletion(deletion) {
-      const beforeRead = write.acceptedBeforeRead;
+      const beforeRead = write.artistsBeforeRead;
       if (
         beforeRead === undefined ||
-        write.acceptedAdds.length >= historyLimit ||
-        write.uncertainAdds.length >= historyLimit ||
+        localId(deletion.artistId) === undefined ||
+        (deletion.albumKey !== undefined && localId(deletion.albumId) === undefined) ||
+        write.confirmedArtists.length >= historyLimit ||
+        write.retainedAdds.length >= historyLimit ||
         write.deletingFiles.size >= historyLimit ||
         write.deletingFiles.has(deletion)
       ) {
         return false;
       }
       const target = deletionTarget(deletion);
+      // A deletion already sent cannot name a record created later. In
+      // this order the create may have landed and the record may have
+      // moved before its reply establishes the local id.
+      const conflicts = (add: AddTarget) =>
+        (add.albumKey !== undefined && add.albumId === undefined) ||
+        (add.createsArtist && add.artistId === undefined) ||
+        destinationConflict(target, add) !== undefined;
       for (const other of writes) {
-        if (other.add && !other.add.accepted && destinationConflict(target, other.add.target)) {
+        if (other.add && other.add.status !== "confirmedArtist" && conflicts(other.add.target))
           return false;
-        }
       }
-      const conflicts = (add: AddTarget) => destinationConflict(target, add) !== undefined;
       if (
-        write.uncertainAdds.some(conflicts) ||
-        write.acceptedAdds.some((add, index) => {
-          // Two local records can share one normalized MusicBrainz id.
+        write.retainedAdds.some(conflicts) ||
+        write.confirmedArtists.some((add, index) => {
           const sameArtist =
             add.artistKey === target.artistKey && add.artistId === deletion.artistId;
           return (index >= beforeRead || !sameArtist) && conflicts(add);
