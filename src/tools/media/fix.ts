@@ -14,9 +14,11 @@ import {
   claimReasons,
   classifyDownload,
   type Download,
+  type DownloadTarget,
   downloadConflict,
   downloadLabel,
   downloadReasons,
+  downloadTarget,
   type FileHold,
   fileHoldExtent,
   finishFileChecks,
@@ -71,6 +73,8 @@ export const fixReasons = {
 const truncatedQueueWarning =
   "this title has more queue entries than could be read, so remaining counts only those read";
 
+const unreadTitleWarning = "one or more download titles could not be read";
+
 export interface FixRequest {
   readonly kind: DeclaredKind;
   readonly id: TitleId;
@@ -91,6 +95,7 @@ interface FixScope extends QueueScope {
   readonly kind: DeclaredKind;
   readonly errors: MediaError[];
   readonly fileHolds: FileHold[];
+  readonly targets: Map<string, DownloadTarget>;
 }
 
 type Outcome = Pick<FixedDownload, "action" | "reason">;
@@ -229,6 +234,7 @@ async function replace(
   scope: FixScope,
   key: string,
   queueItemId: number | undefined,
+  target: DownloadTarget,
   action: { readonly path: string; readonly query: UpstreamQuery },
 ): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
@@ -243,16 +249,20 @@ async function replace(
     const { application } = declaredKindProfiles[kind];
     const whole = profileFor(application).downloadScope.kind === "download";
     const replied = hasReplacementReply(error);
-    context.claims.markPending(key, {
-      action: "replace",
-      application,
-      albumReplyAt: whole && replied ? context.clock.elapsedMs() : undefined,
-      kind,
-      queueItemId,
-      attemptedAt,
-      mediaId,
-      unitIds: [],
-    });
+    context.claims.markPending(
+      key,
+      {
+        action: "replace",
+        application,
+        albumReplyAt: whole && replied ? context.clock.elapsedMs() : undefined,
+        kind,
+        queueItemId,
+        attemptedAt,
+        mediaId,
+        unitIds: [],
+      },
+      target ? [target.unit, target.folder] : [],
+    );
     scope.errors.push(whole && !replied ? { ...failure, ...unansweredReplacement } : failure);
     return none(fixReasons.replaceUncertain);
   }
@@ -295,6 +305,9 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
     return refusedDownload(scope, download, claimReasons[attempt]);
   }
 
+  // Once a claim was acquired, never fall back to the earlier album
+  // if this read fails or the download has disappeared.
+  scope.targets.set(key, undefined);
   const application = declaredKindProfiles[kind].application;
   try {
     const fresh = await readQueueForMedia(
@@ -314,6 +327,25 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
       // may sit beyond it, so nothing is concluded about it.
       return none(fresh.truncated ? downloadReasons.queueIncomplete : fixReasons.noLongerStuck);
     }
+    const target = downloadTarget(context, adapter, kind, scope, current);
+    scope.targets.set(key, target);
+    // A grouped download can lose rows. Its surviving entry must still
+    // refer to the same record, even within a single artist's discography.
+    if (scope.reportAs && current.rows.length === 1) {
+      const row = current.rows[0];
+      const units = declaredKindProfiles[kind].units;
+      if (
+        !row ||
+        !download.rows.some(
+          (prior) =>
+            prior.context.queueItemId === row.context.queueItemId &&
+            units.ofRow(prior) === units.ofRow(row),
+        )
+      ) {
+        claims.release(key);
+        return none(downloadReasons.extentUnread);
+      }
+    }
     // A retained entry may belong to a different claim after an id change.
     if (pendingAction(context, current) !== undefined) {
       claims.release(key);
@@ -323,6 +355,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
     // own claim, before the library is asked whether they have a file.
     let held = false;
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
+      target,
       others: importingOthers(context, downloads, current),
       complete: !fresh.truncated,
       onFileCheck: (exclusive, shared) =>
@@ -363,7 +396,13 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
         }
         return none(fixReasons.notReplaceable);
       }
-      return await replace(scope, key, first?.context.queueItemId, compiled.transition.action);
+      return await replace(
+        scope,
+        key,
+        first?.context.queueItemId,
+        target,
+        compiled.transition.action,
+      );
     }
 
     if (judgement.remedy === "import") {
@@ -435,9 +474,7 @@ async function fixDownloads(
   }
   const adapter = resolved.adapter;
   // Only a title of a kind the queue files its rows under has rows there;
-  // any other kind's identifier would name some other title's download. A
-  // kind whose downloads are not served yet says so from its declaration,
-  // before anything else is read or settled.
+  // any other kind's identifier would name some other title's download.
   let queue: QueueScope | undefined;
   try {
     queue = queueScopeOf(kind, record);
@@ -488,8 +525,8 @@ async function fixDownloads(
     adapter,
     version: resolved.version,
     kind,
-    mediaId: queue?.mediaId ?? record.id,
-    includes: (row) => queue?.includes(row) ?? false,
+    ...(queue ?? { mediaId: record.id, includes: () => false }),
+    targets: new Map(),
     errors: [],
     fileHolds: [],
   };
@@ -541,8 +578,20 @@ async function fixDownloads(
     }
     const outcome = "held" in result ? none(result.held) : result;
     const episodes = downloadLabel(kind, download, parts, warnings);
+    let title = resolved.title;
+    if (scope.reportAs) {
+      const target = scope.targets.has(download.key)
+        ? scope.targets.get(download.key)
+        : downloadTarget(context, adapter, kind, scope, download);
+      try {
+        title = (await target?.title())?.title;
+      } catch {
+        if (!warnings.includes(unreadTitleWarning)) warnings.push(unreadTitleWarning);
+        title = undefined;
+      }
+    }
     outcomes.push({
-      ...(resolved.title === undefined ? {} : { title: resolved.title }),
+      ...(title === undefined ? {} : { title }),
       ...(episodes === undefined ? {} : { episodes }),
       ...outcome,
     });

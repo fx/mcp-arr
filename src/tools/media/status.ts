@@ -22,9 +22,11 @@ import type { MediaContext } from "./context.js";
 import {
   classifyDownload,
   type Download,
+  type DownloadTarget,
   downloadConflict,
   downloadLabel,
   downloadReasons,
+  downloadTarget,
   type FileHoldExtent,
   fileHoldExtent,
   groupDownloads,
@@ -107,6 +109,9 @@ const partialCalendarWarning =
 
 const truncatedRowsWarning =
   "this title has more queue entries than could be read, so its downloads may be incomplete";
+
+const omittedDownloadWarning =
+  "one or more downloads were omitted because their titles could not be identified";
 
 const uncheckedWarning = "a download's files could not be checked, so its remedy is none";
 
@@ -222,6 +227,7 @@ async function judgeForStatus(
   warnings: string[],
   snapshot?: QueueSnapshotRead,
   extent?: FileHoldExtent,
+  target?: DownloadTarget,
 ): Promise<Judgement> {
   const claimed = pendingAction(context, download);
   // A regrouped download can also have an import, which takes precedence in its state.
@@ -235,6 +241,7 @@ async function judgeForStatus(
   const whole =
     profileFor(declaredKindProfiles[kind].application).downloadScope.kind === "download";
   const guard: ImportGuard = {
+    target,
     others: importingOthers(context, siblings.downloads, download),
     complete: siblings.complete,
     claimRefusal: whole ? context.claims.refusal(download.key) : undefined,
@@ -246,7 +253,7 @@ async function judgeForStatus(
   try {
     return await judgeDownload(adapter, kind, mediaId, download, claimed, guard);
   } catch {
-    if (!warnings.includes(uncheckedWarning)) {
+    if (!target?.failedIdentity && !warnings.includes(uncheckedWarning)) {
       warnings.push(uncheckedWarning);
     }
     return { state: "stuck", remedy: "none", reason: downloadReasons.checkFailed };
@@ -782,8 +789,7 @@ async function titleStatus(
   const record = resolved.record;
   // A record the kind does not count as held — an album its application keeps
   // unmonitored — is not in the library either; one that does not say whether
-  // it is held is an answer this server cannot read. A kind whose downloads
-  // are not served yet says so from its declaration. Both before any read.
+  // it is held is an answer this server cannot read.
   let queue: QueueScope | undefined;
   let monitored: boolean | undefined;
   try {
@@ -896,6 +902,7 @@ async function titleStatus(
   const extent = await fileHoldExtent(context, downloads, snapshot);
   const reported: Declared<ReportedDownload>[] = [];
   for (const download of downloads.slice(0, maxListedEntries)) {
+    const target = downloadTarget(context, adapter, kind, scoped, download);
     const judgement = await judgeForStatus(
       context,
       adapter,
@@ -906,14 +913,17 @@ async function titleStatus(
       warnings,
       snapshot,
       extent,
+      target,
     );
+    const title = scoped?.reportAs
+      ? await target?.title().catch(() => undefined)
+      : namedTitle(kind, id, resolved.title);
+    if (!title) {
+      if (!warnings.includes(omittedDownloadWarning)) warnings.push(omittedDownloadWarning);
+      continue;
+    }
     reported.push(
-      reportDownload(
-        namedTitle(kind, id, resolved.title),
-        download,
-        judgement,
-        downloadLabel(kind, download, parts, warnings),
-      ),
+      reportDownload(title, download, judgement, downloadLabel(kind, download, parts, warnings)),
     );
   }
   // The list is capped but a hold on an omitted download may still need

@@ -83,7 +83,7 @@ export interface DownloadClaims {
   /** Releases a claim, whatever it held, and every target it claimed. */
   release(key: string): void;
   /** Keeps a held claim until the outcome of what it sent is known. */
-  markPending(key: string, claimed: PendingOutcome): void;
+  markPending(key: string, claimed: PendingOutcome, releaseShared?: readonly string[]): void;
   /** What a claim is waiting on, where it is waiting on anything. */
   pendingOf(key: string): PendingOutcome | undefined;
   /**
@@ -197,9 +197,17 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
     release(key) {
       drop(key);
     },
-    markPending(key, claimed) {
+    markPending(key, claimed, releaseShared = []) {
       const claim = claims.get(key);
-      if (claim && claim.pending === undefined) claim.pending = claimed;
+      if (!claim || claim.pending !== undefined) return;
+      claim.pending = claimed;
+      // An unanswered replacement retains its source claims, but cannot
+      // change the library record once its request has been dispatched.
+      for (const target of releaseShared) {
+        const owners = targets.get(target);
+        if (owners instanceof Set && owners.delete(key) && owners.size === 0)
+          targets.delete(target);
+      }
     },
     pendingOf(key) {
       return claims.get(key)?.pending;
