@@ -533,16 +533,15 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
         const ids = query.getAll("trackFileIds");
         const artistId = query.get("artistId");
         const albumId = query.get("albumId");
-        send(
-          response,
-          200,
-          trackFiles.filter(
-            (file) =>
-              (ids.length === 0 || ids.includes(String(file.id))) &&
-              (artistId === null || String(file.artistId) === artistId) &&
-              (albumId === null || String(file.albumId) === albumId),
-          ),
+        const matches = trackFiles.filter(
+          (file) =>
+            (ids.length === 0 || ids.includes(String(file.id))) &&
+            (artistId === null || String(file.artistId) === artistId) &&
+            (albumId === null || String(file.albumId) === albumId),
         );
+        // BasicRepository.Get(list) throws if any requested id is absent.
+        if (ids.length && matches.length !== ids.length) send(response, 500, {});
+        else send(response, 200, matches);
         return;
       }
       case "rename": {

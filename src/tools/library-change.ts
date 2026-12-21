@@ -97,7 +97,17 @@ import {
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
-import { reserveImportTarget, reserveLibraryRemoval, sourceBarriers } from "./media/downloads.js";
+import {
+  libraryFileBarrier,
+  removalPending,
+  reserveAlbumMembership,
+  reserveImportTarget,
+  reserveLibraryRemoval,
+  reserveMusicAdd,
+  sourceBarriers,
+  sourceConflict,
+} from "./media/downloads.js";
+import { type MediaError, mediaError } from "./media/errors.js";
 import { declaredKindProfiles } from "./media/kinds.js";
 import type {
   ClaimReader,
@@ -173,6 +183,7 @@ interface ResourceWrite {
   /** A bulk monitoring request can leave out records busy with other writes. */
   readonly monitoring?: {
     readonly ids: readonly number[];
+    readonly pendingRemovals: ReadonlyMap<number, MediaError>;
     select(ids: readonly number[]): ResourceWrite;
   };
   /** The upstream route this resource is read from and written back to. */
@@ -327,6 +338,38 @@ function conflict(
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
   });
+}
+
+function removalConflict(invocation: OperationInvocation, error: MediaError): ToolError {
+  return {
+    ...conflict(invocation, error.message, error.remediation),
+    recoverable: error.recoverable,
+  };
+}
+
+/** Hold the shared marker through validation and dispatch only. A preview
+ * cannot establish where a delayed deletion will act on a moved track. */
+function reserveFileWrite(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+): ToolError | undefined {
+  if (invocation.mode !== "apply" || mediaApplicationProfiles[application].importUnit !== "album")
+    return;
+  const { downloadClaims: claims } = invocation.state;
+  const marker = libraryFileBarrier(application);
+  const release = invocation.onRelease && claims.tryShareTarget(marker);
+  if (release) {
+    invocation.onRelease?.(release);
+    return;
+  }
+  const error = sourceConflict(claims, [marker]);
+  return error
+    ? removalConflict(invocation, error)
+    : conflict(
+        invocation,
+        "an album file deletion is in progress",
+        "Wait for the deletion to finish before retrying.",
+      );
 }
 
 function albumFileConflict(invocation: OperationInvocation): ToolError {
@@ -1010,6 +1053,8 @@ async function readAddPreconditions(
     // or not, is never added again.
     const key = titleLockKey(childProfile.kind, candidate.metadataId);
     if (typeof parentId === "string") write?.rememberParent(key, parentId);
+    const pending = write && removalPending(invocation.state.downloadClaims, key);
+    if (pending) return blocked(removalConflict(invocation, pending));
     const held =
       candidate.existingId !== undefined ||
       (await childProfile.findHeld(client, application, candidate.metadataId)) !== undefined;
@@ -1513,6 +1558,7 @@ async function readItems(
   const monitored = intent === "set_monitoring" ? changes.changes.monitored : undefined;
   const bulk = monitored === undefined ? undefined : profile.childMonitoring;
   const bulkIds: number[] = [];
+  const pendingRemovals = new Map<number, MediaError>();
 
   for (const reference of references) {
     const identity = resolveMediaIdentity(invocation, reference, "items");
@@ -1536,6 +1582,16 @@ async function readItems(
 
     let original = originals.get(resourcePath);
     if (original === undefined) {
+      // Check the local id before reading even an apparent no-op, but
+      // keep contention out of the read set of a recorded plan.
+      if (invocation.mode === "apply" && bulk?.kind === kind && profile.importUnit === "album") {
+        const target = declaredKindProfiles.album.units.claimKey(identity.value.id);
+        const check =
+          invocation.onRelease && reserveAlbumMembership(invocation.state.downloadClaims, target);
+        if (check?.release) invocation.onRelease?.(check.release);
+        else
+          pendingRemovals.set(identity.value.id, check?.error ?? mediaError("album", "conflict"));
+      }
       try {
         original = await readRecordResource(
           invocation.adapter.client,
@@ -1634,7 +1690,7 @@ async function readItems(
         );
       },
     });
-    writes.push({ ...select(bulkIds), monitoring: { ids: bulkIds, select } });
+    writes.push({ ...select(bulkIds), monitoring: { ids: bulkIds, pendingRemovals, select } });
   }
 
   return { items, writes, guard };
@@ -2693,6 +2749,8 @@ async function readFilePreconditions(
   application: MediaApplication,
   intent: Extract<LibraryChangeIntent, { intent: "update_file_metadata" | "delete_file" }>,
 ): Promise<PreconditionRead> {
+  const importConflict =
+    intent.intent === "delete_file" ? reserveFileWrite(invocation, application) : undefined;
   const read = await readFiles(
     invocation,
     application,
@@ -2748,6 +2806,7 @@ async function readFilePreconditions(
       if (!requests.has(path)) {
         requests.set(path, {
           path,
+          importConflict,
           send: (client) => deleteFileResource(client, file.kind, file.id),
         });
       }
@@ -2925,12 +2984,14 @@ async function readRenamePreconditions(
   if (unclaimed !== undefined) {
     return blocked(unclaimed);
   }
+  const busy = reserveFileWrite(invocation, application);
   const proposals = await readRenameProposals(invocation.adapter.client, application, {
     kind: child ? profile.record.kind : readKind,
     id: titleId,
     seasonNumber: identity.value.seasonNumber,
     childId: child ? identity.value.id : undefined,
   });
+  if (busy && proposals.length) return blocked(busy);
   if (proposals.length > maxRenameProposals) {
     // A whole title's preview can be narrowed to one of the parts a rename may
     // select below it: a Sonarr series to a season, a Lidarr artist to an album.
@@ -3357,7 +3418,9 @@ async function applyItems(
   application: MediaApplication,
   context: ItemsContext,
 ): Promise<AppliedItems> {
-  const batch = context.writes.find((write) => write.changed && write.monitoring);
+  const batch = context.writes.find(
+    (write) => write.monitoring && (write.changed || write.monitoring.pendingRemovals.size),
+  );
   if (!batch?.monitoring || mediaApplicationProfiles[application].importUnit !== "album") {
     return sendItems(invocation, application, context);
   }
@@ -3367,14 +3430,13 @@ async function applyItems(
   const failures = new Map<number, ToolError>();
   const ids: number[] = [];
   try {
-    for (const id of batch.monitoring.ids) {
+    const { ids: changed, pendingRemovals } = batch.monitoring;
+    for (const id of new Set([...changed, ...pendingRemovals.keys()])) {
       const target = declaredKindProfiles.album.units.claimKey(id);
-      const held = await reserveImportTarget(
-        { clock, claims, checked },
-        invocation.adapter,
-        target,
-        [],
-      );
+      const pending = pendingRemovals.get(id);
+      const held = pending
+        ? { ok: false as const, error: pending }
+        : await reserveImportTarget({ clock, claims, checked }, invocation.adapter, target, []);
       if (held.ok) {
         owners.push(held.owner);
         ids.push(id);
@@ -3393,7 +3455,7 @@ async function applyItems(
       ...context,
       writes: context.writes.map((write) => (write === batch ? selected : write)),
       items: context.items.map((item) => {
-        if (item.status === "error" || item.resourcePath !== batch.path) return item;
+        if (item.status === "error" || item.kind !== "album") return item;
         const error = failures.get(item.id);
         return error ? { status: "error", reference: item.reference, error } : item;
       }),
@@ -3424,6 +3486,15 @@ async function sendItems(
   for (const write of context.writes) {
     if (!write.changed) {
       continue;
+    }
+    // Every artist PUT queues a move, even when only monitoring changes.
+    // The bulk child monitoring route does not update the artist.
+    if (mediaApplicationProfiles[application].recordWriteQueuesMove && !write.confirm) {
+      const busy = reserveFileWrite(invocation, application);
+      if (busy) {
+        failures.set(write.path, busy);
+        continue;
+      }
     }
     dispatched += 1;
     try {
@@ -3761,7 +3832,10 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
       if (!invocation.titleWrite) {
         return { status: "error", error: conflict(invocation, "the add has no title reservation") };
       }
-      const overlap = invocation.titleWrite.reserveAdd(
+      const overlap = reserveMusicAdd(
+        invocation.state.downloadClaims,
+        invocation.adapter,
+        invocation.titleWrite,
         child === undefined
           ? {
               artistKey: titleLockKey(profile.record.kind, id),
@@ -3777,6 +3851,9 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
               root,
             },
       );
+      if (typeof overlap === "object") {
+        return { status: "error", error: removalConflict(invocation, overlap) };
+      }
       if (overlap) {
         return {
           status: "error",

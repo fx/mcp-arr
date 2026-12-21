@@ -29,6 +29,7 @@ import {
   finishFileChecks,
   groupDownloads,
   rememberFileHold,
+  reserveAlbumRemoval,
   uncertainCommandWindowMs,
 } from "../src/tools/media/downloads.js";
 import { fixTitle } from "../src/tools/media/fix.js";
@@ -1377,6 +1378,31 @@ function mediaContext(target: Stub) {
 describe("Lidarr album import", () => {
   const album = { kind: "album", id: "00000000-0000-4000-8000-000000000005" } as const;
 
+  it("advises operator verification before restart for both import paths held by a removal", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+      queue: [{ ...queueRows[0] }],
+    });
+    const media = mediaContext(target);
+    const adapter = media.registry.adapter("lidarr");
+    if (!adapter) throw new Error("Expected adapter");
+    const externalId = String(artists.find((r) => r.id === artistId)?.foreignArtistId);
+    const held = await reserveAlbumRemoval(
+      media,
+      adapter,
+      album.id,
+      { id: albumId, parent: { id: artistId, externalId } },
+      false,
+    );
+    if (!held.ok) throw new Error("Expected album reservation");
+    held.retain();
+    held.release();
+    const advice = /removal.*operator.*verify.*before restarting/i;
+    const tokens = references(await inspectDownload(target, 501));
+    expect(onlyOutcome(await importAll(target, tokens)).error?.remediation).toMatch(advice);
+    expect((await fixTitle(media, album)).errors[0]?.remediation).toMatch(advice);
+    expect((await readStatus(media, album)).warnings.join(" ")).toMatch(advice);
+    expect(target.commands).toEqual([]);
+  });
   async function recordDeletion(
     target: Stub,
     kind: string,
@@ -3163,7 +3189,7 @@ describe("Lidarr album import", () => {
           if (!switched) {
             switched = true;
             const [entry] = claims.pending();
-            if (!entry) throw new Error("expected a pending import");
+            if (entry?.[1].action !== "import") throw new Error("expected a pending import");
             claims.releasePending(entry[0], entry[1]);
             const sibling = "lidarr\u0000id:other";
             claims.tryClaim(sibling);
