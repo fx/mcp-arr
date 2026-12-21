@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MediaDefaults } from "../src/config/environment.js";
+import { UpstreamError } from "../src/http/errors.js";
 import { systemClock } from "../src/state/clock.js";
 import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
@@ -820,6 +821,65 @@ describe("what a music find and add rest on", () => {
     expect(found.errors.map((error) => error.code)).toEqual(["unexpected_response"]);
     expect(writesSince(0)).toEqual([]);
   });
+
+  it.each([undefined, null, "", "   ", 17])(
+    "does not monitor an album whose initial artist folder is unusable (%j)",
+    async (path) => {
+      lidarr.patchAlbum(heldAlbumId, { monitored: false });
+      const artist = lidarr.artists().find((record) => record.id === heldArtistId);
+      if (!artist) throw new Error("Expected the recorded artist");
+      artist.path = path;
+      const result = await add("album", heldAlbum);
+      expect(codes(result)).toEqual(["unexpected_response"]);
+      expect(result.warnings).toEqual([]);
+      expect(writesSince(0)).toEqual([]);
+      expect(lidarr.albums().find((record) => record.id === heldAlbumId)?.monitored).toBe(false);
+    },
+  );
+
+  it.each([
+    ["album", 401, "upstream_authentication", false, "credentials"],
+    ["album retry", 429, "rate_limit", true, "Wait before retrying"],
+    ["artist/17", 403, "upstream_authentication", false, "credentials"],
+    ["artist/17", "timeout", "timeout", true, "Retry once"],
+  ] as const)(
+    "keeps the %s verification error after monitoring (%s)",
+    async (read, status, code, recoverable, remediation) => {
+      lidarr.patchAlbum(heldAlbumId, { monitored: false });
+      lidarr.onRequest(({ method, route }) => {
+        if (method !== "PUT" || route !== "album/monitor") return;
+        if (status === "timeout") {
+          const client = context.registry.adapter("lidarr")?.client;
+          if (!client) throw new Error("Expected the album source");
+          const get = client.get;
+          client.get = async (path, query) => {
+            if (path !== read) return get(path, query);
+            throw new UpstreamError("timeout", { application: "lidarr", operation: path });
+          };
+          return;
+        }
+        if (read === "album retry") {
+          lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 1 });
+        }
+        lidarr.fail({
+          method: "GET",
+          route: read === "album retry" ? "album" : read,
+          status,
+          body: { message: "private response" },
+          times: 1,
+        });
+      });
+      const result = await add("album", heldAlbum);
+      expect(result.errors).toMatchObject([{ code, recoverable }]);
+      expect(result.errors[0]?.remediation).toContain(remediation);
+      expect(result.errors[0]?.remediation).toMatch(
+        /Recheck the album.*media_search_again.*album search directly/u,
+      );
+      expect(result.warnings).toEqual([expect.stringMatching(/no search was started/u)]);
+      expect(JSON.stringify(result)).not.toContain("private response");
+      expect(writesSince(0).map(({ route }) => route)).toEqual(["album/monitor"]);
+    },
+  );
 
   it("monitors an album only once a read confirms it, searching only then", async () => {
     lidarr.patchAlbum(heldAlbumId, { monitored: false });

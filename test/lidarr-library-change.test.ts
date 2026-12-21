@@ -3812,20 +3812,22 @@ describe("artist folder reuse by a different artist", () => {
   );
 
   it.each([
-    "another album",
-    "another artist",
-    "another artist after a lost reply",
-    "changed artist identity",
-    "changed folder",
-    "missing folder",
-    "pending artist",
-    "missing album",
-    "malformed album",
-    "unreadable album",
-    "unreadable artist",
-  ])(
+    ["another album", "conflict"],
+    ["another artist", "conflict"],
+    ["another artist after a lost reply", "conflict"],
+    ["changed artist identity", "conflict"],
+    ["changed folder", "conflict"],
+    ["missing folder", "unexpected_response"],
+    ["pending artist", "conflict"],
+    ["missing album", "conflict"],
+    ["malformed album", "unexpected_response"],
+    ["missing parent identity", "unexpected_response"],
+    ["malformed artist", "unexpected_response"],
+    ["unreadable album", "unexpected_response"],
+    ["unreadable artist", "unexpected_response"],
+  ] as const)(
     "skips the search and retains the monitoring reservation after a change (%s)",
-    async (changeAfterPut) => {
+    async (changeAfterPut, code) => {
       const remove = await deletion();
       const id = String(lidarr.albums().find((row) => row.id === albumOne)?.foreignAlbumId);
       const old = heldArtist();
@@ -3847,6 +3849,16 @@ describe("artist folder reuse by a different artist", () => {
               lidarr.patchAlbum(albumOne, { artistId: 18 });
             }
             if (changeAfterPut === "changed artist identity") old.foreignArtistId = newArtist;
+            if (changeAfterPut === "missing parent identity") delete old.foreignArtistId;
+            if (changeAfterPut === "malformed artist") {
+              lidarr.fail({
+                method: "GET",
+                route: "artist/17",
+                status: 200,
+                body: { ...old, foreignArtistId: null },
+                times: 1,
+              });
+            }
             if (changeAfterPut === "changed folder") old.path = "/music/elsewhere";
             if (changeAfterPut === "missing folder") delete old.path;
             if (changeAfterPut === "pending artist") lidarr.rearm(17);
@@ -3886,8 +3898,8 @@ describe("artist folder reuse by a different artist", () => {
       expect(added?.outcome).toBeUndefined();
       expect(added?.errors).toMatchObject([
         {
-          code: "conflict",
-          recoverable: true,
+          code,
+          recoverable: code === "conflict",
           remediation: expect.stringMatching(
             /album.*artist.*folder.*retry the add.*media_search_again only if.*released.*confirmed missing.*artist.*monitored.*album search directly in the application/u,
           ),

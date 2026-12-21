@@ -509,12 +509,14 @@ async function settleAdd(
   );
 }
 
-function searchDestinationConflict(kind: DeclaredKind): DeclaredAddResult {
+/** Keep the read failure and its remedy when verification could not finish. */
+function skippedSearch(error: MediaError): DeclaredAddResult {
+  const remedy = error.code === "conflict" ? "" : `${error.remediation} `;
   return {
     errors: [
       {
-        ...mediaError(kind, "conflict"),
-        remediation: `Recheck the album, its artist and the folder. If the album is unmonitored, retry the add. If it is monitored, repeating the add starts no search. ${albumSearchRecovery}`,
+        ...error,
+        remediation: `${remedy}Recheck the album, its artist and the folder. If the album is unmonitored, retry the add. If it is monitored, repeating the add starts no search. ${albumSearchRecovery}`,
       },
     ],
     warnings: ["Monitoring may have changed, but no search was started."],
@@ -821,10 +823,12 @@ async function settledTitle(
     return { error: title.error };
   }
   const stored = field === undefined ? undefined : title.value[field];
+  if (title.value.id <= 0 || typeof stored !== "string" || !stored.trim()) {
+    return { error: mediaError(kind, "unexpected_response") };
+  }
   if (
     title.value.id !== id ||
     hasPendingAddOptions(title.value) ||
-    typeof stored !== "string" ||
     canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)
   ) {
     return { error: mediaError(kind, "conflict") };
@@ -990,6 +994,10 @@ async function monitorChild(
   if (monitoring === undefined || name === undefined || route.add.as !== "child") {
     return failed(mediaError(kind, "unsupported_capability"));
   }
+  // Without the original folder we could never verify the search destination.
+  if (typeof destination.path !== "string" || !destination.path.trim()) {
+    return failed(mediaError(kind, "unexpected_response"));
+  }
   // A local album may have moved even while we awaited its artist.
   // Its id protects both monitoring and search through any reassignment.
   const conflict = write.reserveAdd(destination);
@@ -1011,34 +1019,35 @@ async function monitorChild(
     checked = await readChild(adapter, request, candidate);
   } catch (error) {
     if (!isUpstreamError(error) || error.status === undefined || error.status < 500) {
-      return searchDestinationConflict(kind);
+      return skippedSearch(mediaErrorFor(kind, error));
     }
     const retry = await attempt(kind, () => readChild(adapter, request, candidate));
-    if (!retry.ok) return searchDestinationConflict(kind);
+    if (!retry.ok) return skippedSearch(retry.error);
     checked = retry.value;
   }
-  const current = checked?.record;
-  const filed = current?.parent;
+  if (!checked) return skippedSearch(mediaError(kind, "conflict"));
+  const current = checked.record;
+  const filed = current.parent;
+  if (current.id <= 0 || filed?.externalId === undefined) {
+    return skippedSearch(mediaError(kind, "unexpected_response"));
+  }
   if (
-    current?.id !== record.id ||
+    current.id !== record.id ||
     current.externalId !== record.externalId ||
-    filed?.externalId === undefined ||
     filed.id !== record.parent?.id ||
     filed.externalId !== record.parent.externalId
   ) {
-    return searchDestinationConflict(kind);
+    return skippedSearch(mediaError(kind, "conflict"));
   }
   const artistId = filed.id;
   const title = await settledTitle(adapter, kind, route.add.parent, artistId, filed.externalId);
-  if (
-    "error" in title ||
-    typeof destination.path !== "string" ||
-    !destination.path.trim() ||
-    title.resource.path !== destination.path
-  ) {
-    return searchDestinationConflict(kind);
+  if ("error" in title) return skippedSearch(title.error);
+  const folder = title.resource.path;
+  if (typeof folder !== "string" || !folder.trim()) {
+    return skippedSearch(mediaError(kind, "unexpected_response"));
   }
-  if (!checked?.held) {
+  if (folder !== destination.path) return skippedSearch(mediaError(kind, "conflict"));
+  if (!checked.held) {
     return failed(failure ?? mediaError(kind, "unexpected_response"));
   }
   // The search reply cannot confirm where the album is now. Even after
