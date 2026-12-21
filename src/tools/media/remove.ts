@@ -1,20 +1,44 @@
-import { recordResourcePath } from "../../adapters/library/changes.js";
+import {
+  hasPendingTitleAdd,
+  readLookupCandidate,
+  recordResourcePath,
+} from "../../adapters/library/changes.js";
 import { deleteRecordResource, recordDeletionQuery } from "../../adapters/library/files.js";
 import type { LibraryTitle } from "../../adapters/library/titles.js";
+import { mediaApplicationProfiles } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import { isUpstreamError } from "../../http/errors.js";
 import { folderTarget } from "../../state/download-claims.js";
 import {
+  addingParents,
   type FileDeletion,
+  isUnheld,
+  runWithClaims,
   type TitleWrite,
   titleLockKey,
+  unheld,
   withTitleWrite,
 } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
+import { parentIdOf, settledTitle } from "./add.js";
 import type { MediaContext } from "./context.js";
-import { reserveLibraryRemoval, sourceBarriers } from "./downloads.js";
+import {
+  pendingFileRemoval,
+  pendingRemovalConflict,
+  removalMayStillRun,
+  removalPending,
+  reserveAlbumMembership,
+  reserveAlbumRemoval,
+  reserveLibraryRemoval,
+  sourceBarriers,
+} from "./downloads.js";
 import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
-import { type DeclaredKind, declaredKindProfiles, type TitleKind } from "./kinds.js";
+import {
+  type DeclaredKind,
+  declaredKindProfiles,
+  type KindRemoval,
+  type TitleKind,
+} from "./kinds.js";
 import type { RemoveResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
 import type { TitleId } from "./units.js";
@@ -61,8 +85,10 @@ export function removeTitle(
   const { kind, id } = request;
   const route = declaredKindProfiles[kind];
   const removal = route.removal;
-  if (removal.as !== "delete") {
-    return Promise.resolve(failed(mediaError(kind, "unsupported_capability")));
+  if (removal.as === "unmonitor") {
+    return withTitleWrite(context.titleLocks, (write) =>
+      removeChild(context, request, removal, write),
+    );
   }
   const artistKey = titleLockKey(route.record, id);
   return withTitleWrite(context.titleLocks, (write) =>
@@ -198,5 +224,345 @@ async function checkGone(
     return current ? failed(mediaError(kind, "conflict"), named) : confirmAbsence(adapter, named);
   } catch (error) {
     return failed(mediaErrorFor(kind, error), named);
+  }
+}
+
+type ChildRemoval = Extract<KindRemoval, { as: "unmonitor" }>;
+type Album = {
+  readonly id: number;
+  readonly parent: { readonly id: number; readonly externalId: string };
+};
+
+function sameAlbum(current: LibraryTitle, album: Album): boolean {
+  return (
+    current.id === album.id &&
+    current.parent?.id === album.parent.id &&
+    current.parent.externalId === album.parent.externalId
+  );
+}
+
+/** A missing album can still be created by the artist's pending setup. */
+async function checkMissing(
+  adapter: ApplicationAdapter,
+  named: Named,
+  removal: ChildRemoval,
+  parents: Set<string>,
+  previousId?: number,
+): Promise<DeclaredRemoveResult> {
+  const { kind, id } = named;
+  const { application, library } = declaredKindProfiles[kind];
+  const find = mediaApplicationProfiles[application].findTitle;
+  if (!find) return failed(mediaError(kind, "unsupported_capability"), named);
+  if (!parents.size && (await hasPendingTitleAdd(adapter.client, removal.parent))) {
+    return failed(mediaError(kind, "conflict"), named);
+  }
+  for (const parentId of parents) {
+    const parent = await find(adapter.client, application, parentId);
+    if (!parent) continue;
+    const title = await settledTitle(adapter, kind, removal.parent, parent.id, parentId);
+    if ("error" in title && !title.missing) return failed(title.error, named);
+  }
+  // The initial scan can create the album and clear addOptions together.
+  if (
+    (await library.read(adapter.client, id)) ||
+    (previousId && (await removal.local(adapter.client, previousId)))
+  ) {
+    return failed(mediaError(kind, "conflict"), named);
+  }
+  return absent(named);
+}
+
+/** A concurrent add can supply the parent even during a metadata outage.
+ * The first read is only a hint. Decide membership under the artist claim. */
+async function removeChild(
+  context: MediaContext,
+  request: RemoveRequest,
+  removal: ChildRemoval,
+  write: TitleWrite,
+): Promise<DeclaredRemoveResult> {
+  const { kind, id, deleteFiles = false } = request;
+  const route = declaredKindProfiles[kind];
+  if (typeof id !== "string") return failed(mediaError(kind, "invalid_input"));
+  const first = await resolveTitle(context, kind, id);
+  if (!first.ok) return failed(first.error);
+  const hints = addingParents(context.titleLocks, kind, id);
+  if (!hints) return failed(mediaError(kind, "conflict"));
+  const parents = new Set(hints);
+  if (first.record) {
+    const parent = first.record.parent?.externalId;
+    if (!parent) return failed(mediaError(kind, "unexpected_response"));
+    parents.add(parent);
+  } else if (!parents.size) {
+    try {
+      const candidate = await readLookupCandidate(
+        first.adapter.client,
+        route.application,
+        route.lookup,
+        id,
+      );
+      const parent = candidate && parentIdOf(route, candidate);
+      if (parent) parents.add(parent);
+    } catch {
+      // Only a hint. The next library read still decides absence.
+    }
+  }
+
+  const keys = () => [...parents].map((parent) => titleLockKey(removal.parent, parent));
+  const run = await runWithClaims(context.titleLocks, keys(), async (held) => {
+    write.beginDeletionRead();
+    const resolved = await resolveTitle(context, kind, id);
+    if (!resolved.ok) return failed(resolved.error);
+    const { record, adapter } = resolved;
+    const named = namedTitle(kind, id, resolved.title);
+    const pending = removalPending(context.claims, titleLockKey(kind, id));
+    if (pending) return failed(pending, named);
+    try {
+      if (!record) {
+        const adding = addingParents(context.titleLocks, kind, id);
+        if (!adding) return failed(mediaError(kind, "conflict"), named);
+        for (const parent of adding) parents.add(parent);
+        return (
+          unheld(held, keys()) ??
+          (await checkMissing(adapter, named, removal, parents, first.record?.id))
+        );
+      }
+      const parent = record.parent;
+      if (!parent?.externalId || record.id <= 0) {
+        return failed(mediaError(kind, "unexpected_response"), named);
+      }
+      parents.add(parent.externalId);
+      const missing = unheld(held, keys());
+      if (missing) return missing;
+      const album = { id: record.id, parent: { id: parent.id, externalId: parent.externalId } };
+      if (!route.library.held(record)) {
+        // A no-op needs the same local membership guard as an add, even
+        // after a move. It never needs the instance-wide deletion barrier.
+        const guard = reserveAlbumMembership(context.claims, route.units.claimKey(record.id));
+        if (guard.error) return failed(guard.error, named);
+        try {
+          const checked = await checkAlbum(adapter, named, removal, album);
+          return "folder" in checked ? failed(mediaError(kind, "conflict"), named) : checked;
+        } finally {
+          guard.release();
+        }
+      }
+      const reservation = await reserveAlbumRemoval(context, adapter, id, album, deleteFiles);
+      if (!reservation.ok) return failed(reservation.error, named);
+      try {
+        return await unmonitor(
+          adapter,
+          named,
+          removal,
+          album,
+          write,
+          deleteFiles,
+          reservation.retain,
+        );
+      } finally {
+        reservation.release();
+      }
+    } catch (error) {
+      return failed(mediaErrorFor(kind, error), named);
+    }
+  });
+  return isUnheld(run) ? failed(mediaError(kind, "conflict")) : run;
+}
+
+/** Recheck after claim acquisition and each listing. A local id that
+ * survives a metadata change cannot be mistaken for absence. */
+async function checkAlbum(
+  adapter: ApplicationAdapter,
+  named: Named,
+  removal: ChildRemoval,
+  album: Album,
+): Promise<{ folder: unknown } | DeclaredRemoveResult> {
+  const { kind, id } = named;
+  const { library } = declaredKindProfiles[kind];
+  const { client } = adapter;
+  try {
+    const current = await library.read(client, id);
+    if (current && !sameAlbum(current, album)) return failed(mediaError(kind, "conflict"), named);
+    const parent = await settledTitle(
+      adapter,
+      kind,
+      removal.parent,
+      album.parent.id,
+      album.parent.externalId,
+    );
+    if ("error" in parent && !parent.missing) return failed(parent.error, named);
+    const after = await library.read(client, id);
+    if (!after) {
+      return (await removal.local(client, album.id))
+        ? failed(mediaError(kind, "conflict"), named)
+        : absent(named);
+    }
+    if ("error" in parent) return failed(parent.error, named);
+    if (!current || !sameAlbum(after, album)) return failed(mediaError(kind, "conflict"), named);
+    if (!library.held(after)) return absent(named);
+    return library.held(current)
+      ? { folder: parent.resource.path }
+      : failed(mediaError(kind, "conflict"), named);
+  } catch (error) {
+    return failed(mediaErrorFor(kind, error), named);
+  }
+}
+
+const retryDeletion = "Retry the removal to delete any remaining files before stopping monitoring.";
+
+/** A 409 can follow earlier successful file deletions in the same batch.
+ * Classify it for the caller only, never as proof the batch had no effect. */
+function removalFailure(kind: DeclaredKind, error: unknown, deleteFiles: boolean): MediaError {
+  if (!isUpstreamError(error) || error.status !== 409) return mediaErrorFor(kind, error);
+  const conflict = mediaError(kind, "conflict");
+  return deleteFiles ? { ...conflict, remediation: retryDeletion } : conflict;
+}
+
+function partial(named: Named, deleted: boolean, ...errors: MediaError[]): DeclaredRemoveResult {
+  const message = deleted
+    ? "The files were deleted, but removal from the library could not be confirmed."
+    : "Some or all requested files are gone. This call did not stop monitoring.";
+  return {
+    ...named,
+    ...(deleted ? { files_deleted: true } : {}),
+    warnings: [],
+    errors: [
+      { ...mediaError(named.kind, "partial_failure"), message, remediation: retryDeletion },
+      ...errors,
+    ],
+  };
+}
+
+/** Neither an empty listing nor changed monitoring proves our own request
+ * finished. Carry the same operator instructions as blocked retries. */
+function unanswered(result: DeclaredRemoveResult, bulk: boolean): DeclaredRemoveResult {
+  const { remediation } = bulk ? pendingFileRemoval : pendingRemovalConflict;
+  const warning = bulk
+    ? "File deletion may still be running. This call did not stop monitoring."
+    : "The request to stop monitoring may still take effect.";
+  return {
+    ...result,
+    warnings: [warning],
+    errors: result.errors.map((error) => ({ ...error, recoverable: false, remediation })),
+  };
+}
+
+async function unmonitor(
+  adapter: ApplicationAdapter,
+  named: Named,
+  removal: ChildRemoval,
+  album: Album,
+  write: TitleWrite,
+  deleteFiles: boolean,
+  retain: (deletion?: FileDeletion) => void,
+): Promise<DeclaredRemoveResult> {
+  const { kind, id } = named;
+  const { library, application } = declaredKindProfiles[kind];
+  const monitoring = mediaApplicationProfiles[application].childMonitoring;
+  if (!monitoring) return failed(mediaError(kind, "unsupported_capability"), named);
+  const { client } = adapter;
+  const check = () => checkAlbum(adapter, named, removal, album);
+  const initial = await check();
+  if (!("folder" in initial)) return initial;
+  let deleted = false;
+  if (deleteFiles) {
+    const list = () => removal.files(client, album.id, album.parent.id);
+    const files = await list();
+    if (files.length) {
+      const checked = await check();
+      if (!("folder" in checked)) return checked;
+      if (checked.folder !== initial.folder) return failed(mediaError(kind, "conflict"), named);
+      // The album and artist checks took several requests. Check ownership
+      // again and require the same paths for every id just before sending.
+      const paths = new Map(files.map((file) => [file.id, file.path]));
+      const latest = await list();
+      if (latest.length !== paths.size || latest.some((file) => paths.get(file.id) !== file.path)) {
+        return failed(mediaError(kind, "conflict"), named);
+      }
+      const deletion = {
+        artistKey: titleLockKey(removal.parent, album.parent.externalId),
+        artistId: album.parent.id,
+        albumKey: titleLockKey(kind, id),
+        albumId: album.id,
+        folder: checked.folder,
+        filePaths: files.map((file) => file.path),
+      };
+      if (!write.reserveDeletion(deletion)) return failed(mediaError(kind, "conflict"), named);
+      try {
+        await removal.deleteFiles(
+          client,
+          files.map((file) => file.id),
+        );
+      } catch (error) {
+        const failure = mediaErrorFor(kind, error);
+        const uncertain = removalMayStillRun(error);
+        if (uncertain) retain(deletion);
+        else if (toolErrorProvesNoEffect(failure.code)) {
+          write.cancelDeletion(deletion);
+          return failed(failure, named);
+        }
+        // A synchronous failure can follow earlier deletions. Compare ids,
+        // since new files could hide a partial failure from a count.
+        let result = failed(removalFailure(kind, error, true), named);
+        try {
+          const left = new Set((await list()).map((file) => file.id));
+          if (files.some((file) => !left.has(file.id))) {
+            result = uncertain ? partial(named, false, failure) : partial(named, false);
+          } else if (!uncertain) write.cancelDeletion(deletion);
+        } catch {
+          result = {
+            ...result,
+            warnings: [
+              `Some files may already have been deleted. This call did not stop monitoring. ${retryDeletion}`,
+            ],
+          };
+        }
+        return uncertain ? unanswered(result, true) : result;
+      }
+      deleted = true;
+    }
+    try {
+      // Verify the DELETE before reporting its effect if the identity check fails.
+      if (deleted && (await list()).length) return partial(named, false);
+      const checked = await check();
+      if (!("folder" in checked)) {
+        return deleted
+          ? partial(named, true, checked.errors[0] ?? mediaError(kind, "conflict"))
+          : checked;
+      }
+      // An independent import can finish during the identity reads. Keep
+      // the validated listing adjacent to the PUT, even for an empty album.
+      if ((await list()).length) {
+        return deleted ? partial(named, false) : failed(mediaError(kind, "conflict"), named);
+      }
+    } catch (error) {
+      const failure = mediaErrorFor(kind, error);
+      return deleted ? partial(named, false, failure) : failed(failure, named);
+    }
+  }
+
+  const failure = (error: MediaError) =>
+    deleted ? partial(named, true, error) : failed(error, named);
+  let refused: MediaError | undefined;
+  try {
+    await client.put(monitoring.route, monitoring.body([album.id], false));
+  } catch (error) {
+    refused = removalFailure(kind, error, deleteFiles);
+    if (removalMayStillRun(error)) {
+      retain();
+      return unanswered(failure(refused), false);
+    }
+    if (toolErrorProvesNoEffect(mediaErrorFor(kind, error).code)) return failure(refused);
+  }
+  try {
+    const after = await library.read(client, id);
+    if (!after && !deleted && !refused && !(await removal.local(client, album.id))) {
+      return absent(named);
+    }
+    if (after && sameAlbum(after, album) && !library.held(after)) {
+      return { ...named, outcome: "removed", files_deleted: deleted, warnings: [], errors: [] };
+    }
+    return failure(refused ?? mediaError(kind, "unexpected_response"));
+  } catch (error) {
+    return failure(refused ?? mediaErrorFor(kind, error));
   }
 }

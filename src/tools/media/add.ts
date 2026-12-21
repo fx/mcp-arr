@@ -655,7 +655,7 @@ function titleRecordOfAdd(route: KindProfile) {
 }
 
 /** The metadata identifier of the title a child candidate nests, where it names one. */
-function parentIdOf(route: KindProfile, candidate: LookupCandidate): string | undefined {
+export function parentIdOf(route: KindProfile, candidate: LookupCandidate): string | undefined {
   const child = mediaApplicationProfiles[route.application].childAdd;
   const nested = child === undefined ? undefined : candidate.resource[child.parentResource];
   const id =
@@ -817,7 +817,7 @@ async function decideChild(
  * settled-artist guard reads, and the one an add under it sends — once it has
  * finished applying its own add and names the metadata id it is claimed by.
  */
-async function settledTitle(
+export async function settledTitle(
   adapter: ApplicationAdapter,
   kind: DeclaredKind,
   titleKind: TitleRecordKind,
@@ -825,30 +825,33 @@ async function settledTitle(
   metadataId: string,
 ): Promise<
   | { readonly resource: UpstreamResource; readonly warnings: readonly string[] }
-  | { readonly error: MediaError }
+  | { readonly error: MediaError; readonly missing?: boolean }
 > {
   const route = declaredKindProfiles[kind];
   const field = mediaApplicationProfiles[route.application].childAdd?.parentMetadataIdField;
-  const title = await attempt(kind, () =>
-    readRecordResource(adapter.client, route.application, titleKind, id),
-  );
-  if (!title.ok) {
-    return { error: title.error };
+  let title: UpstreamResource;
+  try {
+    title = await readRecordResource(adapter.client, route.application, titleKind, id);
+  } catch (error) {
+    return {
+      error: mediaErrorFor(kind, error),
+      missing: isUpstreamError(error) && error.kind === "not-found",
+    };
   }
-  const stored = field === undefined ? undefined : title.value[field];
-  if (title.value.id <= 0 || typeof stored !== "string" || !stored.trim()) {
+  const stored = field === undefined ? undefined : title[field];
+  if (title.id <= 0 || typeof stored !== "string" || !stored.trim()) {
     return { error: mediaError(kind, "unexpected_response") };
   }
   if (
-    title.value.id !== id ||
-    hasPendingAddOptions(title.value) ||
+    title.id !== id ||
+    hasPendingAddOptions(title) ||
     canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)
   ) {
     return { error: mediaError(kind, "conflict") };
   }
   return {
-    resource: title.value,
-    warnings: title.value.monitored === false ? [unmonitoredParentWarning] : [],
+    resource: title,
+    warnings: title.monitored === false ? [unmonitoredParentWarning] : [],
   };
 }
 

@@ -6,8 +6,8 @@ import type { MediaContext } from "./context.js";
 import { callError, type MediaError } from "./errors.js";
 import { findTitles, maxFoundTitlesPerKind } from "./find.js";
 import { fixTitle } from "./fix.js";
-import { kindProfiles, titleKinds } from "./kinds.js";
-import { removeTitle } from "./remove.js";
+import { declaredKindProfiles, kindProfiles, titleKinds } from "./kinds.js";
+import { type DeclaredRemoveResult, removeTitle } from "./remove.js";
 import {
   type AddResult,
   addInputSchema,
@@ -22,7 +22,6 @@ import {
   fixOutputSchema,
   fixPublishedOutputSchema,
   maxListedEntries,
-  type RemoveResult,
   removeInputSchema,
   removeOutputSchema,
   removePublishedOutputSchema,
@@ -211,7 +210,7 @@ function summarizeSearchAgain(result: MediaResult): string {
 }
 
 function summarizeRemove(result: MediaResult): string {
-  const removal = result as RemoveResult;
+  const removal = result as DeclaredRemoveResult;
   if (result.errors.length > 0 || removal.outcome === undefined) {
     return errorSummary("media_remove", result);
   }
@@ -221,7 +220,9 @@ function summarizeRemove(result: MediaResult): string {
         ? ", file deletion unconfirmed"
         : removal.files_deleted
           ? ", files deleted"
-          : ", files kept"
+          : removal.kind && declaredKindProfiles[removal.kind].removal.as === "unmonitor"
+            ? ", no files deleted"
+            : ", files kept"
       : "";
   // Clients reading only the summary need the folder reuse warning too.
   const warning = result.warnings.length ? `. ${result.warnings.join(" ")}` : "";

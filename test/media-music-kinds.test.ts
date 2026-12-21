@@ -373,7 +373,7 @@ describe("the album kind", () => {
   it("is added below its artist, and removed by no longer being monitored", () => {
     expect(album.record).toBe("album");
     expect(album.add).toEqual({ as: "child", record: "album", parent: "artist" });
-    expect(album.removal).toEqual({ as: "unmonitor" });
+    expect(album.removal).toMatchObject({ as: "unmonitor", parent: "artist" });
     expect(album.addOptions({ kind: "movie", id: 1 })).toEqual({
       monitor: "all",
       monitorNewItems: "none",

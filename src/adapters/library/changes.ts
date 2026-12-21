@@ -821,6 +821,23 @@ export function hasPendingAddOptions(resource: UpstreamResource): boolean {
   return resource.addOptions !== undefined && resource.addOptions !== null;
 }
 
+/** A child missing both a library record and a lookup parent might
+ * belong to any title. Check the same collection as readRecordTitles
+ * in one request, keeping only the answer to the setup check. */
+export async function hasPendingTitleAdd(
+  client: UpstreamClient,
+  kind: TitleRecordKind,
+): Promise<boolean> {
+  const route = recordRoutes[kind];
+  const records = parseUpstream(
+    z.array(resourceSchema),
+    await client.get(route),
+    recordApplications[kind],
+    route,
+  );
+  return records.some(hasPendingAddOptions);
+}
+
 /**
  * A record with any add options it carries taken off, so a write never sends
  * them back: an artist record written with the options it was read with would
