@@ -19,7 +19,7 @@ import {
   lidarrInstanceEnvironment,
   startLidarrInstance,
 } from "./support/lidarr-instance.js";
-import { createMediaContext } from "./support/media.js";
+import { createMediaContext, removeArtist } from "./support/media.js";
 import { createTestToolContext, fixtureRoot } from "./support/tool-context.js";
 
 /**
@@ -80,6 +80,7 @@ function mediaContext() {
       lidarrInstanceEnvironment(lidarr),
     ),
     titleLocks: context.state.titleLocks,
+    claims: context.state.downloadClaims,
   };
 }
 
@@ -3854,6 +3855,82 @@ describe("artist folder reuse by a different artist", () => {
         return run(key, action);
       };
     });
+  }
+
+  for (const toolset of ["arr", "media"] as const) {
+    async function albumAdd() {
+      const args = await addArgs(newAlbum, "album");
+      return async () => {
+        if (toolset === "arr") {
+          const result = await change(args);
+          return result.status === "ok" ? "added" : errorCode(result);
+        }
+        const result = await addTitle(mediaContext(), { kind: "album", id: newAlbum });
+        return result.outcome ?? result.errors[0]?.code;
+      };
+    }
+
+    it.each([true, false])(
+      `rechecks the artist after a queued ${toolset} album add before media removal (files %s)`,
+      async (deleteFiles) => {
+        const id = String(heldArtist().foreignArtistId);
+        await editAlbumCandidate(newAlbum, (row) => ({ ...row, artist: { ...heldArtist() } }));
+        const add = await albumAdd();
+        let removing: ReturnType<typeof removeArtist> | undefined;
+        lidarr.onRequest(({ method, route }) => {
+          if (method !== "POST" || route !== "album") return;
+          lidarr.onRequest(undefined);
+          const queued = nextClaim();
+          removing = removeArtist(mediaContext(), id, deleteFiles);
+          return queued;
+        });
+        expect(await add()).toBe("added");
+        const result = await removing;
+        if (deleteFiles) {
+          expect(result?.errors).toMatchObject([{ code: "conflict" }]);
+          expect(sent("DELETE", /./u)).toEqual([]);
+          expect((await removeArtist(mediaContext(), id, deleteFiles)).outcome).toBe("removed");
+        } else {
+          expect(result?.outcome).toBe("removed");
+        }
+        expect(lidarr.writes.map((w) => w.method)).toEqual(["POST", "DELETE"]);
+      },
+    );
+
+    it.each(["accepted", "refused", "unknown", "disjoint"] as const)(
+      `checks the ${toolset} destination when media removal finishes during lookup (%s)`,
+      async (reply) => {
+        const id = String(heldArtist().foreignArtistId);
+        const add = await albumAdd();
+        heldArtist().path = "/music/private";
+        await editAlbumCandidate(newAlbum, (row) => ({
+          ...row,
+          artist: {
+            ...(row.artist as object),
+            path: reply === "disjoint" ? "/music/private2" : "/music/private/subfolder",
+          },
+        }));
+        if (reply === "refused" || reply === "unknown") {
+          lidarr.fail({
+            method: "DELETE",
+            route: "artist/17",
+            status: reply === "refused" ? 400 : 500,
+            body: {},
+          });
+        }
+        let removed: Awaited<ReturnType<typeof removeArtist>> | undefined;
+        lidarr.onRequest(async ({ route }) => {
+          if (route !== "album/lookup") return;
+          lidarr.onRequest(undefined);
+          removed = await removeArtist(mediaContext(), id, true);
+        });
+        const blocked = reply === "accepted" || reply === "unknown";
+        expect(await add()).toBe(blocked ? "conflict" : "added");
+        expect(removed?.warnings).toHaveLength(reply === "refused" ? 0 : 1);
+        expect(sent("POST", "album")).toHaveLength(blocked ? 0 : 1);
+        expect(sent("DELETE", "artist/17")).toHaveLength(1);
+      },
+    );
   }
 
   it.each(["artist reread", "search", "claim retry"])(

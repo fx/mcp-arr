@@ -107,6 +107,8 @@ export interface KindIdentity<TId extends TitleId = TitleId> {
 
 /** How a kind's titles are read from the library, and which of them it holds. */
 export interface KindLibrary<TId extends TitleId = TitleId> {
+  /** On recheck, an artist's previous local id must not survive under a different metadata id. */
+  read(client: UpstreamClient, id: TId, previousId: number): Promise<LibraryTitle | undefined>;
   /** The record a title of this kind is filed as, held or not, by its metadata identifier. */
   read(client: UpstreamClient, id: TId): Promise<LibraryTitle | undefined>;
   /** The library id named by queue and history activity of this kind. */
@@ -244,7 +246,9 @@ export type KindAddShape =
  * How a title of a kind leaves the library: its record is deleted, or, for a
  * record its application would re-create, it stops being monitored.
  */
-export type KindRemoval = { readonly as: "delete" } | { readonly as: "unmonitor" };
+export type KindRemoval =
+  | { readonly as: "delete"; readonly files: "before_answer" | "after_answer" }
+  | { readonly as: "unmonitor" };
 
 export interface KindProfile<TId extends TitleId = TitleId> {
   readonly application: MediaApplication;
@@ -447,7 +451,7 @@ const movie: PublishedKindProfile = declareKind("movie", "radarr", ({ served }) 
   describeScope: () => "",
   addOptions: () => ({ monitor: "all" }),
   add: { as: "title", record: movieRecord },
-  removal: { as: "delete" },
+  removal: { as: "delete", files: "before_answer" },
   qualityAxis: profileResolution,
   settings: kindSettings.movie,
   // An entry is filed under a movie only when it names one; any other record
@@ -542,7 +546,7 @@ const series: PublishedKindProfile = declareKind("series", "sonarr", ({ served, 
     // The form defaults the choice to every episode, so it is always stated.
     addOptions: (request) => ({ monitor: own(request) ? request.episodes : "all" }),
     add: { as: "title", record: "series" },
-    removal: { as: "delete" },
+    removal: { as: "delete", files: "before_answer" },
     qualityAxis: profileResolution,
     settings: kindSettings.series,
     recordOf: (media) => episodeOf(media)?.seriesId,
@@ -674,6 +678,26 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     },
     library: {
       ...titleRecordLibrary(record),
+      // Never infer absence from incomplete identity data. A delete must
+      // map the requested metadata id to precisely one local record and back.
+      read: async (client, id, previousId?: number) => {
+        const titles = await readRecordTitles(client, record);
+        const wanted = metadataIdOf(id);
+        const matches = titles.filter((title) => title.externalId === wanted);
+        const [match] = matches;
+        if (
+          titles.some((title) => title.externalId === undefined || title.id <= 0) ||
+          matches.length > 1 ||
+          titles.some((title) => title.id === previousId && title.externalId !== wanted) ||
+          (match && titles.some((title) => title !== match && title.id === match.id))
+        ) {
+          throw new UpstreamError("unexpected-response", {
+            application: profile.application,
+            operation: record,
+          });
+        }
+        return match;
+      },
       readIncludingMerged: readArtistIncludingMerged,
       // Asked for by its id, bounded, as its lookup can leave it unmarked.
       heldUnmarked: async (client, ids) => {
@@ -714,7 +738,7 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     // only future albums is published with the kind.
     addOptions: () => ({ monitor: "all", monitorNewItems: "all" }),
     add: { as: "title", record },
-    removal: { as: "delete" },
+    removal: { as: "delete", files: profile.recordFileDeletion },
     settings: kindSettings.artist,
     // Any but the reserved empty one, which would hold none of its albums.
     metadataProfiles: (profiles) =>

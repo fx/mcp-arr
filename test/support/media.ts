@@ -13,6 +13,7 @@ import { createTitleLocks, type TitleLocks } from "../../src/state/title-locks.j
 import { toolErrorCodes } from "../../src/tools/errors.js";
 import type { MediaContext } from "../../src/tools/media/context.js";
 import { mediaToolDefinitions } from "../../src/tools/media/definitions.js";
+import { removeTitle } from "../../src/tools/media/remove.js";
 import type { MediaToolName } from "../../src/tools/names.js";
 import { runMediaTool } from "../../src/tools/register.js";
 import { fixtureBody } from "./library.js";
@@ -322,6 +323,11 @@ export function createMediaContext(
     titleLocks: state.titleLocks ?? createTitleLocks(),
     clock: state.clock,
   };
+}
+
+/** Exercise the internal artist removal with the same process state as a concurrent add. */
+export function removeArtist(context: MediaContext, id: string, deleteFiles: boolean) {
+  return removeTitle(context, { kind: "artist", id, deleteFiles });
 }
 
 export interface MediaCall<TContent> {

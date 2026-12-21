@@ -238,7 +238,7 @@ describe("the artist kind", () => {
 
   it("is added as a title of its own, following every album, and deleted to remove it", () => {
     expect(artist.add).toEqual({ as: "title", record: "artist" });
-    expect(artist.removal).toEqual({ as: "delete" });
+    expect(artist.removal).toEqual({ as: "delete", files: "after_answer" });
     expect(artist.addOptions({ kind: "movie", id: 1 })).toEqual({
       monitor: "all",
       monitorNewItems: "all",

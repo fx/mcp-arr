@@ -217,11 +217,15 @@ function summarizeRemove(result: MediaResult): string {
   }
   const files =
     removal.outcome === "removed"
-      ? removal.files_deleted
-        ? ", files deleted"
-        : ", files kept"
+      ? removal.files_deleted === undefined
+        ? ", file deletion unconfirmed"
+        : removal.files_deleted
+          ? ", files deleted"
+          : ", files kept"
       : "";
-  return `media_remove: ${removal.outcome} ${removal.kind ?? ""} ${removal.id ?? ""}${files}${describeWarnings(result)}`;
+  // Clients reading only the summary need the folder reuse warning too.
+  const warning = result.warnings.length ? `. ${result.warnings.join(" ")}` : "";
+  return `media_remove: ${removal.outcome} ${removal.kind ?? ""} ${removal.id ?? ""}${files}${warning}`;
 }
 
 function bareFailure(error: MediaError): MediaResult {
