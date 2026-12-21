@@ -3,6 +3,7 @@ import {
   type MediaProfile,
   profileFor,
   type QueueSnapshot,
+  type QueueSnapshotRow,
   readQueueForMedia,
   readQueueSnapshot,
   sameQueueState,
@@ -40,6 +41,7 @@ import {
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import { isUpstreamError } from "../../http/errors.js";
 import {
+  type BlockingClaim,
   type ClaimRefusal,
   folderTarget,
   type PendingAction,
@@ -468,6 +470,7 @@ function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileReq
  */
 export interface ImportGuard {
   readonly others: readonly Download[];
+  readonly onFileCheck?: (exclusive: readonly string[], shared: readonly string[]) => void;
   /** Where status consults the claim a fix would take before judging a stuck download. */
   readonly claimRefusal?: ClaimRefusal | undefined;
   /** Only a read-only judgement may reuse a whole queue from this call. */
@@ -783,6 +786,8 @@ async function confirmAlbumImport(
     return { ok: false, reason: albumRefusalReason(validated.error) };
   }
   const files = importFileTargets(application, validated.sourceFiles);
+  // Observe the blockers before the reservation can make us one of them.
+  guard.onFileCheck?.(files.exclusive, files.shared);
   if (!guard.reserve(files.exclusive, files.shared)) {
     return { ok: false, reason: downloadReasons.sourceInUse };
   }
@@ -943,14 +948,31 @@ async function extentProblem(
   if (entries.length > 1) {
     return downloadReasons.severalEntries;
   }
+  const problem = entryProblem(entry, row, mediaId, download.verbatimIdentity);
+  if (problem !== undefined) return problem;
+  if (importing && entry?.verbatimIdentity !== undefined) {
+    const expected = { row, verbatimIdentity: entry.verbatimIdentity, isImporting };
+    if (snapshot.rows.some((other) => other !== entry && other.competesWith(expected))) {
+      return downloadReasons.albumImporting;
+    }
+  }
+  return undefined;
+}
+
+function entryProblem(
+  entry: QueueSnapshotRow | undefined,
+  row: QueueItem,
+  mediaId: number | undefined,
+  verbatimIdentity: string | undefined,
+): string | undefined {
   // Exactly as written in both reads: an identifier that changed only in its
   // spacing names another download.
   if (
     entry === undefined ||
     entry.queueItemId !== row.context.queueItemId ||
-    entry.downloadIdentity !== identity ||
+    entry.downloadIdentity !== row.origin?.downloadIdentity ||
     entry.verbatimIdentity === undefined ||
-    entry.verbatimIdentity !== download.verbatimIdentity
+    entry.verbatimIdentity !== verbatimIdentity
   ) {
     return downloadReasons.extentUnread;
   }
@@ -971,12 +993,6 @@ async function extentProblem(
   }
   if (!sameQueueState(row, current)) {
     return downloadReasons.stateChanged;
-  }
-  if (importing) {
-    const expected = { row, verbatimIdentity: entry.verbatimIdentity, isImporting };
-    if (snapshot.rows.some((other) => other !== entry && other.competesWith(expected))) {
-      return downloadReasons.albumImporting;
-    }
   }
   return undefined;
 }
@@ -1233,12 +1249,175 @@ export function reserveQueueRemoval(
   };
 }
 
+// A long fix can resume past files it already found reserved. A hint only
+// defers a scan. It can never authorize a write. Keep at most one queue's
+// worth per workflow, without retaining file names or whole queue rows.
+export interface FileHold {
+  readonly key: string;
+  readonly blockers: readonly BlockingClaim[];
+  state: "staged" | "published" | "finished";
+  readonly retryAt: number;
+}
+const fileHolds = new WeakMap<MediaContext["claims"], Map<string, FileHold>>();
+const fileHoldIdleMs = 60 * 60 * 1000;
+
+function fileHoldKey(download: Download): string {
+  const row = download.rows[0];
+  return JSON.stringify([
+    download.key,
+    download.verbatimIdentity,
+    row?.context.queueItemId,
+    row?.context.mediaId,
+    row?.album?.id,
+    row?.evidence.status,
+    row?.evidence.trackedState,
+    row?.evidence.trackedStatus,
+  ]);
+}
+
+/** Stage the newest scan immediately, even if the pass finishes out of order. */
+export function rememberFileHold(
+  { claims, clock }: MediaContext,
+  observed: FileHold[] | undefined,
+  download: Download,
+  exclusive: readonly string[],
+  shared: readonly string[],
+): void {
+  const key = fileHoldKey(download);
+  const holds = fileHolds.get(claims) ?? new Map<string, FileHold>();
+  const prior = holds.get(key);
+  if (!observed && !prior) return;
+  // Distinct acquisitions are bounded by the application's claim limit.
+  const blockers = [...claims.blockingClaims(exclusive, shared)];
+  // Status never publishes progress. Preserve a concurrent fix's work
+  // if status confirms exactly the same blockers.
+  if (
+    !observed &&
+    prior &&
+    blockers.length === prior.blockers.length &&
+    blockers.every((holder, i) => holder === prior.blockers[i])
+  )
+    return;
+  holds.delete(key);
+  if (!observed || !blockers.length) return;
+  const hold: FileHold = {
+    key,
+    blockers,
+    state: "staged",
+    retryAt: clock.elapsedMs() + fileHoldIdleMs,
+  };
+  if (holds.size >= defaultScanLimit) {
+    const oldest = holds.keys().next().value;
+    if (oldest !== undefined) holds.delete(oldest);
+  }
+  holds.set(key, hold);
+  fileHolds.set(claims, holds);
+  observed.push(hold);
+}
+
+function liveHold(hold: FileHold, now: number): boolean {
+  return hold.retryAt > now && hold.blockers.some((holder) => holder.current());
+}
+
+/**
+ * Publish progress only when a fix needs another batch. Identity orders
+ * observations even with a frozen clock. Renewal also replaces the object
+ * so a concurrent pass cannot clear progress it never used.
+ */
+export function finishFileChecks(
+  { claims, clock }: MediaContext,
+  observed: readonly FileHold[],
+  interrupted: boolean,
+): void {
+  const holds = fileHolds.get(claims);
+  if (!holds) return;
+  const now = clock.elapsedMs();
+  for (const hold of observed) {
+    if (holds.get(hold.key) !== hold) continue;
+    if (!liveHold(hold, now) || (!interrupted && hold.state === "staged")) {
+      holds.delete(hold.key);
+    } else if (interrupted) {
+      holds.delete(hold.key);
+      holds.set(hold.key, { ...hold, state: "published", retryAt: now + fileHoldIdleMs });
+    } else {
+      // A concurrent pass already using this observation can still renew
+      // it until a fresh scan supersedes it. New passes must check again.
+      hold.state = "finished";
+    }
+  }
+}
+
+function cachedHold(context: MediaContext, download: Download) {
+  const prior = fileHolds.get(context.claims)?.get(fileHoldKey(download));
+  return prior?.state === "published" && liveHold(prior, context.clock.elapsedMs())
+    ? prior
+    : undefined;
+}
+
+export type FileHoldExtent = (download: Download) => string | undefined;
+
+/**
+ * A focused queue can hide siblings under another album or artist. Index
+ * one whole queue by both identifiers for every cached check in this call.
+ * This read can only defer work. Writes still check their own fresh queue.
+ */
+export async function fileHoldExtent(
+  context: MediaContext,
+  downloads: readonly Download[],
+  snapshot: QueueSnapshotRead,
+): Promise<FileHoldExtent | undefined> {
+  if (!fileHolds.get(context.claims)?.size) return undefined;
+  const first = downloads.find((download) => cachedHold(context, download))?.rows[0];
+  if (!first) return undefined;
+  const unread = () => downloadReasons.extentUnread;
+  let whole: QueueSnapshot;
+  try {
+    whole = await snapshot(profileFor(first.application));
+  } catch {
+    return unread;
+  }
+  if (whole.status !== "complete") return unread;
+  const entries = new Map<number | string, QueueSnapshotRow | null>();
+  for (const row of whole.rows) {
+    for (const key of [row.queueItemId, row.downloadIdentity]) {
+      if (key !== undefined) entries.set(key, entries.has(key) ? null : row);
+    }
+  }
+  return (download) => {
+    const row = download.rows[0];
+    const identity = row?.origin?.downloadIdentity;
+    if (!row || !identity) return unread();
+    const byId = entries.get(row.context.queueItemId);
+    const byDownload = entries.get(identity);
+    if (byId === null || byDownload === null || (byId && byDownload && byId !== byDownload)) {
+      return downloadReasons.severalEntries;
+    }
+    return entryProblem(byId, row, row.context.mediaId, download.verbatimIdentity);
+  };
+}
+
+function fileRecovery(hold: FileHold): MediaError | undefined {
+  let missing: MediaError | undefined;
+  for (const holder of hold.blockers) {
+    if (!holder.current() || !holder.pending) continue;
+    const error = recoveryFor(holder.pending);
+    if (error && !error.recoverable) return error;
+    missing ??= error;
+  }
+  return missing;
+}
+
 /**
  * Decide independently whether a download can make progress and whether
  * it needs operator intervention. Even a temporary hold can otherwise use
  * the same ten result slots on every retry.
  */
-export function downloadConflict(context: MediaContext, download: Download) {
+export function downloadConflict(
+  context: MediaContext,
+  download: Download,
+  extent?: FileHoldExtent,
+  observed?: FileHold[],
+) {
   const { claims } = context;
   const [first] = download.rows;
   if (!first || !isMediaApplication(first.application)) return undefined;
@@ -1263,6 +1442,7 @@ export function downloadConflict(context: MediaContext, download: Download) {
   const targets = [blockedBy, ...direct];
   const shared: string[] = [];
   let album: string | undefined;
+  let file: FileHold | undefined;
   // Check the album even before the scan. Capacity and a sibling listed
   // as importing can both preempt the later album reservation.
   if (classified.remedy === "import") {
@@ -1273,14 +1453,27 @@ export function downloadConflict(context: MediaContext, download: Download) {
       targets.push(album);
     }
     shared.push(allImportFiles(application));
+    if (extent) file = cachedHold(context, download);
   }
   const held = targets.some((target) => claims.targetHeldByOther(download.key, target, shared));
-  if (!directHeld && !held && refusal !== "full") return undefined;
+  if (!directHeld && !held && !file && refusal !== "full") return undefined;
+  // A reservation on the whole album could have preempted the scan.
+  // Only count a cached hold as used when it actually saved a file check.
+  if (file && extent) {
+    const manual = extent(download);
+    if (manual !== undefined) {
+      if (directHeld) return { error: sourceConflict(claims, direct), reason: claimReasons.held };
+      return { manual: true, reason: manual, error: undefined };
+    }
+    if (!directHeld && !held && !refusal) observed?.push(file);
+  }
+  const other = directHeld || held ? sourceConflict(claims, targets, shared) : undefined;
+  const fileError = file && fileRecovery(file);
   const error =
-    sourceConflict(claims, targets, shared) ??
+    (fileError && !fileError.recoverable ? fileError : (other ?? fileError)) ??
     (refusal === "full" ? capacityConflict(claims, application) : undefined);
   if (directHeld) return { error, reason: claimReasons.held };
-  if (!held && !error) return undefined;
+  if (!held && !file && !error) return undefined;
   const reason =
     refusal === "full"
       ? claimReasons.full
@@ -1298,7 +1491,7 @@ export function sourceGuard(
   { claims }: MediaContext,
   owner: string,
   mode: "check" | "reserve",
-  report: (error: MediaError) => void,
+  onRefusal: (error: MediaError | undefined) => void,
 ): ImportGuard["reserve"] {
   return (targets, shared, blockedBy) => {
     const allowed =
@@ -1312,7 +1505,7 @@ export function sourceGuard(
         blockedBy === undefined ? targets : [...targets, blockedBy],
         shared,
       );
-      if (conflict) report(conflict);
+      onRefusal(conflict);
     }
     return allowed;
   };
