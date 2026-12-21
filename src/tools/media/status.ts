@@ -22,9 +22,11 @@ import type { MediaContext } from "./context.js";
 import {
   classifyDownload,
   type Download,
+  type DownloadTarget,
   downloadConflict,
   downloadLabel,
   downloadReasons,
+  downloadTarget,
   type FileHoldExtent,
   fileHoldExtent,
   groupDownloads,
@@ -222,6 +224,7 @@ async function judgeForStatus(
   warnings: string[],
   snapshot?: QueueSnapshotRead,
   extent?: FileHoldExtent,
+  target?: DownloadTarget,
 ): Promise<Judgement> {
   const claimed = pendingAction(context, download);
   // A regrouped download can also have an import, which takes precedence in its state.
@@ -235,6 +238,7 @@ async function judgeForStatus(
   const whole =
     profileFor(declaredKindProfiles[kind].application).downloadScope.kind === "download";
   const guard: ImportGuard = {
+    target,
     others: importingOthers(context, siblings.downloads, download),
     complete: siblings.complete,
     claimRefusal: whole ? context.claims.refusal(download.key) : undefined,
@@ -782,8 +786,7 @@ async function titleStatus(
   const record = resolved.record;
   // A record the kind does not count as held — an album its application keeps
   // unmonitored — is not in the library either; one that does not say whether
-  // it is held is an answer this server cannot read. A kind whose downloads
-  // are not served yet says so from its declaration. Both before any read.
+  // it is held is an answer this server cannot read.
   let queue: QueueScope | undefined;
   let monitored: boolean | undefined;
   try {
@@ -896,6 +899,7 @@ async function titleStatus(
   const extent = await fileHoldExtent(context, downloads, snapshot);
   const reported: Declared<ReportedDownload>[] = [];
   for (const download of downloads.slice(0, maxListedEntries)) {
+    const target = downloadTarget(context, adapter, kind, scoped, download);
     const judgement = await judgeForStatus(
       context,
       adapter,
@@ -906,14 +910,18 @@ async function titleStatus(
       warnings,
       snapshot,
       extent,
+      target,
     );
+    let title = namedTitle(kind, id, scoped?.reportAs ? undefined : resolved.title);
+    if (scoped?.reportAs) {
+      try {
+        title = (await target?.title()) ?? title;
+      } catch {
+        warnings.push("a download's title could not be read");
+      }
+    }
     reported.push(
-      reportDownload(
-        namedTitle(kind, id, resolved.title),
-        download,
-        judgement,
-        downloadLabel(kind, download, parts, warnings),
-      ),
+      reportDownload(title, download, judgement, downloadLabel(kind, download, parts, warnings)),
     );
   }
   // The list is capped but a hold on an omitted download may still need

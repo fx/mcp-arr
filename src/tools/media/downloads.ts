@@ -61,8 +61,10 @@ import {
   ownsDownloads,
   type QueueScope,
 } from "./kinds.js";
+import { publishedText } from "./published-text.js";
 import { type Resolution, resolutionOf } from "./resolution.js";
 import type { DownloadState, ReportedDownload } from "./schemas.js";
+import { canPublishTitleId, namedTitle } from "./titles.js";
 import type { NumberedPart, TitleId, UnitParts } from "./units.js";
 
 export { episodesLabel } from "./units.js";
@@ -193,6 +195,7 @@ export const downloadReasons = {
   unmatchedTrack: "A file could not be matched to a track and release.",
   trackHasFile: "The library already has a file for a track it would import.",
   tracksUnknown: "The library could not confirm the tracks and files on this release.",
+  albumUnavailable: "The album is no longer monitored or could not be confirmed for this title.",
   albumBeingFixed: "Another call is already changing this album.",
   albumImporting: "Another download for the same album is being imported.",
   otherRelease: "A file is matched to a release other than the one selected for its album.",
@@ -461,6 +464,61 @@ function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileReq
 }
 
 /**
+ * The library record a scoped download is for. Fetch it under the reservation
+ * and keep that same answer for reporting. A download we cannot act on needs
+ * the read only if it gets a result slot and has a separate title.
+ */
+export function downloadTarget(
+  context: MediaContext,
+  adapter: ApplicationAdapter,
+  kind: DeclaredKind,
+  scope: QueueScope | undefined,
+  download: Download,
+) {
+  const { application, units } = declaredKindProfiles[kind];
+  const first = download.rows[0];
+  const id = first && units.ofRow(first);
+  if (!scope?.readTarget || id === undefined) return undefined;
+  const read = scope.readTarget;
+  let record: Promise<LibraryTitle | undefined> | undefined;
+  const current = () => {
+    record ??= read(adapter.client, id);
+    return record;
+  };
+  return {
+    unit: units.claimKey(id),
+    folder: folderTarget(application, scope.mediaId),
+    // Monitoring the parent affects counts and search, not whether a
+    // monitored child already in the library can be repaired.
+    check: async () => {
+      const target = await current();
+      return (
+        target !== undefined && declaredKindProfiles[scope.reportAs ?? kind].library.held(target)
+      );
+    },
+    async title() {
+      if (!scope.reportAs) return undefined;
+      const target = await current();
+      const externalId = target?.externalId;
+      if (
+        externalId === undefined ||
+        !canPublishTitleId(context, externalId) ||
+        !declaredKindProfiles[scope.reportAs].identity.schema.safeParse(externalId).success
+      ) {
+        return undefined;
+      }
+      return namedTitle(
+        scope.reportAs,
+        externalId,
+        target?.title === undefined ? undefined : publishedText(context, target.title),
+      );
+    },
+  };
+}
+
+export type DownloadTarget = ReturnType<typeof downloadTarget>;
+
+/**
  * What keeps two imports out of one movie, episode or album.
  *
  * `others` are the title's other downloads that are being imported, upstream
@@ -469,6 +527,7 @@ function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileReq
  * nothing, only asks whether another download holds one.
  */
 export interface ImportGuard {
+  readonly target?: DownloadTarget;
   readonly others: readonly Download[];
   readonly onFileCheck?: (exclusive: readonly string[], shared: readonly string[]) => void;
   /** Where status consults the claim a fix would take before judging a stuck download. */
@@ -732,7 +791,10 @@ async function confirmAlbumImport(
   if (coveredByOthers(units, [albumId], guard.others)) {
     return { ok: false, reason: downloadReasons.albumImporting };
   }
-  if (!guard.reserve([units.claimKey(albumId)], [folderTarget(application, mediaId)])) {
+  if (
+    !guard.target &&
+    !guard.reserve([units.claimKey(albumId)], [folderTarget(application, mediaId)])
+  ) {
     return { ok: false, reason: downloadReasons.albumBeingFixed };
   }
 
@@ -875,8 +937,19 @@ export async function judgeDownload(
   // back under another download identifier is not acted on a second time.
   if (profileFor(application).downloadScope.kind === "download") {
     const { shared, blockedBy } = sourceBarriers(application, classified.remedy);
-    if (!guard.reserve([download.key, ...download.rows.map(queueEntryKey)], [shared], blockedBy)) {
+    const exclusive = [download.key, ...download.rows.map(queueEntryKey)];
+    const sharedTargets = [shared];
+    const target = guard.target;
+    if (target) {
+      sharedTargets.push(target.folder);
+      // Replacements can proceed together. Only imports write the album.
+      (classified.remedy === "import" ? exclusive : sharedTargets).push(target.unit);
+    }
+    if (!guard.reserve(exclusive, sharedTargets, blockedBy)) {
       return { state: "stuck", remedy: "none", reason: downloadReasons.sourceInUse };
+    }
+    if (target && !(await target.check())) {
+      return { state: "stuck", remedy: "none", reason: downloadReasons.albumUnavailable };
     }
   }
   const extent = await extentProblem(
@@ -1441,19 +1514,20 @@ export function downloadConflict(
   const { blockedBy } = sourceBarriers(application, classified.remedy);
   const targets = [blockedBy, ...direct];
   const shared: string[] = [];
-  let album: string | undefined;
+  const units = declaredKindProfiles.album.units;
+  const albumId = units.ofRow(first);
+  const album = albumId === undefined ? undefined : units.claimKey(albumId);
   let file: FileHold | undefined;
-  // Check the album even before the scan. Capacity and a sibling listed
-  // as importing can both preempt the later album reservation.
+  // The library reservation can preempt the scan. Account for holds here
+  // too so blocked albums never consume the entire batch on every retry.
+  if (first.context.mediaId !== undefined)
+    shared.push(folderTarget(application, first.context.mediaId));
   if (classified.remedy === "import") {
-    const units = declaredKindProfiles.album.units;
-    const albumId = units.ofRow(first);
-    if (albumId !== undefined) {
-      album = units.claimKey(albumId);
-      targets.push(album);
-    }
+    if (album) targets.push(album);
     shared.push(allImportFiles(application));
     if (extent) file = cachedHold(context, download);
+  } else if (album) {
+    shared.push(album);
   }
   const held = targets.some((target) => claims.targetHeldByOther(download.key, target, shared));
   if (!directHeld && !held && !file && refusal !== "full") return undefined;
@@ -1477,7 +1551,7 @@ export function downloadConflict(
   const reason =
     refusal === "full"
       ? claimReasons.full
-      : album && claims.targetHeldByOther(download.key, album)
+      : classified.remedy === "import" && album && claims.targetHeldByOther(download.key, album)
         ? downloadReasons.albumBeingFixed
         : downloadReasons.sourceInUse;
   return { error, reason };
