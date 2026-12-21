@@ -71,6 +71,7 @@ const titleRecordSchema = z.object({
   title: upstreamText,
   // An artist names itself here rather than by `title`.
   artistName: upstreamText,
+  path: z.unknown(),
   tvdbId: optionalUpstreamId,
   tmdbId: optionalUpstreamId,
   foreignArtistId: upstreamText,
@@ -109,6 +110,8 @@ export interface LibraryTitle {
   readonly externalId?: number | string | undefined;
   /** Upstream text, unsanitized; see the module note. */
   readonly title?: string | undefined;
+  /** Raw path for deletion guards. Never publish it. */
+  readonly path?: unknown;
   readonly monitored?: boolean | undefined;
   readonly qualityProfileId?: number | undefined;
   /** Movies only. Absent where the record does not say. */
@@ -156,6 +159,7 @@ function mapTitle(
     id: record.id,
     externalId: lookup === undefined ? undefined : metadataIdOf(record[lookup.metadataIdField]),
     title: text(record.title) ?? text(record.artistName),
+    path: record.path,
     monitored: flag(record.monitored),
     qualityProfileId: positiveId(record.qualityProfileId),
     hasFile: ownFile === undefined ? undefined : flag(record.hasFile),

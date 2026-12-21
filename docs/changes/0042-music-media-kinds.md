@@ -214,6 +214,7 @@ That is about 0.8–1.2 KB, a listing of about 12.7–13.1 KB. The cap rises to 
   - [ ] Serve `media_status` for the artist kind, each of its downloads named by its album, with the album unit and each download's remedy from that same judgement, tested for repeated and concurrent calls, partial failure, and redaction
   - [x] Read album track files in `lidarr-writes.ts` with ownership, path and unique id checks. Test the bulk deletion body against recorded track files and preserve bodyless single deletions.
   - [ ] Serve `media_remove` for both kinds, with album removal as unmonitoring behind the settled-artist guard, deleting files before unmonitoring and retrying cleanly after a failure between the two, and artist file deletion reported as requested and unconfirmed only when `delete_files` is true and the artist was removed, tested for repeated and concurrent calls, partial failure, and redaction
+  - [x] Serve artist `media_remove` before publication. Test exact identity, folder changes, repeated calls, uncertain replies, redaction and overlap with adds and album imports in both toolsets.
   - [ ] Update `README.md`'s media section with the music kinds and their variables
 - [x] Amend [Media Toolset](../specs/media-toolset/) with the music kinds and the new cap, with a changelog row
 

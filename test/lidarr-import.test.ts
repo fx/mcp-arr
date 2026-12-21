@@ -32,6 +32,7 @@ import {
   uncertainCommandWindowMs,
 } from "../src/tools/media/downloads.js";
 import { fixTitle } from "../src/tools/media/fix.js";
+import { removeTitle } from "../src/tools/media/remove.js";
 import { readStatus } from "../src/tools/media/status.js";
 import type { ToolResult } from "../src/tools/results.js";
 import type { ActivityViewResult } from "../src/tools/schemas/activity-results.js";
@@ -1405,6 +1406,35 @@ describe("Lidarr album import", () => {
       );
   }
 
+  async function removalFor(
+    target: Stub,
+    toolset: string,
+    kind: string,
+    deleteFiles: boolean,
+    selected: number,
+  ) {
+    if (toolset === "media") {
+      const id = String(artists.find((row) => row.id === selected)?.foreignArtistId);
+      return async () => {
+        const result = await removeTitle(mediaContext(target), { kind: "artist", id, deleteFiles });
+        return {
+          ok: result.errors.length === 0,
+          outcome: result.outcome ?? result.errors[0]?.code,
+          error: result.errors[0],
+        };
+      };
+    }
+    const remove = await recordDeletion(target, kind, deleteFiles, selected);
+    return async () => {
+      const result = await remove();
+      return {
+        ok: result.status === "ok",
+        outcome: result.mutation?.receipt?.state,
+        error: onlyOutcome(result).error,
+      };
+    };
+  }
+
   // The import validated under artist 17. Artist 18 can acquire that
   // album after validation and before the queued command finishes.
   const removals = [
@@ -1413,33 +1443,46 @@ describe("Lidarr album import", () => {
     { kind: "artist", selected: 18, deleteFiles: false },
     { kind: "album", selected: albumId, deleteFiles: true },
     { kind: "album", selected: albumId, deleteFiles: false },
-  ].flatMap((removal) => ["explicit", "fix"].map((caller) => ({ ...removal, caller })));
+  ].flatMap((removal) =>
+    (removal.kind === "artist" ? ["arr", "media"] : ["arr"]).flatMap((toolset) =>
+      ["explicit", "fix"].map((caller) => ({ ...removal, caller, toolset })),
+    ),
+  );
   describe.each(removals)(
-    "$kind $selected deletion during import ($caller, deleteFiles: $deleteFiles)",
-    ({ caller, kind, selected, deleteFiles }) => {
+    "$toolset $kind $selected deletion during import ($caller, deleteFiles: $deleteFiles)",
+    ({ caller, kind, selected, deleteFiles, toolset }) => {
+      const success = toolset === "media" ? "removed" : "succeeded";
       it.each([200, 500, 400])(
         "remembers a deletion that finished during validation unless refused (HTTP %s)",
         async (status) => {
           let during: (() => Promise<void>) | undefined;
-          let receipt: string | undefined;
+          let outcome: string | undefined;
           const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
             queue: [{ ...queueRows[0] }],
             onValidation: async () => during?.(),
             recordDelete: async () => jsonResponse({}, status),
           });
-          const remove = await recordDeletion(target, kind, deleteFiles, selected);
+          const remove = await removalFor(target, toolset, kind, deleteFiles, selected);
           const tokens = references(await inspectDownload(target, 501));
           during = async () => {
             during = undefined;
-            receipt = (await remove()).mutation?.receipt?.state;
+            outcome = (await remove()).outcome;
           };
           const run = async () =>
             caller === "explicit"
               ? onlyOutcome(await importAll(target, tokens)).error?.remediation
               : (await fixTitle(mediaContext(target), album)).downloads?.[0]?.reason;
           const result = await run();
-          expect(receipt).toBe(
-            status === 200 ? "succeeded" : status === 400 ? "failed" : "outcome_unknown",
+          expect(outcome).toBe(
+            status === 200
+              ? success
+              : toolset === "media"
+                ? status === 400
+                  ? "upstream_rejection"
+                  : "unexpected_response"
+                : status === 400
+                  ? "failed"
+                  : "outcome_unknown",
           );
           if (status !== 400) {
             expect(target.commands).toHaveLength(0);
@@ -1464,9 +1507,9 @@ describe("Lidarr album import", () => {
             return jsonResponse({});
           },
         });
-        const remove = await recordDeletion(target, kind, deleteFiles, selected);
+        const remove = await removalFor(target, toolset, kind, deleteFiles, selected);
         const tokens = references(await inspectDownload(target, 501));
-        expect((await remove()).status).toBe("ok");
+        expect(await remove()).toMatchObject({ ok: true, outcome: success });
         expect(blocked).toBe(caller === "explicit" ? "conflict" : "none");
         expect(target.commands).toHaveLength(0);
         expect(target.context.state.downloadClaims.size).toBe(0);
@@ -1502,7 +1545,7 @@ describe("Lidarr album import", () => {
               return jsonResponse({}, status);
             },
           });
-          const remove = await recordDeletion(target, kind, deleteFiles, selected);
+          const remove = await removalFor(target, toolset, kind, deleteFiles, selected);
           const tokens = references(await inspectDownload(target, 501));
           await remove();
           resume();
@@ -1525,16 +1568,16 @@ describe("Lidarr album import", () => {
             recordDelete: async () => jsonResponse({}),
             onCommand: async () => {
               if (kind === "artist") parent = selected;
-              during = onlyOutcome(await remove()).error?.code;
+              during = (await remove()).error?.code;
             },
             commandList: () => [{ id: 77, name: "ManualImport", status }],
           });
-          const remove = await recordDeletion(target, kind, deleteFiles, selected);
+          const remove = await removalFor(target, toolset, kind, deleteFiles, selected);
           if (caller === "explicit")
             await importAll(target, references(await inspectDownload(target, 501)));
           else await fixTitle(mediaContext(target), album);
           expect(during).toBe("conflict");
-          const pending = onlyOutcome(await remove()).error;
+          const pending = (await remove()).error;
           expect(pending?.code).toBe("conflict");
           expect(target.requests.some((request) => request.startsWith("DELETE"))).toBe(false);
           expect(target.context.state.downloadClaims.size).toBe(1);
@@ -1546,7 +1589,7 @@ describe("Lidarr album import", () => {
             });
           } else {
             status = "completed";
-            expect((await remove()).status).toBe("ok");
+            expect(await remove()).toMatchObject({ ok: true, outcome: success });
             expect(target.context.state.downloadClaims.size).toBe(0);
           }
         },
