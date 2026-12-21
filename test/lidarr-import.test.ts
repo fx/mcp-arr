@@ -160,6 +160,7 @@ interface StubOptions {
   readonly command?: "accepted" | "failed" | "unreadable" | "lost" | "routeMissing";
   /** The queue the instance lists, where not the shared one. */
   readonly queue?: readonly Row[];
+  readonly queueTotal?: () => number;
   /** The release the album has selected, where not 105. */
   readonly selectedRelease?: number;
   /** Each release's `monitored`, where not whether it is the selected one. */
@@ -335,7 +336,7 @@ function stub(
         return jsonResponse({
           page: 1,
           pageSize: 5_000,
-          totalRecords: (options.queue ?? queueRows).length,
+          totalRecords: options.queueTotal?.() ?? (options.queue ?? queueRows).length,
           records: options.queue ?? queueRows,
         });
       case "queue/details":
@@ -2291,6 +2292,151 @@ describe("Lidarr album import", () => {
     },
   );
 
+  it.each([
+    "other album",
+    "duplicate id",
+    "incomplete",
+    "second command missing",
+    "second request unanswered",
+  ] as const)(
+    "checks cached holds against the whole queue and every blocking claim (%s)",
+    async (change) => {
+      const queue: Row[] = Array.from({ length: 10 }, (_, i) => ({
+        ...queueRows[0],
+        id: 501 + i,
+        downloadId: `example-${i}`,
+      }));
+      const target = stub(byDownload({}), undefined, {
+        queue,
+        queueTotal: () => queue.length + (change === "incomplete" ? 1 : 0),
+        commandList: () => [{ id: 77, name: "ManualImport", status: "started" }],
+      });
+      const context = mediaContext(target);
+      const client = context.registry.adapter("lidarr")?.client;
+      if (!client) throw new Error("Expected a Lidarr adapter");
+      const rows = await readQueueForMedia(client, artistId, profileFor("lidarr"), "summary");
+      const downloads = groupDownloads(rows.items, rows.verbatimIdentities);
+      const files = ["77", "78"];
+      for (const commandId of files) {
+        const owner = `lidarr\u0000sibling-${commandId}`;
+        context.claims.tryClaim(owner);
+        context.claims.tryClaimTargets(owner, [commandId]);
+        if (commandId === "78" && change === "second request unanswered") continue;
+        context.claims.markPending(owner, {
+          action: "import",
+          application: "lidarr",
+          kind: "album",
+          mediaId: artistId,
+          unitIds: [],
+          attemptedAt: context.clock.now(),
+          commandId,
+        });
+      }
+      const pass: FileHold[] = [];
+      for (const download of downloads) rememberFileHold(context, pass, download, files, []);
+      finishFileChecks(context, pass, true);
+      if (change === "second request unanswered") {
+        context.claims.markPending("lidarr\u0000sibling-78", {
+          action: "import",
+          application: "lidarr",
+          kind: "album",
+          mediaId: artistId,
+          unitIds: [],
+          attemptedAt: context.clock.now(),
+        });
+      }
+      if (change === "other album" || change === "duplicate id") {
+        queue.push(
+          ...queue.map((entry, i) => ({
+            ...entry,
+            albumId: 65,
+            artistId: 7,
+            ...(change === "other album" ? { id: 900 + i } : { downloadId: `other-${i}` }),
+          })),
+        );
+      }
+      const status = await readStatus(context, album);
+      const fixed = await fixTitle(context, album);
+      if (change === "second command missing" || change === "second request unanswered") {
+        const advice =
+          change === "second command missing" ? /missing.*restart/i : /unanswered.*restart/i;
+        expect(status.warnings.join(" ")).toMatch(advice);
+        expect(fixed.errors[0]?.remediation).toMatch(advice);
+      } else {
+        const reason =
+          change === "incomplete" ? downloadReasons.extentUnread : downloadReasons.severalEntries;
+        expect(status.downloads?.map((d) => d.reason)).toEqual(Array(10).fill(reason));
+        expect(fixed.downloads?.map((d) => d.reason)).toEqual(Array(10).fill(reason));
+        expect(status.warnings.join(" ")).not.toMatch(/restart/i);
+        expect(fixed.errors).toEqual([]);
+      }
+      expect(target.requests.filter((r) => r.startsWith("GET queue?"))).toHaveLength(2);
+      expect(target.reprocessed).toEqual([]);
+      expect(target.commands).toEqual([]);
+    },
+  );
+
+  const wholeEntry = () => undefined;
+
+  it.each([
+    "older first",
+    "newer first",
+    "successful scan",
+    "status",
+    "concurrent completion",
+  ] as const)(
+    "retains the last file observation regardless of publication order (%s)",
+    async (order) => {
+      const context = mediaContext(
+        stub(byDownload({}), undefined, { queue: [{ ...queueRows[0] }] }),
+      );
+      const client = context.registry.adapter("lidarr")?.client;
+      if (!client) throw new Error("Expected a Lidarr adapter");
+      const rows = await readQueueForMedia(client, artistId, profileFor("lidarr"), "summary");
+      const [download] = groupDownloads(rows.items, rows.verbatimIdentities);
+      if (!download) throw new Error("Expected one download");
+      const observe = (file: string) => {
+        const owner = `lidarr\u0000${file}`;
+        context.claims.tryClaim(owner);
+        context.claims.tryClaimTargets(owner, [file]);
+        const pass: FileHold[] = [];
+        rememberFileHold(context, pass, download, [file], []);
+        return pass;
+      };
+      const older = observe("old");
+      if (order === "successful scan") {
+        rememberFileHold(context, [], download, ["available"], []);
+        finishFileChecks(context, older, true);
+        expect(downloadConflict(context, download, wholeEntry)).toBeUndefined();
+        return;
+      }
+      if (order === "status") {
+        rememberFileHold(context, undefined, download, ["old"], []);
+        finishFileChecks(context, older, true);
+        expect(downloadConflict(context, download, wholeEntry)).toBeDefined();
+        return;
+      }
+      if (order === "concurrent completion") {
+        finishFileChecks(context, older, true);
+        const completed: FileHold[] = [];
+        const continuing: FileHold[] = [];
+        downloadConflict(context, download, wholeEntry, completed);
+        downloadConflict(context, download, wholeEntry, continuing);
+        finishFileChecks(context, completed, false);
+        expect(downloadConflict(context, download, wholeEntry)).toBeUndefined();
+        finishFileChecks(context, continuing, true);
+        expect(downloadConflict(context, download, wholeEntry)).toBeDefined();
+        return;
+      }
+      const newer = observe("new");
+      for (const pass of order === "older first" ? [older, newer] : [newer, older]) {
+        finishFileChecks(context, pass, true);
+      }
+      context.claims.release("lidarr\u0000old");
+      expect(downloadConflict(context, download, wholeEntry)).toBeDefined();
+    },
+  );
+
   it("bounds file holds to one queue per workflow and leaves newer observations intact", async () => {
     const context = mediaContext(stub(byDownload({}), undefined, { queue: [{ ...queueRows[0] }] }));
     const client = context.registry.adapter("lidarr")?.client;
@@ -2312,21 +2458,25 @@ describe("Lidarr album import", () => {
       rememberFileHold(context, pass, entry(id), ["file"], []);
     }
     finishFileChecks(context, pass, true);
-    expect(downloadConflict(context, entry(1))).toBeDefined();
+    expect(downloadConflict(context, entry(1), wholeEntry)).toBeDefined();
     const next: FileHold[] = [];
     rememberFileHold(context, next, entry(defaultScanLimit + 1), ["file"], []);
     finishFileChecks(context, next, true);
-    expect(downloadConflict(context, entry(1))).toBeUndefined();
-    expect(downloadConflict(context, entry(2))).toBeDefined();
-    expect(downloadConflict(mediaContext(stub(byDownload({}))), entry(2))).toBeUndefined();
-    expect(downloadConflict(context, { ...entry(2), verbatimIdentity: "changed" })).toBeUndefined();
+    expect(downloadConflict(context, entry(1), wholeEntry)).toBeUndefined();
+    expect(downloadConflict(context, entry(2), wholeEntry)).toBeDefined();
+    expect(
+      downloadConflict(mediaContext(stub(byDownload({}))), entry(2), wholeEntry),
+    ).toBeUndefined();
+    expect(
+      downloadConflict(context, { ...entry(2), verbatimIdentity: "changed" }, wholeEntry),
+    ).toBeUndefined();
     const older: FileHold[] = [];
     const newer: FileHold[] = [];
-    downloadConflict(context, entry(2), older);
-    downloadConflict(context, entry(2), newer);
+    downloadConflict(context, entry(2), wholeEntry, older);
+    downloadConflict(context, entry(2), wholeEntry, newer);
     finishFileChecks(context, newer, true);
     finishFileChecks(context, older, false);
-    expect(downloadConflict(context, entry(2))).toBeDefined();
+    expect(downloadConflict(context, entry(2), wholeEntry)).toBeDefined();
 
     // A slower interrupted pass must not overwrite a newer reservation
     // seen on a fresh scan of the same entry.
@@ -2338,8 +2488,8 @@ describe("Lidarr album import", () => {
     finishFileChecks(context, fresh, true);
     finishFileChecks(context, pass.slice(0, 1), true);
     claims.release(owner);
-    expect(downloadConflict(context, entry(1))).toBeDefined();
-    expect(downloadConflict(context, entry(2))).toBeUndefined();
+    expect(downloadConflict(context, entry(1), wholeEntry)).toBeDefined();
+    expect(downloadConflict(context, entry(2), wholeEntry)).toBeUndefined();
   });
 
   it("keeps the same source reserved through the last sibling import", async () => {

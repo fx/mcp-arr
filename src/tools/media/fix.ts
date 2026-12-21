@@ -1,4 +1,4 @@
-import { profileFor, readQueueForMedia } from "../../adapters/activity/media.js";
+import { profileFor, readQueueForMedia, readQueueSnapshot } from "../../adapters/activity/media.js";
 import { compileQueueTransition } from "../../adapters/activity/transitions.js";
 import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/albums.js";
 import { submitManualImport } from "../../adapters/import/execute.js";
@@ -18,6 +18,7 @@ import {
   downloadLabel,
   downloadReasons,
   type FileHold,
+  fileHoldExtent,
   finishFileChecks,
   groupDownloads,
   importingOthers,
@@ -334,7 +335,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
       others: importingOthers(context, downloads, current),
       complete: !fresh.truncated,
-      onFileHold: (exclusive, shared) =>
+      onFileCheck: (exclusive, shared) =>
         rememberFileHold(context, scope.fileHolds, current, exclusive, shared),
       reserve: sourceGuard(context, key, "reserve", (error) => {
         held = profileFor(application).downloadScope.kind === "download";
@@ -487,13 +488,24 @@ export async function fixTitle(
   // Allow one extra batch of fresh checks for file holds discovered only
   // during the scan. Each check can read the whole queue. More work waits
   // for a retry, which can skip the same downloads while still reserved.
+  const extent = await fileHoldExtent(context, candidates, (activity) =>
+    readQueueSnapshot(adapter.client, activity),
+  );
   const attempts: { download: Download; result: Attempt }[] = [];
   let checks = 2 * maxListedEntries;
   let slots = maxListedEntries;
   let remaining = 0;
   for (const download of candidates) {
     // Earlier actions may have acquired or released a claim.
-    const conflict = downloadConflict(context, download, scope.fileHolds);
+    const conflict = downloadConflict(context, download, extent, scope.fileHolds);
+    if (conflict?.manual) {
+      if (slots === 0) remaining++;
+      else {
+        attempts.push({ download, result: none(conflict.reason) });
+        slots--;
+      }
+      continue;
+    }
     if (conflict) {
       attempts.push({ download, result: { held: conflict.reason } });
       if (conflict.error) scope.errors.push(conflict.error);
