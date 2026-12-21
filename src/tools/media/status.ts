@@ -7,16 +7,16 @@ import {
   readQueue,
   readQueueForMedia,
   readQueueSnapshot,
+  sameQueueState,
 } from "../../adapters/activity/media.js";
 import type { HistoryEventType, HistoryRecord, QueueItem } from "../../adapters/activity/model.js";
 import { readQualityProfiles } from "../../adapters/library/changes.js";
 import type { MediaApplication } from "../../adapters/library/model.js";
 import { defaultScanLimit } from "../../adapters/library/paging.js";
 import { runLibraryQuery } from "../../adapters/library/service.js";
-import { type LibraryTitle, readRecordTitles } from "../../adapters/library/titles.js";
+import type { LibraryTitle } from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamClient } from "../../http/client.js";
-import type { PendingAction } from "../../state/download-claims.js";
 import { maxPageSize } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -53,7 +53,6 @@ import {
   type DeclaredKind,
   declaredKindProfiles,
   downloadKindFor,
-  kindProfiles,
   type QueueScope,
   type TitleKind,
   titleKinds,
@@ -67,7 +66,7 @@ import {
   type ReportedDownload,
   type StatusResult,
 } from "./schemas.js";
-import { namedTitle, resolveTitle } from "./titles.js";
+import { canPublishTitleId, namedTitle, resolveTitle } from "./titles.js";
 import {
   type NumberedPart,
   partsOf,
@@ -88,6 +87,9 @@ export const upcomingWindowDays = 14;
 const importEvents: ReadonlySet<HistoryEventType> = new Set([
   "download_folder_imported",
   "series_folder_imported",
+  "track_file_imported",
+  "download_imported",
+  "artist_folder_imported",
 ]);
 
 const unassociatedWarning = (count: number): string =>
@@ -123,15 +125,15 @@ const unreadFilesWarning =
 
 /** A download beside everything needed to report it, before the list is cut. */
 interface Candidate {
-  readonly kind: TitleKind;
+  readonly kind: DeclaredKind;
   readonly adapter: ApplicationAdapter;
   readonly record: LibraryTitle;
-  readonly externalId: number;
+  readonly externalId: TitleId;
   readonly title: string | undefined;
   readonly download: Download;
-  readonly judgement: Judgement;
-  /** The download's place in its own queue read. */
-  readonly position: number;
+  readonly stuck: boolean;
+  readonly snapshot?: QueueSnapshotRead | undefined;
+  readonly extent?: FileHoldExtent | undefined;
 }
 
 /** The most history pages the overview reads looking for the week's imports. */
@@ -261,55 +263,83 @@ async function judgeForStatus(
 }
 
 /**
- * Judges a listed download whose remedy may be `import` against the title's
- * own queue, read the way `media_fix` reads it, so the overview reports the
- * remedy a fix would apply: the queue page the overview listed it from holds
- * every title's rows and stops at its bound, and is not the read a fix
- * decides from.
+ * Confirm listed remedies against the same scoped rows a fix would read.
+ * A whole-download action must also agree with the one overview snapshot,
+ * down to the original spelling of the id. A hold needs no further reads.
  */
-async function judgeListedImport(
+async function judgeListed(
   context: MediaContext,
   candidate: Candidate,
   warnings: string[],
 ): Promise<Judgement> {
-  let siblings: { readonly downloads: readonly Download[]; readonly complete: boolean };
-  try {
-    const rows = await readQueueForMedia(
-      candidate.adapter.client,
-      candidate.record.id,
-      profileFor(kindProfiles[candidate.kind].application),
-      "summary",
-    );
-    siblings = {
-      downloads: groupDownloads(rows.items, rows.verbatimIdentities),
-      complete: !rows.truncated,
-    };
-  } catch {
-    if (!warnings.includes(uncheckedWarning)) {
-      warnings.push(uncheckedWarning);
+  const { adapter, kind, download, record, snapshot, extent } = candidate;
+  // A hold used for sorting can have ended while checking an earlier item.
+  const judgement = classifyDownload(download, pendingAction(context, download));
+  if (!snapshot && (judgement.state !== "stuck" || judgement.remedy !== "import")) return judgement;
+  const scope = queueScopeOf(kind, record);
+  const actionable = judgement.state === "stuck" && judgement.remedy !== "none";
+  if (!scope) return { state: "stuck", remedy: "none", reason: downloadReasons.extentUnread };
+
+  let siblings: readonly Download[] = [];
+  let complete = true;
+  const checkRows =
+    actionable &&
+    (!snapshot || (download.rows.length === 1 && !downloadConflict(context, download, extent)));
+  if (checkRows) {
+    try {
+      const rows = await readQueueForMedia(
+        adapter.client,
+        scope.mediaId,
+        profileFor(declaredKindProfiles[kind].application),
+        "summary",
+      );
+      // A new sibling of the same download can name another album. Check
+      // the group before narrowing by album or we could miss that row.
+      siblings = groupDownloads(rows.items, rows.verbatimIdentities);
+      complete = !rows.truncated;
+      if (snapshot) {
+        const current = siblings.find((other) => other.key === download.key);
+        const row = download.rows[0];
+        const fresh = current?.rows[0];
+        if (
+          !row ||
+          !fresh ||
+          !scope.includes(fresh) ||
+          current?.rows.length !== 1 ||
+          row.context.queueItemId !== fresh.context.queueItemId ||
+          !download.verbatimIdentity ||
+          download.verbatimIdentity !== current.verbatimIdentity
+        ) {
+          return { state: "stuck", remedy: "none", reason: downloadReasons.extentUnread };
+        }
+        if (!sameQueueState(row, fresh)) {
+          return { state: "stuck", remedy: "none", reason: downloadReasons.stateChanged };
+        }
+      }
+    } catch {
+      if (!warnings.includes(uncheckedWarning)) warnings.push(uncheckedWarning);
+      return { state: "stuck", remedy: "none", reason: downloadReasons.checkFailed };
     }
-    return { state: "stuck", remedy: "none", reason: downloadReasons.checkFailed };
   }
   return judgeForStatus(
     context,
-    candidate.adapter,
-    candidate.kind,
-    candidate.record.id,
-    candidate.download,
-    siblings,
+    adapter,
+    kind,
+    scope.mediaId,
+    download,
+    { downloads: siblings, complete },
     warnings,
+    snapshot,
+    extent,
+    downloadTarget(context, adapter, kind, scope, download),
   );
 }
 
-/** Downloads ordered stuck first, then by kind, then as their queues listed them. */
-function byReportingOrder(left: Candidate, right: Candidate): number {
-  const stuck =
-    Number(right.judgement.state === "stuck") - Number(left.judgement.state === "stuck");
-  return (
-    stuck ||
-    titleKinds.indexOf(left.kind) - titleKinds.indexOf(right.kind) ||
-    left.position - right.position
-  );
+interface OverviewQueue {
+  readonly items: readonly QueueItem[];
+  readonly complete: boolean;
+  readonly verbatimIdentities?: ReadonlyMap<number, string> | undefined;
+  readonly snapshot?: QueueSnapshotRead;
 }
 
 /**
@@ -321,7 +351,12 @@ function byReportingOrder(left: Candidate, right: Candidate): number {
 async function readWholeQueue(
   client: UpstreamClient,
   profile: MediaProfile,
-): Promise<{ readonly items: readonly QueueItem[]; readonly complete: boolean }> {
+  snapshot: (activity: MediaProfile) => ReturnType<typeof readQueueSnapshot>,
+): Promise<OverviewQueue> {
+  if (profile.downloadScope.kind === "download") {
+    const { items, truncated, verbatimIdentities } = (await snapshot(profile)).summary();
+    return { items, complete: !truncated, verbatimIdentities, snapshot };
+  }
   const items: QueueItem[] = [];
   const seen = new Set<number>();
   for (let offset = 0; offset < defaultScanLimit; offset += maxPageSize) {
@@ -347,10 +382,8 @@ async function readWholeQueue(
 
 interface KindOverview {
   readonly candidates: readonly Candidate[];
-  /** Whether the queue was read to its end, so the candidates are every download in it. */
-  readonly complete: boolean;
-  readonly imported: readonly DatedTitle[];
-  readonly upcoming: readonly DatedTitle[];
+  readonly imported: readonly Declared<DatedTitle>[];
+  readonly upcoming: readonly Declared<DatedTitle>[];
   readonly warnings: readonly string[];
 }
 
@@ -359,7 +392,7 @@ type KindOutcome =
   | { readonly ok: false; readonly error: MediaError };
 
 /** A queue read that reached its end and held nothing, for a kind no download is reported as. */
-const noQueue: { readonly items: readonly QueueItem[]; readonly complete: boolean } = {
+const noQueue: OverviewQueue = {
   items: [],
   complete: true,
 };
@@ -412,34 +445,33 @@ export function overviewGroups<TKind extends string>(
  * Everything the overview reports about the kinds of one application, in the
  * group's order: its instance is probed, and what this process waits on there
  * refreshed, once; its queue is read once, for the kind its downloads are
- * reported as; and every other read is the kind's own.
+ * reported as. The same kind owns the overview's imports and calendar.
  */
 async function overviewOfApplication(
   context: MediaContext,
-  group: OverviewGroup<TitleKind>,
-): Promise<readonly (readonly [TitleKind, KindOutcome])[]> {
+  group: OverviewGroup<DeclaredKind>,
+): Promise<readonly (readonly [DeclaredKind, KindOutcome])[]> {
   const served = await applicationAdapter(context, group.application);
   if (!served.ok) {
     return group.kinds.map((kind) => [kind, { ok: false, error: served.error(kind) }] as const);
   }
   const adapter = served.adapter;
-  await refreshPending(context, adapter);
-  const queue =
-    group.downloads === undefined
-      ? undefined
-      : readWholeQueue(adapter.client, profileFor(group.application));
+  let whole: ReturnType<typeof readQueueSnapshot> | undefined;
+  const snapshot = (activity: MediaProfile) => {
+    whole ??= readQueueSnapshot(adapter.client, activity);
+    return whole;
+  };
+  await refreshPending(context, adapter, snapshot);
+
+  // Shared calendars name the same units as the queue. An album release
+  // is one due title, even when its artist is also served.
+  if (group.downloads !== undefined) {
+    const queue = readWholeQueue(adapter.client, profileFor(group.application), snapshot);
+    return [[group.downloads, await overviewOfKind(context, group.downloads, adapter, queue)]];
+  }
   return Promise.all(
     group.kinds.map(
-      async (kind) =>
-        [
-          kind,
-          await overviewOfKind(
-            context,
-            kind,
-            adapter,
-            kind === group.downloads ? queue : undefined,
-          ),
-        ] as const,
+      async (kind) => [kind, await overviewOfKind(context, kind, adapter, undefined)] as const,
     ),
   );
 }
@@ -449,28 +481,24 @@ async function overviewOfApplication(
  * application's queue, where its downloads are the ones that queue reports,
  * and its own imports and what is due.
  *
- * Every read here is a GET. A download's remedy is decided without the
- * import confirmation, which runs only for the downloads the overview
- * actually lists; the order the list is cut in needs only the state.
+ * File and target checks run only for listed downloads. Only the state
+ * decides the order the list is cut in.
  */
 async function overviewOfKind(
   context: MediaContext,
-  kind: TitleKind,
+  kind: DeclaredKind,
   adapter: ApplicationAdapter,
-  queueRead:
-    | Promise<{ readonly items: readonly QueueItem[]; readonly complete: boolean }>
-    | undefined,
+  queueRead: Promise<OverviewQueue> | undefined,
 ): Promise<KindOutcome> {
-  const declared = kindProfiles[kind];
+  const declared = declaredKindProfiles[kind];
   const application = declared.application;
   const profile = profileFor(application);
   const now = context.clock.now();
   const warnings: string[] = [];
 
   try {
-    const [queue, titles, history, calendar] = await Promise.all([
+    const [queue, history, calendar] = await Promise.all([
       queueRead ?? noQueue,
-      readRecordTitles(adapter.client, declared.record),
       // History rows are filed under the same records as the queue's, so
       // only the kind that owns them reads them.
       queueRead === undefined
@@ -489,33 +517,60 @@ async function overviewOfKind(
       return { ok: false, error: mediaErrorForCode(kind, calendar.error.code) };
     }
 
-    const byId = new Map(titles.map((title) => [title.id, title]));
+    const entries = calendar.data.view === "calendar" ? calendar.data.items : [];
+    const library = declared.library;
+    const recent = history.records.flatMap((event) => {
+      const at = event.date === undefined ? Number.NaN : Date.parse(event.date);
+      return importEvents.has(event.eventType) && at >= now - importedWindowDays * day && at <= now
+        ? [{ event, at }]
+        : [];
+    });
+    const wanted = new Set(
+      [
+        ...queue.items.map(library.activityId),
+        ...recent.map(({ event }) => library.activityId(event)),
+        ...entries.map((event) => declared.recordOf(event.media)),
+      ].filter((id): id is number => id !== undefined),
+    );
+    const titles = await library.readByIds(adapter.client, [...wanted]);
+    type Identified = LibraryTitle & { readonly externalId: TitleId };
+    const byId = new Map<number, Identified>();
+    for (const title of titles) {
+      if (!wanted.has(title.id)) continue;
+      const id = declared.identity.schema.safeParse(title.externalId);
+      if (id.success && canPublishTitleId(context, id.data) && library.held(title)) {
+        byId.set(title.id, { ...title, externalId: id.data });
+      }
+    }
     const recordOf = (mediaId: number | undefined) =>
       mediaId === undefined ? undefined : byId.get(mediaId);
+    const activityRecord = (item: QueueItem | HistoryRecord) => {
+      const record = recordOf(library.activityId(item));
+      return record?.parent && record.parent.id !== item.context.mediaId ? undefined : record;
+    };
     const titleOf = (record: LibraryTitle) =>
       record.title === undefined ? undefined : publishedText(context, record.title);
 
+    // Where an action affects one row, an unassociated row cannot lend
+    // its status to a different row. Whole downloads keep every sibling.
     const associated: QueueItem[] = [];
     const unassociated: QueueItem[] = [];
-    for (const item of queue.items) {
-      (recordOf(item.context.mediaId)?.externalId === undefined ? unassociated : associated).push(
-        item,
-      );
+    for (const row of queue.items) {
+      (queue.snapshot || activityRecord(row) ? associated : unassociated).push(row);
     }
-    // Counted as downloads, like everything else the overview counts.
-    const strays = groupDownloads(unassociated).length;
-    if (strays > 0) {
-      warnings.push(unassociatedWarning(strays));
-    }
-
+    const downloads = groupDownloads(associated, queue.verbatimIdentities);
+    const extent = queue.snapshot && (await fileHoldExtent(context, downloads, queue.snapshot));
     const candidates: Candidate[] = [];
-    for (const [position, download] of groupDownloads(associated).entries()) {
-      const record = recordOf(download.rows[0]?.context.mediaId);
-      // A published kind's title is named by an integer id.
-      if (typeof record?.externalId !== "number") {
+    let strays = groupDownloads(unassociated).length;
+    for (const download of downloads) {
+      // Keep every sibling, including rows that cannot be named. An unknown
+      // album cannot turn a compilation into a single-album replacement.
+      const record = download.rows.map(activityRecord).find((title) => title !== undefined);
+      if (!record) {
+        strays++;
+        warnAboutHold(warnings, downloadConflict(context, download, extent)?.error);
         continue;
       }
-      const claimed = pendingAction(context, download);
       candidates.push({
         kind,
         adapter,
@@ -523,32 +578,28 @@ async function overviewOfKind(
         externalId: record.externalId,
         title: titleOf(record),
         download,
-        // Provisional: an `import` is confirmed only for a listed download.
-        judgement: provisionalJudgement(download, claimed),
-        position,
+        stuck: classifyDownload(download, pendingAction(context, download)).state === "stuck",
+        snapshot: queue.snapshot,
+        extent,
       });
     }
+    if (strays > 0) warnings.push(unassociatedWarning(strays));
     if (!queue.complete) {
-      warnings.push(partialQueueWarning);
+      warnings.push(
+        queue.snapshot
+          ? "the queue could not be read in full, so only known downloads are counted"
+          : partialQueueWarning,
+      );
     }
 
     // One entry per title, at its latest import, newest first.
-    const latest = new Map<number, { record: LibraryTitle; at: number }>();
-    for (const event of history.records) {
-      const record = recordOf(event.context.mediaId);
-      const at = event.date === undefined ? Number.NaN : Date.parse(event.date);
-      if (
-        !importEvents.has(event.eventType) ||
-        record?.externalId === undefined ||
-        event.date === undefined ||
-        Number.isNaN(at) ||
-        at < now - importedWindowDays * day
-      ) {
-        continue;
-      }
-      const seen = latest.get(record.id);
+    const latest = new Map<TitleId, { record: Identified; at: number }>();
+    for (const { event, at } of recent) {
+      const record = activityRecord(event);
+      if (!record) continue;
+      const seen = latest.get(record.externalId);
       if (seen === undefined || at > seen.at) {
-        latest.set(record.id, { record, at });
+        latest.set(record.externalId, { record, at });
       }
     }
     if (!history.complete) {
@@ -557,20 +608,19 @@ async function overviewOfKind(
     const imported = [...latest.values()]
       .sort((left, right) => right.at - left.at)
       .map(({ record, at }) => ({
-        ...namedTitle(kind, record.externalId as number, titleOf(record)),
+        ...namedTitle(kind, record.externalId, titleOf(record)),
         date: iso(at),
       }));
 
     // One entry per title and day, at the earliest instant that day.
-    const due = new Map<string, { record: LibraryTitle; at: number; parts: NumberedPart[] }>();
-    const items = calendar.data.view === "calendar" ? calendar.data.items : [];
-    for (const event of items) {
+    const due = new Map<string, { record: Identified; at: number; parts: NumberedPart[] }>();
+    for (const event of entries) {
       const record = recordOf(declared.recordOf(event.media));
       const at = dueWithin(declared.dueDates(event), now, now + upcomingWindowDays * day);
-      if (record?.externalId === undefined || at === undefined) {
+      if (!record || at === undefined || library.matchesEntry?.(event.media, record) === false) {
         continue;
       }
-      const key = `${record.id}\u0000${isoDate(at)}`;
+      const key = `${record.externalId}\u0000${isoDate(at)}`;
       const entry = due.get(key) ?? { record, at, parts: [] };
       entry.at = Math.min(entry.at, at);
       const part = declared.label?.ofEntry(event.media);
@@ -587,7 +637,7 @@ async function overviewOfKind(
       .map(({ record, at, parts }) => {
         const label = declared.label?.render(parts);
         return {
-          ...namedTitle(kind, record.externalId as number, titleOf(record)),
+          ...namedTitle(kind, record.externalId, titleOf(record)),
           ...(label === undefined ? {} : { episodes: label }),
           date: iso(at),
         };
@@ -595,25 +645,11 @@ async function overviewOfKind(
 
     return {
       ok: true,
-      value: { candidates, complete: queue.complete, imported, upcoming, warnings },
+      value: { candidates, imported, upcoming, warnings },
     };
   } catch (error) {
     return { ok: false, error: mediaErrorFor(kind, error) };
   }
-}
-
-/**
- * The judgement a download is ordered by: its classification, with a
- * provisional `import` standing in until {@link judgeForStatus} confirms or
- * refuses it. Only the state decides the order, and a provisional `import` is
- * stuck either way.
- */
-function provisionalJudgement(download: Download, claimed: PendingAction | undefined): Judgement {
-  const classified = classifyDownload(download, claimed);
-  if (classified.state === "stuck" && classified.remedy === "import") {
-    return { state: "stuck", remedy: "import", reason: downloadReasons.importable, files: [] };
-  }
-  return classified;
 }
 
 /** The key one title's parts are held under: its kind and its library record. */
@@ -630,7 +666,7 @@ async function labelPartsFor(
 ): Promise<ReadonlyMap<string, UnitParts | undefined>> {
   const labelled = new Map<string, Candidate>();
   for (const candidate of candidates) {
-    if (kindProfiles[candidate.kind].label !== undefined) {
+    if (declaredKindProfiles[candidate.kind].label !== undefined) {
       labelled.set(partsKey(candidate), candidate);
     }
   }
@@ -638,7 +674,7 @@ async function labelPartsFor(
   await Promise.all(
     [...labelled].map(async ([key, candidate]) => {
       try {
-        const units = kindProfiles[candidate.kind].units;
+        const units = declaredKindProfiles[candidate.kind].units;
         parts.set(key, partsOf(await units.read(candidate.adapter.client, candidate.record)));
       } catch {
         parts.set(key, undefined);
@@ -649,12 +685,15 @@ async function labelPartsFor(
 }
 
 /** The overview: every kind this deployment serves, each failing on its own. */
-async function overview(context: MediaContext): Promise<StatusResult> {
-  const kinds = configuredKinds(context, titleKinds);
+export async function readOverview(
+  context: MediaContext,
+  available: readonly DeclaredKind[],
+): Promise<DeclaredStatusResult> {
+  const kinds = configuredKinds(context, available);
   if (kinds.length === 0) {
     return {
       warnings: [],
-      errors: titleKinds.map((kind) => mediaError(kind, "unconfigured_application")),
+      errors: available.map((kind) => mediaError(kind, "unconfigured_application")),
     };
   }
 
@@ -662,7 +701,7 @@ async function overview(context: MediaContext): Promise<StatusResult> {
   const outcomes = new Map(
     (
       await Promise.all(
-        overviewGroups(kinds, kindProfiles, downloadKindFor).map((group) =>
+        overviewGroups(kinds, declaredKindProfiles, downloadKindFor).map((group) =>
           overviewOfApplication(context, group),
         ),
       )
@@ -675,8 +714,8 @@ async function overview(context: MediaContext): Promise<StatusResult> {
   const warnings: string[] = [];
   const errors: MediaError[] = [];
   const candidates: Candidate[] = [];
-  const imported: DatedTitle[] = [];
-  const upcoming: DatedTitle[] = [];
+  const imported: Declared<DatedTitle>[] = [];
+  const upcoming: Declared<DatedTitle>[] = [];
   for (const outcome of overviews) {
     if (!outcome.ok) {
       errors.push(outcome.error);
@@ -693,15 +732,16 @@ async function overview(context: MediaContext): Promise<StatusResult> {
     return { kinds, warnings: [], errors: distinctErrors(errors) };
   }
 
-  const ordered = [...candidates].sort(byReportingOrder);
+  // Stable sort preserves the declared kind order and each queue's order.
+  const ordered = candidates.sort((left, right) => Number(right.stuck) - Number(left.stuck));
+  for (const { download, extent } of ordered.slice(maxListedEntries)) {
+    warnAboutHold(warnings, downloadConflict(context, download, extent)?.error);
+  }
   const listed = ordered.slice(0, maxListedEntries);
   const parts = await labelPartsFor(listed);
-  const downloads: ReportedDownload[] = [];
+  const downloads: Declared<ReportedDownload>[] = [];
   for (const candidate of listed) {
-    const judgement =
-      candidate.judgement.state === "stuck" && candidate.judgement.remedy === "import"
-        ? await judgeListedImport(context, candidate, warnings)
-        : candidate.judgement;
+    const judgement = await judgeListed(context, candidate, warnings);
     const episodes = downloadLabel(
       candidate.kind,
       candidate.download,
@@ -720,7 +760,7 @@ async function overview(context: MediaContext): Promise<StatusResult> {
 
   // Downloads, never rows: a season pack listed once per episode counts once.
   const cutDownloads = bounded(downloads, ordered.length);
-  // Imports newest first and what is due soonest first, across both kinds.
+  // Imports newest first and what is due soonest first, across all kinds.
   const cutImported = bounded(
     [...imported].sort((left, right) => Date.parse(right.date) - Date.parse(left.date)),
   );
@@ -768,7 +808,13 @@ type Declared<TResult> = Omit<TResult, "kind" | "id"> & {
 };
 
 /** A status result for a kind that may not be published yet, naming it as the call did. */
-export type DeclaredStatusResult = Omit<Declared<StatusResult>, "downloads"> & {
+export type DeclaredStatusResult = Omit<
+  Declared<StatusResult>,
+  "downloads" | "imported" | "upcoming" | "kinds"
+> & {
+  readonly kinds?: readonly DeclaredKind[] | undefined;
+  readonly imported?: readonly Declared<DatedTitle>[] | undefined;
+  readonly upcoming?: readonly Declared<DatedTitle>[] | undefined;
   readonly downloads?: readonly Declared<ReportedDownload>[] | undefined;
 };
 
@@ -968,5 +1014,7 @@ export function readStatus(
   context: MediaContext,
   request: { readonly kind: DeclaredKind; readonly id: TitleId } | undefined,
 ): Promise<DeclaredStatusResult> {
-  return request === undefined ? overview(context) : titleStatus(context, request.kind, request.id);
+  return request === undefined
+    ? readOverview(context, titleKinds)
+    : titleStatus(context, request.kind, request.id);
 }

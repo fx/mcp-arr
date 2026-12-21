@@ -71,6 +71,7 @@ const titleRecordSchema = z.object({
   title: upstreamText,
   // An artist names itself here rather than by `title`.
   artistName: upstreamText,
+  path: z.unknown().optional(),
   tvdbId: optionalUpstreamId,
   tmdbId: optionalUpstreamId,
   foreignArtistId: upstreamText,
@@ -109,6 +110,8 @@ export interface LibraryTitle {
   readonly externalId?: number | string | undefined;
   /** Upstream text, unsanitized; see the module note. */
   readonly title?: string | undefined;
+  /** Raw path for deletion guards. Never publish it. */
+  readonly path?: string | undefined;
   readonly monitored?: boolean | undefined;
   readonly qualityProfileId?: number | undefined;
   /** Movies only. Absent where the record does not say. */
@@ -156,6 +159,7 @@ function mapTitle(
     id: record.id,
     externalId: lookup === undefined ? undefined : metadataIdOf(record[lookup.metadataIdField]),
     title: text(record.title) ?? text(record.artistName),
+    path: typeof record.path === "string" ? record.path : undefined,
     monitored: flag(record.monitored),
     qualityProfileId: positiveId(record.qualityProfileId),
     hasFile: ownFile === undefined ? undefined : flag(record.hasFile),
@@ -535,4 +539,40 @@ export async function readAlbumTitles(
           ? album.parent?.id === query.artistId
           : album.externalId === wanted,
     );
+}
+
+/**
+ * Resolve only albums named by the overview. Each id is a repeated query
+ * parameter, so split large queues into bounded requests. Unlike a lookup for
+ * a mutation, one absent or unverifiable album must not hide its neighbours.
+ * A duplicate id cannot establish which album the activity belongs to.
+ */
+export async function readOverviewAlbums(
+  client: UpstreamClient,
+  ids: readonly number[],
+): Promise<readonly LibraryTitle[]> {
+  const titles: LibraryTitle[] = [];
+  const batchSize = 100;
+  const byId = albumTitleSchema.pick({ id: true });
+  for (let start = 0; start < ids.length; start += batchSize) {
+    const albumIds = ids.slice(start, start + batchSize);
+    const records = parseUpstream(
+      z.array(z.unknown()),
+      await client.get(albumRoute, { albumIds }),
+      albumProfile.application,
+      albumRoute,
+    );
+    const found = new Map<number, LibraryTitle | undefined>();
+    for (const record of records) {
+      const key = byId.safeParse(record);
+      if (!key.success || !albumIds.includes(key.data.id)) continue;
+      const { id } = key.data;
+      const parsed = albumTitleSchema.safeParse(record);
+      found.set(id, found.has(id) || !parsed.success ? undefined : mapAlbum(parsed.data));
+    }
+    for (const title of found.values()) {
+      if (title?.monitored !== undefined) titles.push(title);
+    }
+  }
+  return titles;
 }

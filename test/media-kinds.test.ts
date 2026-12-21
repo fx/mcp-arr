@@ -35,6 +35,7 @@ import { chooseDefaults, type SettingChoosers } from "../src/tools/media/add.js"
 import { mediaToolDefinitions } from "../src/tools/media/definitions.js";
 import { targetKey } from "../src/tools/media/downloads.js";
 import {
+  declaredKindProfiles,
   downloadKindFor,
   kindProfiles,
   kindsServedElsewhere,
@@ -469,7 +470,7 @@ describe("kind profiles", () => {
   });
 
   it("report each application's downloads as a kind that application serves", () => {
-    expect(downloadKindFor).toEqual({ sonarr: "series", radarr: "movie", lidarr: null });
+    expect(downloadKindFor).toEqual({ sonarr: "series", radarr: "movie", lidarr: "album" });
     expect(Object.keys(downloadKindFor).sort()).toEqual([...mediaApplicationIds].sort());
     expect(misplacedDownloadKinds()).toEqual([]);
     // The check the module loads under is not vacuous: swapped, both are misplaced.
@@ -659,8 +660,11 @@ describe("several kinds on one application", () => {
     expect(overviewGroups(["extra"], syntheticProfiles, syntheticDownloads)).toEqual([
       { application: "radarr", kinds: ["extra"] },
     ]);
-    // Today: one kind per application, each reporting its own downloads.
-    expect(overviewGroups(titleKinds, kindProfiles, downloadKindFor)).toEqual([
+    expect(overviewGroups(["artist", "album"], declaredKindProfiles, downloadKindFor)).toEqual([
+      { application: "lidarr", kinds: ["artist", "album"], downloads: "album" },
+    ]);
+    // Published kinds still report only their own downloads.
+    expect(overviewGroups(titleKinds, declaredKindProfiles, downloadKindFor)).toEqual([
       { application: "radarr", kinds: ["movie"], downloads: "movie" },
       { application: "sonarr", kinds: ["series"], downloads: "series" },
     ]);

@@ -3,7 +3,7 @@ import type { ApplicationAdapter } from "../../adapters/registry.js";
 import { toolErrorCodeForUpstreamKind } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError } from "./errors.js";
-import { type DeclaredKind, declaredKindProfiles, kindProfiles, type TitleKind } from "./kinds.js";
+import { type DeclaredKind, declaredKindProfiles } from "./kinds.js";
 
 export type KindAdapter =
   | {
@@ -62,8 +62,11 @@ export async function applicationAdapter(
 }
 
 /** The kinds this deployment serves, in {@link titleKinds} order. */
-export function configuredKinds(context: MediaContext, kinds: readonly TitleKind[]): TitleKind[] {
+export function configuredKinds<T extends DeclaredKind>(
+  context: MediaContext,
+  kinds: readonly T[],
+): T[] {
   return kinds.filter(
-    (kind) => context.registry.adapter(kindProfiles[kind].application) !== undefined,
+    (kind) => context.registry.adapter(declaredKindProfiles[kind].application) !== undefined,
   );
 }
