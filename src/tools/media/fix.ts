@@ -9,20 +9,23 @@ import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
   albumRefusalReason,
+  albumRestartRemediation,
   type ConfirmedImport,
   claimReasons,
   classifyDownload,
   type Download,
+  downloadConflict,
   downloadLabel,
   downloadReasons,
   groupDownloads,
   importingOthers,
   judgeDownload,
   libraryFileProblem,
+  multiEntryReason,
   pendingAction,
   queueScopeOf,
   refreshPending,
-  replacementRecovery,
+  sourceGuard,
   unansweredReplacement,
 } from "./downloads.js";
 import {
@@ -172,8 +175,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
       scope.errors.push({
         ...failure,
         recoverable: false,
-        remediation:
-          "This server will hold the album until it restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.",
+        remediation: albumRestartRemediation,
       });
     } else {
       scope.errors.push(failure);
@@ -262,15 +264,10 @@ async function replace(
   return { action: "replaced" };
 }
 
-const replacementConflict: MediaError = {
-  code: "conflict",
-  message: "An unanswered replacement is holding a download for this title.",
-  ...unansweredReplacement,
-};
-
 function refusedDownload(scope: FixScope, download: Download, reason: string): Outcome {
-  // A concurrent replacement may have lost its reply since the first read.
-  if (replacementRecovery(scope.context, download)) scope.errors.push(replacementConflict);
+  // A concurrent write may have lost its reply since the first read.
+  const conflict = downloadConflict(scope.context, download);
+  if (conflict?.error) scope.errors.push(conflict.error);
   return none(reason);
 }
 
@@ -293,6 +290,12 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
   const key = download.key;
   const attempt = claims.tryClaim(key);
   if (attempt !== "claimed") {
+    // Without a slot to re-read the download, keep any known reason
+    // it needs manual resolution. Otherwise always judge the fresh rows.
+    if (attempt === "full") {
+      const manual = multiEntryReason(download, classifyDownload(download, undefined));
+      if (manual !== undefined) return none(manual);
+    }
     return refusedDownload(scope, download, claimReasons[attempt]);
   }
 
@@ -325,7 +328,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
       others: importingOthers(context, downloads, current),
       complete: !fresh.truncated,
-      reserve: (targets) => claims.tryClaimTargets(key, targets),
+      reserve: sourceGuard(context, key, "reserve", (error) => scope.errors.push(error)),
     });
     if (judgement.state !== "stuck") {
       claims.release(key);
@@ -379,7 +382,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
  * the queue lists them, one at a time.
  *
  * The first read selects stuck downloads and any still held after an
- * unanswered replacement, even if they now appear to be making progress.
+ * unanswered write, even if they now appear to be making progress.
  * The fresh read {@link fixOne} takes under the claim decides what to do.
  */
 export function fixTitle(
@@ -444,20 +447,15 @@ export async function fixTitle(
   } catch (error) {
     return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
   }
-  const stuck: Download[] = [];
-  const retained = new Set<Download>();
-  for (const download of downloads) {
-    if (replacementRecovery(context, download)) retained.add(download);
-    else if (classifyDownload(download, undefined).state === "stuck") stuck.push(download);
-  }
-  // A process-lifetime hold cannot progress on a later call. Give it only
-  // spare result slots, keeping both actions and reports in queue order.
-  const selected = new Set([...stuck, ...retained].slice(0, maxListedEntries));
-  const considered = downloads.filter((download) => selected.has(download));
+  const candidates = downloads.filter(
+    (download) =>
+      classifyDownload(download, undefined).state === "stuck" ||
+      downloadConflict(context, download),
+  );
 
   const warnings: string[] = truncated ? [truncatedQueueWarning] : [];
   let parts: UnitParts | undefined;
-  if (label !== undefined && considered.length > 0) {
+  if (label !== undefined && candidates.length > 0) {
     try {
       parts = partsOf(await units.read(adapter.client, record));
     } catch {
@@ -472,15 +470,36 @@ export async function fixTitle(
     kind,
     mediaId: queue?.mediaId ?? record.id,
     includes: (row) => queue?.includes(row) ?? false,
-    // Even a full batch of independent work must disclose the held downloads.
-    errors: retained.size > 0 ? [replacementConflict] : [],
+    errors: [],
   };
+  // Recheck claims as we reach each download. An earlier write can acquire
+  // or release one. Check at most ten downloads under a fresh claim.
+  const considered: { download: Download; outcome: Outcome; held: boolean }[] = [];
+  let slots = maxListedEntries;
+  let remaining = 0;
+  for (const download of candidates) {
+    const conflict = downloadConflict(context, download);
+    if (conflict) {
+      considered.push({ download, outcome: none(conflict.reason), held: true });
+      if (conflict.error) scope.errors.push(conflict.error);
+    } else if (classifyDownload(download, undefined).state === "stuck") {
+      if (slots === 0) {
+        remaining++;
+        continue;
+      }
+      slots--;
+      considered.push({ download, outcome: await fixOne(scope, download), held: false });
+    }
+  }
+
+  // Give known holds only spare slots, preserving queue order and all errors.
   const outcomes: FixedDownload[] = [];
-  for (const download of considered) {
+  for (const { download, outcome, held } of considered) {
+    if (held) {
+      if (slots === 0) continue;
+      slots--;
+    }
     const episodes = downloadLabel(kind, download, parts, warnings);
-    const outcome = retained.has(download)
-      ? none(fixReasons.alreadyFixing)
-      : await fixOne(scope, download);
     outcomes.push({
       ...(resolved.title === undefined ? {} : { title: resolved.title }),
       ...(episodes === undefined ? {} : { episodes }),
@@ -491,7 +510,7 @@ export async function fixTitle(
   return {
     ...named,
     downloads: outcomes,
-    remaining: Math.max(0, stuck.length - maxListedEntries),
+    remaining,
     warnings,
     errors: distinctErrors(scope.errors),
   };

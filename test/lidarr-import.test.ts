@@ -15,13 +15,19 @@ import { submitManualImport } from "../src/adapters/import/execute.js";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { describeApplication } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
+import { createManualClock } from "../src/state/clock.js";
+import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
+import { uncertainCommandWindowMs } from "../src/tools/media/downloads.js";
+import { fixTitle } from "../src/tools/media/fix.js";
+import { readStatus } from "../src/tools/media/status.js";
 import type { ToolResult } from "../src/tools/results.js";
 import type { ActivityViewResult } from "../src/tools/schemas/activity-results.js";
 import type { LibraryViewResult } from "../src/tools/schemas/library-results.js";
 import { fixtureBody } from "./support/library.js";
+import { noMediaDefaults } from "./support/media.js";
 import {
   createTestToolContext,
   jsonResponse,
@@ -133,8 +139,14 @@ interface StubOptions {
   readonly hasFile?: (track: number) => unknown;
   /** The ordinal of a reprocess that fails, from 1. */
   readonly failReprocess?: number;
+  readonly onCommand?: () => Promise<void>;
+  readonly commandId?: number;
+  readonly onDelete?: () => Promise<void>;
+  readonly loseDelete?: boolean;
+  readonly commandList?: () => readonly Row[];
+  readonly albumIdentity?: () => Row;
   /** How the command is answered: accepted, refused, unreadable, or lost. */
-  readonly command?: "accepted" | "failed" | "unreadable" | "lost";
+  readonly command?: "accepted" | "failed" | "unreadable" | "lost" | "routeMissing";
   /** The queue the instance lists, where not the shared one. */
   readonly queue?: readonly Row[];
   /** The release the album has selected, where not 105. */
@@ -222,7 +234,11 @@ function stub(
     }
     if (init.method === "POST" && route === "command") {
       commands.push(JSON.parse(String(init.body)) as Row);
+      const id = options.commandId ?? 76 + commands.length;
+      await options.onCommand?.();
       switch (options.command ?? "accepted") {
+        case "routeMissing":
+          return jsonResponse({ message: "not found" }, 404);
         case "failed":
           return jsonResponse({ message: "the instance failed" }, 500);
         case "unreadable":
@@ -232,7 +248,7 @@ function stub(
         default:
           return jsonResponse(
             {
-              id: 77,
+              id,
               name: "ManualImport",
               status: "queued",
               message: "importing /media/example/example-download-1",
@@ -241,10 +257,22 @@ function stub(
           );
       }
     }
+    if (init.method === "DELETE" && route.startsWith("queue/")) {
+      await options.onDelete?.();
+      if (options.loseDelete) throw new TypeError("the connection was reset");
+      return jsonResponse({});
+    }
     if (init.method !== "GET") {
       return jsonResponse({ message: "not found" }, 404);
     }
     switch (route) {
+      case "command":
+        return jsonResponse(options.commandList?.() ?? []);
+      case "command/77":
+      case "command/78": {
+        const current = options.commandList?.()[route === "command/77" ? 0 : 1];
+        return current === undefined ? jsonResponse({}, 404) : jsonResponse(current);
+      }
       case "system/status":
         return jsonResponse(statuses.get("lidarr")?.body);
       case "artist":
@@ -253,9 +281,13 @@ function stub(
         return jsonResponse(artists.find((artist) => artist.id === artistId));
       case "album":
         return jsonResponse(albums);
+      case "album/65":
+        return jsonResponse({ id: 65, artistId, releases: [{ id: 205, monitored: true }] });
       case `album/${String(albumId)}`:
         return jsonResponse({
           id: albumId,
+          artistId,
+          ...options.albumIdentity?.(),
           releases: (options.releases ?? [105, 106]).map((id) => ({
             id,
             monitored:
@@ -272,7 +304,7 @@ function stub(
               const held = (options.held ?? []).includes(id);
               return {
                 id,
-                albumId,
+                albumId: query.get("albumReleaseId") === "205" ? 65 : albumId,
                 hasFile: options.hasFile === undefined ? held : options.hasFile(id),
                 trackFileId: held ? (options.trackFiles?.[id] ?? 5_000 + id) : 0,
               };
@@ -1297,7 +1329,225 @@ function references(result: Inspection): readonly string[] {
   return result.candidates.map((candidate) => candidate.reference);
 }
 
+function mediaContext(target: Stub) {
+  const { registry, state } = target.context;
+  return {
+    registry,
+    defaults: noMediaDefaults,
+    clock: state.clock,
+    titleLocks: state.titleLocks,
+    claims: state.downloadClaims,
+  };
+}
+
 describe("Lidarr album import", () => {
+  const album = { kind: "album", id: "00000000-0000-4000-8000-000000000005" } as const;
+
+  function failedDownload(): Row {
+    return { ...queueRows[0], trackedDownloadState: "downloadFailed" };
+  }
+
+  it.each(["accepted", "lost", "failed"] as const)(
+    "protects a tracked source by both identifiers during and after dispatch (%s)",
+    async (command) => {
+      const clock = createManualClock();
+      const state = createWorkflowState({ clock });
+      const queue = [failedDownload()];
+      let current: Row = { id: 77, name: "ManualImport", status: "started" };
+      let during: string | undefined;
+      const target = stub(byDownload({ "example-download-1": [row(3)] }), state, {
+        queue,
+        command,
+        commandList: () => [current],
+        onCommand: async () => {
+          during = (await fix()).downloads?.[0]?.action;
+        },
+      });
+      const fix = () => fixTitle(mediaContext(target), album);
+      const result = await importAll(target, references(await inspectDownload(target, 501)));
+      expect(result.status).toBe(command === "accepted" ? "ok" : "error");
+      expect(during).toBe("none");
+      clock.advance(uncertainCommandWindowMs);
+      for (const change of [{ id: 502 }, { downloadId: "example-download-2" }]) {
+        queue[0] = { ...failedDownload(), ...change };
+        expect((await readStatus(mediaContext(target), album)).downloads).toMatchObject([
+          { state: "importing" },
+        ]);
+        expect((await fix()).downloads).toMatchObject([{ action: "none" }]);
+      }
+      if (command === "accepted") {
+        current = { ...current, id: 78, status: "completed" };
+        expect((await fix()).downloads).toMatchObject([{ action: "none" }]);
+      }
+      expect(target.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
+      current = { ...current, id: 77, status: "completed" };
+      if (command === "lost" || command === "failed") {
+        expect(onlyOutcome(result).error).toMatchObject({
+          recoverable: false,
+          remediation: expect.stringContaining("restart"),
+        });
+        const retry = await fix();
+        expect(retry.downloads).toMatchObject([{ action: "none" }]);
+        expect(retry.errors).toMatchObject([
+          { code: "conflict", recoverable: false, remediation: expect.stringContaining("restart") },
+        ]);
+        expect(target.requests.some((r) => r.startsWith("GET command"))).toBe(false);
+      } else {
+        expect((await fix()).downloads).toMatchObject([{ action: "replaced" }]);
+        expect(state.downloadClaims.size).toBe(0);
+      }
+    },
+  );
+
+  it.each([
+    ["library", "import"],
+    ["library", "replacement"],
+    ["library", "unanswered replacement"],
+    ["tracked", "import"],
+    ["tracked", "replacement"],
+    ["tracked", "unanswered replacement"],
+  ])(
+    "guards a %s file against replacement without a common queue identity (%s first)",
+    async (source, first) => {
+      const tracked = source === "tracked";
+      const file = {
+        ...row(3, { album: 65, release: 205, tracks: [11076] }),
+        downloadId: tracked ? "example-download-2" : null,
+      };
+      const command = { id: 77, name: "ManualImport", status: "queued" };
+      let during: string | undefined;
+      const queue = [failedDownload()];
+      // A distinct download id can name the same output directory.
+      if (tracked) queue.push({ ...queueRows[3], albumId: 65, outputPath: queue[0]?.outputPath });
+      const target = stub(
+        byDownload({ [tracked ? "example-download-2" : "library"]: [file] }),
+        undefined,
+        {
+          queue,
+          commandList: () => [command],
+          onDelete: async () => {
+            if (first === "replacement") during = onlyOutcome(await run()).error?.code;
+          },
+          loseDelete: first === "unanswered replacement",
+        },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = references(
+        tracked
+          ? await inspectDownload(target, 504)
+          : inspection(
+              await call(inspect, target.context, { source: "library_context", media: artist }),
+            ),
+      );
+      const run = () => importAll(target, tokens);
+      const fix = () => fixTitle(mediaContext(target), album);
+      if (first === "import") {
+        expect((await run()).status).toBe("ok");
+        expect((await readStatus(mediaContext(target), album)).downloads).toMatchObject([
+          { remedy: "none" },
+        ]);
+        expect((await fix()).downloads).toMatchObject([{ action: "none" }]);
+        expect(target.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
+        command.status = "completed";
+        expect((await fix()).downloads).toMatchObject([{ action: "replaced" }]);
+      } else {
+        await fix();
+        if (first === "unanswered replacement") {
+          expect(onlyOutcome(await run()).error?.code).toBe("conflict");
+          queue.shift();
+          const retry = await run();
+          expect(onlyOutcome(retry).error).toMatchObject({
+            code: "conflict",
+            recoverable: false,
+            remediation: expect.stringContaining("restart"),
+          });
+          expect(target.commands).toHaveLength(0);
+        } else {
+          expect(during).toBe("conflict");
+          expect(target.commands).toHaveLength(0);
+          expect((await run()).status).toBe("ok");
+        }
+      }
+    },
+  );
+
+  it("lets independent replacements proceed together", async () => {
+    const queue = [failedDownload()];
+    let during: string | undefined;
+    const target = stub(byDownload({}), undefined, {
+      queue,
+      onDelete: async () => {
+        if (queue[0]?.id !== 501) return;
+        queue[0] = {
+          ...failedDownload(),
+          id: 502,
+          downloadId: "example-download-2",
+          outputPath: "/media/example/example-download-2",
+        };
+        during = (await fix()).downloads?.[0]?.action;
+      },
+    });
+    const fix = () => fixTitle(mediaContext(target), album);
+    expect((await fix()).downloads).toMatchObject([{ action: "replaced" }]);
+    expect(during).toBe("replaced");
+    expect(target.context.state.downloadClaims.size).toBe(0);
+  });
+
+  it("refuses a tracked import during a destructive replacement", async () => {
+    let during: string | undefined;
+    const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+      queue: [failedDownload()],
+      onDelete: async () => {
+        during = onlyOutcome(await importAll(target, tokens)).error?.code;
+      },
+    });
+    const tokens = references(await inspectDownload(target, 501));
+    expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+      { action: "replaced" },
+    ]);
+    expect(during).toBe("conflict");
+    expect(target.commands).toHaveLength(0);
+    expect(target.context.state.downloadClaims.size).toBe(0);
+  });
+
+  it.each([0, -1])(
+    "reconciles command id %i as a lost response in both tools",
+    async (commandId) => {
+      for (const explicit of [true, false]) {
+        const clock = createManualClock();
+        const state = createWorkflowState({ clock });
+        const command = { id: 77, name: "ManualImport", status: "started" };
+        const target = stub(byDownload({ "example-download-1": [row(3)] }), state, {
+          queue: [{ ...queueRows[0] }],
+          commandId,
+          commandList: () => [command],
+        });
+        if (explicit) {
+          const result = await importAll(target, references(await inspectDownload(target, 501)));
+          expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+        } else {
+          expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+            { action: "none" },
+          ]);
+        }
+        const refresh = () => readStatus(mediaContext(target), album);
+        await refresh();
+        expect(state.downloadClaims.size).toBe(1);
+        expect(target.requests.filter((r) => r.startsWith("GET command"))).toEqual([]);
+        clock.advance(uncertainCommandWindowMs);
+        await refresh();
+        expect(state.downloadClaims.size).toBe(1);
+        command.status = "completed";
+        await refresh();
+        expect(state.downloadClaims.size).toBe(0);
+        expect(target.requests.filter((r) => r.startsWith("GET command"))).toEqual([
+          "GET command",
+          "GET command",
+        ]);
+      }
+    },
+  );
+
   it.each([
     ["C:/downloads/song.flac", "C:/downloads/song.flac."],
     ["C:/downloads/song.flac", "C:/downloads/other.flac "],
@@ -1407,6 +1657,682 @@ describe("Lidarr album import", () => {
       status: "ok",
       sourceFiles: key === undefined ? undefined : [key],
     });
+  });
+
+  it.each([
+    ["explicit", "explicit"],
+    ["explicit", "media"],
+    ["media", "explicit"],
+    ["media", "media"],
+  ] as const)("reserves unkeyable %s paths across tools (%s first)", async (opaque, first) => {
+    const queue = [{ ...queueRows[0] }];
+    const command = { id: 77, name: "ManualImport", status: "started" };
+    const unc = String.raw`\\example\shared\01.flac`;
+    const linux = "/media/example/Artist - Album: Deluxe/02.flac";
+    const library = { ...row(6, { album: 65, release: 205, tracks: [11076] }), downloadId: null };
+    const target = stub(
+      byDownload({
+        library: [opaque === "explicit" ? { ...library, path: unc } : library],
+        "example-download-1": [opaque === "media" ? { ...row(3), path: linux } : row(3)],
+      }),
+      undefined,
+      { queue, commandList: () => [command] },
+    );
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const tokens = references(
+      inspection(await call(inspect, target.context, { source: "library_context", media: artist })),
+    );
+    const run = () => importAll(target, tokens);
+    const fix = () => fixTitle(mediaContext(target), album);
+    if (first === "explicit") {
+      expect((await run()).status).toBe("ok");
+      expect((await readStatus(mediaContext(target), album)).downloads).toMatchObject([
+        { remedy: "none" },
+      ]);
+      expect((await fix()).downloads).toMatchObject([{ action: "none" }]);
+    } else {
+      expect((await fix()).downloads).toMatchObject([{ action: "import_started" }]);
+      expect(onlyOutcome(await run()).error?.code).toBe("conflict");
+    }
+    expect(target.commands).toHaveLength(1);
+    command.status = "completed";
+    if (first === "explicit")
+      expect((await fix()).downloads).toMatchObject([{ action: "import_started" }]);
+    else expect((await run()).status).toBe("ok");
+    expect(target.commands).toHaveLength(2);
+    expect(JSON.stringify(target.commands)).toContain(
+      JSON.stringify(opaque === "explicit" ? unc : linux),
+    );
+  });
+
+  it.each([
+    ["explicit", "replacement", true],
+    ["explicit", "sibling", true],
+    ["media", "replacement", true],
+    ["media", "sibling", true],
+    ["explicit", "sibling", false],
+    ["media", "sibling", false],
+  ] as const)(
+    "protects a held file from a sibling %s import (%s first, file replaced: %s)",
+    async (caller, first, replacing) => {
+      const command = { id: 77, name: "ManualImport", status: "started" };
+      // Neither input path reveals where the file backing track 11076 lives.
+      // The sibling album may be moving that file as its own source.
+      const target = stub(
+        byDownload({
+          library: [{ ...row(6, { album: 65, release: 205, tracks: [11076] }), downloadId: null }],
+          "example-download-1": [row(3)],
+        }),
+        undefined,
+        {
+          queue: [{ ...queueRows[0] }],
+          commandList: () => [command],
+          held: replacing ? [11075, 11076] : [11075],
+          trackFiles: { 11075: 6000, 11076: 6000 },
+        },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const libraryTokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      const planned = await importAll(target, libraryTokens, "plan");
+      const effects = planned.mutation?.requestedEffects ?? [];
+      expect(effects.some(({ summary }) => summary.includes("track(s) 11075, 11076"))).toBe(
+        replacing,
+      );
+      expect(target.context.state.downloadClaims.size).toBe(0);
+      const tracked = references(await inspectDownload(target, 501));
+      const apply = () =>
+        call(execute, target.context, { mode: "apply", plan: planned.mutation?.plan });
+      const move = () =>
+        call(execute, target.context, { mode: "apply", candidates: tracked, importMode: "move" });
+      const sibling = async (allowed: boolean) => {
+        if (caller === "explicit") {
+          const result = await move();
+          if (allowed) expect(result.status).toBe("ok");
+          else expect(onlyOutcome(result).error?.code).toBe("conflict");
+        } else {
+          const context = mediaContext(target);
+          expect((await readStatus(context, album)).downloads).toMatchObject([
+            { remedy: allowed ? "import" : "none" },
+          ]);
+          expect((await fixTitle(context, album)).downloads).toMatchObject([
+            { action: allowed ? "import_started" : "none" },
+          ]);
+        }
+      };
+
+      if (first === "replacement") {
+        expect((await apply()).status).toBe("ok");
+        await sibling(false);
+        expect(target.commands).toHaveLength(1);
+        command.status = "completed";
+        await sibling(true);
+      } else {
+        await sibling(true);
+        if (replacing) {
+          expect(onlyOutcome(await apply()).error?.code).toBe("conflict");
+          expect(target.commands).toHaveLength(1);
+          command.status = "completed";
+        }
+        expect((await apply()).status).toBe("ok");
+      }
+      expect(target.commands).toHaveLength(2);
+    },
+  );
+
+  it.each(["lost", "missing", "mixed", "free"] as const)(
+    "offers recovery for blocked sibling imports only when capacity cannot clear (%s)",
+    async (condition) => {
+      const claims = createDownloadClaims(condition === "mixed" || condition === "free" ? 2 : 1);
+      const clock = createManualClock();
+      const target = stub(
+        byDownload({
+          "example-download-1": [row(3)],
+          library: [{ ...row(6, { album: 65, release: 205, tracks: [11076] }), downloadId: null }],
+        }),
+        { ...createWorkflowState({ clock }), downloadClaims: claims },
+        {
+          queue: [{ ...queueRows[0] }],
+          command: condition === "missing" ? "accepted" : "lost",
+        },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      await importAll(target, tokens);
+      if (condition === "mixed") claims.tryClaim("lidarr\u0000id:active");
+      const next = references(await inspectDownload(target, 501));
+      const status = await readStatus(mediaContext(target), album);
+      if (condition === "free") {
+        expect(status.warnings.join(" ")).not.toContain("restart");
+        expect(status.downloads).toMatchObject([{ remedy: "import" }]);
+        return;
+      }
+      const retry = await importAll(target, next);
+      const fixed = await fixTitle(mediaContext(target), album);
+      expect(onlyOutcome(retry).error?.code).toBe("conflict");
+      for (const text of [
+        status.warnings.join(" "),
+        onlyOutcome(retry).error?.remediation ?? "",
+        fixed.errors[0]?.remediation ?? "",
+      ]) {
+        if (condition === "mixed") expect(text).not.toContain("restart");
+        else expect(text).toMatch(condition === "missing" ? /missing.*restart/i : /restart/i);
+      }
+      expect(target.commands).toHaveLength(1);
+    },
+  );
+
+  it.each(["explicit", "media"])(
+    "reclaims capacity from a missing command alongside an unanswered import (%s)",
+    async (caller) => {
+      const claims = createDownloadClaims(2);
+      const clock = createManualClock();
+      const queue: Row[] = [{ ...queueRows[0] }];
+      const commands: Row[] = [];
+      const target = stub(
+        byDownload({
+          "example-download-1": [row(3)],
+          library: [{ ...row(6, { album: 65, release: 205, tracks: [11076] }), downloadId: null }],
+        }),
+        { ...createWorkflowState({ clock }), downloadClaims: claims },
+        { queue, commandList: () => commands },
+      );
+      const lost = () => {
+        const key = "lidarr\u0000id:unanswered";
+        expect(claims.tryClaim(key)).toBe("claimed");
+        expect(
+          claims.tryClaimTargets(key, ["lidarr\u0000other-album"], ["lidarr\u0000imports"]),
+        ).toBe(true);
+        claims.markPending(key, {
+          action: "import",
+          application: "lidarr",
+          kind: "album",
+          mediaId: artistId,
+          unitIds: [],
+          attemptedAt: clock.now(),
+        });
+      };
+      if (caller === "explicit") lost();
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      expect((await importAll(target, tokens)).status).toBe("ok");
+      if (caller === "media") lost();
+      const next = references(await inspectDownload(target, 501));
+      const context = mediaContext(target);
+      const status = () => readStatus(context, album);
+      const fix = () => fixTitle(context, album);
+      expect((await status()).warnings.join(" ")).toMatch(/missing.*restart/i);
+      for (const error of [
+        onlyOutcome(await importAll(target, next)).error,
+        (await fix()).errors[0],
+      ]) {
+        expect(error).toMatchObject({
+          code: "conflict",
+          recoverable: true,
+          remediation: expect.stringMatching(/missing.*restart/i),
+        });
+      }
+      // A replacement, unlike another import, needs both holders to settle.
+      queue[0] = failedDownload();
+      expect((await status()).warnings.join(" ")).toMatch(/unanswered.*restart/i);
+      expect((await fix()).errors[0]).toMatchObject({
+        recoverable: false,
+        remediation: expect.stringMatching(/unanswered.*restart/i),
+      });
+      expect(target.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
+      expect(target.requests.filter((r) => r === "GET command/77")).toHaveLength(1);
+      expect(target.commands).toHaveLength(1);
+      queue[0] = { ...queueRows[0] };
+      commands.push({ id: 77, name: "ManualImport", status: "completed" });
+      clock.advance(60_000);
+      if (caller === "explicit") expect((await importAll(target, next)).status).toBe("ok");
+      else expect((await fix()).downloads).toMatchObject([{ action: "import_started" }]);
+      expect(target.commands).toHaveLength(2);
+      expect(claims.size).toBe(2);
+      // The second command is now missing and also holds this download
+      // directly. Its return still cannot release the replacement.
+      queue[0] = failedDownload();
+      expect((await status()).warnings.join(" ")).toMatch(/unanswered.*restart/i);
+      expect((await fix()).errors[0]).toMatchObject({
+        recoverable: false,
+        remediation: expect.stringMatching(/unanswered.*restart/i),
+      });
+      expect(target.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
+    },
+  );
+
+  it.each(["tracked", "library"])(
+    "reserves each %s file across a remapping until the move finishes",
+    async (source) => {
+      const files = [row(1), row(2)];
+      const command = { id: 77, name: "ManualImport", status: "started" };
+      const target = stub(
+        byDownload({ [source === "tracked" ? "example-download-1" : "library"]: files }),
+        undefined,
+        {
+          commandList: () => [command],
+          answer: (sent) =>
+            redecide(files, sent).map((file, index) =>
+              sent[index]?.albumId === 65
+                ? { ...file, albumReleaseId: 205, tracks: [{ id: 11071 + index }] }
+                : file,
+            ),
+        },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const other = await libraryReference(target.context, { view: "albums", artist }, 65);
+      const original =
+        source === "tracked"
+          ? await inspectDownload(target, 501)
+          : inspection(
+              await call(inspect, target.context, { source: "library_context", media: artist }),
+            );
+      const remapped = inspection(
+        await call(inspect, target.context, {
+          source: "candidate_reprocess",
+          candidate: original.candidates[0]?.reference,
+          mapping: { album: other },
+        }),
+      );
+      const move = (result: Inspection) =>
+        call(execute, target.context, {
+          mode: "apply",
+          importMode: "move",
+          candidates: references(result),
+        });
+      expect((await move(original)).status).toBe("ok");
+      expect(onlyOutcome(await move(remapped)).error?.code).toBe("conflict");
+      expect(target.commands).toHaveLength(1);
+      command.status = "completed";
+      expect((await move(remapped)).status).toBe("ok");
+      expect(target.commands).toHaveLength(2);
+    },
+  );
+
+  it.each(["explicit", "fix"])(
+    "guards the same file across queue and library path aliases (%s first)",
+    async (first) => {
+      const library = {
+        ...row(6, { album: 65, release: 205, tracks: [11076] }),
+        path: "/media/example/old/../example-download-1/./ΟΣ.flac",
+      };
+      const target = stub(
+        byDownload({
+          "example-download-1": [{ ...row(3), path: "/media/example/example-download-1/οσ.flac" }],
+          library: [library],
+        }),
+        undefined,
+        {
+          queue: [{ ...queueRows[0] }],
+          commandList: () => [{ id: 77, name: "ManualImport", status: "started" }],
+        },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      const fix = () => fixTitle(mediaContext(target), album);
+      if (first === "explicit") {
+        expect((await importAll(target, tokens)).status).toBe("ok");
+        expect((await readStatus(mediaContext(target), album)).downloads).toMatchObject([
+          { remedy: "none" },
+        ]);
+        expect((await fix()).downloads).toMatchObject([{ action: "none" }]);
+      } else {
+        expect((await fix()).downloads).toMatchObject([{ action: "import_started" }]);
+        expect(onlyOutcome(await importAll(target, tokens)).error?.code).toBe("conflict");
+      }
+      expect(target.commands).toHaveLength(1);
+    },
+  );
+
+  it.each(["missing", "lost"])(
+    "explains a file reserved by a sibling album with a %s command reply",
+    async (reply) => {
+      const target = stub(
+        byDownload({
+          "example-download-1": [row(3)],
+          library: [
+            {
+              ...row(6, { album: 65, release: 205, tracks: [11076] }),
+              downloadId: null,
+              path: "/media/example/example-download-1/EXAMPLE-3.flac",
+            },
+          ],
+        }),
+        undefined,
+        { queue: [{ ...queueRows[0] }], command: reply === "lost" ? "lost" : "accepted" },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      expect((await importAll(target, tokens)).status).toBe(reply === "lost" ? "error" : "ok");
+      const status = await readStatus(mediaContext(target), album);
+      const result = await fixTitle(mediaContext(target), album);
+      const advice = reply === "missing" ? /missing.*restart/i : /unanswered.*restart/i;
+      expect(status.warnings.join(" ")).toMatch(advice);
+      expect(result.errors).toMatchObject([
+        {
+          code: "conflict",
+          recoverable: reply === "missing",
+          remediation: expect.stringMatching(advice),
+        },
+      ]);
+      expect(result.downloads).toMatchObject([
+        { action: "none", reason: status.downloads?.[0]?.reason },
+      ]);
+      expect(JSON.stringify([status, result])).not.toMatch(/example-download-1|EXAMPLE-3\.flac/i);
+      expect(target.commands).toHaveLength(1);
+    },
+  );
+
+  it("keeps the same source reserved through the last sibling import", async () => {
+    const files = [row(1), row(6, { album: 65, release: 205, tracks: [11076] })];
+    const commands = [77, 78].map((id) => ({ id, name: "ManualImport", status: "queued" }));
+    let resume!: () => void;
+    const both = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const target = stub(byDownload({ "example-download-1": files }), undefined, {
+      queue: [failedDownload()],
+      onCommand: async () => {
+        if (target.commands.length === 2) resume();
+        await both;
+      },
+      commandList: () => commands,
+    });
+    const [a, b] = references(await inspectDownload(target, 501));
+    const results = await Promise.all([importAll(target, [a]), importAll(target, [b])]);
+    expect(results.map((result) => result.status)).toEqual(["ok", "ok"]);
+    expect(target.commands).toHaveLength(2);
+    expect(
+      target.context.state.downloadClaims
+        .pending()
+        .map(([, claim]) => claim.commandId)
+        .sort(),
+    ).toEqual(["77", "78"]);
+    const [first, second] = commands;
+    if (!first || !second) throw new Error("Expected two commands");
+    first.status = "completed";
+    expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+      { action: "none" },
+    ]);
+    expect(target.context.state.downloadClaims.size).toBe(1);
+    second.status = "completed";
+    expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+      { action: "replaced" },
+    ]);
+    expect(target.context.state.downloadClaims.size).toBe(0);
+  });
+
+  it("keeps an unanswered replacement exclusive against an explicit import", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+      queue: [failedDownload()],
+      loseDelete: true,
+    });
+    const tokens = references(await inspectDownload(target, 501));
+    expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+      { action: "none" },
+    ]);
+    expect(onlyOutcome(await importAll(target, tokens)).error?.code).toBe("conflict");
+    expect(target.commands).toHaveLength(0);
+    expect(target.context.state.downloadClaims.size).toBe(1);
+  });
+
+  it("excludes explicit imports from an album a fix is already importing", async () => {
+    const queue = [{ ...queueRows[0] }];
+    const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+      queue,
+      commandList: () => [{ id: 77, name: "ManualImport", status: "started" }],
+    });
+    const tokens = references(await inspectDownload(target, 501));
+    expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+      { action: "import_started" },
+    ]);
+    expect(onlyOutcome(await importAll(target, tokens)).error?.code).toBe("conflict");
+    expect(target.commands).toHaveLength(1);
+    expect(target.context.state.downloadClaims.size).toBe(1);
+  });
+
+  it.each(["lost", "failed", "accepted"] as const)(
+    "explains an inaccessible library import blocking the requested album at capacity (%s)",
+    async (command) => {
+      const clock = createManualClock();
+      const claims = createDownloadClaims(1);
+      const queue: Row[] = [{ ...queueRows[0] }];
+      const commands: Row[] = [];
+      const target = stub(
+        byDownload({
+          library: [{ ...row(3), downloadId: null }],
+          "example-download-1": [row(4)],
+        }),
+        { ...createWorkflowState({ clock }), downloadClaims: claims },
+        {
+          command,
+          commandList: () => commands,
+          queue,
+        },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = async () =>
+        references(
+          inspection(
+            await call(inspect, target.context, { source: "library_context", media: artist }),
+          ),
+        );
+      const initial = await importAll(target, await tokens());
+      expect(initial.status).toBe(command === "accepted" ? "ok" : "error");
+      clock.advance(uncertainCommandWindowMs);
+      const context = mediaContext(target);
+      const status = () => readStatus(context, album);
+      const fix = () => fixTitle(context, album);
+      const advice = command === "accepted" ? /missing.*restart/i : /restart/i;
+      expect((await status()).warnings.join(" ")).toMatch(advice);
+      expect((await fix()).errors[0]?.remediation).toMatch(advice);
+      const retry = await importAll(target, await tokens());
+      expect(onlyOutcome(retry).error?.remediation).toMatch(advice);
+      queue[0] = failedDownload();
+      expect((await status()).warnings.join(" ")).toMatch(advice);
+      expect((await fix()).errors[0]?.remediation).toMatch(advice);
+      expect(target.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
+      expect(target.commands).toHaveLength(1);
+      if (command === "accepted") {
+        expect(target.requests.filter((r) => r === "GET command/77")).toHaveLength(1);
+        commands.push({ id: 77, name: "ManualImport", status: "started" });
+        clock.advance(60_000);
+        expect((await status()).warnings.join(" ")).not.toContain("restart");
+        expect((await fix()).downloads).toMatchObject([{ action: "none" }]);
+        commands[0] = { id: 77, name: "ManualImport", status: "completed" };
+        expect((await fix()).downloads).toMatchObject([{ action: "replaced" }]);
+        expect(claims.size).toBe(0);
+      } else {
+        expect(target.requests.some((r) => r.startsWith("GET command"))).toBe(false);
+        expect(claims.size).toBe(1);
+      }
+    },
+  );
+
+  it("refreshes a new capacity holder if the original album claim was released during a targeted read", async () => {
+    const claims = createDownloadClaims(1);
+    const clock = createManualClock();
+    let switched = false;
+    const target = stub(
+      byDownload({ "example-download-1": [row(3)] }),
+      { ...createWorkflowState({ clock }), downloadClaims: claims },
+      {
+        commandList: () => {
+          if (!switched) {
+            switched = true;
+            const [entry] = claims.pending();
+            if (!entry) throw new Error("expected a pending import");
+            claims.releasePending(entry[0], entry[1]);
+            const sibling = "lidarr\u0000id:other";
+            claims.tryClaim(sibling);
+            claims.markPending(sibling, { ...entry[1], commandId: "78" });
+          }
+          return [{ id: 77, name: "ManualImport", status: "completed" }];
+        },
+      },
+    );
+    const tokens = async () => references(await inspectDownload(target, 501));
+    expect((await importAll(target, await tokens())).status).toBe("ok");
+    const blocked = await importAll(target, await tokens());
+    expect(onlyOutcome(blocked).error?.remediation).toMatch(/missing.*restart/i);
+    expect(target.requests.filter((route) => route.startsWith("GET command/"))).toEqual([
+      "GET command/77",
+      "GET command/78",
+    ]);
+    expect(claims.pending().map(([, claim]) => claim.commandId)).toEqual(["78"]);
+    expect(target.commands).toHaveLength(1);
+  });
+
+  it("refreshes an unrelated import at capacity and reuses its slot only after completion", async () => {
+    const claims = createDownloadClaims(1);
+    const command = { id: 77, name: "ManualImport", status: "started" };
+    const target = stub(
+      byDownload({
+        "example-download-1": [row(3)],
+        "example-download-2": [
+          row(6, { album: 65, release: 205, tracks: [11076], download: "example-download-2" }),
+        ],
+      }),
+      { ...createWorkflowState(), downloadClaims: claims },
+      {
+        queue: [{ ...queueRows[0] }, { ...queueRows[3], albumId: 65 }],
+        commandList: () => [command],
+      },
+    );
+    const first = references(await inspectDownload(target, 501));
+    const next = references(await inspectDownload(target, 504));
+    expect((await importAll(target, first)).status).toBe("ok");
+    const reads = () => target.requests.filter((request) => request.startsWith("GET command"));
+    expect(reads()).toEqual([]);
+
+    const refused = await importAll(target, next);
+    expect(onlyOutcome(refused).error?.code).toBe("conflict");
+    expect(refused.mutation?.receipt?.state).toBe("failed");
+    expect(reads()).toEqual(["GET command/77"]);
+    expect(target.commands).toHaveLength(1);
+    expect(claims.pending().map(([, claim]) => claim.commandId)).toEqual(["77"]);
+
+    command.status = "completed";
+    expect((await importAll(target, next)).status).toBe("ok");
+    expect(reads()).toEqual(["GET command/77", "GET command/77"]);
+    expect(target.commands).toHaveLength(2);
+    expect(claims.pending().map(([, claim]) => claim.commandId)).toEqual(["78"]);
+  });
+
+  it.each([false, true])(
+    "refreshes a completed fix holding another album's source (destination also held: %s)",
+    async (alsoHeld) => {
+      const files = [row(3)];
+      const sibling = { album: 65, release: 205, tracks: [11076] };
+      const queue: Row[] = [{ ...queueRows[0] }];
+      const commands = [77, 78].map((id) => ({ id, name: "ManualImport", status: "started" }));
+      const target = stub(
+        byDownload({
+          "example-download-1": files,
+          "example-download-2": [row(6, { ...sibling, download: "example-download-2" })],
+        }),
+        undefined,
+        { queue, commandList: () => commands },
+      );
+      expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+        { action: "import_started" },
+      ]);
+      if (alsoHeld) {
+        queue.push({ ...queueRows[3], albumId: 65 });
+        const previous = references(await inspectDownload(target, 504));
+        expect((await importAll(target, previous)).status).toBe("ok");
+      }
+      files[0] = row(6, sibling);
+      queue[0] = { ...queueRows[0], albumId: 65 };
+      const next = references(await inspectDownload(target, 501));
+      expect(onlyOutcome(await importAll(target, next)).error?.code).toBe("conflict");
+      for (const command of commands) command.status = "completed";
+      const before = target.requests.length;
+      expect((await importAll(target, next)).status).toBe("ok");
+      expect(target.requests.slice(before).filter((r) => r.startsWith("GET command/"))).toEqual(
+        alsoHeld ? ["GET command/77", "GET command/78"] : ["GET command/77"],
+      );
+      expect(target.context.state.downloadClaims.size).toBe(1);
+    },
+  );
+
+  it.each([{ id: 65 }, { artistId: 18 }])(
+    "checks the reserved album and artist after waiting for a competing command (%j)",
+    async (drift) => {
+      let changed = false;
+      const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+        albumIdentity: () => (changed ? drift : {}),
+        commandList: () => {
+          changed = true;
+          return [{ id: 77, status: "completed" }];
+        },
+      });
+      const first = references(await inspectDownload(target, 501));
+      expect((await importAll(target, first)).status).toBe("ok");
+      const second = references(await inspectDownload(target, 501));
+      expect((await importAll(target, second)).status).toBe("error");
+      expect(changed).toBe(true);
+      expect(target.commands).toHaveLength(1);
+      expect(target.context.state.downloadClaims.size).toBe(0);
+    },
+  );
+
+  it("retains an unreadable import success across failed or truncated command reads and admits a new inspection after completion", async () => {
+    const clock = createManualClock();
+    const state = createWorkflowState({ clock });
+    let commands: Row[] = [{ id: 77, name: "ManualImport", status: "queued" }];
+    let answer: "unreadable" | "accepted" = "unreadable";
+    const options: StubOptions = {
+      onCommand: async () => {
+        clock.advance(uncertainCommandWindowMs);
+      },
+      get command() {
+        return answer;
+      },
+      commandList: () => commands,
+    };
+    const target = stub(byDownload({ "example-download-1": [row(3), row(4)] }), state, options);
+    const lost = await importAll(target, references(await inspectDownload(target, 501)));
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    answer = "accepted";
+    const next = references(await inspectDownload(target, 501));
+    const retry = () => importAll(target, next);
+    clock.set(clock.now() + uncertainCommandWindowMs);
+    expect(onlyOutcome(await retry()).error?.code).toBe("conflict");
+    expect(target.requests.some((r) => r.startsWith("GET command"))).toBe(false);
+    clock.advance(uncertainCommandWindowMs);
+    expect(onlyOutcome(await retry()).error?.code).toBe("conflict");
+    commands = [{ id: "invalid" }];
+    expect(onlyOutcome(await retry()).error?.code).toBe("conflict");
+    commands = Array.from({ length: defaultScanLimit + 1 }, (_, i) => ({
+      id: i + 1,
+      name: "ManualImport",
+      status: "completed",
+    }));
+    expect(onlyOutcome(await retry()).error?.code).toBe("conflict");
+    expect(target.commands).toHaveLength(1);
+    commands = [{ id: 77, name: "ManualImport", status: "failed" }];
+    expect((await retry()).status).toBe("ok");
+    expect(target.commands).toHaveLength(2);
   });
 
   it("imports the missing tracks of a partly held album without the library's own", async () => {
@@ -1706,6 +2632,22 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
+  it("rechecks the replaced file after the final reprocess and releases its reservation on drift", async () => {
+    const trackFiles = { 1071: 6000 };
+    const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, {
+      held: [1071],
+      trackFiles,
+      answer: () => {
+        if (target.reprocessed.length === 2) trackFiles[1071] = 6001;
+        return undefined;
+      },
+    });
+    const tokens = references(await inspectDownload(target, 501));
+    expect(onlyOutcome(await importAll(target, tokens)).error?.code).toBe("stale_reference");
+    expect(target.commands).toHaveLength(0);
+    expect(target.context.state.downloadClaims.size).toBe(0);
+  });
+
   it("refuses, sending nothing, an album one of whose files the scan names without a path", async () => {
     const pathless = { ...row(3), path: null, relativePath: null };
     // A name relative to the folder stands in for no path.
@@ -1833,11 +2775,35 @@ describe("Lidarr album import", () => {
 
     const failed = await importAll(target, references(scanned));
     expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(target.context.state.downloadClaims.size).toBe(0);
     expect(target.commands).toEqual([]);
 
     const retried = await importAll(target, references(scanned));
     expect(onlyOutcome(retried).status).toBe("ok");
     expect(target.commands).toHaveLength(1);
+  });
+
+  it("keeps an explicit import and its receipt after a command POST returns 404", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+      command: "routeMissing",
+      queue: [failedDownload()],
+    });
+    const tokens = references(await inspectDownload(target, 501));
+    const first = await importAll(target, tokens);
+    expect(onlyOutcome(first).error).toMatchObject({
+      code: "unexpected_response",
+      recoverable: false,
+      remediation: expect.stringContaining("restart"),
+    });
+    expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect((await importAll(target, tokens)).mutation?.receipt).toEqual(first.mutation?.receipt);
+    const fresh = references(await inspectDownload(target, 501));
+    expect(onlyOutcome(await importAll(target, fresh)).error?.code).toBe("conflict");
+    expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+      { action: "none" },
+    ]);
+    expect(target.commands).toHaveLength(1);
+    expect(target.context.state.downloadClaims.size).toBe(1);
   });
 
   for (const answer of ["failed", "unreadable", "lost"] as const) {
