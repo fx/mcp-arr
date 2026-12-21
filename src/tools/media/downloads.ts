@@ -39,6 +39,7 @@ import {
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import {
+  type BlockingClaim,
   type ClaimRefusal,
   folderTarget,
   type PendingAction,
@@ -467,6 +468,7 @@ function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileReq
  */
 export interface ImportGuard {
   readonly others: readonly Download[];
+  readonly onFileHold?: (exclusive: readonly string[], shared: readonly string[]) => void;
   /** Where status consults the claim a fix would take before judging a stuck download. */
   readonly claimRefusal?: ClaimRefusal | undefined;
   /** Only a read-only judgement may reuse a whole queue from this call. */
@@ -783,6 +785,7 @@ async function confirmAlbumImport(
   }
   const files = importFileTargets(application, validated.sourceFiles);
   if (!guard.reserve(files.exclusive, files.shared)) {
+    guard.onFileHold?.(files.exclusive, files.shared);
     return { ok: false, reason: downloadReasons.sourceInUse };
   }
   let total = 0;
@@ -1188,12 +1191,93 @@ function capacityConflict(
   );
 }
 
+// A long fix can resume past files it already found reserved. A hint only
+// defers a scan. It can never authorize a write. Keep at most one queue's
+// worth per workflow, without retaining file names or whole queue rows.
+export interface FileHold {
+  readonly key: string;
+  readonly blocker: BlockingClaim;
+  readonly retryAt: number;
+}
+const fileHolds = new WeakMap<MediaContext["claims"], Map<string, FileHold>>();
+const fileHoldIdleMs = 60 * 60 * 1000;
+
+function fileHoldKey(download: Download): string {
+  const row = download.rows[0];
+  return JSON.stringify([
+    download.key,
+    download.verbatimIdentity,
+    row?.context.queueItemId,
+    row?.context.mediaId,
+    row?.album?.id,
+    row?.evidence.status,
+    row?.evidence.trackedState,
+    row?.evidence.trackedStatus,
+  ]);
+}
+
+export function rememberFileHold(
+  { claims, clock }: MediaContext,
+  observed: FileHold[],
+  download: Download,
+  exclusive: readonly string[],
+  shared: readonly string[],
+): void {
+  // Remember just one blocker. Prefer the one that needs operator
+  // intervention. A change to that claim forces a fresh check of all files.
+  let blocker: BlockingClaim | undefined;
+  for (const holder of claims.blockingClaims(exclusive, shared)) {
+    const recovery = holder.pending && recoveryFor(holder.pending);
+    if (!blocker || recovery) blocker = holder;
+    if (recovery && !recovery.recoverable) break;
+  }
+  if (blocker) {
+    observed.push({
+      key: fileHoldKey(download),
+      blocker,
+      retryAt: clock.elapsedMs() + fileHoldIdleMs,
+    });
+  }
+}
+
+/**
+ * Publish progress only when a fix needs another batch. A completed pass
+ * forgets just the entries it used. An overlapping call could have checked
+ * different files or published newer evidence for the same download.
+ */
+export function finishFileChecks(
+  { claims, clock }: MediaContext,
+  observed: readonly FileHold[],
+  interrupted: boolean,
+): void {
+  if (!observed.length) return;
+  const holds = fileHolds.get(claims) ?? new Map<string, FileHold>();
+  const now = clock.elapsedMs();
+  for (const hold of observed) {
+    const { key, blocker } = hold;
+    const current = holds.get(key);
+    if (!interrupted || hold.retryAt <= now || !blocker.current()) {
+      if (current === hold) holds.delete(key);
+      continue;
+    }
+    // Another fix may already have published progress for this entry.
+    if (current && current !== hold && current.retryAt > now && current.blocker.current()) continue;
+    holds.delete(key);
+    if (holds.size >= defaultScanLimit) {
+      const oldest = holds.keys().next().value;
+      if (oldest !== undefined) holds.delete(oldest);
+    }
+    holds.set(key, { key, blocker, retryAt: now + fileHoldIdleMs });
+  }
+  fileHolds.set(claims, holds);
+}
+
 /**
  * Decide independently whether a download can make progress and whether
  * it needs operator intervention. Even a temporary hold can otherwise use
  * the same ten result slots on every retry.
  */
-export function downloadConflict(context: MediaContext, download: Download) {
+export function downloadConflict(context: MediaContext, download: Download, observed?: FileHold[]) {
   const { claims } = context;
   const [first] = download.rows;
   if (!first || !isMediaApplication(first.application)) return undefined;
@@ -1218,6 +1302,7 @@ export function downloadConflict(context: MediaContext, download: Download) {
   const targets = [blockedBy, ...direct];
   const shared: string[] = [];
   let album: string | undefined;
+  let file: FileHold | undefined;
   // Check the album even before the scan. Capacity and a sibling listed
   // as importing can both preempt the later album reservation.
   if (classified.remedy === "import") {
@@ -1228,14 +1313,23 @@ export function downloadConflict(context: MediaContext, download: Download) {
       targets.push(album);
     }
     shared.push(allImportFiles(application));
+    const prior = fileHolds.get(claims)?.get(fileHoldKey(download));
+    if (prior && prior.retryAt > context.clock.elapsedMs() && prior.blocker.current()) {
+      file = prior;
+    }
   }
   const held = targets.some((target) => claims.targetHeldByOther(download.key, target, shared));
-  if (!directHeld && !held && refusal !== "full") return undefined;
+  if (!directHeld && !held && !file && refusal !== "full") return undefined;
+  const other = directHeld || held ? sourceConflict(claims, targets, shared) : undefined;
+  // A reservation on the whole album could have preempted the scan.
+  // Only count a cached hold as used when it actually saved a file check.
+  if (file && !directHeld && !held && !refusal) observed?.push(file);
+  const fileError = file?.blocker.pending && recoveryFor(file.blocker.pending);
   const error =
-    sourceConflict(claims, targets, shared) ??
+    (fileError && !fileError.recoverable ? fileError : (other ?? fileError)) ??
     (refusal === "full" ? capacityConflict(claims, application) : undefined);
   if (directHeld) return { error, reason: claimReasons.held };
-  if (!held && !error) return undefined;
+  if (!held && !file && !error) return undefined;
   const reason =
     refusal === "full"
       ? claimReasons.full
@@ -1253,7 +1347,7 @@ export function sourceGuard(
   { claims }: MediaContext,
   owner: string,
   mode: "check" | "reserve",
-  report: (error: MediaError) => void,
+  onRefusal: (error: MediaError | undefined) => void,
 ): ImportGuard["reserve"] {
   return (targets, shared, blockedBy) => {
     const allowed =
@@ -1267,7 +1361,7 @@ export function sourceGuard(
         blockedBy === undefined ? targets : [...targets, blockedBy],
         shared,
       );
-      if (conflict) report(conflict);
+      onRefusal(conflict);
     }
     return allowed;
   };

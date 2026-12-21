@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { profileFor, readQueueForMedia } from "../src/adapters/activity/media.js";
 import {
   type AlbumGroupRequest,
   type AlbumMemberRequest,
@@ -20,7 +21,16 @@ import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
-import { uncertainCommandWindowMs } from "../src/tools/media/downloads.js";
+import {
+  type Download,
+  downloadConflict,
+  downloadReasons,
+  type FileHold,
+  finishFileChecks,
+  groupDownloads,
+  rememberFileHold,
+  uncertainCommandWindowMs,
+} from "../src/tools/media/downloads.js";
 import { fixTitle } from "../src/tools/media/fix.js";
 import { readStatus } from "../src/tools/media/status.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -140,6 +150,7 @@ interface StubOptions {
   /** The ordinal of a reprocess that fails, from 1. */
   readonly failReprocess?: number;
   readonly onCommand?: () => Promise<void>;
+  readonly onReprocess?: () => Promise<void>;
   readonly commandId?: number;
   readonly onDelete?: () => Promise<void>;
   readonly loseDelete?: boolean;
@@ -224,6 +235,7 @@ function stub(
     if (init.method === "POST" && route === "manualimport") {
       const sent = JSON.parse(String(init.body)) as Row[];
       reprocessed.push(sent);
+      await options.onReprocess?.();
       if (reprocessed.length === options.failReprocess) {
         return jsonResponse({ message: "the instance failed" }, 500);
       }
@@ -2041,6 +2053,294 @@ describe("Lidarr album import", () => {
       expect(target.commands).toHaveLength(1);
     },
   );
+
+  it.each(["running", "lost", "missing"] as const)(
+    "keeps a fix moving past ten files reserved by a sibling album (%s)",
+    async (reply) => {
+      const blocked = Array.from({ length: 10 }, (_, i) => ({
+        ...queueRows[0],
+        id: 600 + i,
+        downloadId: `blocked-${String(i)}`,
+      }));
+      const grouped = [730, 731].map((id) => ({
+        ...queueRows[0],
+        id,
+        downloadId: "multi",
+      }));
+      const queue: Row[] = [...blocked.slice(0, 2), ...grouped, ...blocked.slice(2)];
+      const sources: Record<string, readonly Row[]> = {
+        library: [
+          {
+            ...row(6, { album: 65, release: 205, tracks: [11076] }),
+            path: "/media/example/SHARED.flac",
+            downloadId: null,
+          },
+        ],
+        "example-download-1": [row(4)],
+      };
+      for (const { downloadId } of blocked) {
+        sources[downloadId] = [
+          { ...row(3, { download: downloadId }), path: "/media/example/shared.flac" },
+        ];
+      }
+      let first = true;
+      const target = stub(byDownload(sources), undefined, {
+        queue,
+        get command() {
+          return first && reply === "lost" ? ("lost" as const) : ("accepted" as const);
+        },
+        commandList: () =>
+          reply === "missing" ? [] : [{ id: 77, name: "ManualImport", status: "started" }],
+      });
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      expect((await importAll(target, tokens)).status).toBe(reply === "lost" ? "error" : "ok");
+      first = false;
+      const fix = () => fixTitle(mediaContext(target), album);
+      const held = { action: "none", reason: downloadReasons.sourceInUse };
+      const multiple = { action: "none", reason: downloadReasons.severalEntries };
+      const verifyRecovery = (result: Awaited<ReturnType<typeof fix>>) => {
+        if (reply === "running") expect(result.errors).toEqual([]);
+        else
+          expect(result.errors).toMatchObject([
+            {
+              code: "conflict",
+              recoverable: reply === "missing",
+              remediation: expect.stringMatching(
+                reply === "missing" ? /missing.*restart/i : /unanswered.*restart/i,
+              ),
+            },
+          ]);
+      };
+
+      // Nine ordinary refusals plus one grouped download fill the report.
+      // Recovery for the skipped file holds must still be visible.
+      const beforeFailures = queue.length;
+      queue.push(
+        ...Array.from({ length: 9 }, (_, i) => ({
+          ...queueRows[0],
+          id: 800 + i,
+          downloadId: `failed-${String(i)}`,
+          trackedDownloadState: "importFailed",
+        })),
+        { ...queueRows[0] },
+      );
+      const full = await fix();
+      expect(full.remaining).toBe(1);
+      expect(full.downloads).toMatchObject([
+        multiple,
+        ...Array.from({ length: 9 }, () => ({
+          action: "none",
+          reason: downloadReasons.importFailed,
+        })),
+      ]);
+      verifyRecovery(full);
+      expect(target.commands).toHaveLength(1);
+
+      queue.splice(beforeFailures, 9);
+      const result = await fix();
+      expect(result.remaining).toBe(0);
+      expect(result.downloads).toMatchObject([
+        held,
+        held,
+        multiple,
+        ...Array.from({ length: 6 }, () => held),
+        { action: "import_started" },
+      ]);
+      verifyRecovery(result);
+      expect(target.commands).toHaveLength(2);
+      expect(target.commands[1]).toMatchObject({ files: [{ path: row(4).path }] });
+      expect(target.requests.some((request) => request.startsWith("DELETE"))).toBe(false);
+    },
+  );
+
+  it.each([
+    "running",
+    "lost",
+    "missing",
+    "new owner",
+    "new entry",
+    "completed pass",
+    "abandoned pass",
+    "concurrent retry",
+  ] as const)(
+    "bounds fresh checks and resumes past held files on a long queue (%s)",
+    async (reply) => {
+      const queue: Row[] = [];
+      const files = (download: string) => ({
+        ...row(3, { download }),
+        path: "/media/example/shared.flac",
+      });
+      const sources: Record<string, readonly Row[]> = {
+        library: [
+          {
+            ...row(6, { album: 65, release: 205, tracks: [11076] }),
+            path: "/media/example/shared.FLAC",
+            downloadId: null,
+          },
+        ],
+        "example-download-1": [row(4)],
+      };
+      for (let i = 0; i < 42; i++) {
+        const download = `blocked-${String(i)}`;
+        queue.push({ ...queueRows[0], id: 600 + i, downloadId: download });
+        sources[download] = [files(download)];
+      }
+      queue.push({ ...queueRows[0] });
+      const commands: Row[] =
+        reply === "missing" ? [] : [{ id: 77, name: "ManualImport", status: "started" }];
+      const clock = createManualClock();
+      let lost = reply === "lost";
+      let overlap = false;
+      let concurrent: number | undefined;
+      const target = stub(byDownload(sources), createWorkflowState({ clock }), {
+        queue,
+        onReprocess: async () => {
+          if (!overlap) return;
+          overlap = false;
+          // The outer fix holds the album here. A concurrent fix cannot
+          // check any more files and must not discard the previous progress.
+          concurrent = (await fixTitle(mediaContext(target), album)).remaining;
+        },
+        get command(): "lost" | "accepted" {
+          return lost ? "lost" : "accepted";
+        },
+        commandList: () => commands,
+      });
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const tokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      expect((await importAll(target, tokens)).status).toBe(lost ? "error" : "ok");
+      lost = false;
+
+      const fix = async (remaining: number) => {
+        const before = target.requests.length;
+        const reprocessed = target.reprocessed.length;
+        const result = await fixTitle(mediaContext(target), album);
+        expect(target.reprocessed.length - reprocessed).toBeLessThanOrEqual(22);
+        expect(
+          target.requests.slice(before).filter((r) => r.startsWith("GET queue/details")).length,
+        ).toBeLessThanOrEqual(70);
+        expect(result.remaining).toBe(remaining);
+        expect(result.downloads).toHaveLength(10);
+        if (reply !== "missing" && reply !== "lost") expect(result.errors).toEqual([]);
+        else
+          expect(result.errors[0]?.remediation).toMatch(
+            reply === "lost" ? /unanswered.*restart/i : /missing.*restart/i,
+          );
+        return result;
+      };
+      await fix(23);
+      expect(target.commands).toHaveLength(1);
+      if (
+        reply === "new owner" ||
+        reply === "new entry" ||
+        reply === "completed pass" ||
+        reply === "abandoned pass"
+      ) {
+        if (reply === "new owner") {
+          const claims = target.context.state.downloadClaims;
+          const owner = claims.pending()[0]?.[0];
+          if (!owner) throw new Error("Expected an album import reservation");
+          claims.release(owner);
+          expect(claims.tryClaim(owner)).toBe("claimed");
+        } else {
+          if (reply === "new entry") queue[0] = { ...queue[0], id: 910 };
+          else if (reply === "abandoned pass") clock.advance(3_600_000);
+          else {
+            queue.splice(20);
+            await fix(0);
+            expect(target.commands).toHaveLength(1);
+          }
+          // Even with a live blocker a different entry or another pass
+          // must see the new file before acting.
+          sources["blocked-0"] = [row(3, { download: "blocked-0" })];
+        }
+        const fresh = await fix(0);
+        expect(fresh.downloads?.[0]?.action).toBe("import_started");
+        expect(target.commands[1]).toMatchObject({
+          files: [{ path: sources["blocked-0"]?.[0]?.path }],
+        });
+        return;
+      }
+      const before = target.reprocessed.length;
+      const status = await readStatus(mediaContext(target), album);
+      expect(status.downloads).toHaveLength(10);
+      expect(status.downloads?.every(({ remedy }) => remedy === "none")).toBe(true);
+      expect(target.reprocessed).toHaveLength(before);
+      if (reply === "lost" || reply === "missing") {
+        expect(status.warnings.join(" ")).toMatch(
+          reply === "lost" ? /unanswered.*restart/i : /missing.*restart/i,
+        );
+      }
+      overlap = reply === "concurrent retry";
+      await fix(3);
+      if (reply === "concurrent retry") expect(concurrent).toBe(0);
+      expect(target.commands).toHaveLength(1);
+      const last = await fix(0);
+      expect(last.downloads?.at(-1)?.action).toBe("import_started");
+      expect(target.commands).toHaveLength(2);
+      expect(target.commands[1]).toMatchObject({ files: [{ path: row(4).path }] });
+    },
+  );
+
+  it("bounds file holds to one queue per workflow and leaves newer observations intact", async () => {
+    const context = mediaContext(stub(byDownload({}), undefined, { queue: [{ ...queueRows[0] }] }));
+    const client = context.registry.adapter("lidarr")?.client;
+    if (!client) throw new Error("Expected a Lidarr adapter");
+    const rows = await readQueueForMedia(client, artistId, profileFor("lidarr"), "summary");
+    const [download] = groupDownloads(rows.items, rows.verbatimIdentities);
+    const row = download?.rows[0];
+    if (!row || !download) throw new Error("Expected one download");
+    const entry = (queueItemId: number): Download => ({
+      ...download,
+      rows: [{ ...row, context: { ...row.context, queueItemId } }],
+    });
+    const { claims } = context;
+    const owner = "lidarr\u0000sibling";
+    claims.tryClaim(owner);
+    claims.tryClaimTargets(owner, ["file"]);
+    const pass: FileHold[] = [];
+    for (let id = 1; id <= defaultScanLimit; id++) {
+      rememberFileHold(context, pass, entry(id), ["file"], []);
+    }
+    finishFileChecks(context, pass, true);
+    expect(downloadConflict(context, entry(1))).toBeDefined();
+    const next: FileHold[] = [];
+    rememberFileHold(context, next, entry(defaultScanLimit + 1), ["file"], []);
+    finishFileChecks(context, next, true);
+    expect(downloadConflict(context, entry(1))).toBeUndefined();
+    expect(downloadConflict(context, entry(2))).toBeDefined();
+    expect(downloadConflict(mediaContext(stub(byDownload({}))), entry(2))).toBeUndefined();
+    expect(downloadConflict(context, { ...entry(2), verbatimIdentity: "changed" })).toBeUndefined();
+    const older: FileHold[] = [];
+    const newer: FileHold[] = [];
+    downloadConflict(context, entry(2), older);
+    downloadConflict(context, entry(2), newer);
+    finishFileChecks(context, newer, true);
+    finishFileChecks(context, older, false);
+    expect(downloadConflict(context, entry(2))).toBeDefined();
+
+    // A slower interrupted pass must not overwrite a newer reservation
+    // seen on a fresh scan of the same entry.
+    const second = "lidarr\u0000new";
+    claims.tryClaim(second);
+    claims.tryClaimTargets(second, ["other-file"]);
+    const fresh: FileHold[] = [];
+    rememberFileHold(context, fresh, entry(1), ["other-file"], []);
+    finishFileChecks(context, fresh, true);
+    finishFileChecks(context, pass.slice(0, 1), true);
+    claims.release(owner);
+    expect(downloadConflict(context, entry(1))).toBeDefined();
+    expect(downloadConflict(context, entry(2))).toBeUndefined();
+  });
 
   it("keeps the same source reserved through the last sibling import", async () => {
     const files = [row(1), row(6, { album: 65, release: 205, tracks: [11076] })];
