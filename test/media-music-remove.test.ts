@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MediaDefaults } from "../src/config/environment.js";
+import { UpstreamError } from "../src/http/errors.js";
 import { addingParents } from "../src/state/title-locks.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { addTitle } from "../src/tools/media/add.js";
@@ -11,7 +12,7 @@ import {
   lidarrInstanceEnvironment,
   startLidarrInstance,
 } from "./support/lidarr-instance.js";
-import { createMediaContext } from "./support/media.js";
+import { createMediaContext, removeArtist } from "./support/media.js";
 
 // Recorded artist 17 and its albums 63 and 64 in Lidarr 3.1.6.5079.
 // The kinds are served internally until their public schemas are widened.
@@ -50,8 +51,8 @@ function writes() {
 }
 
 describe("artist removal", () => {
+  const definition = mediaToolDefinitions.find((tool) => tool.name === "media_remove");
   it("never describes a background deletion as files kept or deleted", () => {
-    const definition = mediaToolDefinitions.find((tool) => tool.name === "media_remove");
     const result = {
       kind: "artist",
       id: artist,
@@ -63,7 +64,7 @@ describe("artist removal", () => {
   });
 
   it("requests file deletion once and distinguishes the retry", async () => {
-    const remove = () => removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    const remove = () => removeArtist(context, artist, true);
     const [first, second] = await Promise.all([remove(), remove()]);
     expect(first).toEqual({
       kind: "artist",
@@ -78,6 +79,8 @@ describe("artist removal", () => {
     );
     expect(first.warnings[0]).toContain("new files there could be deleted");
     expect(first.warnings[0]).not.toMatch(/lidarr/iu);
+    expect(definition?.summarize(first)).toContain(first.warnings[0]);
+    expect(definition?.summarize(second)).not.toContain("background");
     expect(second).toMatchObject({
       outcome: "not_in_library",
       files_deleted: false,
@@ -109,7 +112,7 @@ describe("artist removal", () => {
 
   it("reconciles a lost delete answer without claiming the files are gone", async () => {
     lidarr.loseWriteAnswers(true);
-    const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    const result = await removeArtist(context, artist, true);
     expect(result.outcome).toBe("removed");
     expect(result.warnings).toHaveLength(1);
     expect(result.warnings[0]).toMatch(
@@ -127,7 +130,7 @@ describe("artist removal", () => {
         ? lidarr.artists().filter((row) => row.id === 17)
         : lidarr.artists(),
     );
-    const result = await removeTitle(context, { kind: "artist", id: previous, deleteFiles: true });
+    const result = await removeArtist(context, previous, true);
     expect(result.errors).toMatchObject([{ code: "conflict", recoverable: true }]);
     expect(result.outcome).toBeUndefined();
     expect(
@@ -145,7 +148,7 @@ describe("artist removal", () => {
         ? lidarr.artists().filter((row) => row.id === 18)
         : lidarr.artists(),
     );
-    const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    const result = await removeArtist(context, artist, true);
     expect(result.outcome).toBeUndefined();
     expect(result.errors).toHaveLength(1);
     expect(writes()).toMatchObject([{ route: "artist/17" }]);
@@ -164,7 +167,7 @@ describe("artist removal", () => {
           lidarr.fail({ method: "GET", route: "artist", status: 500, body: {} });
         }
       });
-      const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+      const result = await removeArtist(context, artist, true);
       expect(result.errors).toHaveLength(1);
       expect(result.outcome).toBeUndefined();
       expect(result.files_deleted).toBeUndefined();
@@ -175,12 +178,28 @@ describe("artist removal", () => {
     },
   );
 
+  it("warns about folder reuse in the remediation and summary after an unresolved timeout", async () => {
+    const client = context.registry.adapter("lidarr")?.client;
+    if (!client) throw new Error("Expected the artist source");
+    client.delete = async (path) => {
+      throw new UpstreamError("timeout", { application: "lidarr", operation: path });
+    };
+    const result = await removeArtist(context, artist, true);
+    expect(result.errors).toMatchObject([{ code: "timeout" }]);
+    const advice = result.errors[0]?.remediation;
+    expect(advice).toMatch(
+      /background.*Wait for folder deletion.*re-adding this artist or reusing the folder/u,
+    );
+    expect(advice).not.toContain("Retry once");
+    expect(definition?.summarize(result)).toContain(advice);
+  });
+
   it.each([true, false])("rechecks a 404 before reporting absence (gone %s)", async (gone) => {
     lidarr.fail({ method: "DELETE", route: "artist/17", status: 404, body: {} });
     lidarr.onRequest(({ method }) => {
       if (method === "DELETE" && gone) lidarr.answerRead("artist", () => []);
     });
-    const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    const result = await removeArtist(context, artist, true);
     expect(result.warnings).toEqual([]);
     if (gone)
       expect(result).toMatchObject({ outcome: "not_in_library", files_deleted: false, errors: [] });
@@ -197,7 +216,7 @@ describe("artist removal", () => {
           query.has("mbId") ? [] : [{ ...original, foreignArtistId: otherAlbum }],
         );
     });
-    const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    const result = await removeArtist(context, artist, true);
     expect(result.outcome).toBeUndefined();
     expect(result.warnings[0]).toMatch(/may.*background/u);
     expect(result.errors).toHaveLength(1);
@@ -205,7 +224,7 @@ describe("artist removal", () => {
 
   it("refuses a library record that names no MusicBrainz id", async () => {
     lidarr.answerRead("artist", () => [{ id: 17, artistName: "Example" }]);
-    const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    const result = await removeArtist(context, artist, true);
     expect(result.errors).toMatchObject([{ code: "unexpected_response" }]);
     expect(writes()).toEqual([]);
   });
@@ -214,7 +233,6 @@ describe("artist removal", () => {
     "duplicate metadata id",
     "duplicate local id",
     "invalid id",
-    "missing folder",
     "moved folder",
     "changed id",
   ] as const)("will not dispatch a deletion after reading a %s", async (problem) => {
@@ -229,20 +247,41 @@ describe("artist removal", () => {
           return [original, { ...original, foreignArtistId: otherAlbum }];
         case "invalid id":
           return [{ ...original, id: 0 }];
-        case "missing folder":
-          return [{ ...original, path: " " }];
         case "moved folder":
           return [{ ...original, path: "/another" }];
         case "changed id":
           return [{ ...original, id: 19 }];
       }
     });
-    const result = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    const result = await removeArtist(context, artist, true);
     expect(result.errors).toHaveLength(1);
     expect(result.outcome).toBeUndefined();
     expect(writes()).toEqual([]);
     expect(context.claims.size).toBe(0);
   });
+
+  it.each([undefined, " ", null, { invalid: true }])(
+    "requires a folder only for file deletion when both reads return %j",
+    async (path) => {
+      const original = lidarr.artists().find((row) => row.id === 17);
+      if (!original) throw new Error("Expected the recorded artist");
+      original.path = path;
+      const refused = await removeArtist(context, artist, true);
+      expect(refused.errors).toMatchObject([{ code: "unexpected_response" }]);
+      expect(lidarr.requests.filter(({ route }) => route === "artist")).toHaveLength(2);
+      expect(writes()).toEqual([]);
+      const removed = await removeArtist(context, artist, false);
+      expect(removed).toMatchObject({
+        outcome: "removed",
+        files_deleted: false,
+        warnings: [],
+        errors: [],
+      });
+      expect(writes()).toMatchObject([
+        { method: "DELETE", route: "artist/17", query: { deleteFiles: "false" } },
+      ]);
+    },
+  );
 
   it("withholds configured keys on success and after a refusal", async () => {
     const original = lidarr.artists().find((row) => row.id === 17);
@@ -255,7 +294,7 @@ describe("artist removal", () => {
       body: { message: lidarr.apiKey },
       times: 1,
     });
-    const remove = () => removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    const remove = () => removeArtist(context, artist, true);
     const refusal = await remove();
     expect(refusal.errors).toMatchObject([{ code: "upstream_rejection" }]);
     expect(refusal.warnings).toEqual([]);
@@ -271,7 +310,7 @@ describe("artist removal", () => {
       SONARR_URL: "https://example.invalid",
       SONARR_API_KEY: key,
     });
-    const failed = await removeTitle(context, { kind: "artist", id: artist, deleteFiles: true });
+    const failed = await removeArtist(context, artist, true);
     expect(failed.errors).toMatchObject([{ code: "invalid_input" }]);
     expect(JSON.stringify(failed)).not.toContain(key);
     expect(lidarr.requests).toEqual([]);
@@ -284,7 +323,7 @@ describe("artist removal", () => {
       SONARR_API_KEY: "dead\u200bBEEF",
     });
     const id = "deadbeef-0000-4000-8000-000000000005";
-    const failed = await removeTitle(context, { kind: "artist", id, deleteFiles: true });
+    const failed = await removeArtist(context, id, true);
     expect(JSON.stringify(failed)).not.toContain("deadbeef");
     expect(failed.errors).toMatchObject([{ code: "invalid_input" }]);
     expect(lidarr.requests).toEqual([]);
@@ -354,16 +393,7 @@ describe("adds and removals of one artist", () => {
       hints.push(addingParents(state.titleLocks, "album", otherAlbum));
       return run(key, action);
     };
-    const [, added] = await overlap(
-      "artist",
-      () =>
-        removeTitle(context, {
-          kind: "artist",
-          id: artist,
-          deleteFiles: false,
-        }),
-      addOther,
-    );
+    const [, added] = await overlap("artist", () => removeArtist(context, artist, false), addOther);
     expect(added.outcome).toBe("added");
     expect(hints).toEqual([[], [artist]]);
     expect(addingParents(state.titleLocks, "album", otherAlbum)).toEqual([]);
@@ -375,12 +405,7 @@ describe("adds and removals of one artist", () => {
       alignCandidate();
       const [deleted, added] = await overlap(
         "artist",
-        () =>
-          removeTitle(context, {
-            kind: "artist",
-            id: artist,
-            deleteFiles: true,
-          }),
+        () => removeArtist(context, artist, true),
         () => (kind === "album" ? addOther() : addTitle(context, { kind: "artist", id: artist })),
       );
       expect(deleted.outcome).toBe("removed");
@@ -398,11 +423,9 @@ describe("adds and removals of one artist", () => {
     lidarr.onRequest(({ route }) => {
       if (route !== "album/lookup") return;
       lidarr.onRequest(undefined);
-      return removeTitle(context, { kind: "artist", id: artist, deleteFiles: true }).then(
-        (result) => {
-          outcome = result.outcome;
-        },
-      );
+      return removeArtist(context, artist, true).then((result) => {
+        outcome = result.outcome;
+      });
     });
     const added = await addOther();
     expect(outcome).toBe("removed");
@@ -415,12 +438,7 @@ describe("adds and removals of one artist", () => {
     lidarr.loseWriteAnswers(true);
     const [deleted, added] = await overlap(
       "artist",
-      () =>
-        removeTitle(context, {
-          kind: "artist",
-          id: artist,
-          deleteFiles: true,
-        }),
+      () => removeArtist(context, artist, true),
       () => {
         lidarr.onRequest(({ method }) => {
           if (method === "DELETE")
@@ -438,7 +456,7 @@ describe("adds and removals of one artist", () => {
     alignCandidate();
     const [deleted, added] = await overlap(
       "artist",
-      () => removeTitle(context, { kind: "artist", id: artist, deleteFiles: false }),
+      () => removeArtist(context, artist, false),
       addOther,
     );
     expect(deleted.outcome).toBe("removed");

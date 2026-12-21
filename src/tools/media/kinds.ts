@@ -106,9 +106,10 @@ export interface KindIdentity<TId extends TitleId = TitleId> {
 
 /** How a kind's titles are read from the library, and which of them it holds. */
 export interface KindLibrary<TId extends TitleId = TitleId> {
-  /** The exact record, held or not. During artist removal the previous local
-   * id must not still exist under a different metadata identifier. */
-  read(client: UpstreamClient, id: TId, previousId?: number): Promise<LibraryTitle | undefined>;
+  /** On recheck, an artist's previous local id must not survive under a different metadata id. */
+  read(client: UpstreamClient, id: TId, previousId: number): Promise<LibraryTitle | undefined>;
+  /** The record a title of this kind is filed as, held or not, by its metadata identifier. */
+  read(client: UpstreamClient, id: TId): Promise<LibraryTitle | undefined>;
   /** An optional lookup that accepts merged ids for status and search only. */
   readIncludingMerged?(client: UpstreamClient, id: TId): Promise<LibraryTitle | undefined>;
   /**
@@ -668,7 +669,7 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
       ...titleRecordLibrary(record),
       // Never infer absence from incomplete identity data. A delete must
       // map the requested metadata id to precisely one local record and back.
-      read: async (client, id, previousId) => {
+      read: async (client, id, previousId?: number) => {
         const titles = await readRecordTitles(client, record);
         const wanted = metadataIdOf(id);
         const matches = titles.filter((title) => title.externalId === wanted);
