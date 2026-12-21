@@ -4,12 +4,12 @@ import type { ChildAddParent } from "../media-application.js";
 import type { AddMediaRequest, LookupCandidate, UpstreamResource } from "./changes.js";
 import { lidarrRoutes } from "./lidarr.js";
 import { canonicalMetadataId, type MediaApplication, type MetadataId } from "./model.js";
-import { parseUpstream, upstreamId } from "./parse.js";
+import { parseUpstream, upstreamId, verbatim } from "./parse.js";
 
 /**
  * The Lidarr library writes that have no Sonarr or Radarr shape to share: the
- * monitoring of several albums, set in one request, and an album added on its
- * own, with its artist nested in the request.
+ * monitoring of several albums, bulk track-file deletion, and an album added
+ * on its own, with its artist nested in the request.
  *
  * Nothing here decides whether a write may run. The tool layer has already
  * read every album, decided whether an album's artist is in the library, and
@@ -20,6 +20,7 @@ import { parseUpstream, upstreamId } from "./parse.js";
 export const lidarrWriteRoutes = {
   /** Sets the monitoring of several albums in one request. */
   albumMonitor: "album/monitor",
+  trackFileBulk: "trackfile/bulk",
 } as const;
 
 const albumRecordSchema = z.looseObject({ id: upstreamId, monitored: z.boolean() });
@@ -184,4 +185,54 @@ export async function findAlbum(
     }
   }
   return undefined;
+}
+
+const positiveId = upstreamId.positive();
+const uniqueIds = (ids: readonly number[]) => new Set(ids).size === ids.length;
+const deletionFile = z.object({
+  id: positiveId,
+  albumId: positiveId,
+  artistId: positiveId,
+  path: z.string().refine((path) => verbatim(path) !== undefined),
+});
+
+/**
+ * An instance may return files of other albums despite the filter. Check ids
+ * across the entire response before narrowing it, since a repeated id could
+ * otherwise name both a selected file and one we must never delete. A file of
+ * the requested album credited to another artist invalidates the whole read.
+ */
+export async function readAlbumTrackFiles(
+  client: UpstreamClient,
+  application: MediaApplication,
+  albumId: number,
+  artistId: number,
+): Promise<readonly { readonly id: number; readonly path: string }[]> {
+  const route = lidarrRoutes.trackFile;
+  parseUpstream(z.tuple([positiveId, positiveId]), [albumId, artistId], application, route);
+  const body = await client.get(route, { albumId });
+  const listing = z
+    .array(deletionFile)
+    .refine((files) => uniqueIds(files.map((file) => file.id)))
+    .refine((files) =>
+      files.every((file) => file.albumId !== albumId || file.artistId === artistId),
+    );
+  const files = parseUpstream(listing, body, application, route);
+  return files.filter((file) => file.albumId === albumId).map(({ id, path }) => ({ id, path }));
+}
+
+/** Lidarr deletes the selected files synchronously before answering. */
+export async function deleteTrackFiles(
+  client: UpstreamClient,
+  ids: readonly number[],
+): Promise<void> {
+  const selected = parseUpstream(
+    z.array(positiveId).refine(uniqueIds),
+    ids,
+    "lidarr",
+    lidarrRoutes.trackFile,
+  );
+  if (selected.length > 0) {
+    await client.delete(lidarrWriteRoutes.trackFileBulk, undefined, { trackFileIds: selected });
+  }
 }
