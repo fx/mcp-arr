@@ -246,8 +246,8 @@ export interface TitleWrite {
   reserveDeletion(deletion: FileDeletion): boolean;
   /** Cancel just this request after a confirmed refusal, even in a batch. */
   cancelDeletion(deletion: FileDeletion): void;
-  /** Probe one record only. The final reservation also checks parents and paths. */
-  overlapsFileDeletion(key: string): boolean;
+  /** Probe one record, or any deletion for an import whose source can be anywhere. */
+  overlapsFileDeletion(key?: string): boolean;
   /** The metadata source and the library can file one child under different parents. */
   rememberParent(key: string, parentId: string): void;
 }
@@ -313,7 +313,7 @@ function rememberOverlap(other: ActiveWrite, finished: ActiveWrite): void {
   }
 }
 
-/** Wrap one add or a deletion batch, including the initial lookup and all claim attempts. */
+/** Wrap an add, import or deletion batch, including the initial lookup and all claim attempts. */
 export async function withTitleWrite<T>(
   locks: TitleLocks,
   action: (write: TitleWrite) => Promise<T>,
@@ -342,7 +342,7 @@ export async function withTitleWrite<T>(
     overlapsFileDeletion(key) {
       if (write.completedDeletions.length >= historyLimit) return true;
       for (const deletion of overlappingDeletions()) {
-        if ((deletion.albumKey ?? deletion.artistKey) === key) return true;
+        if (key === undefined || (deletion.albumKey ?? deletion.artistKey) === key) return true;
       }
       return false;
     },

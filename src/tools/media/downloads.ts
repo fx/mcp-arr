@@ -1015,7 +1015,10 @@ function entryTarget(application: string, queueItemId: number): string {
  * queue entries and download ids can still refer to the same files. Each
  * side shares a marker with its peers and checks the opposite one first.
  */
-export function sourceBarriers(application: MediaApplication, action: PendingAction) {
+export function sourceBarriers(
+  application: ApplicationAdapter["application"],
+  action: PendingAction,
+) {
   const imports = `${application}\u0000imports`;
   const replacements = `${application}\u0000replacements`;
   return action === "import"
@@ -1060,10 +1063,16 @@ export function importFileTargets(
     : { exclusive: files.map((digest) => `${application}\u0000file:${digest}`), shared: [marker] };
 }
 
-export const albumRestartRemediation =
-  "An unanswered album import holds its album and files and blocks replacements and destructive queue deletions until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";
+export const importDeletionAdvice =
+  "Wait for file deletion to finish and check the source and destination before retrying the import.";
 
-type PendingContext = Pick<MediaContext, "claims" | "clock">;
+export const albumRestartRemediation =
+  "An unanswered album import holds its album and files and blocks replacements, destructive queue deletions and removals of artists or albums with their files until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";
+
+type PendingContext = Pick<MediaContext, "claims" | "clock"> & {
+  /** A deletion batch checks a pending outcome only once per validation. */
+  readonly checked?: WeakSet<PendingOutcome>;
+};
 
 /** Acquire the owner and all source markers together, without yielding. */
 function claimSources(
@@ -1137,6 +1146,29 @@ export function hasReplacementReply(error: unknown): boolean {
   );
 }
 
+/**
+ * A record deletion excludes imports into that album or artist. If it
+ * requests file deletion, it must also exclude every import source, even
+ * one filed under a different artist. Share the replacement barrier so
+ * independent deletions can still proceed in the same batch.
+ */
+export function reserveLibraryRemoval(
+  context: PendingContext,
+  adapter: ApplicationAdapter,
+  target: string,
+  deleteFiles: boolean,
+) {
+  const barriers = deleteFiles ? sourceBarriers(adapter.application, "replace") : undefined;
+  return reserveImportTarget(
+    context,
+    adapter,
+    target,
+    barriers ? [barriers.shared] : [],
+    [],
+    barriers?.blockedBy,
+  );
+}
+
 export const unansweredReplacement = {
   recoverable: false,
   remediation:
@@ -1165,7 +1197,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
     return {
       code: "conflict",
       message:
-        "An album import still holds its files and blocks replacements and destructive queue deletions because its command record is missing.",
+        "An album import still holds its files and blocks replacements, destructive queue deletions and removals of artists or albums with their files because its command record is missing.",
       recoverable: true,
       remediation:
         "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can start another import before restarting this server.",
@@ -1181,7 +1213,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
     return {
       code: "conflict",
       message:
-        "An unanswered album import holds its files and blocks replacements and destructive queue deletions.",
+        "An unanswered album import holds its files and blocks replacements, destructive queue deletions and removals of artists or albums with their files.",
       recoverable: false,
       remediation: albumRestartRemediation,
     };
@@ -1761,9 +1793,11 @@ export async function refreshPending(
   target?: string | readonly string[],
   shared?: readonly string[],
 ): Promise<void> {
-  const pending = context.claims
-    .pending(target, shared)
-    .filter(([, claimed]) => claimed.application === adapter.application);
+  const pending = context.claims.pending(target, shared).filter(([, claimed]) => {
+    if (claimed.application !== adapter.application || context.checked?.has(claimed)) return false;
+    context.checked?.add(claimed);
+    return true;
+  });
   // Every claim here is one application's, so one read of its whole queue,
   // taken when first asked for, answers every absence check of this refresh.
   let whole: Promise<QueueSnapshot> | undefined;

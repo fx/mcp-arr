@@ -150,6 +150,8 @@ interface StubOptions {
   readonly hasFile?: (track: number) => unknown;
   /** The ordinal of a reprocess that fails, from 1. */
   readonly failReprocess?: number;
+  readonly onValidation?: () => Promise<void>;
+  readonly artistDelete?: () => Promise<Response>;
   readonly onCommand?: () => Promise<void>;
   readonly onReprocess?: () => Promise<void>;
   readonly commandId?: number;
@@ -279,6 +281,9 @@ function stub(
       if (options.unreadableDelete) return new Response("{", { status: 200 });
       return jsonResponse({}, options.deleteStatus);
     }
+    if (init.method === "DELETE" && route === "artist/17" && options.artistDelete) {
+      return options.artistDelete();
+    }
     if (init.method !== "GET") {
       return jsonResponse({ message: "not found" }, 404);
     }
@@ -297,6 +302,7 @@ function stub(
       case `artist/${String(artistId)}`:
         return jsonResponse(artists.find((artist) => artist.id === artistId));
       case "album":
+        await options.onValidation?.();
         return jsonResponse(albums);
       case "album/65":
         return jsonResponse({ id: 65, artistId, releases: [{ id: 205, monitored: true }] });
@@ -350,6 +356,7 @@ function stub(
           ),
         );
       case "manualimport":
+        await options.onValidation?.();
         scans.push(Object.fromEntries(query));
         return jsonResponse(scan(query));
       default:
@@ -1359,6 +1366,95 @@ function mediaContext(target: Stub) {
 
 describe("Lidarr album import", () => {
   const album = { kind: "album", id: "00000000-0000-4000-8000-000000000005" } as const;
+
+  async function artistDeletion(target: Stub) {
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const tool = findToolDefinition("arr_library_change") as ToolDefinition;
+    return () =>
+      tool.handle(
+        target.context,
+        tool.inputSchema.parse({
+          intent: "delete_media",
+          mode: "apply",
+          items: [artist],
+          deleteFiles: true,
+          addImportListExclusion: false,
+        }),
+      );
+  }
+
+  describe.each(["explicit", "fix"])("artist deletion during import (%s)", (caller) => {
+    it.each([200, 500, 400])(
+      "remembers a deletion that finished during validation unless refused (HTTP %s)",
+      async (status) => {
+        let during: (() => Promise<void>) | undefined;
+        let receipt: string | undefined;
+        const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+          queue: [{ ...queueRows[0] }],
+          onValidation: async () => during?.(),
+          artistDelete: async () => jsonResponse({}, status),
+        });
+        const remove = await artistDeletion(target);
+        const tokens = references(await inspectDownload(target, 501));
+        during = async () => {
+          during = undefined;
+          receipt = (await remove()).mutation?.receipt?.state;
+        };
+        const run = async () =>
+          caller === "explicit"
+            ? onlyOutcome(await importAll(target, tokens)).error?.remediation
+            : (await fixTitle(mediaContext(target), album)).downloads?.[0]?.reason;
+        const result = await run();
+        expect(receipt).toBe(
+          status === 200 ? "succeeded" : status === 400 ? "failed" : "outcome_unknown",
+        );
+        if (status !== 400) {
+          expect(target.commands).toHaveLength(0);
+          expect(result).toMatch(/deletion/i);
+          expect(target.context.state.downloadClaims.size).toBe(0);
+          // A fresh call can proceed after the operator has checked the files.
+          await run();
+        }
+        expect(target.commands).toHaveLength(1);
+      },
+    );
+
+    it.each(["accepted", "lost"] as const)(
+      "refuses deletion at dispatch and while the command remains pending (%s)",
+      async (command) => {
+        let during: string | undefined;
+        let status = "started";
+        const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+          command,
+          queue: [{ ...queueRows[0] }],
+          artistDelete: async () => jsonResponse({}),
+          onCommand: async () => {
+            during = onlyOutcome(await remove()).error?.code;
+          },
+          commandList: () => [{ id: 77, name: "ManualImport", status }],
+        });
+        const remove = await artistDeletion(target);
+        if (caller === "explicit")
+          await importAll(target, references(await inspectDownload(target, 501)));
+        else await fixTitle(mediaContext(target), album);
+        expect(during).toBe("conflict");
+        const pending = onlyOutcome(await remove()).error;
+        expect(pending?.code).toBe("conflict");
+        expect(target.requests.some((request) => request.startsWith("DELETE"))).toBe(false);
+        expect(target.context.state.downloadClaims.size).toBe(1);
+        if (command === "lost") {
+          expect(pending).toMatchObject({
+            recoverable: false,
+            remediation: expect.stringContaining("restart"),
+          });
+        } else {
+          status = "completed";
+          expect((await remove()).status).toBe("ok");
+          expect(target.context.state.downloadClaims.size).toBe(0);
+        }
+      },
+    );
+  });
 
   function failedDownload(): Row {
     return { ...queueRows[0], trackedDownloadState: "downloadFailed" };

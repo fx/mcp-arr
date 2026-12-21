@@ -87,6 +87,7 @@ import {
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError, UpstreamError } from "../http/errors.js";
 import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
+import { folderTarget, type PendingOutcome } from "../state/download-claims.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { type FileDeletion, titleLockKey } from "../state/title-locks.js";
 import {
@@ -96,6 +97,8 @@ import {
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
+import { reserveLibraryRemoval } from "./media/downloads.js";
+import { declaredKindProfiles } from "./media/kinds.js";
 import type {
   ClaimReader,
   OperationHandler,
@@ -215,6 +218,8 @@ interface ItemsContext {
  * that name the same resource share one request and report its one outcome.
  */
 interface PendingRequest {
+  /** Reservation contention is transient and never part of a plan's read set. */
+  readonly importConflict?: ToolError | undefined;
   readonly deletion?: FileDeletion | undefined;
   readonly reuseWarning?: string | undefined;
   readonly path: string;
@@ -2013,6 +2018,8 @@ async function readDeletePreconditions(
   // Only writes under the per-artist claim participate in the add guard.
   const guardAdds = unconfirmedFiles && profile.pendingAddOptions;
   if (guardAdds) invocation.titleWrite?.beginDeletionRead();
+  const reservations = new Map<string, ToolError | undefined>();
+  const checkedImports = new WeakSet<PendingOutcome>();
   // Different references can name the same resource. Every read must
   // establish the same target for their one deletion, even in plan mode.
   const guardedReads = new Map<string, { attempted: number; targets: object[] }>();
@@ -2050,6 +2057,39 @@ async function readDeletePreconditions(
     }
 
     const resourcePath = recordResourcePath(checked.value, identity.value.id);
+    // Refresh pending imports before reading what the deletion would take.
+    // Each distinct record stays reserved until this claim attempt ends.
+    if (
+      profile.importUnit === "album" &&
+      invocation.mode === "apply" &&
+      !reservations.has(resourcePath)
+    ) {
+      const { clock, downloadClaims: claims } = invocation.state;
+      const target = child
+        ? declaredKindProfiles.album.units.claimKey(identity.value.id)
+        : folderTarget(application, identity.value.id);
+      const held =
+        invocation.onRelease &&
+        (await reserveLibraryRemoval(
+          { clock, claims, checked: checkedImports },
+          invocation.adapter,
+          target,
+          choices.deleteFiles,
+        ));
+      if (held?.ok) {
+        invocation.onRelease?.(() => claims.release(held.owner));
+        reservations.set(resourcePath, undefined);
+      } else {
+        reservations.set(resourcePath, {
+          ...conflict(
+            invocation,
+            "the record or files could not be reserved for deletion, so nothing was sent for this record",
+            "Wait for competing writes and imports to finish before retrying the deletion.",
+          ),
+          ...held?.error,
+        });
+      }
+    }
     if (guardAdds) {
       const reads = guardedReads.get(resourcePath) ?? { attempted: 0, targets: [] };
       reads.attempted += 1;
@@ -2156,6 +2196,7 @@ async function readDeletePreconditions(
       requests.set(resourcePath, {
         path: resourcePath,
         deletion,
+        importConflict: reservations.get(resourcePath),
         reuseWarning,
         send: (client) =>
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),
@@ -3399,6 +3440,10 @@ async function applyRequests(
 
   const uncertain = new Map<string, string>();
   for (const request of context.requests) {
+    if (request.importConflict) {
+      failures.set(request.path, request.importConflict);
+      continue;
+    }
     const deletion = request.deletion;
     if (deletion !== undefined && !invocation.titleWrite?.reserveDeletion(deletion)) {
       failures.set(
