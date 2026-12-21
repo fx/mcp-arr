@@ -465,23 +465,23 @@ describe("music write reservations", () => {
     await withTitleWrite(locks, async (importing) => {
       await withTitleWrite(locks, async (remove) => {
         remove.noteRecordDeletion("album:64");
-        expect(importing.overlapsRecordDeletion("artist:17", "album:64")).toBe(true);
+        expect(importing.overlapsRecordDeletion("imports", "album:64")).toBe(true);
       });
-      expect(importing.overlapsRecordDeletion("artist:17", "album:64")).toBe(true);
-      expect(importing.overlapsRecordDeletion("artist:17", "album:63")).toBe(false);
+      expect(importing.overlapsRecordDeletion("imports", "album:64")).toBe(true);
+      expect(importing.overlapsRecordDeletion("imports", "album:63")).toBe(false);
       await withTitleWrite(locks, async (later) => {
-        expect(later.overlapsRecordDeletion("artist:17", "album:64")).toBe(false);
+        expect(later.overlapsRecordDeletion("imports", "album:64")).toBe(false);
       });
       for (let id = 100; id < 200; id++) {
         await withTitleWrite(locks, async (remove) => {
-          remove.noteRecordDeletion(`artist:${id}`);
+          remove.noteRecordDeletion(`album:${id}`);
         });
       }
-      expect(importing.overlapsRecordDeletion("artist:17", "album:63")).toBe(true);
+      expect(importing.overlapsRecordDeletion("imports", "album:63")).toBe(true);
       expect(importing.overlapsFileDeletion()).toBe(false);
     });
     await withTitleWrite(locks, async (later) => {
-      expect(later.overlapsRecordDeletion("artist:17", "album:64")).toBe(false);
+      expect(later.overlapsRecordDeletion("imports", "album:64")).toBe(false);
     });
   });
 

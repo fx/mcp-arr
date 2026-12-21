@@ -283,7 +283,7 @@ function stub(
     }
     if (
       init.method === "DELETE" &&
-      ["artist/17", "album/64", "album/65"].includes(route) &&
+      ["artist/17", "artist/18", "album/64", "album/65"].includes(route) &&
       options.recordDelete
     ) {
       return options.recordDelete();
@@ -303,6 +303,8 @@ function stub(
         return jsonResponse(statuses.get("lidarr")?.body);
       case "artist":
         return jsonResponse(artists);
+      case "artist/18":
+        return jsonResponse(artists.find((artist) => artist.id === 18));
       case `artist/${String(artistId)}`:
         return jsonResponse(artists.find((artist) => artist.id === artistId));
       case "album":
@@ -1378,9 +1380,13 @@ describe("Lidarr album import", () => {
     target: Stub,
     kind: string,
     deleteFiles: boolean,
-    selected = albumId,
+    selected = kind === "artist" ? artistId : albumId,
   ) {
-    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const artist = await libraryReference(
+      target.context,
+      { view: "artists" },
+      kind === "artist" ? selected : artistId,
+    );
     const record =
       kind === "artist"
         ? artist
@@ -1399,14 +1405,18 @@ describe("Lidarr album import", () => {
       );
   }
 
-  const removals = ["artist", "album"].flatMap((kind) =>
-    [true, false].flatMap((deleteFiles) =>
-      ["explicit", "fix"].map((caller) => ({ kind, deleteFiles, caller })),
-    ),
-  );
+  // The import validated under artist 17. Artist 18 can acquire that
+  // album after validation and before the queued command finishes.
+  const removals = [
+    { kind: "artist", selected: artistId, deleteFiles: true },
+    { kind: "artist", selected: artistId, deleteFiles: false },
+    { kind: "artist", selected: 18, deleteFiles: false },
+    { kind: "album", selected: albumId, deleteFiles: true },
+    { kind: "album", selected: albumId, deleteFiles: false },
+  ].flatMap((removal) => ["explicit", "fix"].map((caller) => ({ ...removal, caller })));
   describe.each(removals)(
-    "$kind deletion during import ($caller, deleteFiles: $deleteFiles)",
-    ({ caller, kind, deleteFiles }) => {
+    "$kind $selected deletion during import ($caller, deleteFiles: $deleteFiles)",
+    ({ caller, kind, selected, deleteFiles }) => {
       it.each([200, 500, 400])(
         "remembers a deletion that finished during validation unless refused (HTTP %s)",
         async (status) => {
@@ -1417,7 +1427,7 @@ describe("Lidarr album import", () => {
             onValidation: async () => during?.(),
             recordDelete: async () => jsonResponse({}, status),
           });
-          const remove = await recordDeletion(target, kind, deleteFiles);
+          const remove = await recordDeletion(target, kind, deleteFiles, selected);
           const tokens = references(await inspectDownload(target, 501));
           during = async () => {
             during = undefined;
@@ -1454,7 +1464,7 @@ describe("Lidarr album import", () => {
             return jsonResponse({});
           },
         });
-        const remove = await recordDeletion(target, kind, deleteFiles);
+        const remove = await recordDeletion(target, kind, deleteFiles, selected);
         const tokens = references(await inspectDownload(target, 501));
         expect((await remove()).status).toBe("ok");
         expect(blocked).toBe(caller === "explicit" ? "conflict" : "none");
@@ -1492,7 +1502,7 @@ describe("Lidarr album import", () => {
               return jsonResponse({}, status);
             },
           });
-          const remove = await recordDeletion(target, kind, deleteFiles);
+          const remove = await recordDeletion(target, kind, deleteFiles, selected);
           const tokens = references(await inspectDownload(target, 501));
           await remove();
           resume();
@@ -1507,16 +1517,19 @@ describe("Lidarr album import", () => {
         async (command) => {
           let during: string | undefined;
           let status = "started";
+          let parent = artistId;
           const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
             command,
+            albumIdentity: () => ({ artistId: parent }),
             queue: [{ ...queueRows[0] }],
             recordDelete: async () => jsonResponse({}),
             onCommand: async () => {
+              if (kind === "artist") parent = selected;
               during = onlyOutcome(await remove()).error?.code;
             },
             commandList: () => [{ id: 77, name: "ManualImport", status }],
           });
-          const remove = await recordDeletion(target, kind, deleteFiles);
+          const remove = await recordDeletion(target, kind, deleteFiles, selected);
           if (caller === "explicit")
             await importAll(target, references(await inspectDownload(target, 501)));
           else await fixTitle(mediaContext(target), album);
@@ -1526,6 +1539,7 @@ describe("Lidarr album import", () => {
           expect(target.requests.some((request) => request.startsWith("DELETE"))).toBe(false);
           expect(target.context.state.downloadClaims.size).toBe(1);
           if (command === "lost") {
+            expect(pending?.remediation).toContain("all artist removals");
             expect(pending).toMatchObject({
               recoverable: false,
               remediation: expect.stringContaining("restart"),

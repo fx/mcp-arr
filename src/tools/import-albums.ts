@@ -575,12 +575,7 @@ export const albumImportHandler = async (
   const { owner } = reservation;
   // The source barrier now excludes new file deletions. A prior one can
   // still be running in the background even after its DELETE answered.
-  const advice = importDeletionAdvice(
-    invocation.titleWrite,
-    application,
-    album.mediaId,
-    album.albumId,
-  );
+  const advice = importDeletionAdvice(invocation.titleWrite, application, album.albumId);
   if (advice) {
     claims.release(owner);
     return {

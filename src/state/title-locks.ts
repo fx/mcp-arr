@@ -246,10 +246,10 @@ export interface TitleWrite {
   reserveDeletion(deletion: FileDeletion): boolean;
   /** Cancel just this request after a confirmed refusal, even in a batch. */
   cancelDeletion(deletion: FileDeletion): void;
-  /** Record a successful or uncertain record-only DELETE while its local target is held. */
+  /** Record a successful or uncertain record-only DELETE while its reservation is held. */
   noteRecordDeletion(target: string): void;
-  /** Check the local artist and album targets after reserving them for an import. */
-  overlapsRecordDeletion(artist: string, album: string): boolean;
+  /** Check both the application-wide import barrier and the particular album. */
+  overlapsRecordDeletion(allImports: string, album: string): boolean;
   /** Probe one record, or any deletion for an import whose source can be anywhere. */
   overlapsFileDeletion(key?: string): boolean;
   /** The metadata source and the library can file one child under different parents. */
@@ -357,8 +357,8 @@ export async function withTitleWrite<T>(
       // At most one target per record in this call's bounded selection.
       write.removedRecords.add(target);
     },
-    overlapsRecordDeletion(artist, album) {
-      const matches = (records: Set<string>) => records.has(artist) || records.has(album);
+    overlapsRecordDeletion(allImports, album) {
+      const matches = (records: Set<string>) => records.has(allImports) || records.has(album);
       if (write.overlappingRecords.size >= historyLimit || matches(write.overlappingRecords))
         return true;
       for (const other of writes) {

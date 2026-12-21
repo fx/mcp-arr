@@ -97,7 +97,7 @@ import {
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
-import { reserveLibraryRemoval } from "./media/downloads.js";
+import { reserveLibraryRemoval, sourceBarriers } from "./media/downloads.js";
 import { declaredKindProfiles } from "./media/kinds.js";
 import type {
   ClaimReader,
@@ -2064,6 +2064,9 @@ async function readDeletePreconditions(
         : child
           ? declaredKindProfiles.album.units.claimKey(identity.value.id)
           : folderTarget(application, identity.value.id);
+    // An album can move to another artist after the import's last read.
+    // Even an artist deletion that keeps files can remove that album.
+    const excludeAllImports = !child || choices.deleteFiles;
     // Refresh pending imports before reading what the deletion would take.
     // Each distinct record stays reserved until this claim attempt ends.
     if (target !== undefined && invocation.mode === "apply" && !reservations.has(resourcePath)) {
@@ -2074,7 +2077,7 @@ async function readDeletePreconditions(
           { clock, claims, checked: checkedImports },
           invocation.adapter,
           target,
-          choices.deleteFiles,
+          excludeAllImports,
         ));
       if (held?.ok) {
         invocation.onRelease?.(() => claims.release(held.owner));
@@ -2199,7 +2202,12 @@ async function readDeletePreconditions(
         path: resourcePath,
         deletion,
         importConflict: reservations.get(resourcePath),
-        recordDeletion: choices.deleteFiles ? undefined : target,
+        recordDeletion:
+          choices.deleteFiles || target === undefined
+            ? undefined
+            : excludeAllImports
+              ? sourceBarriers(application, "import").shared
+              : target,
         reuseWarning,
         send: (client) =>
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),

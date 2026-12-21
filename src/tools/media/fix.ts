@@ -370,12 +370,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
       // The source is now reserved. Check even deletions that answered
       // during the title or queue read, before we took the reservation.
       if ("album" in judgement) {
-        const advice = importDeletionAdvice(
-          scope.write,
-          application,
-          mediaId,
-          judgement.album.albumId,
-        );
+        const advice = importDeletionAdvice(scope.write, application, judgement.album.albumId);
         if (advice) {
           claims.release(key);
           return none(advice);

@@ -1067,7 +1067,6 @@ export function importFileTargets(
 export function importDeletionAdvice(
   write: TitleWrite | undefined,
   application: MediaApplication,
-  mediaId: number,
   albumId: number,
 ): string | undefined {
   if (write?.overlapsFileDeletion()) {
@@ -1075,7 +1074,7 @@ export function importDeletionAdvice(
   }
   if (
     write?.overlapsRecordDeletion(
-      folderTarget(application, mediaId),
+      sourceBarriers(application, "import").shared,
       declaredKindProfiles.album.units.claimKey(albumId),
     )
   ) {
@@ -1084,8 +1083,10 @@ export function importDeletionAdvice(
   return undefined;
 }
 
-export const albumRestartRemediation =
-  "An unanswered album import holds its album and files and blocks replacements, destructive queue deletions and removals of artists or albums with their files until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";
+const blockedChanges =
+  "replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files";
+
+export const albumRestartRemediation = `An unanswered album import holds its album and files and blocks ${blockedChanges} until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.`;
 
 type PendingContext = Pick<MediaContext, "claims" | "clock"> & {
   /** A deletion batch checks a pending outcome only once per validation. */
@@ -1165,18 +1166,18 @@ export function hasReplacementReply(error: unknown): boolean {
 }
 
 /**
- * A record deletion excludes imports into that album or artist. If it
- * requests file deletion, it must also exclude every import source, even
- * one filed under a different artist. Share the replacement barrier so
- * independent deletions can still proceed in the same batch.
+ * All artist deletions and any request to delete files must exclude all
+ * imports. Album membership can change and an import source can be anywhere.
+ * Share the replacement barrier so independent deletions can still proceed
+ * in the same batch.
  */
 export function reserveLibraryRemoval(
   context: PendingContext,
   adapter: ApplicationAdapter,
   target: string,
-  deleteFiles: boolean,
+  excludeAllImports: boolean,
 ) {
-  const barriers = deleteFiles ? sourceBarriers(adapter.application, "replace") : undefined;
+  const barriers = excludeAllImports ? sourceBarriers(adapter.application, "replace") : undefined;
   return reserveImportTarget(
     context,
     adapter,
@@ -1214,8 +1215,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
   if (retryMissingCommandAt.has(claim)) {
     return {
       code: "conflict",
-      message:
-        "An album import still holds its files and blocks replacements, destructive queue deletions and removals of artists or albums with their files because its command record is missing.",
+      message: `An album import still holds its files and blocks ${blockedChanges} because its command record is missing.`,
       recoverable: true,
       remediation:
         "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can start another import before restarting this server.",
@@ -1230,8 +1230,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
   ) {
     return {
       code: "conflict",
-      message:
-        "An unanswered album import holds its files and blocks replacements, destructive queue deletions and removals of artists or albums with their files.",
+      message: `An unanswered album import holds its files and blocks ${blockedChanges}.`,
       recoverable: false,
       remediation: albumRestartRemediation,
     };
