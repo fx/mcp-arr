@@ -1145,7 +1145,10 @@ export function importFileTargets(
 export const albumRestartRemediation =
   "An unanswered album import holds its album and files and blocks replacements and destructive queue deletions until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";
 
-type PendingContext = Pick<MediaContext, "claims" | "clock">;
+type PendingContext = Pick<MediaContext, "claims" | "clock"> & {
+  /** A batch checks each pending outcome at most once, even at capacity. */
+  readonly checked?: WeakSet<PendingOutcome>;
+};
 
 /** Acquire the owner and all source markers together, without yielding. */
 function claimSources(
@@ -1844,9 +1847,11 @@ export async function refreshPending(
   target?: string | readonly string[],
   shared?: readonly string[],
 ): Promise<void> {
-  const pending = context.claims
-    .pending(target, shared)
-    .filter(([, claimed]) => claimed.application === adapter.application);
+  const pending = context.claims.pending(target, shared).filter(([, claimed]) => {
+    if (claimed.application !== adapter.application || context.checked?.has(claimed)) return false;
+    context.checked?.add(claimed);
+    return true;
+  });
   // Every claim here is one application's, so one read of its whole queue,
   // taken when first asked for, answers every absence check of this refresh.
   let whole: Promise<QueueSnapshot> | undefined;

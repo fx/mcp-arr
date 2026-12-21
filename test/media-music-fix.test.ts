@@ -1875,7 +1875,7 @@ describe("media_fix for an artist", () => {
 
   it("keeps a replacement's album out of a concurrent monitoring request", async () => {
     const { media, set } = await monitoring();
-    let checked = false;
+    let partial: Awaited<ReturnType<typeof set>> | undefined;
     instance.onRequest(async ({ route }) => {
       if (route !== "queue") return;
       instance.onRequest(undefined);
@@ -1884,13 +1884,82 @@ describe("media_fix for an artist", () => {
         "conflict",
         undefined,
       ]);
-      checked = true;
+      partial = result;
     });
     expect(outcomes(await fixTitle(media, request))).toEqual([{ action: "replaced" }]);
-    expect(checked).toBe(true);
+    expect(partial?.status).toBe("partial");
     expect(writes()).toEqual(["PUT album/monitor", "DELETE queue/501"]);
     expect(instance.writes[0]?.body).toEqual({ albumIds: [65], monitored: false });
+    const replay = await set(false, albumId, 65);
+    expect(replay.mutation?.receipt).toEqual(partial?.mutation?.receipt);
+    expect(replay.applications[0]?.items?.[0]?.error?.remediation).toMatch(
+      /new.*only.*refused.*album/i,
+    );
+    expect(writes()).toEqual(["PUT album/monitor", "DELETE queue/501"]);
+    expect((await set(false, albumId)).status).toBe("ok");
+    expect(instance.writes[2]?.body).toEqual({ albumIds: [albumId], monitored: false });
     expect(claims.size).toBe(0);
+  });
+
+  it("checks each pending command once at capacity and sends no empty monitoring request", async () => {
+    claims = createDownloadClaims(2);
+    const { set } = await monitoring();
+    for (const id of [albumId, 65]) {
+      const owner = `lidarr\u0000id:pending-${id}`;
+      expect(claims.tryClaim(owner)).toBe("claimed");
+      expect(claims.tryClaimTargets(owner, [`lidarr\u0000album:${id}`])).toBe(true);
+      claims.markPending(owner, {
+        application: "lidarr",
+        kind: "album",
+        action: "import",
+        mediaId: artistId,
+        commandId: String(id),
+        unitIds: [],
+        attemptedAt: clock.now(),
+      });
+    }
+    const commands = (status: string) =>
+      [albumId, 65].map((id) => ({ id, name: "ManualImport", status }));
+    instance.replaceCommands(commands("started"));
+    const blocked = await set(false, albumId, 65);
+    expect(blocked.mutation?.receipt?.state).toBe("failed");
+    expect(blocked.applications[0]?.items?.map((item) => item.error?.code)).toEqual([
+      "conflict",
+      "conflict",
+    ]);
+    expect(
+      instance.requests
+        .filter(({ route }) => route.startsWith("command/"))
+        .map(({ route }) => route)
+        .sort(),
+    ).toEqual(["command/64", "command/65"]);
+    expect(writes()).toEqual([]);
+    expect(claims.size).toBe(2);
+    instance.replaceCommands(commands("completed"));
+    expect((await set(false, albumId, 65)).status).toBe("ok");
+    expect(writes()).toEqual(["PUT album/monitor"]);
+    expect(instance.writes[0]?.body).toEqual({ albumIds: [albumId, 65], monitored: false });
+    expect(claims.size).toBe(0);
+  });
+
+  it("keeps recovery advice beside the retry instructions for a partial monitoring change", async () => {
+    const { set } = await monitoring();
+    const owner = "lidarr\u0000id:unknown";
+    claims.tryClaim(owner);
+    claims.tryClaimTargets(owner, ["lidarr\u0000album:64"]);
+    claims.markPending(owner, {
+      application: "lidarr",
+      kind: "album",
+      action: "import",
+      mediaId: artistId,
+      unitIds: [],
+      attemptedAt: clock.now(),
+    });
+    const partial = await set(false, albumId, 65);
+    const failure = partial.applications[0]?.items?.[0]?.error;
+    expect(failure?.recoverable).toBe(false);
+    expect(failure?.remediation).toMatch(/restart.*new.*only.*refused.*album/i);
+    expect(instance.writes[0]?.body).toEqual({ albumIds: [65], monitored: false });
   });
 
   it.each([

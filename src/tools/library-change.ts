@@ -87,6 +87,7 @@ import {
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError, UpstreamError } from "../http/errors.js";
 import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
+import type { PendingOutcome } from "../state/download-claims.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { type FileDeletion, titleLockKey } from "../state/title-locks.js";
 import {
@@ -3312,24 +3313,29 @@ async function applyItems(
     return sendItems(invocation, application, context);
   }
   const { clock, downloadClaims: claims } = invocation.state;
+  const checked = new WeakSet<PendingOutcome>();
   const owners: string[] = [];
   const failures = new Map<number, ToolError>();
   const ids: number[] = [];
   try {
     for (const id of batch.monitoring.ids) {
       const target = declaredKindProfiles.album.units.claimKey(id);
-      const held = await reserveImportTarget({ clock, claims }, invocation.adapter, target, []);
+      const held = await reserveImportTarget(
+        { clock, claims, checked },
+        invocation.adapter,
+        target,
+        [],
+      );
       if (held.ok) {
         owners.push(held.owner);
         ids.push(id);
       } else {
+        const advice =
+          held.error?.remediation ?? "Wait for competing writes and imports to finish.";
         failures.set(id, {
-          ...conflict(
-            invocation,
-            "this album could not be reserved for a monitoring change",
-            "Wait for competing writes and imports to finish before retrying the change.",
-          ),
+          ...conflict(invocation, "this album could not be reserved for a monitoring change"),
           ...held.error,
+          remediation: `${advice} Make a new monitoring call naming only the refused albums. Repeating a partially successful batch returns its existing receipt.`,
         });
       }
     }
