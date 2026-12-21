@@ -1705,6 +1705,84 @@ describe("Lidarr album import", () => {
     );
   });
 
+  it.each([
+    ["explicit", "replacement", true],
+    ["explicit", "sibling", true],
+    ["media", "replacement", true],
+    ["media", "sibling", true],
+    ["explicit", "sibling", false],
+    ["media", "sibling", false],
+  ] as const)(
+    "protects a held file from a sibling %s import (%s first, file replaced: %s)",
+    async (caller, first, replacing) => {
+      const command = { id: 77, name: "ManualImport", status: "started" };
+      // Neither input path reveals where the file backing track 11076 lives.
+      // The sibling album may be moving that file as its own source.
+      const target = stub(
+        byDownload({
+          library: [{ ...row(6, { album: 65, release: 205, tracks: [11076] }), downloadId: null }],
+          "example-download-1": [row(3)],
+        }),
+        undefined,
+        {
+          queue: [{ ...queueRows[0] }],
+          commandList: () => [command],
+          held: replacing ? [11075, 11076] : [11075],
+          trackFiles: { 11075: 6000, 11076: 6000 },
+        },
+      );
+      const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+      const libraryTokens = references(
+        inspection(
+          await call(inspect, target.context, { source: "library_context", media: artist }),
+        ),
+      );
+      const planned = await importAll(target, libraryTokens, "plan");
+      const effects = planned.mutation?.requestedEffects ?? [];
+      expect(effects.some(({ summary }) => summary.includes("track(s) 11075, 11076"))).toBe(
+        replacing,
+      );
+      expect(target.context.state.downloadClaims.size).toBe(0);
+      const tracked = references(await inspectDownload(target, 501));
+      const apply = () =>
+        call(execute, target.context, { mode: "apply", plan: planned.mutation?.plan });
+      const move = () =>
+        call(execute, target.context, { mode: "apply", candidates: tracked, importMode: "move" });
+      const sibling = async (allowed: boolean) => {
+        if (caller === "explicit") {
+          const result = await move();
+          if (allowed) expect(result.status).toBe("ok");
+          else expect(onlyOutcome(result).error?.code).toBe("conflict");
+        } else {
+          const context = mediaContext(target);
+          expect((await readStatus(context, album)).downloads).toMatchObject([
+            { remedy: allowed ? "import" : "none" },
+          ]);
+          expect((await fixTitle(context, album)).downloads).toMatchObject([
+            { action: allowed ? "import_started" : "none" },
+          ]);
+        }
+      };
+
+      if (first === "replacement") {
+        expect((await apply()).status).toBe("ok");
+        await sibling(false);
+        expect(target.commands).toHaveLength(1);
+        command.status = "completed";
+        await sibling(true);
+      } else {
+        await sibling(true);
+        if (replacing) {
+          expect(onlyOutcome(await apply()).error?.code).toBe("conflict");
+          expect(target.commands).toHaveLength(1);
+          command.status = "completed";
+        }
+        expect((await apply()).status).toBe("ok");
+      }
+      expect(target.commands).toHaveLength(2);
+    },
+  );
+
   it.each(["lost", "missing", "mixed", "free"] as const)(
     "offers recovery for blocked sibling imports only when capacity cannot clear (%s)",
     async (condition) => {
@@ -2552,6 +2630,22 @@ describe("Lidarr album import", () => {
     });
     expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
     expect(target.commands).toEqual([]);
+  });
+
+  it("rechecks the replaced file after the final reprocess and releases its reservation on drift", async () => {
+    const trackFiles = { 1071: 6000 };
+    const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, {
+      held: [1071],
+      trackFiles,
+      answer: () => {
+        if (target.reprocessed.length === 2) trackFiles[1071] = 6001;
+        return undefined;
+      },
+    });
+    const tokens = references(await inspectDownload(target, 501));
+    expect(onlyOutcome(await importAll(target, tokens)).error?.code).toBe("stale_reference");
+    expect(target.commands).toHaveLength(0);
+    expect(target.context.state.downloadClaims.size).toBe(0);
   });
 
   it("refuses, sending nothing, an album one of whose files the scan names without a path", async () => {

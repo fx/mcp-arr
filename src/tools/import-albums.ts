@@ -534,7 +534,12 @@ export const albumImportHandler = async (
   const { application, album } = context;
   const { shared, blockedBy } = sourceBarriers(application, "import");
   const target = declaredKindProfiles.album.units.claimKey(album.albumId);
-  const files = importFileTargets(application, context.sourceFiles);
+  // Held tracks identify a replaced file by id alone. Its path could be
+  // another album's source, so reserve all files until the replacement ends.
+  const files = importFileTargets(
+    application,
+    album.replaced.length > 0 ? undefined : context.sourceFiles,
+  );
   const sources = [
     folderTarget(application, album.mediaId),
     shared,
