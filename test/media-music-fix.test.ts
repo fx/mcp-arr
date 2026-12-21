@@ -194,7 +194,7 @@ function fix(kind: "artist" | "album" = "album") {
 }
 
 /** Both toolsets share the process claims and the artist locks. */
-async function monitoring() {
+async function libraryChanges() {
   const media = context();
   const arr = createTestToolContext({
     environment: lidarrInstanceEnvironment(instance),
@@ -217,6 +217,21 @@ async function monitoring() {
   const albums = await list({ view: "albums", artist: artist?.reference });
   return {
     media,
+    remove: (kind: "artist" | "album") =>
+      change.handle(
+        arr,
+        change.inputSchema.parse({
+          intent: "delete_media",
+          mode: "apply",
+          items: [
+            kind === "artist"
+              ? artist?.reference
+              : albums.find((item) => item.id === String(albumId))?.reference,
+          ],
+          deleteFiles: false,
+          addImportListExclusion: false,
+        }),
+      ),
     set: (monitored: boolean, ...ids: number[]) =>
       change.handle(
         arr,
@@ -826,7 +841,7 @@ describe("media_fix importing an album", () => {
   });
 
   it("excludes an album monitoring change while a fix is importing it", async () => {
-    const { media, set } = await monitoring();
+    const { media, set } = await libraryChanges();
     let checked = false;
     instance.onRequest(async ({ route }) => {
       if (route !== "diskspace") return;
@@ -1874,7 +1889,7 @@ describe("media_fix for an artist", () => {
   const request = { kind: "artist", id: artistMbid } as const;
 
   it("keeps a replacement's album out of a concurrent monitoring request", async () => {
-    const { media, set } = await monitoring();
+    const { media, set } = await libraryChanges();
     let partial: Awaited<ReturnType<typeof set>> | undefined;
     instance.onRequest(async ({ route }) => {
       if (route !== "queue") return;
@@ -1903,7 +1918,7 @@ describe("media_fix for an artist", () => {
 
   it("checks each pending command once at capacity and sends no empty monitoring request", async () => {
     claims = createDownloadClaims(2);
-    const { set } = await monitoring();
+    const { set } = await libraryChanges();
     for (const id of [albumId, 65]) {
       const owner = `lidarr\u0000id:pending-${id}`;
       expect(claims.tryClaim(owner)).toBe("claimed");
@@ -1943,7 +1958,7 @@ describe("media_fix for an artist", () => {
   });
 
   it("keeps recovery advice beside the retry instructions for a partial monitoring change", async () => {
-    const { set } = await monitoring();
+    const { set } = await libraryChanges();
     const owner = "lidarr\u0000id:unknown";
     claims.tryClaim(owner);
     claims.tryClaimTargets(owner, ["lidarr\u0000album:64"]);
@@ -1972,7 +1987,7 @@ describe("media_fix for an artist", () => {
     async (state, monitored) => {
       instance.patchAlbum(albumId, { monitored: !monitored });
       staged.queue = [queueRow(501, { state })];
-      const { media, set } = await monitoring();
+      const { media, set } = await libraryChanges();
       let checked = false;
       instance.onRequest(async ({ route }) => {
         if (route !== "album/monitor") return;
@@ -2099,23 +2114,48 @@ describe("media_fix for an artist", () => {
     expect(claims.targetHeldByOther("import", "lidarr\u0000entry:501")).toBe(true);
   });
 
-  it.each(["lidarr\u0000album:64", "lidarr\u0000folder:17"])(
-    "leaves %s alone while a deletion holds it",
-    async (target) => {
-      claims.tryClaim("deletion");
-      claims.tryClaimTargets("deletion", [target]);
-      const status = await readStatus(context(), request);
-      expect(status.downloads).toMatchObject([
-        { remedy: "none", reason: downloadReasons.sourceInUse },
-      ]);
-      expect(outcomes(await fix("artist"))).toEqual([
-        { action: "none", reason: downloadReasons.sourceInUse },
-      ]);
-      expect(writes()).toEqual([]);
-      claims.release("deletion");
-      expect(outcomes(await fix("artist"))).toEqual([{ action: "replaced" }]);
-    },
-  );
+  describe.each(["artist", "album"] as const)("delete_media for the %s", (kind) => {
+    const route = kind === "artist" ? "artist/17" : "album/64";
+
+    it("refuses deletion until the replacement finishes", async () => {
+      const { media, remove } = await libraryChanges();
+      let checked = false;
+      instance.onRequest(async ({ route }) => {
+        if (route !== "queue") return;
+        instance.onRequest(undefined);
+        const result = await remove(kind);
+        expect(result.applications[0]?.items?.[0]?.error?.code).toBe("conflict");
+        checked = true;
+      });
+      expect(outcomes(await fixTitle(media, request))).toEqual([{ action: "replaced" }]);
+      expect(checked).toBe(true);
+      expect(writes()).toEqual(["DELETE queue/501"]);
+      expect((await remove(kind)).status).toBe("ok");
+      expect(writes()).toEqual(["DELETE queue/501", `DELETE ${route}`]);
+      expect(claims.size).toBe(0);
+    });
+
+    it("withholds replacement while deleting the record", async () => {
+      const { media, remove } = await libraryChanges();
+      let checked = false;
+      instance.onRequest(async (call) => {
+        if (call.method !== "DELETE" || call.route !== route) return;
+        instance.onRequest(undefined);
+        const status = await readStatus(media, request);
+        expect(status.downloads).toMatchObject([
+          { remedy: "none", reason: downloadReasons.sourceInUse },
+        ]);
+        expect(outcomes(await fixTitle(media, request))).toEqual([
+          { action: "none", reason: downloadReasons.sourceInUse },
+        ]);
+        checked = true;
+      });
+      expect((await remove(kind)).status).toBe("ok");
+      expect(checked).toBe(true);
+      expect(writes()).toEqual([`DELETE ${route}`]);
+      expect(claims.size).toBe(0);
+    });
+  });
 
   it("refuses a stale queue row for an album that moved to a different artist", async () => {
     instance.patchAlbum(albumId, { artistId: 7 });
