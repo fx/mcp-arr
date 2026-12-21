@@ -1,4 +1,8 @@
-import { readLookupCandidate, recordResourcePath } from "../../adapters/library/changes.js";
+import {
+  hasPendingTitleAdd,
+  readLookupCandidate,
+  recordResourcePath,
+} from "../../adapters/library/changes.js";
 import { deleteRecordResource, recordDeletionQuery } from "../../adapters/library/files.js";
 import type { LibraryTitle } from "../../adapters/library/titles.js";
 import { mediaApplicationProfiles } from "../../adapters/media-application.js";
@@ -23,6 +27,7 @@ import {
   pendingRemovalConflict,
   removalMayStillRun,
   removalPending,
+  reserveAlbumMembership,
   reserveAlbumRemoval,
   reserveLibraryRemoval,
   sourceBarriers,
@@ -248,15 +253,20 @@ async function checkMissing(
   const { application, library } = declaredKindProfiles[kind];
   const find = mediaApplicationProfiles[application].findTitle;
   if (!find) return failed(mediaError(kind, "unsupported_capability"), named);
+  if (!parents.size && (await hasPendingTitleAdd(adapter.client, removal.parent))) {
+    return failed(mediaError(kind, "conflict"), named);
+  }
   for (const parentId of parents) {
     const parent = await find(adapter.client, application, parentId);
     if (!parent) continue;
     const title = await settledTitle(adapter, kind, removal.parent, parent.id, parentId);
-    if ("error" in title && (!title.missing || (await library.read(adapter.client, id)))) {
-      return failed(title.error, named);
-    }
+    if ("error" in title && !title.missing) return failed(title.error, named);
   }
-  if (previousId && (await removal.local(adapter.client, previousId))) {
+  // The initial scan can create the album and clear addOptions together.
+  if (
+    (await library.read(adapter.client, id)) ||
+    (previousId && (await removal.local(adapter.client, previousId)))
+  ) {
     return failed(mediaError(kind, "conflict"), named);
   }
   return absent(named);
@@ -324,6 +334,18 @@ async function removeChild(
       const missing = unheld(held, keys());
       if (missing) return missing;
       const album = { id: record.id, parent: { id: parent.id, externalId: parent.externalId } };
+      if (!route.library.held(record)) {
+        // A no-op needs the same local membership guard as an add, even
+        // after a move. It never needs the instance-wide deletion barrier.
+        const guard = reserveAlbumMembership(context.claims, route.units.claimKey(record.id));
+        if (guard.error) return failed(guard.error, named);
+        try {
+          const checked = await checkAlbum(adapter, named, removal, album);
+          return "folder" in checked ? failed(mediaError(kind, "conflict"), named) : checked;
+        } finally {
+          guard.release();
+        }
+      }
       const reservation = await reserveAlbumRemoval(context, adapter, id, album, deleteFiles);
       if (!reservation.ok) return failed(reservation.error, named);
       try {
@@ -367,15 +389,19 @@ async function checkAlbum(
       album.parent.id,
       album.parent.externalId,
     );
-    if ("error" in parent && (!parent.missing || (await library.read(client, id)))) {
-      return failed(parent.error, named);
-    }
-    if (!current || "error" in parent) {
+    if ("error" in parent && !parent.missing) return failed(parent.error, named);
+    const after = await library.read(client, id);
+    if (!after) {
       return (await removal.local(client, album.id))
         ? failed(mediaError(kind, "conflict"), named)
         : absent(named);
     }
-    return library.held(current) ? { folder: parent.resource.path } : absent(named);
+    if ("error" in parent) return failed(parent.error, named);
+    if (!current || !sameAlbum(after, album)) return failed(mediaError(kind, "conflict"), named);
+    if (!library.held(after)) return absent(named);
+    return library.held(current)
+      ? { folder: parent.resource.path }
+      : failed(mediaError(kind, "conflict"), named);
   } catch (error) {
     return failed(mediaErrorFor(kind, error), named);
   }
@@ -445,6 +471,13 @@ async function unmonitor(
       const checked = await check();
       if (!("folder" in checked)) return checked;
       if (checked.folder !== initial.folder) return failed(mediaError(kind, "conflict"), named);
+      // The album and artist checks took several requests. Check ownership
+      // again and require the same paths for every id just before sending.
+      const paths = new Map(files.map((file) => [file.id, file.path]));
+      const latest = await list();
+      if (latest.length !== paths.size || latest.some((file) => paths.get(file.id) !== file.path)) {
+        return failed(mediaError(kind, "conflict"), named);
+      }
       const deletion = {
         artistKey: titleLockKey(removal.parent, album.parent.externalId),
         artistId: album.parent.id,
@@ -514,7 +547,7 @@ async function unmonitor(
       retain();
       return unanswered(failure(refused), false);
     }
-    if (toolErrorProvesNoEffect(refused.code)) return failure(refused);
+    if (toolErrorProvesNoEffect(mediaErrorFor(kind, error).code)) return failure(refused);
   }
   try {
     const after = await library.read(client, id);

@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MediaDefaults } from "../src/config/environment.js";
 import { UpstreamError } from "../src/http/errors.js";
+import { folderTarget } from "../src/state/download-claims.js";
 import { addingParents } from "../src/state/title-locks.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { addTitle } from "../src/tools/media/add.js";
 import type { MediaContext } from "../src/tools/media/context.js";
 import { mediaToolDefinitions } from "../src/tools/media/definitions.js";
+import { reserveAlbumRemoval, sourceBarriers } from "../src/tools/media/downloads.js";
 import { removeTitle } from "../src/tools/media/remove.js";
 import {
   type LidarrInstance,
@@ -580,10 +582,159 @@ function monitored() {
 }
 
 describe("album removal", () => {
+  it.each(["album", "artist", "path", "file id", "extra file"])(
+    "refuses bulk deletion when an intervening artist check changes a track's %s",
+    async (change) => {
+      let listed = false;
+      lidarr.onRequest(({ route }) => {
+        if (route === "trackfile") listed = true;
+        if (route !== "artist/17" || !listed) return;
+        const file = lidarr.trackFiles().find(({ id }) => id === 404);
+        if (!file) throw new Error("expected file");
+        if (change === "album") file.albumId = 63;
+        if (change === "artist") file.artistId = 18;
+        if (change === "path") file.path = "/different/file";
+        if (change === "file id") file.id = 980;
+        if (change === "extra file") {
+          const other = lidarr.trackFiles().find(({ albumId }) => albumId === 63);
+          if (!other) throw new Error("expected sibling");
+          other.albumId = 64;
+        }
+      });
+      const result = await removeAlbum();
+      expect(result.errors[0]?.code).toBe(change === "artist" ? "unexpected_response" : "conflict");
+      expect(writes()).toEqual([]);
+      expect(monitored()).toBe(true);
+      expect(context.claims.size).toBe(0);
+    },
+  );
+
+  it("compares the same files independently of their listing order", async () => {
+    let reads = 0;
+    lidarr.answerRead("trackfile", () =>
+      ++reads === 2 ? [...lidarr.trackFiles()].reverse() : lidarr.trackFiles(),
+    );
+    expect((await removeAlbum()).outcome).toBe("removed");
+    expect(files()).toEqual([]);
+  });
+
+  it.each(["missing", "unmonitored"])(
+    "refuses a stale %s answer when the first scan adds the album",
+    async (state) => {
+      let scanned = false;
+      const parent = lidarr.artists().find(({ id }) => id === 17);
+      const row = lidarr.albums().find(({ id }) => id === 64);
+      lidarr.rearm(17);
+      lidarr.answerRead("album", () =>
+        !scanned && state === "missing" ? [] : [{ ...row, artist: parent, monitored: scanned }],
+      );
+      lidarr.answerRead("album/lookup", () => [{ ...row, artist: parent }]);
+      lidarr.onRequest(({ route }) => {
+        if (route === "artist/17") {
+          lidarr.settle(17);
+          scanned = true;
+        }
+      });
+      expect((await removeAlbum()).errors).toMatchObject([{ code: "conflict" }]);
+      expect(scanned).toBe(true);
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  it.each(["failed", "empty"])(
+    "rules out pending setup when the parent lookup is %s",
+    async (mode) => {
+      lidarr.answerRead("album", () => []);
+      if (mode === "failed") {
+        lidarr.fail({ method: "GET", route: "album/lookup", status: 503, body: {} });
+      } else {
+        lidarr.answerRead("album/lookup", () => []);
+      }
+      lidarr.rearm(17);
+      expect((await removeAlbum()).errors).toMatchObject([{ code: "conflict" }]);
+      lidarr.settle(17);
+      expect((await removeAlbum()).outcome).toBe("not_in_library");
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  it("checks the local membership reservation after an unmonitored album moves", async () => {
+    const adapter = context.registry.adapter("lidarr");
+    if (!adapter) throw new Error("Expected adapter");
+    const reservation = await reserveAlbumRemoval(
+      context,
+      adapter,
+      album,
+      { id: 64, parent: { id: 17, externalId: artist } },
+      false,
+    );
+    if (!reservation.ok) throw new Error("Expected reservation");
+    const id = "00000000-0000-4000-8000-000000000096";
+    lidarr.patchAlbum(64, { artistId: 18, foreignAlbumId: id, monitored: false });
+    const remove = () => removeTitle(context, { kind: "album", id, deleteFiles: true });
+    expect((await remove()).errors[0]?.code).toBe("conflict");
+    reservation.release();
+    expect((await remove()).outcome).toBe("not_in_library");
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "reports a settled absence despite a sibling import (unanswered %s)",
+    async (unanswered) => {
+      const claims = context.claims;
+      const owner = "lidarr\u0000id:import";
+      expect(claims.tryClaim(owner)).toBe("claimed");
+      expect(
+        claims.tryClaimTargets(
+          owner,
+          ["lidarr\u0000album:63"],
+          [folderTarget("lidarr", 17), sourceBarriers("lidarr", "import").shared],
+        ),
+      ).toBe(true);
+      if (unanswered) {
+        claims.markPending(owner, {
+          action: "import",
+          kind: "album",
+          application: "lidarr",
+          mediaId: 17,
+          unitIds: [63],
+          attemptedAt: 0,
+        });
+      }
+      lidarr.patchAlbum(64, { monitored: false });
+      expect(await removeAlbum()).toMatchObject({
+        outcome: "not_in_library",
+        files_deleted: false,
+        errors: [],
+      });
+      expect(claims.size).toBe(1);
+      expect(writes()).toEqual([]);
+      lidarr.patchAlbum(64, { monitored: true });
+      expect((await removeAlbum()).errors[0]?.code).toBe("conflict");
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  it.each([true, false])(
+    "reconciles a monitoring 409 after the change took effect (delete files %s)",
+    async (deleteFiles) => {
+      lidarr.fail({ method: "PUT", route: "album/monitor", status: 409, body: {} });
+      lidarr.onRequest(({ method }) => {
+        if (method === "PUT") lidarr.patchAlbum(64, { monitored: false });
+      });
+      expect(await removeAlbum(deleteFiles)).toMatchObject({
+        outcome: "removed",
+        files_deleted: deleteFiles,
+        errors: [],
+      });
+      expect(context.claims.size).toBe(0);
+    },
+  );
+
   it.each(["before", "after"])("checks the artist again %s bulk deletion", async (when) => {
     let reads = 0;
     lidarr.onRequest(({ route }) => {
-      if (route === "trackfile" && ++reads === (when === "before" ? 1 : 2)) lidarr.rearm(17);
+      if (route === "trackfile" && ++reads === (when === "before" ? 1 : 3)) lidarr.rearm(17);
     });
     const result = await removeAlbum();
     expect(result.errors.map(({ code }) => code)).toEqual(
@@ -610,6 +761,7 @@ describe("album removal", () => {
       ]),
     );
     expect(lidarr.requests.filter((request) => request.route === "trackfile")).toMatchObject([
+      { query: { albumId: "64" } },
       { query: { albumId: "64" } },
       { query: { albumId: "64" } },
     ]);
@@ -752,7 +904,7 @@ describe("album removal", () => {
       let reads = 0;
       lidarr.answerRead("trackfile", () => {
         const current = lidarr.trackFiles().filter((row) => row.albumId === 64);
-        return ++reads === 1 ? (empty ? [] : current.slice(0, -1)) : current;
+        return ++reads <= (empty ? 1 : 2) ? (empty ? [] : current.slice(0, -1)) : current;
       });
       const failed = await removeAlbum();
       expect(failed.outcome).toBeUndefined();
@@ -779,7 +931,7 @@ describe("album removal", () => {
 
   it("reports partial failure and leaves monitoring alone when the post-delete listing is unreadable", async () => {
     let reads = 0;
-    lidarr.answerRead("trackfile", () => (++reads === 2 ? [{ id: 404 }] : lidarr.trackFiles()));
+    lidarr.answerRead("trackfile", () => (++reads === 3 ? [{ id: 404 }] : lidarr.trackFiles()));
     const failed = await removeAlbum();
     expect(failed.outcome).toBeUndefined();
     expect(failed.errors[0]).toMatchObject({ ...incompleteDeletion, recoverable: true });
@@ -805,7 +957,7 @@ describe("album removal", () => {
 
   it("keeps the deletion error when the re-read cannot identify a file", async () => {
     let reads = 0;
-    lidarr.answerRead("trackfile", () => (++reads === 1 ? lidarr.trackFiles() : [{ id: 404 }]));
+    lidarr.answerRead("trackfile", () => (++reads <= 2 ? lidarr.trackFiles() : [{ id: 404 }]));
     lidarr.failBulkDeletionAfter(2);
     const result = await removeAlbum();
     expect(result.errors).toMatchObject([
@@ -821,7 +973,7 @@ describe("album removal", () => {
 
   it("does not warn about file loss when the bulk deletion was rejected", async () => {
     let reads = 0;
-    lidarr.answerRead("trackfile", () => (++reads === 1 ? lidarr.trackFiles() : [{ id: 404 }]));
+    lidarr.answerRead("trackfile", () => (++reads <= 2 ? lidarr.trackFiles() : [{ id: 404 }]));
     lidarr.fail({ method: "DELETE", route: "trackfile/bulk", status: 401, body: {} });
     expect(await removeAlbum()).toMatchObject({
       warnings: [],
