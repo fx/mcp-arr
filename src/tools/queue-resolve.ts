@@ -44,6 +44,7 @@ import {
   refreshPending,
   reserveQueueRemoval,
   sourceBarriers,
+  sourceConflict,
   unansweredReplacement,
 } from "./media/downloads.js";
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
@@ -381,7 +382,11 @@ async function readFromQueue(
       ) {
         const { clock, downloadClaims: claims } = invocation.state;
         const { shared, blockedBy } = sourceBarriers(application, "replace");
-        await refreshPending({ claims, clock }, invocation.adapter, undefined, blockedBy);
+        // No command read can clear an unanswered import. Still validate
+        // the row and check the actual reservations again at dispatch.
+        if (sourceConflict(claims, [blockedBy])?.recoverable !== false) {
+          await refreshPending({ claims, clock }, invocation.adapter, undefined, blockedBy);
+        }
         // A previous deletion with a direct reply can release its slot
         // on this very snapshot, even if the application is at capacity.
         await refreshPending({ claims, clock }, invocation.adapter, read, shared);

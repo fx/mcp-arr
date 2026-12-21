@@ -1045,7 +1045,7 @@ export function importFileTargets(
 }
 
 export const albumRestartRemediation =
-  "An unanswered album import holds its album and files and blocks replacements until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";
+  "An unanswered album import holds its album and files and blocks replacements and destructive queue deletions until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";
 
 type PendingContext = Pick<MediaContext, "claims" | "clock">;
 
@@ -1124,7 +1124,7 @@ export function hasReplacementReply(error: unknown): boolean {
 export const unansweredReplacement = {
   recoverable: false,
   remediation:
-    "An unanswered replacement holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement can still delete files and all imports have finished before restarting.",
+    "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
 } as const;
 
 function isUnansweredReplacement(claimed: PendingOutcome | undefined): boolean {
@@ -1140,7 +1140,8 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
   if (isUnansweredReplacement(claim)) {
     return {
       code: "conflict",
-      message: "An unanswered replacement holds its download and blocks album imports.",
+      message:
+        "An unanswered replacement or queue deletion holds its download and blocks album imports.",
       ...unansweredReplacement,
     };
   }
@@ -1148,7 +1149,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
     return {
       code: "conflict",
       message:
-        "An album import still holds its files and blocks replacements because its command record is missing.",
+        "An album import still holds its files and blocks replacements and destructive queue deletions because its command record is missing.",
       recoverable: true,
       remediation:
         "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can start another import before restarting this server.",
@@ -1163,7 +1164,8 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
   ) {
     return {
       code: "conflict",
-      message: "An unanswered album import holds its files and blocks replacements.",
+      message:
+        "An unanswered album import holds its files and blocks replacements and destructive queue deletions.",
       recoverable: false,
       remediation: albumRestartRemediation,
     };
@@ -1172,7 +1174,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
 }
 
 /** A lost reply takes priority over a missing command that may reappear. */
-function sourceConflict(
+export function sourceConflict(
   claims: MediaContext["claims"],
   targets: readonly string[],
   shared?: readonly string[],

@@ -145,6 +145,8 @@ interface StubOptions {
   readonly onDelete?: () => Promise<void>;
   readonly loseDelete?: boolean;
   readonly deleteStatus?: number;
+  readonly unreadableDelete?: boolean;
+  readonly queueTotal?: () => number;
   readonly commandList?: () => readonly Row[];
   readonly albumIdentity?: () => Row;
   /** How the command is answered: accepted, refused, unreadable, or lost. */
@@ -262,6 +264,7 @@ function stub(
     if (init.method === "DELETE" && route.startsWith("queue/")) {
       await options.onDelete?.();
       if (options.loseDelete) throw new TypeError("the connection was reset");
+      if (options.unreadableDelete) return new Response("{", { status: 200 });
       return jsonResponse({}, options.deleteStatus);
     }
     if (init.method !== "GET") {
@@ -325,7 +328,7 @@ function stub(
         return jsonResponse({
           page: 1,
           pageSize: 5_000,
-          totalRecords: (options.queue ?? queueRows).length,
+          totalRecords: options.queueTotal?.() ?? (options.queue ?? queueRows).length,
           records: options.queue ?? queueRows,
         });
       case "queue/details":
@@ -1349,6 +1352,123 @@ describe("Lidarr album import", () => {
     return { ...queueRows[0], trackedDownloadState: "downloadFailed" };
   }
 
+  for (const removal of [
+    { intent: "blocklist_and_remove", replacementSearch: "allow" },
+    { intent: "remove_from_client_and_delete_data" },
+  ]) {
+    it.each([
+      ["arr_import_execute", "import"],
+      ["arr_import_execute", "delete"],
+      ["media_fix", "import"],
+      ["media_fix", "delete"],
+    ])(`excludes %s and ${removal.intent} during dispatch (%s first)`, async (tool, first) => {
+      let blocked: string | undefined;
+      let writes: readonly string[] | undefined;
+      const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+        queue: [{ ...queueRows[0] }, { ...queueRows[3], albumId: 65 }],
+        onCommand: async () => {
+          if (first !== "import") return;
+          const from = target.requests.length;
+          blocked = onlyOutcome(await remove()).error?.code;
+          writes = writesSince(target, from);
+        },
+        onDelete: async () => {
+          if (first !== "delete") return;
+          const from = target.requests.length;
+          blocked = await start();
+          writes = writesSince(target, from);
+        },
+      });
+      const items = [await queueReference(target.context, 504)];
+      const files = references(await inspectDownload(target, 501));
+      const remove = () => call(resolve, target.context, { mode: "apply", items, ...removal });
+      const start = async () => {
+        if (tool === "media_fix") {
+          return (await fixTitle(mediaContext(target), album)).downloads?.[0]?.action;
+        }
+        return onlyOutcome(await importAll(target, files)).error?.code ?? "import_started";
+      };
+      if (first === "import") {
+        expect(await start()).toBe("import_started");
+        expect(blocked).toBe("conflict");
+      } else {
+        expect((await remove()).mutation?.receipt?.state).toBe("succeeded");
+        expect(blocked).toBe(tool === "media_fix" ? "none" : "conflict");
+      }
+      // The explicit import revalidates its mapping with POST manualimport
+      // before reserving. Only POST command starts an import.
+      expect(writes).toEqual(
+        first === "delete" && tool === "arr_import_execute" ? ["POST manualimport"] : [],
+      );
+    });
+  }
+
+  it("skips command reads when an unanswered sibling import already bars deletion", async () => {
+    const files = [row(1), row(6, { album: 65, release: 205, tracks: [11076] })];
+    const target = stub(byDownload({ "example-download-1": files }), undefined, {
+      queue: [failedDownload()],
+      onCommand: async () => {
+        if (target.commands.length === 2) throw new TypeError("the connection was reset");
+      },
+    });
+    const [a, b] = references(await inspectDownload(target, 501));
+    expect((await importAll(target, [a])).status).toBe("ok");
+    expect((await importAll(target, [b])).mutation?.receipt?.state).toBe("outcome_unknown");
+    const from = target.requests.length;
+    const result = await call(resolve, target.context, {
+      mode: "apply",
+      intent: "remove_from_client_and_delete_data",
+      items: [await queueReference(target.context, 501)],
+    });
+    expect(target.requests.slice(from).some((request) => request.startsWith("GET command"))).toBe(
+      false,
+    );
+    expect(onlyOutcome(result).error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: expect.stringContaining("queue deletion"),
+    });
+    expect(writesSince(target, from)).toEqual([]);
+  });
+
+  it("holds an unreadable successful deletion until a complete queue omits both identities", async () => {
+    let incomplete = false;
+    const queue = [{ ...queueRows[0] }, { ...queueRows[3], albumId: 65 }];
+    const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+      queue,
+      queueTotal: () => queue.length + (incomplete ? 1 : 0),
+      unreadableDelete: true,
+    });
+    const files = references(await inspectDownload(target, 501));
+    const items = [await queueReference(target.context, 504)];
+    const from = target.requests.length;
+    const deleted = await call(resolve, target.context, {
+      mode: "apply",
+      intent: "remove_from_client_and_delete_data",
+      items,
+    });
+    expect(deleted.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(onlyOutcome(deleted).error?.code).toBe("unexpected_response");
+    expect(JSON.stringify(deleted)).not.toContain("restart");
+    expect(target.requests.slice(from).filter((r) => r.startsWith("GET queue?"))).toHaveLength(2);
+    const blocked = async () => {
+      const result = await importAll(target, files);
+      expect(onlyOutcome(result).error).toMatchObject({ code: "conflict", recoverable: true });
+      expect(JSON.stringify(result)).not.toContain("restart");
+      expect(target.commands).toEqual([]);
+    };
+    queue[1] = { ...queue[1], id: 600 };
+    await blocked();
+    queue[1] = { ...queue[1], id: 504, downloadId: "changed" };
+    await blocked();
+    queue.pop();
+    incomplete = true;
+    await blocked();
+    incomplete = false;
+    expect((await importAll(target, files)).status).toBe("ok");
+    expect(target.commands).toHaveLength(1);
+  });
+
   it.each(["accepted", "lost"] as const)(
     "guards a planned queue deletion during and after an explicit library import (%s)",
     async (command) => {
@@ -1428,11 +1548,15 @@ describe("Lidarr album import", () => {
         expect(target.commands).toHaveLength(0);
         if (deleteStatus === 500) {
           // Reconciliation confirms the queue effect but cannot rule out a late client delete.
-          expect(onlyOutcome(deleted).items?.[0]?.warnings.join(" ")).toContain("restart");
+          expect(onlyOutcome(deleted).items?.[0]?.warnings.join(" ")).toMatch(
+            /outstanding replacement or queue deletion.*before restarting/i,
+          );
           expect(onlyOutcome(await importAll(target, files)).error).toMatchObject({
             code: "conflict",
             recoverable: false,
-            remediation: expect.stringContaining("restart"),
+            remediation: expect.stringMatching(
+              /outstanding replacement or queue deletion.*before restarting/i,
+            ),
           });
           return;
         }
