@@ -19,6 +19,7 @@ import {
   reserveImportTarget,
   sourceBarriers,
 } from "../src/tools/media/downloads.js";
+import { removeTitle } from "../src/tools/media/remove.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
@@ -515,9 +516,30 @@ describe("unanswered album removals", () => {
 
   it("keeps blocking both monitoring values even when another PUT unmonitored the album", async () => {
     const { downloadClaims: claims } = context.state;
-    const held = await reserve(false);
-    held.retain();
-    held.release();
+    const { metadataId } = heldAlbum();
+    let deliver!: () => Promise<Response>;
+    const media = sharedContext();
+    const delayed = createMediaContext(
+      {
+        fetch: async (input, init) => {
+          if (init.method !== "PUT") return fetch(input, init);
+          deliver = () => fetch(input, init);
+          return new Response("{}", { status: 503 });
+        },
+      },
+      media.defaults,
+      lidarrInstanceEnvironment(lidarr),
+      {
+        claims,
+        clock: media.clock,
+        titleLocks: media.titleLocks,
+      },
+    );
+    const removal = await removeTitle(delayed, { kind: "album", id: metadataId });
+    expect(removal.errors[0]).toMatchObject({
+      recoverable: false,
+      remediation: expect.stringMatching(advice),
+    });
     const ref = await albumRecord(albumTwo);
     const monitor = (monitored: boolean) =>
       change({
@@ -543,6 +565,9 @@ describe("unanswered album removals", () => {
       remediation: expect.stringMatching(advice),
     });
     expect(sent("PUT", "album/monitor")).toEqual([]);
+    expect(claims.size).toBe(1);
+    expect((await deliver()).ok).toBe(true);
+    await refreshPending(media, adapter());
     expect(claims.size).toBe(1);
   });
 

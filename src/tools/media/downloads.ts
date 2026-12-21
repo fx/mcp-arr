@@ -1303,7 +1303,7 @@ export function removalMayStillRun(error: unknown): boolean {
   );
 }
 
-const pendingRemovalConflict: MediaError = {
+export const pendingRemovalConflict: MediaError = {
   code: "conflict",
   message: "An earlier album removal may still be running.",
   recoverable: false,
@@ -1311,7 +1311,7 @@ const pendingRemovalConflict: MediaError = {
     "An unanswered album removal holds its album and artist folder until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.",
 };
 
-const pendingFileRemoval: MediaError = {
+export const pendingFileRemoval: MediaError = {
   code: "conflict",
   message: "An unanswered album removal may still delete files.",
   recoverable: false,

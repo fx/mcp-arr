@@ -9,6 +9,7 @@ import {
   recordApplications,
 } from "../../adapters/library/changes.js";
 import { lidarrEmptyMetadataProfile } from "../../adapters/library/lidarr.js";
+import { deleteTrackFiles, readAlbumTrackFiles } from "../../adapters/library/lidarr-writes.js";
 import type {
   CalendarEvent,
   LookupResult,
@@ -248,7 +249,17 @@ export type KindAddShape =
  */
 export type KindRemoval =
   | { readonly as: "delete"; readonly files: "before_answer" | "after_answer" }
-  | { readonly as: "unmonitor" };
+  | {
+      readonly as: "unmonitor";
+      readonly parent: TitleRecordKind;
+      files(
+        client: UpstreamClient,
+        id: number,
+        artistId: number,
+      ): ReturnType<typeof readAlbumTrackFiles>;
+      deleteFiles(client: UpstreamClient, ids: readonly number[]): Promise<void>;
+      local(client: UpstreamClient, id: number): Promise<LibraryTitle | undefined>;
+    };
 
 export interface KindProfile<TId extends TitleId = TitleId> {
   readonly application: MediaApplication;
@@ -819,7 +830,13 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
   add: { as: "child", record: "album", parent: titleRecordOf[profile.application] },
   // Never a deletion of the album, which the application would re-create at
   // its artist's next refresh.
-  removal: { as: "unmonitor" },
+  removal: {
+    as: "unmonitor",
+    parent: titleRecordOf[profile.application],
+    files: (client, id, artistId) => readAlbumTrackFiles(client, profile.application, id, artistId),
+    deleteFiles: deleteTrackFiles,
+    local: async (client, id) => (await readAlbumTitles(client, { albumIds: [id] }))[0],
+  },
   settings: kindSettings.album,
   // The reserved empty one, as Lidarr's own client gives an artist an album
   // add creates: it holds the albums added to it and nothing else.
@@ -941,7 +958,8 @@ function shapedAsItsRecord({ application, record, add, removal }: KindProfile): 
     add.record === record &&
     add.parent === titleRecordOf[application] &&
     levelOf(mediaApplicationProfiles[application], record) !== undefined &&
-    removal.as === "unmonitor"
+    removal.as === "unmonitor" &&
+    removal.parent === add.parent
   );
 }
 
