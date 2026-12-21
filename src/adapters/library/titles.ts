@@ -536,3 +536,39 @@ export async function readAlbumTitles(
           : album.externalId === wanted,
     );
 }
+
+/**
+ * Resolve only albums named by the overview. Each id is a repeated query
+ * parameter, so split large queues into bounded requests. Unlike a lookup for
+ * a mutation, one absent or unverifiable album must not hide its neighbours.
+ * A duplicate id cannot establish which album the activity belongs to.
+ */
+export async function readOverviewAlbums(
+  client: UpstreamClient,
+  ids: readonly number[],
+): Promise<readonly LibraryTitle[]> {
+  const titles: LibraryTitle[] = [];
+  const batchSize = 100;
+  const byId = albumTitleSchema.pick({ id: true });
+  for (let start = 0; start < ids.length; start += batchSize) {
+    const albumIds = ids.slice(start, start + batchSize);
+    const records = parseUpstream(
+      z.array(z.unknown()),
+      await client.get(albumRoute, { albumIds }),
+      albumProfile.application,
+      albumRoute,
+    );
+    const found = new Map<number, LibraryTitle | undefined>();
+    for (const record of records) {
+      const key = byId.safeParse(record);
+      if (!key.success || !albumIds.includes(key.data.id)) continue;
+      const { id } = key.data;
+      const parsed = albumTitleSchema.safeParse(record);
+      found.set(id, found.has(id) || !parsed.success ? undefined : mapAlbum(parsed.data));
+    }
+    for (const title of found.values()) {
+      if (title?.monitored !== undefined) titles.push(title);
+    }
+  }
+  return titles;
+}

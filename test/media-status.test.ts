@@ -447,6 +447,18 @@ describe("media_status overview", () => {
     );
   });
 
+  it("does not count unassociated rows toward another title's download evidence", async () => {
+    const current = queueRow("sonarr", 501);
+    instances.state("sonarr").queue = [
+      { ...current, id: 999, seriesId: 0, trackedDownloadState: "failed", status: "failed" },
+      current,
+    ];
+    instances.state("radarr").queue = [];
+    const { content } = await status({});
+    expect(content.downloads).toMatchObject([{ state: "downloading", episodes: "S01E01" }]);
+    expect(content.warnings).toHaveLength(1);
+  });
+
   it("leaves out a download that belongs to no title, and says so", async () => {
     // Two rows of one unassociated download are one download.
     for (const id of [998, 999]) {

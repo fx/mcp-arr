@@ -644,7 +644,7 @@ export async function readQueueSnapshot(
   client: UpstreamClient,
   profile: MediaProfile,
   scanLimit = defaultScanLimit,
-): Promise<QueueSnapshot> {
+): Promise<QueueSnapshot & { summary(): MediaQueueRows }> {
   const scope = profile.downloadScope;
   const body = await client.get(mediaRoutes.queue, {
     ...(scope.kind === "download" ? scope.include : profile.queueInclude),
@@ -660,18 +660,35 @@ export async function readQueueSnapshot(
     mediaRoutes.queue,
   );
   const total = count(envelope.totalRecords);
-  if (
+  const truncated =
     total === undefined ||
     !Number.isInteger(total) ||
     total < 0 ||
     total > scanLimit ||
-    envelope.records.length !== total
-  ) {
-    return { status: "incomplete" };
-  }
+    envelope.records.length !== total;
   const route = mediaRoutes.queue;
+  // Only the overview needs progress and release details. Reading them
+  // lazily keeps unrelated malformed fields out of mutation checks. Even
+  // an incomplete page can be listed, but cannot prove a download whole.
+  const summary = (): MediaQueueRows => {
+    const records = parseActivity(
+      z.array(queueRecordSchema),
+      envelope.records.slice(0, scanLimit),
+      profile.application,
+      route,
+    );
+    return {
+      items: records.map((record) =>
+        mapQueueItem(profile, record, "summary", client.carriesConfiguredKey),
+      ),
+      verbatimIdentities: verbatimIdentitiesOf(records),
+      truncated,
+    };
+  };
+  if (truncated) return { status: "incomplete", summary };
   return {
     status: "complete",
+    summary,
     rows: envelope.records.map((record): QueueSnapshotRow => {
       const identity = parseActivity(queueIdentitySchema, record, profile.application, route);
       return {
