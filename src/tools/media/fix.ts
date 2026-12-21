@@ -4,6 +4,7 @@ import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/a
 import { submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
+import { type TitleWrite, withTitleWrite } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -21,6 +22,7 @@ import {
   finishFileChecks,
   groupDownloads,
   hasReplacementReply,
+  importDeletionAdvice,
   importingOthers,
   judgeDownload,
   libraryFileProblem,
@@ -82,6 +84,7 @@ export type DeclaredFixResult = Omit<FixResult, "kind" | "id"> & {
 
 /** The title's queue rows, and what acting on them needs. */
 interface FixScope extends QueueScope {
+  readonly write: TitleWrite;
   readonly context: MediaContext;
   readonly adapter: ApplicationAdapter;
   readonly version: string;
@@ -364,6 +367,15 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
     }
 
     if (judgement.remedy === "import") {
+      // The source is now reserved. Check even deletions that answered
+      // during the title or queue read, before we took the reservation.
+      if ("album" in judgement) {
+        const advice = importDeletionAdvice(scope.write, application, judgement.album.albumId);
+        if (advice) {
+          claims.release(key);
+          return none(advice);
+        }
+      }
       return await startImport(scope, key, judgement);
     }
 
@@ -392,6 +404,14 @@ export function fixTitle(context: MediaContext, request: FixRequest): Promise<De
 export async function fixTitle(
   context: MediaContext,
   request: FixRequest,
+): Promise<DeclaredFixResult> {
+  return withTitleWrite(context.titleLocks, (write) => fixDownloads(context, request, write));
+}
+
+async function fixDownloads(
+  context: MediaContext,
+  request: FixRequest,
+  write: TitleWrite,
 ): Promise<DeclaredFixResult> {
   const { kind, id } = request;
   const resolved = await resolveTitle(context, kind, id);
@@ -463,6 +483,7 @@ export async function fixTitle(
   }
 
   const scope: FixScope = {
+    write,
     context,
     adapter,
     version: resolved.version,

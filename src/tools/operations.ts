@@ -72,6 +72,8 @@ export interface OperationInvocation {
   readonly state: WorkflowState;
   /** Kept across the claim lookup and every validation of a title write. */
   readonly titleWrite?: TitleWrite | undefined;
+  /** Clean up this claim attempt after validation or dispatch, including retries. */
+  readonly onRelease?: (release: () => void) => void;
   /** Set when this invocation is applying a recorded plan. */
   readonly plan?: PlanRecord | undefined;
   /**
@@ -1007,6 +1009,9 @@ const definitions = [
   define("import.execute", "arr_import_execute", undefined, acquisition, "destructive", {
     handler: importExecuteHandler,
     readPreconditions: importExecutePreconditions,
+    // Observe concurrent title writes from before the first probe. No title
+    // lock alone covers the source files an album import can consume.
+    claims: async () => [],
   }),
 
   // arr_library_change

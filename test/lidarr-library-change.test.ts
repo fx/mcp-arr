@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MediaDefaults } from "../src/config/environment.js";
+import { folderTarget } from "../src/state/download-claims.js";
 import {
   addingParents,
   type TitleLocks,
@@ -9,6 +10,7 @@ import {
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import { addTitle } from "../src/tools/media/add.js";
+import { sourceBarriers } from "../src/tools/media/downloads.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
@@ -744,6 +746,154 @@ describe("Lidarr edits", () => {
     );
     expect(disclosure(applied)).not.toMatch(/files (are|were) moved/u);
   });
+});
+
+describe("Lidarr deletions during album imports", () => {
+  const owner = "lidarr\u0000id:import";
+  function holdAlbum(artist = 17, album = albumTwo) {
+    const claims = context.state.downloadClaims;
+    expect(claims.tryClaim(owner)).toBe("claimed");
+    expect(
+      claims.tryClaimTargets(
+        owner,
+        [`lidarr\u0000album:${album}`],
+        [folderTarget("lidarr", artist), sourceBarriers("lidarr", "import").shared],
+      ),
+    ).toBe(true);
+  }
+
+  function deletion(items: string[], deleteFiles = true, mode = "apply") {
+    return { intent: "delete_media", mode, items, deleteFiles, addImportListExclusion: false };
+  }
+
+  it("plans normally but refuses an artist removal during an album import, leaving it retryable", async () => {
+    const artist = await artistRecord();
+    const { downloadClaims } = context.state;
+    holdAlbum();
+    const planned = await change(deletion([artist.reference], false, "plan"));
+    expect(planned.status).toBe("ok");
+    const apply = () => change({ mode: "apply", plan: planned.mutation?.plan });
+    const refused = await apply();
+    expect(errorCode(refused)).toBe("conflict");
+    expect(refused.mutation?.receipt?.state).toBe("failed");
+    expect(sent("DELETE", "artist/17")).toEqual([]);
+    downloadClaims.release(owner);
+    expect((await apply()).status).toBe("ok");
+    expect(sent("DELETE", "artist/17")).toHaveLength(1);
+    expect(downloadClaims.size).toBe(0);
+  });
+
+  it.each([true, false])(
+    "refuses album deletion until an import releases that album (deleteFiles: %s)",
+    async (deleteFiles) => {
+      const album = await albumRecord(albumTwo);
+      const { downloadClaims } = context.state;
+      holdAlbum();
+      const args = deletion([album.reference], deleteFiles);
+      expect(errorCode(await change(args))).toBe("conflict");
+      expect(sent("DELETE", "album/64")).toEqual([]);
+      downloadClaims.release(owner);
+      expect((await change(args)).status).toBe("ok");
+      expect(downloadClaims.size).toBe(0);
+    },
+  );
+
+  it.each(["artist", "album"])(
+    "validates a planned %s deletion after refreshing an import",
+    async (kind) => {
+      const selected = kind === "artist" ? await artistRecord() : await albumRecord(albumTwo);
+      const planned = await change(deletion([selected.reference], true, "plan"));
+      const { downloadClaims } = context.state;
+      holdAlbum();
+      downloadClaims.markPending(owner, {
+        action: "import",
+        application: "lidarr",
+        kind: "album",
+        mediaId: 17,
+        unitIds: [albumTwo],
+        commandId: "77",
+        attemptedAt: 0,
+      });
+      // An import finishing during validation, with a changed file or total size.
+      const file = lidarr.trackFiles().find((row) => row.albumId === albumTwo);
+      if (!file) throw new Error("Expected a track file");
+      lidarr.replaceCommands([{ id: 77, name: "ManualImport", status: "completed" }]);
+      lidarr.onRequest(({ route }) => {
+        if (route !== "command/77") return;
+        if (kind === "artist") heldArtist().statistics = { sizeOnDisk: 123456789 };
+        else file.path = `${String(file.path)}.new`;
+      });
+      const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+      expect(sent("GET", "command/77")).toHaveLength(1);
+      expect(errorCode(applied)).toBe("stale_plan");
+      expect(sent("DELETE", /./u)).toEqual([]);
+      expect(downloadClaims.size).toBe(0);
+    },
+  );
+
+  it("reserves the album again after a failed advisory read requires another claim attempt", async () => {
+    const album = await albumRecord(albumTwo);
+    lidarr.fail({ method: "GET", route: "album/64", status: 503, body: {}, times: 1 });
+    const observed: number[] = [];
+    lidarr.onRequest(({ route }) => {
+      if (route === "album/64") observed.push(context.state.downloadClaims.size);
+    });
+    const result = await change(deletion([album.reference]));
+    expect(result.status).toBe("ok");
+    expect(observed).toEqual([0, 1, 1, 1]);
+    expect(context.state.downloadClaims.size).toBe(0);
+  });
+
+  it("checks a pending import only once across file deletions, even for another artist's source", async () => {
+    const { downloadClaims } = context.state;
+    holdAlbum(7, 32);
+    downloadClaims.markPending(owner, {
+      application: "lidarr",
+      kind: "album",
+      action: "import",
+      mediaId: 7,
+      unitIds: [32],
+      commandId: "77",
+      attemptedAt: 0,
+    });
+    lidarr.replaceCommands([{ id: 77, name: "ManualImport", status: "started" }]);
+    const result = await change(
+      deletion([(await albumRecord(albumOne)).reference, (await albumRecord(albumTwo)).reference]),
+    );
+    expect(outcome(result).items).toMatchObject([
+      { error: { code: "conflict" } },
+      { error: { code: "conflict" } },
+    ]);
+    expect(sent("DELETE", /./u)).toHaveLength(0);
+    expect(sent("GET", "command/77")).toHaveLength(1);
+    expect(downloadClaims.size).toBe(1);
+  });
+
+  it.each(["artist", "album"])(
+    "keeps contention local to the busy %s and releases every deletion claim",
+    async (kind) => {
+      const first = await albumRecord(albumOne);
+      const second = kind === "artist" ? await artistRecord("18") : await albumRecord(albumTwo);
+      const { downloadClaims } = context.state;
+      holdAlbum();
+      const batch = deletion([second.reference, first.reference], false);
+      const result = await change(batch);
+      expect(outcome(result).items).toMatchObject([
+        { error: { code: "conflict" } },
+        { status: "ok" },
+      ]);
+      expect(sent("DELETE", /./u)).toMatchObject([{ route: "album/63" }]);
+      expect(downloadClaims.size).toBe(1);
+      downloadClaims.release(owner);
+      const replay = await change(batch);
+      expect(replay.mutation?.receipt).toEqual(result.mutation?.receipt);
+      expect(outcome(replay).items?.[0]?.error?.remediation).toMatch(/new.*only.*record/i);
+      expect(sent("DELETE", /./u)).toHaveLength(1);
+      expect((await change(deletion([second.reference], false))).status).toBe("ok");
+      expect(sent("DELETE", kind === "artist" ? "artist/18" : "album/64")).toHaveLength(1);
+      expect(downloadClaims.size).toBe(0);
+    },
+  );
 });
 
 describe("Lidarr deletions", () => {
