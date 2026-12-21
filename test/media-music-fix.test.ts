@@ -12,7 +12,8 @@ import {
   uncertainHoldMs,
 } from "../src/tools/media/downloads.js";
 import { notInLibraryError } from "../src/tools/media/errors.js";
-import { type DeclaredFixResult, fixReasons, fixTitle } from "../src/tools/media/fix.js";
+import { fixReasons, fixTitle } from "../src/tools/media/fix.js";
+import type { FixResult } from "../src/tools/media/schemas.js";
 import { readOverview, readStatus } from "../src/tools/media/status.js";
 import {
   type LidarrInstance,
@@ -23,9 +24,7 @@ import { createMediaContext, noMediaDefaults } from "./support/media.js";
 import { createTestToolContext } from "./support/tool-context.js";
 
 /**
- * `media_fix` for the music kinds, which are served and not yet published, so
- * it is called here directly rather than through the published tool, against
- * the loopback Lidarr.
+ * `media_fix` for music against the loopback Lidarr.
  *
  * The artist and the album are the recorded artist 17 and its album 64, which
  * the loopback holds and the fix finds by their recorded MusicBrainz ids. The
@@ -262,7 +261,7 @@ function unmonitorUnderClaim() {
 }
 
 /** What was done to each download, without the title every one of them names. */
-function outcomes(result: DeclaredFixResult) {
+function outcomes(result: FixResult) {
   return result.downloads?.map(({ action, reason }) => ({
     action,
     ...(reason === undefined ? {} : { reason }),
@@ -564,7 +563,7 @@ describe("media_fix for an album", () => {
     const request = { kind: "album", id: albumMbid } as const;
     const status = () => readStatus(context(), request);
     let during: Awaited<ReturnType<typeof status>> | undefined;
-    let concurrent: DeclaredFixResult | undefined;
+    let concurrent: FixResult | undefined;
     instance.onRequest(async ({ route }) => {
       // The replacement holds the second download while it checks its extent.
       if (route !== "queue") return;

@@ -409,7 +409,10 @@ describe("adds and removals of one artist", () => {
       const [deleted, added] = await overlap(
         "artist",
         () => removeArtist(context, artist, true),
-        () => (kind === "album" ? addOther() : addTitle(context, { kind: "artist", id: artist })),
+        () =>
+          kind === "album"
+            ? addOther()
+            : addTitle(context, { kind: "artist", id: artist, albums: "all" }),
       );
       expect(deleted.outcome).toBe("removed");
       expect(added.errors).toMatchObject([

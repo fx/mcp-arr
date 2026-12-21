@@ -507,13 +507,8 @@ describe("toolset selection", () => {
   const duplicateToolset = "ARR_MCP_TOOLSET names a toolset more than once";
   const allAlone = "ARR_MCP_TOOLSET must name all on its own";
   const emptyEntry = "ARR_MCP_TOOLSET has an empty entry";
-  const mediaVariables = [
-    "ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE",
-    "ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER",
-    "ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE",
-    "ARR_MCP_MEDIA_SERIES_ROOT_FOLDER",
-  ] as const;
-  const noDefaults = { movie: {}, series: {} };
+  const mediaVariables = mediaDefaultVariableNames;
+  const noDefaults = { movie: {}, series: {}, artist: {}, album: {} };
 
   function selected(toolset: string | undefined, extra: EnvironmentRecord = {}) {
     return parseEnvironment({
@@ -536,7 +531,7 @@ describe("toolset selection", () => {
       }),
     ).toEqual({
       names: ["media"],
-      media: { movie: { qualityProfile: "Example HD" }, series: {} },
+      media: { movie: { qualityProfile: "Example HD" }, series: {}, artist: {}, album: {} },
       mediaAllowRemove: true,
     });
   });
@@ -621,6 +616,8 @@ describe("toolset selection", () => {
     ).toEqual({
       names: ["media"],
       media: {
+        artist: {},
+        album: {},
         movie: { qualityProfile: "Example Movie Profile", rootFolder: "/media/example/movies" },
         series: { qualityProfile: "Example HD", rootFolder: "/media/example/series" },
       },
@@ -632,7 +629,12 @@ describe("toolset selection", () => {
     // is not served is refused for that reason before any default is read.
     expect(
       selected("all", { ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER: "/media/example/movies" }).media,
-    ).toEqual({ movie: { rootFolder: "/media/example/movies" }, series: {} });
+    ).toEqual({
+      movie: { rootFolder: "/media/example/movies" },
+      series: {},
+      artist: {},
+      album: {},
+    });
   });
 
   it("rejects an empty media default when media is selected", () => {
@@ -727,7 +729,7 @@ describe("toolset selection", () => {
     expect(http.toolsets).toEqual(stdio.toolsets);
     expect(stdio.toolsets).toEqual({
       names: ["arr", "media"],
-      media: { movie: { qualityProfile: "Example HD" }, series: {} },
+      media: { movie: { qualityProfile: "Example HD" }, series: {}, artist: {}, album: {} },
     });
   });
 
@@ -741,8 +743,8 @@ describe("toolset selection", () => {
 });
 
 describe("media default variables", () => {
-  /** The four variables Deployment Defaults names, written out as it writes them. */
-  const specified = {
+  /** The variables Deployment Defaults names, written out as it writes them. */
+  const specified: Record<string, Record<string, string>> = {
     movie: {
       qualityProfile: "ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE",
       rootFolder: "ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER",
@@ -751,12 +753,22 @@ describe("media default variables", () => {
       qualityProfile: "ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE",
       rootFolder: "ARR_MCP_MEDIA_SERIES_ROOT_FOLDER",
     },
+    artist: {
+      qualityProfile: "ARR_MCP_MEDIA_ARTIST_QUALITY_PROFILE",
+      rootFolder: "ARR_MCP_MEDIA_ARTIST_ROOT_FOLDER",
+      metadataProfile: "ARR_MCP_MEDIA_ARTIST_METADATA_PROFILE",
+    },
+    album: {
+      qualityProfile: "ARR_MCP_MEDIA_ALBUM_QUALITY_PROFILE",
+      rootFolder: "ARR_MCP_MEDIA_ALBUM_ROOT_FOLDER",
+      metadataProfile: "ARR_MCP_MEDIA_ALBUM_METADATA_PROFILE",
+    },
   };
 
   it("derives exactly the variables the specification names, in declared order", () => {
     for (const kind of titleKinds) {
       for (const setting of kindSettings[kind]) {
-        expect(mediaDefaultVariable(kind, setting)).toBe(specified[kind][setting]);
+        expect(mediaDefaultVariable(kind, setting)).toBe(specified[kind]?.[setting]);
       }
     }
     expect(mediaDefaultVariableNames).toEqual([
@@ -764,6 +776,12 @@ describe("media default variables", () => {
       "ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER",
       "ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE",
       "ARR_MCP_MEDIA_SERIES_ROOT_FOLDER",
+      "ARR_MCP_MEDIA_ARTIST_QUALITY_PROFILE",
+      "ARR_MCP_MEDIA_ARTIST_ROOT_FOLDER",
+      "ARR_MCP_MEDIA_ARTIST_METADATA_PROFILE",
+      "ARR_MCP_MEDIA_ALBUM_QUALITY_PROFILE",
+      "ARR_MCP_MEDIA_ALBUM_ROOT_FOLDER",
+      "ARR_MCP_MEDIA_ALBUM_METADATA_PROFILE",
     ]);
   });
 
@@ -774,7 +792,8 @@ describe("media default variables", () => {
     let checked = 0;
     for (const kind of titleKinds) {
       for (const setting of kindSettings[kind]) {
-        const variable = specified[kind][setting];
+        const variable = specified[kind]?.[setting];
+        if (!variable) throw new Error("missing variable");
         expect(read({ [variable]: "Example" }), variable).toEqual({
           ...noDefaults,
           [kind]: { [setting]: "Example" },
@@ -796,7 +815,12 @@ describe("media default variables", () => {
 
 describe("media defaults for kinds declaring different settings", () => {
   /** A test-only declaration in which each kind names a different subset. */
-  const subsets: KindSettingsTable = { movie: ["qualityProfile"], series: ["rootFolder"] };
+  const subsets: KindSettingsTable = {
+    movie: ["qualityProfile"],
+    series: ["rootFolder"],
+    artist: [],
+    album: [],
+  };
   const everyVariable: EnvironmentRecord = {
     ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE: "Example HD",
     ARR_MCP_MEDIA_MOVIE_ROOT_FOLDER: "/media/example/movies",
@@ -825,6 +849,8 @@ describe("media defaults for kinds declaring different settings", () => {
     expect(defaults).toEqual({
       movie: { qualityProfile: "Example HD" },
       series: { rootFolder: "/media/example/series" },
+      artist: {},
+      album: {},
     });
   });
 });
@@ -846,7 +872,7 @@ describe("media removal setting", () => {
       }).toolsets,
     ).toEqual({
       names: ["arr", "media"],
-      media: { movie: {}, series: {} },
+      media: { movie: {}, series: {}, artist: {}, album: {} },
       mediaAllowRemove: true,
     });
   });
@@ -886,7 +912,11 @@ describe("media removal setting", () => {
   it("accepts the setting under the default selection", () => {
     expect(
       parseEnvironment({ ...sonarrEnvironment, ARR_MCP_MEDIA_ALLOW_REMOVE: "false" }).toolsets,
-    ).toEqual({ names: ["media"], media: { movie: {}, series: {} }, mediaAllowRemove: false });
+    ).toEqual({
+      names: ["media"],
+      media: { movie: {}, series: {}, artist: {}, album: {} },
+      mediaAllowRemove: false,
+    });
   });
 });
 

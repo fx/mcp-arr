@@ -28,11 +28,13 @@ const newSeries = 100_004;
 const existingSeries = 100_001;
 
 const movieDefaults: MediaDefaults = {
+  ...noMediaDefaults,
   movie: { qualityProfile: "Example Bluray" },
   series: {},
 };
 
 const seriesDefaults: MediaDefaults = {
+  ...noMediaDefaults,
   movie: {},
   series: { qualityProfile: "Example HD", rootFolder: "/media/example/series" },
 };
@@ -194,6 +196,7 @@ describe("media_add", () => {
 
     it("consults no default, so a stale or ambiguous one cannot fail it", async () => {
       const stale: MediaDefaults = {
+        ...noMediaDefaults,
         movie: { qualityProfile: "Example Gone", rootFolder: "/media/example/gone" },
         series: { qualityProfile: "Example Gone", rootFolder: "/media/example/gone" },
       };
@@ -413,6 +416,7 @@ describe("media_add", () => {
         qualityProfileBody(2, "Example Full HD", 1080),
       ]);
       const folderOnly: MediaDefaults = {
+        ...noMediaDefaults,
         movie: {},
         series: { rootFolder: "/media/example/archive" },
       };
@@ -446,6 +450,7 @@ describe("media_add", () => {
     it("refuses a configured default that names nothing, even with a resolution", async () => {
       instances.serve("radarr", "qualityprofile", [qualityProfileBody(2, "Example Bluray", 1080)]);
       const stale: MediaDefaults = {
+        ...noMediaDefaults,
         movie: { qualityProfile: "Example Gone", rootFolder: "/media/example/gone" },
         series: {},
       };
@@ -469,6 +474,7 @@ describe("media_add", () => {
 
     it("matches a configured root folder by its exact path", async () => {
       const trailing: MediaDefaults = {
+        ...noMediaDefaults,
         movie: { qualityProfile: "Example Bluray", rootFolder: "/media/example/movies/" },
         series: {},
       };
@@ -526,7 +532,7 @@ describe("media_add", () => {
 
       const { content } = await add(
         { kind: "series", id: newSeries, resolution: "2160p" },
-        { movie: {}, series: { rootFolder: "/media/example/series" } },
+        { ...noMediaDefaults, movie: {}, series: { rootFolder: "/media/example/series" } },
       );
 
       expect(content).toMatchObject({ outcome: "added", resolution: "1080p" });
@@ -901,8 +907,8 @@ describe("media_add over the quality profiles newer instances record", () => {
         };
         const defaults: MediaDefaults =
           kind === "movie"
-            ? { movie: kindDefaults, series: {} }
-            : { movie: {}, series: kindDefaults };
+            ? { ...noMediaDefaults, movie: kindDefaults }
+            : { ...noMediaDefaults, series: kindDefaults };
 
         const { content } = await add({ kind, id, resolution }, defaults);
 

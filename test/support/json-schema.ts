@@ -189,9 +189,9 @@ function collectFailures(schema: Schema, value: unknown, path: string): string[]
   assertSupportedKeywords(schema, path);
 
   const failures: string[] = [];
-  const type = schema.type as string | undefined;
-  if (type !== undefined && !matchesType(value, type)) {
-    return [`${describe(path)} is not of type ${type}`];
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if ("type" in schema && !types.some((type) => matchesType(value, type))) {
+    return [`${describe(path)} is not of type ${types.join(" or ")}`];
   }
 
   if ("const" in schema && value !== schema.const) {
@@ -264,7 +264,13 @@ function fail(path: string, reason: string): never {
 export function assertWellFormed(schema: Schema, path = ""): void {
   assertSupportedKeywords(schema, path);
 
-  if ("type" in schema && !(typeof schema.type === "string" && schemaTypes.has(schema.type))) {
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if (
+    "type" in schema &&
+    (types.length === 0 ||
+      types.length !== new Set(types).size ||
+      types.some((type) => typeof type !== "string" || !schemaTypes.has(type)))
+  ) {
     fail(path, `declares an unknown type ${JSON.stringify(schema.type)}`);
   }
   if ("required" in schema) {

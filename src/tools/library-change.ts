@@ -108,7 +108,7 @@ import {
   sourceConflict,
 } from "./media/downloads.js";
 import { type MediaError, mediaError } from "./media/errors.js";
-import { declaredKindProfiles } from "./media/kinds.js";
+import { kindProfiles } from "./media/kinds.js";
 import type {
   ClaimReader,
   OperationHandler,
@@ -1585,7 +1585,7 @@ async function readItems(
       // Check the local id before reading even an apparent no-op, but
       // keep contention out of the read set of a recorded plan.
       if (invocation.mode === "apply" && bulk?.kind === kind && profile.importUnit === "album") {
-        const target = declaredKindProfiles.album.units.claimKey(identity.value.id);
+        const target = kindProfiles.album.units.claimKey(identity.value.id);
         const check =
           invocation.onRelease && reserveAlbumMembership(invocation.state.downloadClaims, target);
         if (check?.release) invocation.onRelease?.(check.release);
@@ -2123,7 +2123,7 @@ async function readDeletePreconditions(
       profile.importUnit !== "album"
         ? undefined
         : child
-          ? declaredKindProfiles.album.units.claimKey(identity.value.id)
+          ? kindProfiles.album.units.claimKey(identity.value.id)
           : folderTarget(application, identity.value.id);
     // An album can move to another artist after the import's last read.
     // Even an artist deletion that keeps files can remove that album.
@@ -3432,7 +3432,7 @@ async function applyItems(
   try {
     const { ids: changed, pendingRemovals } = batch.monitoring;
     for (const id of new Set([...changed, ...pendingRemovals.keys()])) {
-      const target = declaredKindProfiles.album.units.claimKey(id);
+      const target = kindProfiles.album.units.claimKey(id);
       const pending = pendingRemovals.get(id);
       const held = pending
         ? { ok: false as const, error: pending }

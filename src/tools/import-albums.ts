@@ -27,7 +27,7 @@ import {
   reserveImportTarget,
   sourceBarriers,
 } from "./media/downloads.js";
-import { declaredKindProfiles } from "./media/kinds.js";
+import { kindProfiles } from "./media/kinds.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
 import { maxBulkItems } from "./schemas/common.js";
@@ -534,7 +534,7 @@ export const albumImportHandler = async (
   const { clock, downloadClaims: claims } = invocation.state;
   const { application, album } = context;
   const { shared, blockedBy } = sourceBarriers(application, "import");
-  const target = declaredKindProfiles.album.units.claimKey(album.albumId);
+  const target = kindProfiles.album.units.claimKey(album.albumId);
   // Held tracks identify a replaced file by id alone. Its path could be
   // another album's source, so reserve all files until the replacement ends.
   const files = importFileTargets(

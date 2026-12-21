@@ -33,35 +33,24 @@ import {
   sourceBarriers,
 } from "./downloads.js";
 import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
-import {
-  type DeclaredKind,
-  declaredKindProfiles,
-  type KindRemoval,
-  type TitleKind,
-} from "./kinds.js";
+import { type KindRemoval, profileForKind, type TitleKind } from "./kinds.js";
 import type { RemoveResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
 import type { TitleId } from "./units.js";
 
 export interface RemoveRequest {
-  readonly kind: DeclaredKind;
+  readonly kind: TitleKind;
   readonly id: TitleId;
   readonly deleteFiles?: boolean;
 }
 
-/** A result for a kind that may not be published yet. */
-export type DeclaredRemoveResult = Omit<RemoveResult, "kind" | "id"> & {
-  readonly kind?: DeclaredKind | undefined;
-  readonly id?: TitleId | undefined;
-};
-
 type Named = ReturnType<typeof namedTitle>;
 
-function absent(named: Named): DeclaredRemoveResult {
+function absent(named: Named): RemoveResult {
   return { ...named, outcome: "not_in_library", files_deleted: false, warnings: [], errors: [] };
 }
 
-function failed(error: MediaError, named?: Named): DeclaredRemoveResult {
+function failed(error: MediaError, named?: Named): RemoveResult {
   return { ...named, warnings: [], errors: [error] };
 }
 
@@ -70,20 +59,9 @@ function failed(error: MediaError, named?: Named): DeclaredRemoveResult {
  * call left, even on an instance that accepts repeated deletions. A record
  * below a title shares that title's claim with its adds and removals.
  */
-export function removeTitle(
-  context: MediaContext,
-  request: RemoveRequest & { kind: TitleKind; id: number },
-): Promise<RemoveResult>;
-export function removeTitle(
-  context: MediaContext,
-  request: RemoveRequest,
-): Promise<DeclaredRemoveResult>;
-export function removeTitle(
-  context: MediaContext,
-  request: RemoveRequest,
-): Promise<DeclaredRemoveResult> {
+export function removeTitle(context: MediaContext, request: RemoveRequest): Promise<RemoveResult> {
   const { kind, id } = request;
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   const removal = route.removal;
   if (removal.as === "unmonitor") {
     return withTitleWrite(context.titleLocks, (write) =>
@@ -141,12 +119,9 @@ export function removeTitle(
  * one. That artist is held under a different claim. Refuse the request
  * rather than delete under the old claim or report a false absence.
  */
-async function confirmAbsence(
-  adapter: ApplicationAdapter,
-  named: Named,
-): Promise<DeclaredRemoveResult> {
+async function confirmAbsence(adapter: ApplicationAdapter, named: Named): Promise<RemoveResult> {
   const { kind, id } = named;
-  const { heldUnmarked } = declaredKindProfiles[kind].library;
+  const { heldUnmarked } = profileForKind(kind).library;
   try {
     const held = await heldUnmarked?.(adapter.client, [id]);
     return held?.has(id) ? failed(mediaError(kind, "conflict"), named) : absent(named);
@@ -162,9 +137,9 @@ async function deleteTitle(
   adapter: ApplicationAdapter,
   record: LibraryTitle,
   guard?: { write: TitleWrite; deletion: FileDeletion },
-): Promise<DeclaredRemoveResult> {
+): Promise<RemoveResult> {
   const { kind, deleteFiles = false } = request;
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   const client = adapter.client;
   const unconfirmed = guard !== undefined && deleteFiles;
   const wait =
@@ -217,10 +192,10 @@ async function checkGone(
   adapter: ApplicationAdapter,
   named: Named,
   previousId: number,
-): Promise<DeclaredRemoveResult> {
+): Promise<RemoveResult> {
   const { kind, id } = named;
   try {
-    const current = await declaredKindProfiles[kind].library.read(adapter.client, id, previousId);
+    const current = await profileForKind(kind).library.read(adapter.client, id, previousId);
     return current ? failed(mediaError(kind, "conflict"), named) : confirmAbsence(adapter, named);
   } catch (error) {
     return failed(mediaErrorFor(kind, error), named);
@@ -248,9 +223,9 @@ async function checkMissing(
   removal: ChildRemoval,
   parents: Set<string>,
   previousId?: number,
-): Promise<DeclaredRemoveResult> {
+): Promise<RemoveResult> {
   const { kind, id } = named;
-  const { application, library } = declaredKindProfiles[kind];
+  const { application, library } = profileForKind(kind);
   const find = mediaApplicationProfiles[application].findTitle;
   if (!find) return failed(mediaError(kind, "unsupported_capability"), named);
   if (!parents.size && (await hasPendingTitleAdd(adapter.client, removal.parent))) {
@@ -279,9 +254,9 @@ async function removeChild(
   request: RemoveRequest,
   removal: ChildRemoval,
   write: TitleWrite,
-): Promise<DeclaredRemoveResult> {
+): Promise<RemoveResult> {
   const { kind, id, deleteFiles = false } = request;
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   if (typeof id !== "string") return failed(mediaError(kind, "invalid_input"));
   const first = await resolveTitle(context, kind, id);
   if (!first.ok) return failed(first.error);
@@ -375,9 +350,9 @@ async function checkAlbum(
   named: Named,
   removal: ChildRemoval,
   album: Album,
-): Promise<{ folder: unknown } | DeclaredRemoveResult> {
+): Promise<{ folder: unknown } | RemoveResult> {
   const { kind, id } = named;
-  const { library } = declaredKindProfiles[kind];
+  const { library } = profileForKind(kind);
   const { client } = adapter;
   try {
     const current = await library.read(client, id);
@@ -411,13 +386,13 @@ const retryDeletion = "Retry the removal to delete any remaining files before st
 
 /** A 409 can follow earlier successful file deletions in the same batch.
  * Classify it for the caller only, never as proof the batch had no effect. */
-function removalFailure(kind: DeclaredKind, error: unknown, deleteFiles: boolean): MediaError {
+function removalFailure(kind: TitleKind, error: unknown, deleteFiles: boolean): MediaError {
   if (!isUpstreamError(error) || error.status !== 409) return mediaErrorFor(kind, error);
   const conflict = mediaError(kind, "conflict");
   return deleteFiles ? { ...conflict, remediation: retryDeletion } : conflict;
 }
 
-function partial(named: Named, deleted: boolean, ...errors: MediaError[]): DeclaredRemoveResult {
+function partial(named: Named, deleted: boolean, ...errors: MediaError[]): RemoveResult {
   const message = deleted
     ? "The files were deleted, but removal from the library could not be confirmed."
     : "Some or all requested files are gone. This call did not stop monitoring.";
@@ -434,7 +409,7 @@ function partial(named: Named, deleted: boolean, ...errors: MediaError[]): Decla
 
 /** Neither an empty listing nor changed monitoring proves our own request
  * finished. Carry the same operator instructions as blocked retries. */
-function unanswered(result: DeclaredRemoveResult, bulk: boolean): DeclaredRemoveResult {
+function unanswered(result: RemoveResult, bulk: boolean): RemoveResult {
   const { remediation } = bulk ? pendingFileRemoval : pendingRemovalConflict;
   const warning = bulk
     ? "File deletion may still be running. This call did not stop monitoring."
@@ -454,9 +429,9 @@ async function unmonitor(
   write: TitleWrite,
   deleteFiles: boolean,
   retain: (deletion?: FileDeletion) => void,
-): Promise<DeclaredRemoveResult> {
+): Promise<RemoveResult> {
   const { kind, id } = named;
-  const { library, application } = declaredKindProfiles[kind];
+  const { library, application } = profileForKind(kind);
   const monitoring = mediaApplicationProfiles[application].childMonitoring;
   if (!monitoring) return failed(mediaError(kind, "unsupported_capability"), named);
   const { client } = adapter;

@@ -6,8 +6,8 @@ import type { MediaContext } from "./context.js";
 import { callError, type MediaError } from "./errors.js";
 import { findTitles, maxFoundTitlesPerKind } from "./find.js";
 import { fixTitle } from "./fix.js";
-import { declaredKindProfiles, kindProfiles, titleKinds } from "./kinds.js";
-import { type DeclaredRemoveResult, removeTitle } from "./remove.js";
+import { kindProfiles, titleKinds } from "./kinds.js";
+import { removeTitle } from "./remove.js";
 import {
   type AddResult,
   addInputSchema,
@@ -22,6 +22,7 @@ import {
   fixOutputSchema,
   fixPublishedOutputSchema,
   maxListedEntries,
+  type RemoveResult,
   removeInputSchema,
   removeOutputSchema,
   removePublishedOutputSchema,
@@ -210,7 +211,7 @@ function summarizeSearchAgain(result: MediaResult): string {
 }
 
 function summarizeRemove(result: MediaResult): string {
-  const removal = result as DeclaredRemoveResult;
+  const removal = result as RemoveResult;
   if (result.errors.length > 0 || removal.outcome === undefined) {
     return errorSummary("media_remove", result);
   }
@@ -220,7 +221,7 @@ function summarizeRemove(result: MediaResult): string {
         ? ", file deletion unconfirmed"
         : removal.files_deleted
           ? ", files deleted"
-          : removal.kind && declaredKindProfiles[removal.kind].removal.as === "unmonitor"
+          : removal.kind && kindProfiles[removal.kind].removal.as === "unmonitor"
             ? ", no files deleted"
             : ", files kept"
       : "";
@@ -246,12 +247,11 @@ const readOnly: ToolAnnotations = {
 export const mediaToolDefinitions: readonly MediaToolDefinition[] = [
   {
     name: "media_find",
-    title: "Find movies and TV series",
+    title: "Find movies, TV series, artists and albums",
     description:
-      `Search movies and TV series by name: up to ${maxFoundTitlesPerKind} matches per kind, ` +
-      "best first, each with the kind and id the other media tools take, its year when known, " +
-      "and whether it is in the library. Searches every kind unless kind is given; one that " +
-      "cannot be searched is listed as unavailable. Changes nothing.",
+      `Search by name, or for music by MusicBrainz id. Up to ${maxFoundTitlesPerKind} matches per kind, best first, ` +
+      "with kind and id for the other tools, year when known and library membership. " +
+      "Searches all kinds unless kind is given. Lists unavailable kinds. Changes nothing.",
     inputSchema: findInputSchema,
     outputSchema: findOutputSchema,
     publishedOutputSchema: findPublishedOutputSchema,
@@ -270,12 +270,12 @@ export const mediaToolDefinitions: readonly MediaToolDefinition[] = [
   },
   {
     name: "media_add",
-    title: "Add a movie or TV series",
+    title: "Add a movie, TV series, artist or album",
     description:
-      "Add a movie or series by the kind and id media_find returned, monitored, and search " +
-      "for it. resolution asks for a picture size; the nearest offered is used, the lower on " +
-      "a tie, and reported. For a series, episodes picks all or only those not yet aired. A " +
-      "title already in the library is left as it is and reported already_in_library.",
+      "Monitor and search for the kind and id from media_find. For video, resolution requests " +
+      "the nearest picture size (lower on ties), reported when known. For a series or artist, " +
+      "episodes or albums selects all or future releases. An album adds just that album. " +
+      "Leaves existing titles unchanged and reports already_in_library.",
     inputSchema: addInputSchema,
     outputSchema: addOutputSchema,
     publishedOutputSchema: addPublishedOutputSchema,
@@ -306,7 +306,7 @@ export const mediaToolDefinitions: readonly MediaToolDefinition[] = [
     title: "Status of downloads and titles",
     description:
       "Overview: downloads, imports of the last 7 days, what is due in 14. Or one title " +
-      "and its downloads. A stuck one names media_fix's remedy. Lists hold " +
+      "and its downloads. Music counts albums. Stuck downloads name media_fix's remedy. Lists hold " +
       `${maxListedEntries}, with *_total when cut.`,
     inputSchema: statusInputSchema,
     outputSchema: statusOutputSchema,
@@ -336,7 +336,7 @@ export const mediaToolDefinitions: readonly MediaToolDefinition[] = [
     description:
       `Fix up to ${maxListedEntries} stuck downloads of one title: a failed or stalled one is ` +
       "removed with its data, its release blocked, another sought; a finished one is " +
-      "imported if nothing needs correcting and the library lacks its files.",
+      "imported if nothing needs correcting and the library lacks its files. Music must match the selected album release.",
     inputSchema: fixInputSchema,
     outputSchema: fixOutputSchema,
     publishedOutputSchema: fixPublishedOutputSchema,
@@ -363,9 +363,8 @@ export const mediaToolDefinitions: readonly MediaToolDefinition[] = [
     name: "media_search_again",
     title: "Search again for missing media",
     description:
-      "Search again for the released, monitored movie or episodes in scope that the library " +
-      "has no file for, and nothing else; one named episode is searched monitored or not. " +
-      "Reports how many.",
+      "Search again for released, monitored movies, episodes or albums with missing files. " +
+      "A single named episode is searched even if unmonitored. Reports how many.",
     inputSchema: searchAgainInputSchema,
     outputSchema: searchAgainOutputSchema,
     publishedOutputSchema: searchAgainPublishedOutputSchema,
@@ -393,8 +392,8 @@ export const mediaToolDefinitions: readonly MediaToolDefinition[] = [
     name: "media_remove",
     title: "Remove a title from the library",
     description:
-      "Remove a movie or series from the library, deleting its files only if delete_files " +
-      "is true. It can be added again later.",
+      "Remove a movie, series or artist, or stop monitoring an album. Only delete_files=true " +
+      "requests file deletion. Artist file deletion is unconfirmed.",
     inputSchema: removeInputSchema,
     outputSchema: removeOutputSchema,
     publishedOutputSchema: removePublishedOutputSchema,

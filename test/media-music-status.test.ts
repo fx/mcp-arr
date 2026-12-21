@@ -13,9 +13,7 @@ import {
 import { createMediaContext, noMediaDefaults } from "./support/media.js";
 
 /**
- * `media_status` and `media_search_again` for the music kinds, which are
- * served and not yet published, so they are called here directly rather than
- * through the published tools, against the loopback Lidarr.
+ * `media_status` and `media_search_again` for music against the loopback Lidarr.
  *
  * The artist and the album are the recorded artist 17 and its album 64, which
  * the loopback holds and the calls find by their recorded MusicBrainz ids.

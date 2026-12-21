@@ -5,9 +5,10 @@ import { systemClock } from "../src/state/clock.js";
 import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
-import { type AddRequest, addTitle, type DeclaredAddResult } from "../src/tools/media/add.js";
+import { addTitle } from "../src/tools/media/add.js";
 import type { MediaContext } from "../src/tools/media/context.js";
 import { findTitles } from "../src/tools/media/find.js";
+import type { AddResult } from "../src/tools/media/schemas.js";
 import { searchAgain } from "../src/tools/media/search-again.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
@@ -20,9 +21,7 @@ import { createMediaContext } from "./support/media.js";
 import { createTestToolContext, fixtureRoot } from "./support/tool-context.js";
 
 /**
- * `media_find` and `media_add` for the music kinds, which are served and not
- * yet published, so they are called here directly rather than through the
- * published tools.
+ * `media_find` and `media_add` for music against the loopback Lidarr.
  *
  * Every request reaches a loopback double that starts with the recorded
  * Lidarr 3.1.6.5079 library and lookups and applies the writes it accepts, so
@@ -83,7 +82,7 @@ afterEach(async () => {
 });
 
 function add(kind: "artist" | "album", id: string, on: MediaContext = context) {
-  return addTitle(on, { kind, id } as AddRequest);
+  return addTitle(on, kind === "artist" ? { kind, id, albums: "all" } : { kind, id });
 }
 
 function sent(method: string, route: string | RegExp): readonly LidarrRequest[] {
@@ -117,7 +116,7 @@ function heldBy(musicBrainzId: string): Row {
   return artist;
 }
 
-function codes(result: DeclaredAddResult): readonly string[] {
+function codes(result: AddResult): readonly string[] {
   return result.errors.map((error) => error.code);
 }
 
@@ -228,12 +227,11 @@ describe("finding music", () => {
     expect(unmonitored.titles[0]?.in_library).toBe(false);
   });
 
-  it("searches only the published kinds when no kind is named", async () => {
-    const before = lidarr.requests.length;
+  it("searches both configured music kinds when no kind is named", async () => {
     const result = await findTitles(context, { text: "Example" });
-
-    expect(result.titles).toEqual([]);
-    expect(lidarr.requests.slice(before)).toEqual([]);
+    expect([...new Set(result.titles.map((title) => title.kind))]).toEqual(["artist", "album"]);
+    expect(sent("GET", "artist/lookup")).toHaveLength(1);
+    expect(sent("GET", "album/lookup")).toHaveLength(1);
   });
 });
 

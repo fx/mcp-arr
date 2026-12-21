@@ -10,21 +10,9 @@
  * configured by exactly the variables the specification names for it.
  */
 
-export const titleKinds = ["movie", "series"] as const;
+export const titleKinds = ["movie", "series", "artist", "album"] as const;
 
 export type TitleKind = (typeof titleKinds)[number];
-
-/**
- * The music kinds, described in full but not yet published: no input names
- * them and no variable configures them, so no published tool reaches them
- * until a later change adds them to {@link titleKinds}.
- */
-export const musicKinds = ["artist", "album"] as const;
-
-export type MusicKind = (typeof musicKinds)[number];
-
-/** Every kind the toolset describes, published or not. */
-export type DeclaredKind = TitleKind | MusicKind;
 
 /**
  * Every setting a kind may name a deployment default for: the quality profile
@@ -43,4 +31,4 @@ export const kindSettings = {
   // An album's settings are the ones the artist an album add creates is added
   // with; an album added under an artist already in the library reads none.
   album: ["qualityProfile", "rootFolder", "metadataProfile"],
-} as const satisfies Readonly<Record<DeclaredKind, readonly MediaDefaultSetting[]>>;
+} as const satisfies Readonly<Record<TitleKind, readonly MediaDefaultSetting[]>>;

@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { z } from "zod";
 import type { ToolsetSelection } from "../config/environment.js";
+import { titleKinds } from "../config/media-kinds.js";
 import { type ToolDefinition, toolDefinitions } from "./definitions.js";
 import type { ToolContext } from "./dispatch.js";
 import { createToolError } from "./errors.js";
@@ -156,7 +157,9 @@ export async function runMediaTool(
 }
 
 /** What a `media` deployment adds titles with when nothing was configured. */
-const noMediaDefaults: MediaContext["defaults"] = { movie: {}, series: {} };
+const noMediaDefaults: MediaContext["defaults"] = Object.fromEntries(
+  titleKinds.map((kind) => [kind, {}]),
+) as MediaContext["defaults"];
 
 /**
  * Registers every tool of each selected toolset, `arr` first, so a listing of

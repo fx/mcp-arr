@@ -61,7 +61,9 @@ describe("createServer", () => {
     const listed = async (names: ToolsetSelection["names"]) => {
       const server = createServer(createTestToolContext(), {
         names,
-        ...(names.includes("media") ? { media: { movie: {}, series: {} } } : {}),
+        ...(names.includes("media")
+          ? { media: { movie: {}, series: {}, artist: {}, album: {} } }
+          : {}),
       });
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       const client = new Client({ name: "server-toolset-test", version: "1.0.0" });
@@ -83,7 +85,7 @@ describe("createServer", () => {
     const instances = await createMediaInstances();
     const server = createServer(createTestToolContext({ fetch: instances.fetch }), {
       names: ["media"],
-      media: { movie: { qualityProfile: "Example Bluray" }, series: {} },
+      media: { movie: { qualityProfile: "Example Bluray" }, series: {}, artist: {}, album: {} },
     });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "server-media-test", version: "1.0.0" });

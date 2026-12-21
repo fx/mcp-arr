@@ -35,24 +35,22 @@ import { chooseDefaults, type SettingChoosers } from "../src/tools/media/add.js"
 import { mediaToolDefinitions } from "../src/tools/media/definitions.js";
 import { targetKey } from "../src/tools/media/downloads.js";
 import {
-  declaredKindProfiles,
   downloadKindFor,
   kindProfiles,
   kindsServedElsewhere,
   misplacedDownloadKinds,
-  musicKindProfiles,
   ownsDownloads,
-  type PublishedKindProfile,
   type TitleKind,
   titleKinds,
+  type VideoKindProfile,
 } from "../src/tools/media/kinds.js";
 import { profileResolution } from "../src/tools/media/resolution.js";
 import {
   addInputSchema,
   addVariants,
   findInputSchema,
-  fixInputSchema,
-  removeInputSchema,
+  fixVariants,
+  removeVariants,
   searchAgainInputSchema,
   searchAgainVariants,
   statusVariants,
@@ -462,7 +460,7 @@ describe("the movie kind", () => {
 
 describe("kind profiles", () => {
   it("choose quality on resolution and add with the settings each kind names", () => {
-    for (const kind of titleKinds) {
+    for (const kind of ["movie", "series"] as const) {
       expect(kindProfiles[kind].qualityAxis, kind).toBe(profileResolution);
       expect(kindProfiles[kind].settings, kind).toEqual(kindSettings[kind]);
       expect(kindProfiles[kind].settings, kind).toEqual(["qualityProfile", "rootFolder"]);
@@ -498,9 +496,9 @@ describe("published kinds", () => {
     media_find: [findInputSchema],
     media_add: variantsOf(addVariants),
     media_status: statusVariants,
-    media_fix: [fixInputSchema],
+    media_fix: fixVariants,
     media_search_again: variantsOf(searchAgainVariants),
-    media_remove: [removeInputSchema],
+    media_remove: removeVariants,
   };
 
   /**
@@ -508,20 +506,30 @@ describe("published kinds", () => {
    * every form the kind has. Keyed by kind, so a kind declared later fails to
    * compile here until its requests are written.
    */
+  const id = "aaaa1111-0000-4000-8000-000000000001";
+  const music = { artist: [{ kind: "artist", id }], album: [{ kind: "album", id }] };
   const requests: Readonly<
     Record<MediaToolName, Readonly<Record<TitleKind, readonly Record<string, unknown>[]>>>
   > = {
     media_find: {
+      artist: [{ kind: "artist", text: "example" }],
+      album: [{ kind: "album", text: id }],
       movie: [{ text: "example", kind: "movie" }],
       series: [{ text: "example", kind: "series" }],
     },
     media_add: {
+      ...music,
       movie: [{ kind: "movie", id: 1, resolution: "1080p" }],
       series: [{ kind: "series", id: 1, episodes: "future" }],
     },
-    media_status: { movie: [{ kind: "movie", id: 1 }], series: [{ kind: "series", id: 1 }] },
-    media_fix: { movie: [{ kind: "movie", id: 1 }], series: [{ kind: "series", id: 1 }] },
+    media_status: {
+      ...music,
+      movie: [{ kind: "movie", id: 1 }],
+      series: [{ kind: "series", id: 1 }],
+    },
+    media_fix: { ...music, movie: [{ kind: "movie", id: 1 }], series: [{ kind: "series", id: 1 }] },
     media_search_again: {
+      ...music,
       movie: [{ kind: "movie", id: 1 }],
       series: [
         { kind: "series", id: 1, season: 1 },
@@ -529,6 +537,7 @@ describe("published kinds", () => {
       ],
     },
     media_remove: {
+      ...music,
       movie: [{ kind: "movie", id: 1, delete_files: true }],
       series: [{ kind: "series", id: 1 }],
     },
@@ -566,6 +575,32 @@ describe("published kinds", () => {
       expect(properties.kind?.enum, definition.name).toEqual(accepted);
       expect(accepted, definition.name).toEqual([...titleKinds]);
     }
+  });
+
+  it("refuses the wrong id form and any option the kind does not take", () => {
+    for (const tool of mediaToolDefinitions) {
+      if (tool.name === "media_find") continue;
+      for (const kind of titleKinds) {
+        const ids =
+          kind === "artist" || kind === "album"
+            ? [1, "1", id.toUpperCase(), "bad", ` ${id}`]
+            : [id, "1", 0, 1.5];
+        for (const invalid of ids) {
+          expect(tool.inputSchema.safeParse({ kind, id: invalid }).success, tool.name).toBe(false);
+        }
+      }
+    }
+    for (const kind of ["artist", "album"]) {
+      expect(addInputSchema.safeParse({ kind, id, resolution: "720p" }).success).toBe(false);
+      expect(addInputSchema.safeParse({ kind, id, episodes: "future" }).success).toBe(false);
+      expect(searchAgainInputSchema.safeParse({ kind, id, season: 1 }).success).toBe(false);
+    }
+    expect(addInputSchema.parse({ kind: "artist", id })).toEqual({
+      kind: "artist",
+      id,
+      albums: "all",
+    });
+    expect(addInputSchema.safeParse({ kind: "album", id, albums: "all" }).success).toBe(false);
   });
 
   it("accept a complete request through every form that names a kind", () => {
@@ -624,7 +659,7 @@ function incompleteTables(): unknown[] {
     // @ts-expect-error -- a collection is no title record either.
     (client: UpstreamClient) => readRecordTitleByExternalId(client, "collection", 1),
     // @ts-expect-error -- a kind cannot be declared over a nested record.
-    { ...kindProfiles.series, record: "season" } satisfies PublishedKindProfile,
+    { ...kindProfiles.series, record: "season" } satisfies VideoKindProfile,
   ];
 }
 
@@ -660,13 +695,14 @@ describe("several kinds on one application", () => {
     expect(overviewGroups(["extra"], syntheticProfiles, syntheticDownloads)).toEqual([
       { application: "radarr", kinds: ["extra"] },
     ]);
-    expect(overviewGroups(["artist", "album"], declaredKindProfiles, downloadKindFor)).toEqual([
+    expect(overviewGroups(["artist", "album"], kindProfiles, downloadKindFor)).toEqual([
       { application: "lidarr", kinds: ["artist", "album"], downloads: "album" },
     ]);
-    // Published kinds still report only their own downloads.
-    expect(overviewGroups(titleKinds, declaredKindProfiles, downloadKindFor)).toEqual([
+    // The music kinds share one overview group.
+    expect(overviewGroups(titleKinds, kindProfiles, downloadKindFor)).toEqual([
       { application: "radarr", kinds: ["movie"], downloads: "movie" },
       { application: "sonarr", kinds: ["series"], downloads: "series" },
+      { application: "lidarr", kinds: ["artist", "album"], downloads: "album" },
     ]);
   });
 
@@ -726,7 +762,7 @@ describe("several kinds on one application", () => {
   });
 
   it("match a kind's titles to queue and history rows only where it owns them", () => {
-    expect(titleKinds.map((kind) => ownsDownloads(kind))).toEqual([true, true]);
+    expect(titleKinds.map((kind) => ownsDownloads(kind))).toEqual([true, true, false, true]);
     // Sonarr's downloads reported as movies: the series kind owns none of them,
     // and the movie kind owns only radarr's, since its own application is radarr.
     const elsewhere = { sonarr: "movie", radarr: "movie", lidarr: null } as const;
@@ -739,7 +775,7 @@ describe("several kinds on one application", () => {
 
   it("refuse a kind whose record or lookup another application owns", () => {
     expect(kindsServedElsewhere()).toEqual([]);
-    const declared = { ...kindProfiles, ...musicKindProfiles };
+    const declared = kindProfiles;
     expect(
       kindsServedElsewhere({
         ...declared,
@@ -760,14 +796,68 @@ describe("several kinds on one application", () => {
     expect(
       kindsServedElsewhere({
         ...declared,
-        artist: { ...musicKindProfiles.artist, removal: musicKindProfiles.album.removal },
-        album: { ...musicKindProfiles.album, add: { as: "title", record: "artist" } },
+        artist: { ...kindProfiles.artist, removal: kindProfiles.album.removal },
+        album: { ...kindProfiles.album, add: { as: "title", record: "artist" } },
       }),
     ).toEqual(["artist", "album"]);
   });
 });
 
 describe("deployment defaults an add chooses", () => {
+  it.each([
+    ["artist", undefined, "recorded", 1],
+    ["artist", undefined, "multiple", undefined],
+    ["artist", undefined, "reserved only", undefined],
+    ["artist", "Another", "multiple", 3],
+    ["artist", "Unknown", "recorded", undefined],
+    ["album", undefined, "multiple", 2],
+    ["album", undefined, "no reserved", undefined],
+    ["album", "Another", "multiple", 3],
+    ["album", "Unknown", "recorded", undefined],
+  ] as const)(
+    "resolves %s metadata profile %s with %s profiles",
+    async (kind, configured, state, expected) => {
+      const recorded = await fixtureBody<UpstreamRecord[]>("lidarr", "metadataprofile");
+      // Unobserved states vary only the set of profiles the instance offers.
+      const bodies: Record<string, unknown> = {
+        qualityprofile: await fixtureBody("lidarr", "qualityprofile"),
+        metadataprofile:
+          state === "multiple"
+            ? [...recorded, { ...recorded[0], id: 3, name: "Another" }]
+            : state === "reserved only"
+              ? recorded.filter((profile) => profile.id === 2)
+              : state === "no reserved"
+                ? recorded.filter((profile) => profile.id !== 2)
+                : recorded,
+      };
+      const { client } = libraryHarness("lidarr", (call) =>
+        jsonResponse(bodies[call.url.pathname.split("/").at(-1) ?? ""]),
+      );
+      const outcome = await chooseDefaults(
+        client,
+        kind,
+        ["metadataProfile"],
+        configured ? { metadataProfile: configured } : {},
+        undefined,
+      );
+      if (expected === undefined) {
+        expect(outcome).toMatchObject({
+          ok: false,
+          errors: [
+            {
+              code: "deployment_configuration",
+              remediation: expect.stringContaining(
+                `ARR_MCP_MEDIA_${kind.toUpperCase()}_METADATA_PROFILE`,
+              ),
+            },
+          ],
+        });
+      } else {
+        expect(outcome).toMatchObject({ ok: true, chosen: { metadataProfile: { id: expected } } });
+      }
+    },
+  );
+
   /** A movie instance serving its recorded root folders and quality profiles. */
   async function instance() {
     const bodies: Record<string, unknown> = {

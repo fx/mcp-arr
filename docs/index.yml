@@ -333,5 +333,5 @@ changes:
     path: changes/0042-music-media-kinds.md
     description: Serve artists and albums through the media toolset with MusicBrainz identity, metadata-profile defaults, the album as the unit, and a re-measured listing cap
     spec: media-toolset
-    status: draft
+    status: complete
     depends_on: ["0037", "0039", "0040", "0041"]

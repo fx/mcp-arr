@@ -50,9 +50,8 @@ import {
   mediaErrorForCode,
 } from "./errors.js";
 import {
-  type DeclaredKind,
-  declaredKindProfiles,
   downloadKindFor,
+  kindProfiles,
   type QueueScope,
   type TitleKind,
   titleKinds,
@@ -125,7 +124,7 @@ const unreadFilesWarning =
 
 /** A download beside everything needed to report it, before the list is cut. */
 interface Candidate {
-  readonly kind: DeclaredKind;
+  readonly kind: TitleKind;
   readonly adapter: ApplicationAdapter;
   readonly record: LibraryTitle;
   readonly externalId: TitleId;
@@ -222,7 +221,7 @@ function warnAboutHold(warnings: string[], error: MediaError | undefined): void 
 async function judgeForStatus(
   context: MediaContext,
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  kind: TitleKind,
   mediaId: number,
   download: Download,
   siblings: { readonly downloads: readonly Download[]; readonly complete: boolean },
@@ -240,8 +239,7 @@ async function judgeForStatus(
   }
   // For whole downloads consult the download claim before the entry claims.
   // The download itself may already be held, or its application at capacity.
-  const whole =
-    profileFor(declaredKindProfiles[kind].application).downloadScope.kind === "download";
+  const whole = profileFor(kindProfiles[kind].application).downloadScope.kind === "download";
   const guard: ImportGuard = {
     target,
     others: importingOthers(context, siblings.downloads, download),
@@ -290,7 +288,7 @@ async function judgeListed(
       const rows = await readQueueForMedia(
         adapter.client,
         scope.mediaId,
-        profileFor(declaredKindProfiles[kind].application),
+        profileFor(kindProfiles[kind].application),
         "summary",
       );
       // A new sibling of the same download can name another album. Check
@@ -382,8 +380,8 @@ async function readWholeQueue(
 
 interface KindOverview {
   readonly candidates: readonly Candidate[];
-  readonly imported: readonly Declared<DatedTitle>[];
-  readonly upcoming: readonly Declared<DatedTitle>[];
+  readonly imported: readonly DatedTitle[];
+  readonly upcoming: readonly DatedTitle[];
   readonly warnings: readonly string[];
 }
 
@@ -449,8 +447,8 @@ export function overviewGroups<TKind extends string>(
  */
 async function overviewOfApplication(
   context: MediaContext,
-  group: OverviewGroup<DeclaredKind>,
-): Promise<readonly (readonly [DeclaredKind, KindOutcome])[]> {
+  group: OverviewGroup<TitleKind>,
+): Promise<readonly (readonly [TitleKind, KindOutcome])[]> {
   const served = await applicationAdapter(context, group.application);
   if (!served.ok) {
     return group.kinds.map((kind) => [kind, { ok: false, error: served.error(kind) }] as const);
@@ -486,11 +484,11 @@ async function overviewOfApplication(
  */
 async function overviewOfKind(
   context: MediaContext,
-  kind: DeclaredKind,
+  kind: TitleKind,
   adapter: ApplicationAdapter,
   queueRead: Promise<OverviewQueue> | undefined,
 ): Promise<KindOutcome> {
-  const declared = declaredKindProfiles[kind];
+  const declared = kindProfiles[kind];
   const application = declared.application;
   const profile = profileFor(application);
   const now = context.clock.now();
@@ -666,7 +664,7 @@ async function labelPartsFor(
 ): Promise<ReadonlyMap<string, UnitParts | undefined>> {
   const labelled = new Map<string, Candidate>();
   for (const candidate of candidates) {
-    if (declaredKindProfiles[candidate.kind].label !== undefined) {
+    if (kindProfiles[candidate.kind].label !== undefined) {
       labelled.set(partsKey(candidate), candidate);
     }
   }
@@ -674,7 +672,7 @@ async function labelPartsFor(
   await Promise.all(
     [...labelled].map(async ([key, candidate]) => {
       try {
-        const units = declaredKindProfiles[candidate.kind].units;
+        const units = kindProfiles[candidate.kind].units;
         parts.set(key, partsOf(await units.read(candidate.adapter.client, candidate.record)));
       } catch {
         parts.set(key, undefined);
@@ -687,8 +685,8 @@ async function labelPartsFor(
 /** The overview: every kind this deployment serves, each failing on its own. */
 export async function readOverview(
   context: MediaContext,
-  available: readonly DeclaredKind[],
-): Promise<DeclaredStatusResult> {
+  available: readonly TitleKind[],
+): Promise<StatusResult> {
   const kinds = configuredKinds(context, available);
   if (kinds.length === 0) {
     return {
@@ -701,7 +699,7 @@ export async function readOverview(
   const outcomes = new Map(
     (
       await Promise.all(
-        overviewGroups(kinds, declaredKindProfiles, downloadKindFor).map((group) =>
+        overviewGroups(kinds, kindProfiles, downloadKindFor).map((group) =>
           overviewOfApplication(context, group),
         ),
       )
@@ -714,8 +712,8 @@ export async function readOverview(
   const warnings: string[] = [];
   const errors: MediaError[] = [];
   const candidates: Candidate[] = [];
-  const imported: Declared<DatedTitle>[] = [];
-  const upcoming: Declared<DatedTitle>[] = [];
+  const imported: DatedTitle[] = [];
+  const upcoming: DatedTitle[] = [];
   for (const outcome of overviews) {
     if (!outcome.ok) {
       errors.push(outcome.error);
@@ -739,7 +737,7 @@ export async function readOverview(
   }
   const listed = ordered.slice(0, maxListedEntries);
   const parts = await labelPartsFor(listed);
-  const downloads: Declared<ReportedDownload>[] = [];
+  const downloads: ReportedDownload[] = [];
   for (const candidate of listed) {
     const judgement = await judgeListed(context, candidate, warnings);
     const episodes = downloadLabel(
@@ -801,37 +799,20 @@ function distinctResolutions(pixels: readonly number[]): Resolution[] {
   return resolutions.filter((resolution) => found.has(resolution));
 }
 
-/** A result naming a title of a kind that may not be published yet. */
-type Declared<TResult> = Omit<TResult, "kind" | "id"> & {
-  readonly kind?: DeclaredKind | undefined;
-  readonly id?: TitleId | undefined;
-};
-
-/** A status result for a kind that may not be published yet, naming it as the call did. */
-export type DeclaredStatusResult = Omit<
-  Declared<StatusResult>,
-  "downloads" | "imported" | "upcoming" | "kinds"
-> & {
-  readonly kinds?: readonly DeclaredKind[] | undefined;
-  readonly imported?: readonly Declared<DatedTitle>[] | undefined;
-  readonly upcoming?: readonly Declared<DatedTitle>[] | undefined;
-  readonly downloads?: readonly Declared<ReportedDownload>[] | undefined;
-};
-
 /**
  * One title's status. A blocked album import may need a reprocess to check
  * its mapping, but only a fix sends an import command.
  */
 async function titleStatus(
   context: MediaContext,
-  kind: DeclaredKind,
+  kind: TitleKind,
   id: TitleId,
-): Promise<DeclaredStatusResult> {
+): Promise<StatusResult> {
   const resolved = await resolveTitle(context, kind, id, "include_merged");
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
   }
-  const declared = declaredKindProfiles[kind];
+  const declared = kindProfiles[kind];
   const record = resolved.record;
   // A record the kind does not count as held — an album its application keeps
   // unmonitored — is not in the library either; one that does not say whether
@@ -946,7 +927,7 @@ async function titleStatus(
     rows.verbatimIdentities,
   );
   const extent = await fileHoldExtent(context, downloads, snapshot);
-  const reported: Declared<ReportedDownload>[] = [];
+  const reported: ReportedDownload[] = [];
   for (const download of downloads.slice(0, maxListedEntries)) {
     const target = downloadTarget(context, adapter, kind, scoped, download);
     const judgement = await judgeForStatus(
@@ -998,22 +979,14 @@ async function titleStatus(
 
 export interface StatusRequest {
   readonly kind?: TitleKind | undefined;
-  readonly id?: number | undefined;
+  readonly id?: TitleId | undefined;
 }
 
 /** The overview, or one title's status. Nothing here changes anything upstream. */
 export function readStatus(
   context: MediaContext,
-  request: { readonly kind: TitleKind; readonly id: number } | undefined,
-): Promise<StatusResult>;
-export function readStatus(
-  context: MediaContext,
-  request: { readonly kind: DeclaredKind; readonly id: TitleId },
-): Promise<DeclaredStatusResult>;
-export function readStatus(
-  context: MediaContext,
-  request: { readonly kind: DeclaredKind; readonly id: TitleId } | undefined,
-): Promise<DeclaredStatusResult> {
+  request: { readonly kind: TitleKind; readonly id: TitleId } | undefined,
+): Promise<StatusResult> {
   return request === undefined
     ? readOverview(context, titleKinds)
     : titleStatus(context, request.kind, request.id);

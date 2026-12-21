@@ -1,7 +1,13 @@
 import { z } from "zod";
 import { objectInput, variantUnion } from "../schemas/publish.js";
 import { mediaErrorSchema } from "./errors.js";
-import { kindProfiles, type TitleKind, titleIdSchema, titleKinds } from "./kinds.js";
+import {
+  kindProfiles,
+  musicBrainzIdSchema,
+  type TitleKind,
+  titleIdSchema,
+  titleKinds,
+} from "./kinds.js";
 import { resolutions } from "./resolution.js";
 
 /**
@@ -48,7 +54,8 @@ const countSchema = z.number().int().min(0);
 interface Leaves<TError extends z.ZodType, TKind extends z.ZodType> {
   /** A title's kind, which a caller passes back as it came. */
   readonly kind: TKind;
-  /** A positive whole number: a title's id, a year. */
+  /** The metadata id, in the same form that the caller passes back. */
+  readonly id: z.ZodType<number | string>;
   readonly positive: z.ZodNumber;
   readonly count: z.ZodNumber;
   readonly season: z.ZodNumber;
@@ -62,6 +69,7 @@ interface Leaves<TError extends z.ZodType, TKind extends z.ZodType> {
 
 const exactLeaves: Leaves<typeof mediaErrorSchema, typeof titleKindSchema> = {
   kind: titleKindSchema,
+  id: z.union([titleIdSchema, musicBrainzIdSchema]),
   positive: titleIdSchema,
   count: countSchema,
   season: seasonSchema,
@@ -81,6 +89,11 @@ const publishedErrorLeaf = z.strictObject({
 
 const publishedLeaves: Leaves<typeof publishedErrorLeaf, z.ZodString> = {
   kind: z.string(),
+  // A JSON Schema type list is enough for the output. Discard the equivalent
+  // anyOf that Zod would repeat on every occurrence of an id.
+  id: z
+    .union([z.number().int(), z.string()])
+    .meta({ type: ["integer", "string"], anyOf: undefined }),
   positive: z.number(),
   count: z.number(),
   season: z.number(),
@@ -113,9 +126,9 @@ export const findInputSchema = objectInput(
   }),
 );
 
-export const episodeChoices = ["all", "future"] as const;
+export const monitoringChoices = ["all", "future"] as const;
 
-export type EpisodeChoice = (typeof episodeChoices)[number];
+export type MonitoringChoice = (typeof monitoringChoices)[number];
 
 /**
  * The forms an input accepts for each kind, keyed by kind so a kind declared
@@ -147,12 +160,27 @@ export const addVariants = {
       kind: z.literal("series"),
       id: kindProfiles.series.identity.schema,
       resolution: resolutionSchema.optional(),
-      episodes: z.enum(episodeChoices).default("all"),
+      episodes: z.enum(monitoringChoices).default("all"),
     }),
   ],
+  artist: [
+    z.strictObject({
+      kind: z.literal("artist"),
+      id: kindProfiles.artist.identity.schema,
+      albums: z.enum(monitoringChoices).default("all"),
+    }),
+  ],
+  album: [z.strictObject({ kind: z.literal("album"), id: kindProfiles.album.identity.schema })],
 } as const satisfies KindVariants;
 
-export const addInputSchema = variantUnion(z.discriminatedUnion("kind", variantsOf(addVariants)));
+// Each line states one complete input. Keep that instruction short in the
+// five tools that publish it alongside their kind-specific id forms.
+const forms = { header: "Supply one complete form. Do not combine forms.", describeTypes: true };
+
+export const addInputSchema = variantUnion(
+  z.discriminatedUnion("kind", variantsOf(addVariants)),
+  forms,
+);
 
 /** A validated `media_add` input: one kind's form, with its own options. */
 export type AddInput = z.output<typeof addInputSchema>;
@@ -162,7 +190,7 @@ function foundTitleShape<TError extends z.ZodType, TKind extends z.ZodType>(
 ) {
   return z.strictObject({
     kind: leaves.kind,
-    id: leaves.positive,
+    id: leaves.id,
     title: leaves.text,
     year: leaves.positive.optional(),
     in_library: z.boolean(),
@@ -193,7 +221,7 @@ function addResultShape<TError extends z.ZodType, TKind extends z.ZodType>(
 ) {
   return z.strictObject({
     kind: leaves.kind.optional(),
-    id: leaves.positive.optional(),
+    id: leaves.id.optional(),
     title: leaves.text.optional(),
     outcome: z.enum(addOutcomes).optional(),
     resolution: resolutionSchema.optional(),
@@ -210,17 +238,15 @@ export const remedies = ["replace", "import", "none"] as const;
 
 export type Remedy = (typeof remedies)[number];
 
-/**
- * Two forms: nothing, for the overview, or a title's kind and id together.
- * The rule that neither comes without the other is what the forms are, so the
- * published description states it from the same union that validates.
- */
-export const statusVariants = [
-  z.strictObject({}),
-  z.strictObject({ kind: titleKindSchema, id: titleIdSchema }),
-] as const;
+/** Each kind takes only its own form of id, even on tools with no other options. */
+function titleForms<T extends z.core.$ZodLooseShape>(extra: T) {
+  return titleKinds.map((kind) =>
+    z.strictObject({ kind: z.literal(kind), id: kindProfiles[kind].identity.schema, ...extra }),
+  );
+}
 
-export const statusInputSchema = variantUnion(z.union(statusVariants));
+export const statusVariants = [z.strictObject({}), ...titleForms({})] as const;
+export const statusInputSchema = variantUnion(z.union(statusVariants), forms);
 
 /** One download, named by the title it is for rather than by any of its rows. */
 function downloadShape<TError extends z.ZodType, TKind extends z.ZodType>(
@@ -228,7 +254,7 @@ function downloadShape<TError extends z.ZodType, TKind extends z.ZodType>(
 ) {
   return z.strictObject({
     kind: leaves.kind,
-    id: leaves.positive,
+    id: leaves.id,
     title: leaves.text.optional(),
     episodes: leaves.text.optional(),
     state: z.enum(downloadStates),
@@ -245,7 +271,7 @@ function datedShape<TError extends z.ZodType, TKind extends z.ZodType>(
 ) {
   return z.strictObject({
     kind: leaves.kind,
-    id: leaves.positive,
+    id: leaves.id,
     title: leaves.text.optional(),
     episodes: leaves.text.optional(),
     date: leaves.text,
@@ -259,7 +285,7 @@ function statusResultShape<TError extends z.ZodType, TKind extends z.ZodType>(
   return z.strictObject({
     kinds: z.array(leaves.kind).optional(),
     kind: leaves.kind.optional(),
-    id: leaves.positive.optional(),
+    id: leaves.id.optional(),
     title: leaves.text.optional(),
     in_library: z.boolean().optional(),
     monitored: z.boolean().optional(),
@@ -286,12 +312,8 @@ export type DatedTitle = z.infer<
   ReturnType<typeof datedShape<typeof mediaErrorSchema, typeof titleKindSchema>>
 >;
 
-export const fixInputSchema = objectInput(
-  z.strictObject({
-    kind: titleKindSchema,
-    id: titleIdSchema,
-  }),
-);
+export const fixVariants = titleForms({});
+export const fixInputSchema = variantUnion(z.union(fixVariants), forms);
 
 export const fixActions = ["replaced", "import_started", "none"] as const;
 
@@ -317,7 +339,7 @@ function fixResultShape<TError extends z.ZodType, TKind extends z.ZodType>(
 ) {
   return z.strictObject({
     kind: leaves.kind.optional(),
-    id: leaves.positive.optional(),
+    id: leaves.id.optional(),
     title: leaves.text.optional(),
     downloads: leaves.list(fixedDownloadShape(leaves)).optional(),
     remaining: leaves.count.optional(),
@@ -326,12 +348,7 @@ function fixResultShape<TError extends z.ZodType, TKind extends z.ZodType>(
   });
 }
 
-/**
- * Three forms: a movie, a series or one season of it, and one episode of a
- * season. The two rules between properties — only a series has seasons, and
- * an episode is named within its season — are what the forms are, so the
- * published description states them from the same union that validates.
- */
+/** Only a series can be narrowed to a season or an episode. */
 export const searchAgainVariants = {
   movie: [z.strictObject({ kind: z.literal("movie"), id: kindProfiles.movie.identity.schema })],
   series: [
@@ -347,9 +364,11 @@ export const searchAgainVariants = {
       episode: episodeSchema,
     }),
   ],
+  artist: [z.strictObject({ kind: z.literal("artist"), id: kindProfiles.artist.identity.schema })],
+  album: [z.strictObject({ kind: z.literal("album"), id: kindProfiles.album.identity.schema })],
 } as const satisfies KindVariants;
 
-export const searchAgainInputSchema = variantUnion(z.union(variantsOf(searchAgainVariants)));
+export const searchAgainInputSchema = variantUnion(z.union(variantsOf(searchAgainVariants)), forms);
 
 /** A validated `media_search_again` input: one kind's form, with its own scope. */
 export type SearchAgainInput = z.output<typeof searchAgainInputSchema>;
@@ -359,7 +378,7 @@ function searchAgainResultShape<TError extends z.ZodType, TKind extends z.ZodTyp
 ) {
   return z.strictObject({
     kind: leaves.kind.optional(),
-    id: leaves.positive.optional(),
+    id: leaves.id.optional(),
     title: leaves.text.optional(),
     season: leaves.season.optional(),
     episode: leaves.episode.optional(),
@@ -369,13 +388,8 @@ function searchAgainResultShape<TError extends z.ZodType, TKind extends z.ZodTyp
   });
 }
 
-export const removeInputSchema = objectInput(
-  z.strictObject({
-    kind: titleKindSchema,
-    id: titleIdSchema,
-    delete_files: z.boolean().default(false),
-  }),
-);
+export const removeVariants = titleForms({ delete_files: z.boolean().default(false) });
+export const removeInputSchema = variantUnion(z.union(removeVariants), forms);
 
 export const removeOutcomes = ["removed", "not_in_library"] as const;
 
@@ -386,7 +400,7 @@ function removeResultShape<TError extends z.ZodType, TKind extends z.ZodType>(
 ) {
   return z.strictObject({
     kind: leaves.kind.optional(),
-    id: leaves.positive.optional(),
+    id: leaves.id.optional(),
     title: leaves.text.optional(),
     outcome: z.enum(removeOutcomes).optional(),
     files_deleted: z.boolean().optional(),

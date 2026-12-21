@@ -237,7 +237,7 @@ describe("media_find", () => {
     expect(summary).toContain("unconfigured_application (Movies are not available");
   });
 
-  it("refuses when this deployment serves neither kind", async () => {
+  it("refuses when this deployment serves no kind", async () => {
     const { result, content } = await find({ text: "Example" }, prowlarrOnly);
 
     expect(result.isError).toBe(true);
@@ -249,6 +249,14 @@ describe("media_find", () => {
       [
         "unconfigured_application",
         "TV series are not available on this server; ask its operator to configure them.",
+      ],
+      [
+        "unconfigured_application",
+        "Artists are not available on this server; ask its operator to configure them.",
+      ],
+      [
+        "unconfigured_application",
+        "Albums are not available on this server; ask its operator to configure them.",
       ],
     ]);
   });
