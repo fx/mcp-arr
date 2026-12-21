@@ -71,19 +71,24 @@ describe("album file deletion", () => {
 
   it("does not issue an unbounded read for invalid owner ids", async () => {
     const { client, calls } = libraryHarness("lidarr", () => jsonResponse([]));
-    await expect(readAlbumTrackFiles(client, "lidarr", 0, 17)).rejects.toThrow();
-    await expect(readAlbumTrackFiles(client, "lidarr", 64, -1)).rejects.toThrow();
+    await expect(readAlbumTrackFiles(client, "lidarr", 0, 17)).rejects.toThrow(RangeError);
+    await expect(readAlbumTrackFiles(client, "lidarr", 64, -1)).rejects.toThrow(RangeError);
     expect(calls).toEqual([]);
   });
 
-  it("sends nothing for empty, invalid or duplicate id selections", async () => {
+  it("sends no deletion for an empty album", async () => {
     const { client, calls } = libraryHarness("lidarr", () => jsonResponse([]));
     expect(await readAlbumTrackFiles(client, "lidarr", 64, 17)).toEqual([]);
     await deleteTrackFiles(client, []);
-    for (const id of [0, -1, 0.5, 2 ** 53, 404]) {
-      await expect(deleteTrackFiles(client, [404, id])).rejects.toThrow();
-    }
     expect(calls.map(({ init }) => init.method)).toEqual(["GET"]);
+  });
+
+  it("rejects invalid or duplicate file ids locally before sending a request", async () => {
+    const { client, calls } = libraryHarness("lidarr", () => jsonResponse([]));
+    for (const id of [0, -1, 0.5, 2 ** 53, 404]) {
+      await expect(deleteTrackFiles(client, [404, id])).rejects.toThrow(RangeError);
+    }
+    expect(calls).toEqual([]);
   });
 
   it.each([409, 500])(

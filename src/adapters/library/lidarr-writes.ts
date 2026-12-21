@@ -209,7 +209,9 @@ export async function readAlbumTrackFiles(
   artistId: number,
 ): Promise<readonly { readonly id: number; readonly path: string }[]> {
   const route = lidarrRoutes.trackFile;
-  parseUpstream(z.tuple([positiveId, positiveId]), [albumId, artistId], application, route);
+  if (!positiveId.safeParse(albumId).success || !positiveId.safeParse(artistId).success) {
+    throw new RangeError("Album and artist ids must be positive safe integers");
+  }
   const body = await client.get(route, { albumId });
   const listing = z
     .array(deletionFile)
@@ -226,13 +228,13 @@ export async function deleteTrackFiles(
   client: UpstreamClient,
   ids: readonly number[],
 ): Promise<void> {
-  const selected = parseUpstream(
-    z.array(positiveId).refine(uniqueIds),
-    ids,
-    "lidarr",
-    lidarrRoutes.trackFile,
-  );
-  if (selected.length > 0) {
-    await client.delete(lidarrWriteRoutes.trackFileBulk, undefined, { trackFileIds: selected });
+  const selected = z.array(positiveId).refine(uniqueIds).safeParse(ids);
+  if (!selected.success) {
+    throw new RangeError("Track file ids must be distinct positive safe integers");
+  }
+  if (selected.data.length > 0) {
+    await client.delete(lidarrWriteRoutes.trackFileBulk, undefined, {
+      trackFileIds: selected.data,
+    });
   }
 }
