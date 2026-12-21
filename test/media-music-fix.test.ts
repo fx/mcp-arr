@@ -456,6 +456,20 @@ describe("media_fix for an album", () => {
     expect(writes()).toEqual(["DELETE queue/501"]);
   });
 
+  it("rechecks a later download whose claim was released during an earlier replacement", async () => {
+    staged.queue = [queueRow(501), queueRow(502, { download: "example-download-2" })];
+    const owner = "lidarr\u0000other";
+    claims.tryClaim(owner);
+    claims.tryClaimTargets(owner, ["lidarr\u0000entry:502"]);
+    instance.onRequest(({ method, route }) => {
+      if (method === "DELETE" && route === "queue/501") claims.release(owner);
+    });
+    const result = await fix();
+    expect(outcomes(result)).toEqual([{ action: "replaced" }, { action: "replaced" }]);
+    expect(result.remaining).toBe(0);
+    expect(writes()).toEqual(["DELETE queue/501", "DELETE queue/502"]);
+  });
+
   it("gives no restart advice to concurrent callers replacing an unrelated download", async () => {
     instance.loseWriteAnswers(true);
     await fix();
@@ -1510,8 +1524,48 @@ describe("media_fix importing an album", () => {
     expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
   });
 
+  it.each([
+    ["import", 1],
+    ["import", 2],
+    ["replace", 1],
+    ["replace", 2],
+  ] as const)(
+    "keeps the manual remedy for several entries during an unrelated %s with %i slots",
+    async (first, capacity) => {
+      claims = createDownloadClaims(capacity);
+      staged.queue = [first === "import" ? blocked() : queueRow(501)];
+      instance.loseWriteAnswers(true);
+      await fix();
+      instance.loseWriteAnswers(false);
+      const state = first === "import" ? "downloadFailed" : "importBlocked";
+      staged.queue = [502, 503].map((id) => queueRow(id, { download: "regrouped", state }));
+      const status = await readStatus(context(), { kind: "album", id: albumMbid });
+      const result = await fix();
+      expect(status.downloads).toMatchObject([
+        { remedy: "none", reason: downloadReasons.severalEntries },
+      ]);
+      expect(status.warnings.join(" ")).not.toContain("restart");
+      expect(outcomes(result)).toEqual([
+        { action: "none", reason: downloadReasons.severalEntries },
+      ]);
+      expect(result.errors).toEqual([]);
+      expect(result.remaining).toBe(0);
+      staged.queue.push(queueRow(501, { download: "regrouped", state }));
+      expect(
+        (await readStatus(context(), { kind: "album", id: albumMbid })).warnings.join(" "),
+      ).toContain("restart");
+      expect((await fix()).errors[0]?.remediation).toContain("restart");
+      expect(writes()).toHaveLength(1);
+    },
+  );
+
   it("reports a later queue read failure alongside a successful import", async () => {
-    staged.queue = [blocked(), queueRow(502, { download: "example-download-2" })];
+    // A replacement would now be blocked by the earlier import before
+    // reading the queue. A failed import still gets its own fresh check.
+    staged.queue = [
+      blocked(),
+      queueRow(502, { download: "example-download-2", state: "importFailed" }),
+    ];
     instance.onRequest(({ method, route }) => {
       if (method === "POST" && route === "command") {
         instance.fail({ method: "GET", route: "queue/details", status: 500, body: {} });

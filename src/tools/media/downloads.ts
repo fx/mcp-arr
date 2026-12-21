@@ -39,6 +39,7 @@ import {
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import {
+  type BlockingClaim,
   type ClaimRefusal,
   folderTarget,
   type PendingAction,
@@ -467,6 +468,7 @@ function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileReq
  */
 export interface ImportGuard {
   readonly others: readonly Download[];
+  readonly onFileHold?: (exclusive: readonly string[], shared: readonly string[]) => void;
   /** Where status consults the claim a fix would take before judging a stuck download. */
   readonly claimRefusal?: ClaimRefusal | undefined;
   /** Only a read-only judgement may reuse a whole queue from this call. */
@@ -783,6 +785,7 @@ async function confirmAlbumImport(
   }
   const files = importFileTargets(application, validated.sourceFiles);
   if (!guard.reserve(files.exclusive, files.shared)) {
+    guard.onFileHold?.(files.exclusive, files.shared);
     return { ok: false, reason: downloadReasons.sourceInUse };
   }
   let total = 0;
@@ -819,6 +822,16 @@ function originOf(context: ImportCandidate["context"]): CandidateOrigin {
   };
 }
 
+/** A known multi-entry download needs manual resolution before any reservation. */
+export function spansEntries(download: Download): boolean {
+  const first = download.rows[0];
+  return (
+    download.rows.length > 1 &&
+    first !== undefined &&
+    profileFor(first.application).downloadScope.kind === "download"
+  );
+}
+
 /**
  * A download's state and remedy, decided the one way both `media_status` and
  * `media_fix` decide it.
@@ -838,13 +851,16 @@ export async function judgeDownload(
   guard: ImportGuard,
 ): Promise<Judgement> {
   const classified = classifyDownload(download, pending);
+  const application = declaredKindProfiles[kind].application;
+  if (classified.state === "stuck" && classified.remedy !== "none" && spansEntries(download)) {
+    return { state: "stuck", remedy: "none", reason: downloadReasons.severalEntries };
+  }
   if (classified.state === "stuck" && guard.claimRefusal !== undefined) {
     return { state: "stuck", remedy: "none", reason: claimReasons[guard.claimRefusal] };
   }
   if (classified.state !== "stuck" || classified.remedy === "none") {
     return classified;
   }
-  const application = declaredKindProfiles[kind].application;
   // Where acting on an entry acts on its whole download, the entries it acts
   // through are claimed with it — consulted only, by a caller that acts on
   // nothing — and held while its outcome is pending, so an entry that comes
@@ -1170,6 +1186,74 @@ function capacityConflict(
   );
 }
 
+// A long fix can resume past files it already found reserved. A hint only
+// defers a scan. It can never authorize a write. Keep at most one queue's
+// worth per workflow, without retaining file names or whole queue rows.
+type FileHold = { readonly blocker: BlockingClaim; retryAt: number };
+const fileHolds = new WeakMap<MediaContext["claims"], Map<string, FileHold>>();
+const fileHoldIdleMs = 60 * 60 * 1000;
+
+function fileHoldKey(download: Download): string {
+  const row = download.rows[0];
+  return JSON.stringify([
+    download.key,
+    download.verbatimIdentity,
+    row?.context.queueItemId,
+    row?.context.mediaId,
+    row?.album?.id,
+    row?.evidence.status,
+    row?.evidence.trackedState,
+    row?.evidence.trackedStatus,
+  ]);
+}
+
+export function rememberFileHold(
+  { claims, clock }: MediaContext,
+  download: Download,
+  exclusive: readonly string[],
+  shared: readonly string[],
+): void {
+  // Remember just one blocker. Prefer the one that needs operator
+  // intervention. A change to that claim forces a fresh check of all files.
+  let blocker: BlockingClaim | undefined;
+  for (const holder of claims.blockingClaims(exclusive, shared)) {
+    const recovery = holder.pending && recoveryFor(holder.pending);
+    if (!blocker || recovery) blocker = holder;
+    if (recovery && !recovery.recoverable) break;
+  }
+  if (!blocker) return;
+  const holds = fileHolds.get(claims) ?? new Map<string, FileHold>();
+  const key = fileHoldKey(download);
+  holds.delete(key);
+  if (holds.size >= defaultScanLimit) {
+    const oldest = holds.keys().next().value;
+    if (oldest !== undefined) holds.delete(oldest);
+  }
+  holds.set(key, { blocker, retryAt: clock.elapsedMs() + fileHoldIdleMs });
+  fileHolds.set(claims, holds);
+}
+
+/** Resume only an interrupted scan. Abandoned passes expire after an hour. */
+export function finishFileChecks(
+  { claims, clock }: MediaContext,
+  downloads: readonly Download[],
+  interrupted: boolean,
+): void {
+  const holds = fileHolds.get(claims);
+  if (!holds?.size) return;
+  const now = clock.elapsedMs();
+  for (const download of downloads) {
+    const key = fileHoldKey(download);
+    const hold = holds.get(key);
+    if (!hold) continue;
+    if (interrupted && hold.retryAt > now && hold.blocker.current()) {
+      hold.retryAt = now + fileHoldIdleMs;
+    } else {
+      holds.delete(key);
+    }
+  }
+}
+
 /**
  * Decide independently whether a download can make progress and whether
  * it needs operator intervention. Even a temporary hold can otherwise use
@@ -1187,7 +1271,7 @@ export function downloadConflict(context: MediaContext, download: Download) {
   const refusal = claims.refusal(download.key);
   const directHeld =
     refusal === "held" || direct.some((target) => claims.targetHeldByOther(download.key, target));
-  if (classified.state !== "stuck" || classified.remedy === "none") {
+  if (classified.state !== "stuck" || classified.remedy === "none" || download.rows.length > 1) {
     if (!directHeld) return undefined;
     const error = sourceConflict(claims, direct);
     if (error || classified.state === "stuck") return { error, reason: claimReasons.held };
@@ -1200,24 +1284,31 @@ export function downloadConflict(context: MediaContext, download: Download) {
   const targets = [blockedBy, ...direct];
   const shared: string[] = [];
   let album: string | undefined;
+  let file: BlockingClaim | undefined;
   // Check the album even before the scan. Capacity and a sibling listed
   // as importing can both preempt the later album reservation.
   if (classified.remedy === "import") {
     const units = declaredKindProfiles.album.units;
     const albumId = units.ofRow(first);
-    if (albumId !== undefined && download.rows.length === 1) {
+    if (albumId !== undefined) {
       album = units.claimKey(albumId);
       targets.push(album);
     }
     shared.push(allImportFiles(application));
+    const prior = fileHolds.get(claims)?.get(fileHoldKey(download));
+    if (prior && prior.retryAt > context.clock.elapsedMs() && prior.blocker.current()) {
+      file = prior.blocker;
+    }
   }
   const held = targets.some((target) => claims.targetHeldByOther(download.key, target, shared));
-  if (!directHeld && !held && refusal !== "full") return undefined;
+  if (!directHeld && !held && !file && refusal !== "full") return undefined;
+  const other = directHeld || held ? sourceConflict(claims, targets, shared) : undefined;
+  const fileError = file?.pending && recoveryFor(file.pending);
   const error =
-    sourceConflict(claims, targets, shared) ??
+    (fileError && !fileError.recoverable ? fileError : (other ?? fileError)) ??
     (refusal === "full" ? capacityConflict(claims, application) : undefined);
   if (directHeld) return { error, reason: claimReasons.held };
-  if (!held && !error) return undefined;
+  if (!held && !file && !error) return undefined;
   const reason =
     refusal === "full"
       ? claimReasons.full

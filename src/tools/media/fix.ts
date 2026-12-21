@@ -17,6 +17,7 @@ import {
   downloadConflict,
   downloadLabel,
   downloadReasons,
+  finishFileChecks,
   groupDownloads,
   importingOthers,
   judgeDownload,
@@ -24,7 +25,9 @@ import {
   pendingAction,
   queueScopeOf,
   refreshPending,
+  rememberFileHold,
   sourceGuard,
+  spansEntries,
   unansweredReplacement,
 } from "./downloads.js";
 import {
@@ -323,6 +326,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
       others: importingOthers(context, downloads, current),
       complete: !fresh.truncated,
+      onFileHold: (exclusive, shared) => rememberFileHold(context, current, exclusive, shared),
       reserve: sourceGuard(context, key, "reserve", (error) => {
         held = profileFor(application).downloadScope.kind === "download";
         if (error) scope.errors.push(error);
@@ -445,12 +449,11 @@ export async function fixTitle(
   } catch (error) {
     return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
   }
-  const candidates = downloads
-    .map((download) => ({ download, conflict: downloadConflict(context, download) }))
-    .filter(
-      ({ download, conflict }) =>
-        conflict || classifyDownload(download, undefined).state === "stuck",
-    );
+  const candidates = downloads.filter(
+    (download) =>
+      classifyDownload(download, undefined).state === "stuck" ||
+      downloadConflict(context, download),
+  );
 
   const warnings: string[] = truncated ? [truncatedQueueWarning] : [];
   let parts: UnitParts | undefined;
@@ -471,24 +474,36 @@ export async function fixTitle(
     includes: (row) => queue?.includes(row) ?? false,
     errors: [],
   };
-  // File reservations are known only after a scan. Walk the bounded queue
-  // until ten non-held downloads have had a turn. Keep recovery information
-  // in queue order, including holds that will not fit in the report.
+  // Allow one extra batch of fresh checks for file holds discovered only
+  // during the scan. Each check can read the whole queue. More work waits
+  // for a retry, which can skip the same downloads while still reserved.
   const attempts: { download: Download; result: Attempt }[] = [];
+  let checks = 2 * maxListedEntries;
   let slots = maxListedEntries;
   let remaining = 0;
-  for (const { download, conflict } of candidates) {
+  for (const download of candidates) {
+    // Earlier actions may have acquired or released a claim.
+    const conflict = downloadConflict(context, download);
     if (conflict) {
       attempts.push({ download, result: { held: conflict.reason } });
       if (conflict.error) scope.errors.push(conflict.error);
-    } else if (slots === 0) {
-      remaining++;
-    } else {
-      const result = await fixOne(scope, download);
-      attempts.push({ download, result });
-      if (!("held" in result)) slots--;
+      continue;
     }
+    const classified = classifyDownload(download, undefined);
+    if (classified.state !== "stuck") continue;
+    if (slots === 0 || checks === 0) {
+      remaining++;
+      continue;
+    }
+    checks--;
+    const result =
+      classified.remedy !== "none" && spansEntries(download)
+        ? none(downloadReasons.severalEntries)
+        : await fixOne(scope, download);
+    attempts.push({ download, result });
+    if (!("held" in result)) slots--;
   }
+  finishFileChecks(context, downloads, remaining > 0 && slots > 0);
 
   // Only spare slots go to holds. Keep the original queue order.
   const outcomes: FixedDownload[] = [];

@@ -69,6 +69,12 @@ export function folderTarget(application: ApplicationId, mediaId: number): strin
 export type ClaimRefusal = "held" | "full";
 export type ClaimAttempt = "claimed" | ClaimRefusal;
 
+/** Identifies one acquisition, even if its owner later reuses the same key. */
+export interface BlockingClaim {
+  readonly current: () => boolean;
+  readonly pending: PendingOutcome | undefined;
+}
+
 export interface DownloadClaims {
   /** Claims a download, or says why it could not: someone holds it, or the map is full. */
   tryClaim(key: string): ClaimAttempt;
@@ -104,6 +110,8 @@ export interface DownloadClaims {
   tryClaimTargets(owner: string, targets: readonly string[], shared?: readonly string[]): boolean;
   /** Whether a download other than this one holds a target. */
   targetHeldByOther(owner: string, target: string, shared?: readonly string[]): boolean;
+  /** Current blockers, including acting owners which have no pending outcome yet. */
+  blockingClaims(exclusive: readonly string[], shared: readonly string[]): Iterable<BlockingClaim>;
   /** One pending outcome for this target, if any. */
   pendingForTarget(target: string): PendingOutcome | undefined;
   /** Slots per application, including both pending and active owners. */
@@ -230,6 +238,17 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
     },
     targetHeldByOther(owner, target, shared) {
       return heldByOther(owner, [target], shared);
+    },
+    *blockingClaims(exclusive, shared) {
+      for (const key of blockers(exclusive, shared)) {
+        const holder = claims.get(key);
+        if (holder) {
+          yield {
+            current: () => claims.get(key) === holder,
+            pending: holder.kind === "pending" ? holder.outcome : undefined,
+          };
+        }
+      }
     },
     pendingForTarget(target) {
       for (const key of blockers([target])) {
