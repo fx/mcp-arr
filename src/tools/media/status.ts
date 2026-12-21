@@ -25,6 +25,8 @@ import {
   downloadConflict,
   downloadLabel,
   downloadReasons,
+  type FileHoldExtent,
+  fileHoldExtent,
   groupDownloads,
   type ImportGuard,
   importingOthers,
@@ -34,6 +36,7 @@ import {
   type QueueSnapshotRead,
   queueScopeOf,
   refreshPending,
+  rememberFileHold,
   reportDownload,
   sourceGuard,
 } from "./downloads.js";
@@ -218,10 +221,11 @@ async function judgeForStatus(
   siblings: { readonly downloads: readonly Download[]; readonly complete: boolean },
   warnings: string[],
   snapshot?: QueueSnapshotRead,
+  extent?: FileHoldExtent,
 ): Promise<Judgement> {
   const claimed = pendingAction(context, download);
   // A regrouped download can also have an import, which takes precedence in its state.
-  const conflict = downloadConflict(context, download);
+  const conflict = downloadConflict(context, download, extent);
   warnAboutHold(warnings, conflict?.error);
   if (conflict && claimed === undefined) {
     return { state: "stuck", remedy: "none", reason: conflict.reason };
@@ -235,6 +239,8 @@ async function judgeForStatus(
     complete: siblings.complete,
     claimRefusal: whole ? context.claims.refusal(download.key) : undefined,
     snapshot,
+    onFileCheck: (exclusive, shared) =>
+      rememberFileHold(context, undefined, download, exclusive, shared),
     reserve: sourceGuard(context, download.key, "check", (error) => warnAboutHold(warnings, error)),
   };
   try {
@@ -887,6 +893,7 @@ async function titleStatus(
     scoped === undefined ? [] : rows.items.filter((row) => scoped.includes(row)),
     rows.verbatimIdentities,
   );
+  const extent = await fileHoldExtent(context, downloads, snapshot);
   const reported: Declared<ReportedDownload>[] = [];
   for (const download of downloads.slice(0, maxListedEntries)) {
     const judgement = await judgeForStatus(
@@ -898,6 +905,7 @@ async function titleStatus(
       { downloads, complete: !rows.truncated },
       warnings,
       snapshot,
+      extent,
     );
     reported.push(
       reportDownload(
@@ -912,7 +920,7 @@ async function titleStatus(
   // attention. Use the scoped queue and refreshed claims alone, without
   // scanning the files or re-reading the queue for any omitted download.
   for (const download of downloads.slice(maxListedEntries)) {
-    warnAboutHold(warnings, downloadConflict(context, download)?.error);
+    warnAboutHold(warnings, downloadConflict(context, download, extent)?.error);
   }
   const cut = bounded(reported, downloads.length);
 

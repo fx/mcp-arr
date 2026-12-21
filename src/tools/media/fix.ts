@@ -1,4 +1,4 @@
-import { profileFor, readQueueForMedia } from "../../adapters/activity/media.js";
+import { profileFor, readQueueForMedia, readQueueSnapshot } from "../../adapters/activity/media.js";
 import { compileQueueTransition } from "../../adapters/activity/transitions.js";
 import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/albums.js";
 import { submitManualImport } from "../../adapters/import/execute.js";
@@ -17,6 +17,9 @@ import {
   downloadConflict,
   downloadLabel,
   downloadReasons,
+  type FileHold,
+  fileHoldExtent,
+  finishFileChecks,
   groupDownloads,
   importingOthers,
   judgeDownload,
@@ -25,6 +28,7 @@ import {
   pendingAction,
   queueScopeOf,
   refreshPending,
+  rememberFileHold,
   sourceGuard,
   unansweredReplacement,
 } from "./downloads.js";
@@ -83,9 +87,11 @@ interface FixScope extends QueueScope {
   readonly version: string;
   readonly kind: DeclaredKind;
   readonly errors: MediaError[];
+  readonly fileHolds: FileHold[];
 }
 
 type Outcome = Pick<FixedDownload, "action" | "reason">;
+type Attempt = Outcome | { readonly held: string };
 
 function none(reason: string): Outcome {
   return { action: "none", reason };
@@ -264,11 +270,11 @@ async function replace(
   return { action: "replaced" };
 }
 
-function refusedDownload(scope: FixScope, download: Download, reason: string): Outcome {
+function refusedDownload(scope: FixScope, download: Download, reason: string): Attempt {
   // A concurrent write may have lost its reply since the first read.
   const conflict = downloadConflict(scope.context, download);
   if (conflict?.error) scope.errors.push(conflict.error);
-  return none(reason);
+  return conflict ? { held: reason } : none(reason);
 }
 
 /**
@@ -284,7 +290,7 @@ function refusedDownload(scope: FixScope, download: Download, reason: string): O
  * taken effect keeps it, waiting on that outcome. Either is reported as this
  * download's outcome.
  */
-async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
+async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
   const key = download.key;
@@ -325,10 +331,16 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     }
     // An import claims every movie, episode or album it is for, with the download's
     // own claim, before the library is asked whether they have a file.
+    let held = false;
     const judgement = await judgeDownload(adapter, kind, mediaId, current, undefined, {
       others: importingOthers(context, downloads, current),
       complete: !fresh.truncated,
-      reserve: sourceGuard(context, key, "reserve", (error) => scope.errors.push(error)),
+      onFileCheck: (exclusive, shared) =>
+        rememberFileHold(context, scope.fileHolds, current, exclusive, shared),
+      reserve: sourceGuard(context, key, "reserve", (error) => {
+        held = profileFor(application).downloadScope.kind === "download";
+        if (error) scope.errors.push(error);
+      }),
     });
     if (judgement.state !== "stuck") {
       claims.release(key);
@@ -369,7 +381,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Outcome> {
     }
 
     claims.release(key);
-    return none(judgement.reason);
+    return held ? { held: judgement.reason } : none(judgement.reason);
   } catch (error) {
     claims.release(key);
     scope.errors.push(mediaErrorFor(kind, error));
@@ -471,34 +483,55 @@ export async function fixTitle(
     mediaId: queue?.mediaId ?? record.id,
     includes: (row) => queue?.includes(row) ?? false,
     errors: [],
+    fileHolds: [],
   };
-  // Recheck claims as we reach each download. An earlier write can acquire
-  // or release one. Check at most ten downloads under a fresh claim.
-  const considered: { download: Download; outcome: Outcome; held: boolean }[] = [];
+  // Allow one extra batch of fresh checks for file holds discovered only
+  // during the scan. Each check can read the whole queue. More work waits
+  // for a retry, which can skip the same downloads while still reserved.
+  const extent = await fileHoldExtent(context, candidates, (activity) =>
+    readQueueSnapshot(adapter.client, activity),
+  );
+  const attempts: { download: Download; result: Attempt }[] = [];
+  let checks = 2 * maxListedEntries;
   let slots = maxListedEntries;
   let remaining = 0;
   for (const download of candidates) {
-    const conflict = downloadConflict(context, download);
-    if (conflict) {
-      considered.push({ download, outcome: none(conflict.reason), held: true });
-      if (conflict.error) scope.errors.push(conflict.error);
-    } else if (classifyDownload(download, undefined).state === "stuck") {
-      if (slots === 0) {
-        remaining++;
-        continue;
+    // Earlier actions may have acquired or released a claim.
+    const conflict = downloadConflict(context, download, extent, scope.fileHolds);
+    if (conflict?.manual) {
+      if (slots === 0) remaining++;
+      else {
+        attempts.push({ download, result: none(conflict.reason) });
+        slots--;
       }
-      slots--;
-      considered.push({ download, outcome: await fixOne(scope, download), held: false });
+      continue;
     }
+    if (conflict) {
+      attempts.push({ download, result: { held: conflict.reason } });
+      if (conflict.error) scope.errors.push(conflict.error);
+      continue;
+    }
+    const classified = classifyDownload(download, undefined);
+    if (classified.state !== "stuck") continue;
+    if (slots === 0 || checks === 0) {
+      remaining++;
+      continue;
+    }
+    checks--;
+    const result = await fixOne(scope, download);
+    attempts.push({ download, result });
+    if (!("held" in result)) slots--;
   }
+  finishFileChecks(context, scope.fileHolds, remaining > 0 && slots > 0);
 
-  // Give known holds only spare slots, preserving queue order and all errors.
+  // Only spare slots go to holds. Keep the original queue order.
   const outcomes: FixedDownload[] = [];
-  for (const { download, outcome, held } of considered) {
-    if (held) {
+  for (const { download, result } of attempts) {
+    if ("held" in result) {
       if (slots === 0) continue;
       slots--;
     }
+    const outcome = "held" in result ? none(result.held) : result;
     const episodes = downloadLabel(kind, download, parts, warnings);
     outcomes.push({
       ...(resolved.title === undefined ? {} : { title: resolved.title }),

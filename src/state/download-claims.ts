@@ -69,6 +69,12 @@ export function folderTarget(application: ApplicationId, mediaId: number): strin
 export type ClaimRefusal = "held" | "full";
 export type ClaimAttempt = "claimed" | ClaimRefusal;
 
+/** Identifies one acquisition, even if its owner later reuses the same key. */
+export interface BlockingClaim {
+  readonly current: () => boolean;
+  readonly pending: PendingOutcome | undefined;
+}
+
 export interface DownloadClaims {
   /** Claims a download, or says why it could not: someone holds it, or the map is full. */
   tryClaim(key: string): ClaimAttempt;
@@ -104,6 +110,8 @@ export interface DownloadClaims {
   tryClaimTargets(owner: string, targets: readonly string[], shared?: readonly string[]): boolean;
   /** Whether a download other than this one holds a target. */
   targetHeldByOther(owner: string, target: string, shared?: readonly string[]): boolean;
+  /** Current blockers, including acting owners which have no pending outcome yet. */
+  blockingClaims(exclusive: readonly string[], shared: readonly string[]): Iterable<BlockingClaim>;
   /** One pending outcome for this target, if any. */
   pendingForTarget(target: string): PendingOutcome | undefined;
   /** Slots per application, including both pending and active owners. */
@@ -112,9 +120,11 @@ export interface DownloadClaims {
   readonly size: number;
 }
 
-type Claim =
-  | { readonly kind: "acting" }
-  | { readonly kind: "pending"; readonly outcome: PendingOutcome };
+// A claim keeps one identity while an acting owner becomes pending.
+// Blocked callers can then see an outcome that arrived after their scan.
+interface Claim extends BlockingClaim {
+  pending: PendingOutcome | undefined;
+}
 
 /**
  * The application a download key names, before its first NUL, as every key a
@@ -180,24 +190,22 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
       if (refused !== undefined) {
         return refused;
       }
-      claims.set(key, { kind: "acting" });
+      const claim: Claim = { current: () => claims.get(key) === claim, pending: undefined };
+      claims.set(key, claim);
       return "claimed";
     },
     release(key) {
       drop(key);
     },
     markPending(key, claimed) {
-      if (claims.get(key)?.kind === "acting") {
-        claims.set(key, { kind: "pending", outcome: claimed });
-      }
+      const claim = claims.get(key);
+      if (claim && claim.pending === undefined) claim.pending = claimed;
     },
     pendingOf(key) {
-      const claim = claims.get(key);
-      return claim?.kind === "pending" ? claim.outcome : undefined;
+      return claims.get(key)?.pending;
     },
     releasePending(key, claimed) {
-      const claim = claims.get(key);
-      if (claim?.kind === "pending" && claim.outcome === claimed) {
+      if (claims.get(key)?.pending === claimed) {
         drop(key);
       }
     },
@@ -205,14 +213,16 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
       const exclusive = typeof target === "string" ? [target] : target;
       const owners = exclusive === undefined ? undefined : new Set(blockers(exclusive, shared));
       return [...claims].flatMap(([key, claim]) =>
-        claim.kind === "pending" && (owners === undefined || owners.has(key))
-          ? [[key, claim.outcome] as const]
+        claim.pending !== undefined && (owners === undefined || owners.has(key))
+          ? [[key, claim.pending] as const]
           : [],
       );
     },
     tryClaimTargets(owner, wanted, shared = []) {
+      const claim = claims.get(owner);
       if (
-        claims.get(owner)?.kind !== "acting" ||
+        !claim ||
+        claim.pending !== undefined ||
         wanted.length === 0 ||
         heldByOther(owner, wanted, shared)
       ) {
@@ -231,10 +241,16 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
     targetHeldByOther(owner, target, shared) {
       return heldByOther(owner, [target], shared);
     },
+    *blockingClaims(exclusive, shared) {
+      for (const key of new Set(blockers(exclusive, shared))) {
+        const holder = claims.get(key);
+        if (holder) yield holder;
+      }
+    },
     pendingForTarget(target) {
       for (const key of blockers([target])) {
-        const claim = claims.get(key);
-        if (claim?.kind === "pending") return claim.outcome;
+        const pending = claims.get(key)?.pending;
+        if (pending) return pending;
       }
       return undefined;
     },
