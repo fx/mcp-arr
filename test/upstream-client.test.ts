@@ -570,6 +570,8 @@ describe("createUpstreamClient", () => {
     expect(calls[1]?.url).toBe(
       "https://sonarr.example.invalid/sonarr/api/v3/queue/502?blocklist=false&removeFromClient=true",
     );
+    expect(calls[1]?.init.body).toBeUndefined();
+    expect(new Headers(calls[1]?.init.headers).get("Content-Type")).toBeNull();
   });
 
   it("resolves a delete the instance accepted without a body", async () => {
