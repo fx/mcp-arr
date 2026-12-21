@@ -39,6 +39,7 @@ import {
   mediaApplicationProfiles,
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
+import { isUpstreamError } from "../../http/errors.js";
 import {
   type BlockingClaim,
   type ClaimRefusal,
@@ -1060,9 +1061,29 @@ export function importFileTargets(
 }
 
 export const albumRestartRemediation =
-  "An unanswered album import holds its album and files and blocks replacements until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";
+  "An unanswered album import holds its album and files and blocks replacements and destructive queue deletions until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";
 
 type PendingContext = Pick<MediaContext, "claims" | "clock">;
+
+/** Acquire the owner and all source markers together, without yielding. */
+function claimSources(
+  claims: MediaContext["claims"],
+  owner: string,
+  exclusive: readonly string[],
+  shared: readonly string[],
+  blockedBy: string | undefined,
+) {
+  const attempt = claims.tryClaim(owner);
+  if (attempt !== "claimed") return attempt;
+  if (
+    (blockedBy === undefined || !claims.targetHeldByOther(owner, blockedBy)) &&
+    claims.tryClaimTargets(owner, exclusive, shared)
+  ) {
+    return "claimed";
+  }
+  claims.release(owner);
+  return "held";
+}
 
 /**
  * Hold the album and its source files through an explicit import. Sibling imports
@@ -1080,18 +1101,7 @@ export async function reserveImportTarget(
   const { claims } = context;
   const exclusive = [target, ...files];
   const owner = `${target}\u0000import`;
-  const reserve = () => {
-    const attempt = claims.tryClaim(owner);
-    if (attempt !== "claimed") return attempt;
-    if (
-      (blockedBy === undefined || !claims.targetHeldByOther(owner, blockedBy)) &&
-      claims.tryClaimTargets(owner, exclusive, shared)
-    ) {
-      return "claimed";
-    }
-    claims.release(owner);
-    return "held";
-  };
+  const reserve = () => claimSources(claims, owner, exclusive, shared, blockedBy);
   const conflicts = blockedBy === undefined ? exclusive : [...exclusive, blockedBy];
   let attempt = reserve();
   if (attempt === "held") {
@@ -1114,10 +1124,23 @@ export async function reserveImportTarget(
   };
 }
 
+/**
+ * A missing queue entry or unreadable success is a reply. A proxy can send
+ * a 500 while the original DELETE is still in flight.
+ */
+export function hasReplacementReply(error: unknown): boolean {
+  if (!isUpstreamError(error)) return false;
+  if (error.kind === "not-found") return true;
+  const { status } = error;
+  return (
+    error.kind === "unexpected-response" && status !== undefined && status >= 200 && status < 300
+  );
+}
+
 export const unansweredReplacement = {
   recoverable: false,
   remediation:
-    "An unanswered replacement holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement can still delete files and all imports have finished before restarting.",
+    "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
 } as const;
 
 function isUnansweredReplacement(claimed: PendingOutcome | undefined): boolean {
@@ -1133,7 +1156,8 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
   if (isUnansweredReplacement(claim)) {
     return {
       code: "conflict",
-      message: "An unanswered replacement holds its download and blocks album imports.",
+      message:
+        "An unanswered replacement or queue deletion holds its download and blocks album imports.",
       ...unansweredReplacement,
     };
   }
@@ -1141,7 +1165,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
     return {
       code: "conflict",
       message:
-        "An album import still holds its files and blocks replacements because its command record is missing.",
+        "An album import still holds its files and blocks replacements and destructive queue deletions because its command record is missing.",
       recoverable: true,
       remediation:
         "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can start another import before restarting this server.",
@@ -1156,7 +1180,8 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
   ) {
     return {
       code: "conflict",
-      message: "An unanswered album import holds its files and blocks replacements.",
+      message:
+        "An unanswered album import holds its files and blocks replacements and destructive queue deletions.",
       recoverable: false,
       remediation: albumRestartRemediation,
     };
@@ -1165,7 +1190,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
 }
 
 /** A lost reply takes priority over a missing command that may reappear. */
-function sourceConflict(
+export function sourceConflict(
   claims: MediaContext["claims"],
   targets: readonly string[],
   shared?: readonly string[],
@@ -1202,6 +1227,26 @@ function capacityConflict(
       message: "All write slots for this application are held by unresolved requests.",
     }
   );
+}
+
+/** Reserve both identities and the replacement marker in one synchronous step. */
+export function reserveQueueRemoval(
+  claims: MediaContext["claims"],
+  application: MediaApplication,
+  queueItemId: number,
+  identity: string,
+): { ok: true; owner: string } | { ok: false; error: MediaError | undefined } {
+  const owner = keyOf(application, identity, queueItemId).key;
+  const targets = [owner, entryTarget(application, queueItemId)];
+  const { shared, blockedBy } = sourceBarriers(application, "replace");
+  const attempt = claimSources(claims, owner, targets, [shared], blockedBy);
+  if (attempt === "claimed") return { ok: true, owner };
+  return {
+    ok: false,
+    error:
+      sourceConflict(claims, [...targets, blockedBy]) ??
+      (attempt === "full" ? capacityConflict(claims, application) : undefined),
+  };
 }
 
 // A long fix can resume past files it already found reserved. A hint only
@@ -1510,6 +1555,7 @@ async function downloadGone(
       )
     );
   }
+  if (claimed.mediaId === undefined) return false;
   const rows = await readQueueForMedia(adapter.client, claimed.mediaId, activity, "summary");
   return !rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key);
 }
@@ -1556,6 +1602,7 @@ async function everyTargetHasFile(
   adapter: ApplicationAdapter,
   claimed: PendingOutcome,
 ): Promise<boolean> {
+  if (claimed.mediaId === undefined) return false;
   const units = declaredKindProfiles[claimed.kind].units;
   const targets = units.ofImport(claimed.mediaId, claimed.unitIds);
   const files = await units.fileStates(adapter.client, claimed.mediaId, targets);

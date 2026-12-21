@@ -71,6 +71,7 @@ const library = findToolDefinition("arr_library_query") as ToolDefinition;
 const activity = findToolDefinition("arr_activity_query") as ToolDefinition;
 const inspect = findToolDefinition("arr_import_inspect") as ToolDefinition;
 const execute = findToolDefinition("arr_import_execute") as ToolDefinition;
+const resolve = findToolDefinition("arr_queue_resolve") as ToolDefinition;
 
 type Row = Record<string, unknown>;
 
@@ -154,6 +155,8 @@ interface StubOptions {
   readonly commandId?: number;
   readonly onDelete?: () => Promise<void>;
   readonly loseDelete?: boolean;
+  readonly deleteStatus?: number;
+  readonly unreadableDelete?: boolean;
   readonly commandList?: () => readonly Row[];
   readonly albumIdentity?: () => Row;
   /** How the command is answered: accepted, refused, unreadable, or lost. */
@@ -273,7 +276,8 @@ function stub(
     if (init.method === "DELETE" && route.startsWith("queue/")) {
       await options.onDelete?.();
       if (options.loseDelete) throw new TypeError("the connection was reset");
-      return jsonResponse({});
+      if (options.unreadableDelete) return new Response("{", { status: 200 });
+      return jsonResponse({}, options.deleteStatus);
     }
     if (init.method !== "GET") {
       return jsonResponse({ message: "not found" }, 404);
@@ -376,7 +380,7 @@ async function call(
 ): Promise<ToolResult<unknown>> {
   // An import names no application: its candidates' references do.
   const scoped =
-    definition === execute || definition.name === "arr_job_get"
+    definition === execute || definition === resolve || definition.name === "arr_job_get"
       ? args
       : { ...args, applications: ["lidarr"] };
   const parsed = definition.inputSchema.safeParse(scoped);
@@ -1359,6 +1363,280 @@ describe("Lidarr album import", () => {
   function failedDownload(): Row {
     return { ...queueRows[0], trackedDownloadState: "downloadFailed" };
   }
+
+  for (const removal of [
+    { intent: "blocklist_and_remove", replacementSearch: "allow" },
+    { intent: "remove_from_client_and_delete_data" },
+  ]) {
+    it.each([
+      ["arr_import_execute", "import"],
+      ["arr_import_execute", "delete"],
+      ["media_fix", "import"],
+      ["media_fix", "delete"],
+    ])(`excludes %s and ${removal.intent} during dispatch (%s first)`, async (tool, first) => {
+      let blocked: string | undefined;
+      let writes: readonly string[] | undefined;
+      const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+        queue: [{ ...queueRows[0] }, { ...queueRows[3], albumId: 65 }],
+        onCommand: async () => {
+          if (first !== "import") return;
+          const from = target.requests.length;
+          blocked = onlyOutcome(await remove()).error?.code;
+          writes = writesSince(target, from);
+        },
+        onDelete: async () => {
+          if (first !== "delete") return;
+          const from = target.requests.length;
+          blocked = await start();
+          writes = writesSince(target, from);
+        },
+      });
+      const items = [await queueReference(target.context, 504)];
+      const files = references(await inspectDownload(target, 501));
+      const remove = () => call(resolve, target.context, { mode: "apply", items, ...removal });
+      const start = async () => {
+        if (tool === "media_fix") {
+          return (await fixTitle(mediaContext(target), album)).downloads?.[0]?.action;
+        }
+        return onlyOutcome(await importAll(target, files)).error?.code ?? "import_started";
+      };
+      if (first === "import") {
+        expect(await start()).toBe("import_started");
+        expect(blocked).toBe("conflict");
+      } else {
+        expect((await remove()).mutation?.receipt?.state).toBe("succeeded");
+        expect(blocked).toBe(tool === "media_fix" ? "none" : "conflict");
+      }
+      // The explicit import revalidates its mapping with POST manualimport
+      // before reserving. Only POST command starts an import.
+      expect(writes).toEqual(
+        first === "delete" && tool === "arr_import_execute" ? ["POST manualimport"] : [],
+      );
+    });
+  }
+
+  it("skips command reads when an unanswered sibling import already bars deletion", async () => {
+    const files = [row(1), row(6, { album: 65, release: 205, tracks: [11076] })];
+    const target = stub(byDownload({ "example-download-1": files }), undefined, {
+      queue: [failedDownload()],
+      onCommand: async () => {
+        if (target.commands.length === 2) throw new TypeError("the connection was reset");
+      },
+    });
+    const [a, b] = references(await inspectDownload(target, 501));
+    expect((await importAll(target, [a])).status).toBe("ok");
+    expect((await importAll(target, [b])).mutation?.receipt?.state).toBe("outcome_unknown");
+    const from = target.requests.length;
+    const result = await call(resolve, target.context, {
+      mode: "apply",
+      intent: "remove_from_client_and_delete_data",
+      items: [await queueReference(target.context, 501)],
+    });
+    expect(target.requests.slice(from).some((request) => request.startsWith("GET command"))).toBe(
+      false,
+    );
+    expect(onlyOutcome(result).error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: expect.stringContaining("queue deletion"),
+    });
+    expect(writesSince(target, from)).toEqual([]);
+  });
+
+  it("holds an unreadable successful deletion until a complete queue omits both identities", async () => {
+    let incomplete = false;
+    const queue = [{ ...queueRows[0] }, { ...queueRows[3], albumId: 65 }];
+    const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+      queue,
+      queueTotal: () => queue.length + (incomplete ? 1 : 0),
+      unreadableDelete: true,
+    });
+    const files = references(await inspectDownload(target, 501));
+    const items = [await queueReference(target.context, 504)];
+    const from = target.requests.length;
+    const deleted = await call(resolve, target.context, {
+      mode: "apply",
+      intent: "remove_from_client_and_delete_data",
+      items,
+    });
+    expect(deleted.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(onlyOutcome(deleted).error?.code).toBe("unexpected_response");
+    expect(JSON.stringify(deleted)).not.toContain("restart");
+    expect(target.requests.slice(from).filter((r) => r.startsWith("GET queue?"))).toHaveLength(2);
+    const blocked = async () => {
+      const result = await importAll(target, files);
+      expect(onlyOutcome(result).error).toMatchObject({ code: "conflict", recoverable: true });
+      expect(JSON.stringify(result)).not.toContain("restart");
+      expect(target.commands).toEqual([]);
+    };
+    queue[1] = { ...queue[1], id: 600 };
+    await blocked();
+    queue[1] = { ...queue[1], id: 504, downloadId: "changed" };
+    await blocked();
+    queue.pop();
+    incomplete = true;
+    await blocked();
+    incomplete = false;
+    expect((await importAll(target, files)).status).toBe("ok");
+    expect(target.commands).toHaveLength(1);
+  });
+
+  it.each(["accepted", "lost"] as const)(
+    "guards a planned queue deletion during and after an explicit library import (%s)",
+    async (command) => {
+      const current = { id: 77, name: "ManualImport", status: "started" };
+      let during: ToolResult<unknown> | undefined;
+      const target = stub(byDownload({ library: [{ ...row(3), downloadId: null }] }), undefined, {
+        queue: [failedDownload()],
+        command,
+        commandList: () => [current],
+        onCommand: async () => {
+          during = await remove();
+        },
+      });
+      const { context } = target;
+      const items = [await queueReference(context, 501)];
+      const intent = { items, intent: "blocklist_and_remove", replacementSearch: "allow" };
+      const plan = await call(resolve, context, { ...intent, mode: "plan" });
+      const remove = () => call(resolve, context, { mode: "apply", plan: plan.mutation?.plan });
+      const artist = await libraryReference(context, { view: "artists" }, artistId);
+      const files = inspection(
+        await call(inspect, context, { source: "library_context", media: artist }),
+      );
+      await importAll(target, references(files));
+      expect(during?.mutation?.receipt?.state).toBe("failed");
+      expect(during?.applications[0]?.items?.[0]?.error?.code).toBe("conflict");
+      const blocked = await call(resolve, context, { mode: "apply", ...intent });
+      expect(onlyOutcome(blocked).error).toMatchObject({
+        code: "conflict",
+        recoverable: command === "accepted",
+      });
+      expect(target.requests.some((request) => request.startsWith("DELETE"))).toBe(false);
+      if (command === "lost") {
+        expect(onlyOutcome(blocked).error?.remediation).toContain("restart");
+        const ignored = await call(resolve, context, {
+          mode: "apply",
+          intent: "ignore_tracking",
+          items,
+        });
+        expect(ignored.mutation?.receipt?.state).toBe("succeeded");
+      } else {
+        current.status = "completed";
+        expect((await remove()).mutation?.receipt?.state).toBe("succeeded");
+        expect((await remove()).mutation?.receipt?.state).toBe("succeeded");
+        expect(context.state.downloadClaims.size).toBe(0);
+      }
+      expect(target.requests.filter((request) => request.startsWith("DELETE"))).toHaveLength(1);
+    },
+  );
+
+  it.each([200, 400, 404, 500])(
+    "guards both import paths against queue data deletion even across distinct downloads (HTTP %i)",
+    async (deleteStatus) => {
+      const queue = [{ ...queueRows[0] }, { ...queueRows[3], albumId: 65 }];
+      let during: string | undefined;
+      const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+        queue,
+        deleteStatus,
+        onDelete: async () => {
+          during = onlyOutcome(await importAll(target, files)).error?.code;
+          if (deleteStatus === 500) queue.pop();
+        },
+      });
+      const files = references(await inspectDownload(target, 501));
+      const items = [await queueReference(target.context, 504)];
+      const deleted = await call(resolve, target.context, {
+        intent: "remove_from_client_and_delete_data",
+        mode: "apply",
+        items,
+      });
+      expect(during).toBe("conflict");
+      expect(deleted.mutation?.receipt?.state).toBe(
+        deleteStatus === 400 || deleteStatus === 404 ? "failed" : "succeeded",
+      );
+      const fix = () => fixTitle(mediaContext(target), album);
+      if (deleteStatus === 404 || deleteStatus === 500) {
+        expect((await fix()).downloads).toMatchObject([{ action: "none" }]);
+        expect(target.commands).toHaveLength(0);
+        if (deleteStatus === 500) {
+          // Reconciliation confirms the queue effect but cannot rule out a late client delete.
+          expect(onlyOutcome(deleted).items?.[0]?.warnings.join(" ")).toMatch(
+            /outstanding replacement or queue deletion.*before restarting/i,
+          );
+          expect(onlyOutcome(await importAll(target, files)).error).toMatchObject({
+            code: "conflict",
+            recoverable: false,
+            remediation: expect.stringMatching(
+              /outstanding replacement or queue deletion.*before restarting/i,
+            ),
+          });
+          return;
+        }
+        queue.pop();
+      }
+      expect((await fix()).downloads).toMatchObject([{ action: "import_started" }]);
+      expect(target.commands).toHaveLength(1);
+    },
+  );
+
+  it("refreshes a media import before checking a queue plan against the current download", async () => {
+    const queue = [{ ...queueRows[0] }];
+    const target = stub(byDownload({ "example-download-1": [row(3)] }), undefined, {
+      queue,
+      commandList: () => {
+        queue[0] = { ...queue[0], albumId: 65 };
+        return [{ id: 77, name: "ManualImport", status: "completed" }];
+      },
+    });
+    const { context } = target;
+    const items = [await queueReference(context, 501)];
+    expect((await fixTitle(mediaContext(target), album)).downloads).toMatchObject([
+      { action: "import_started" },
+    ]);
+    const planned = await call(resolve, context, {
+      mode: "plan",
+      intent: "remove_from_client_and_delete_data",
+      items,
+    });
+    expect(planned.status).toBe("ok");
+    expect(context.state.downloadClaims.size).toBe(1);
+    const applied = await call(resolve, context, { mode: "apply", plan: planned.mutation?.plan });
+    expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
+    expect(context.state.downloadClaims.size).toBe(0);
+    expect(target.requests.some((request) => request.startsWith("DELETE"))).toBe(false);
+  });
+
+  it("retains an unanswered queue deletion across receipt replay and changed queue identities", async () => {
+    const queue = [failedDownload()];
+    const target = stub(byDownload({}), undefined, { queue, loseDelete: true });
+    const { context } = target;
+    const args = {
+      mode: "apply",
+      intent: "blocklist_and_remove",
+      replacementSearch: "suppress",
+      items: [await queueReference(context, 501)],
+    };
+    const lost = await call(resolve, context, args);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(onlyOutcome(lost).error).toMatchObject({
+      recoverable: false,
+      remediation: expect.stringContaining("restart"),
+    });
+    expect((await call(resolve, context, args)).mutation?.receipt).toEqual(lost.mutation?.receipt);
+    for (const [id, downloadId] of [
+      [501, "changed"],
+      [600, "example-download-1"],
+    ] as const) {
+      queue[0] = { ...failedDownload(), id, downloadId };
+      const blocked = await call(resolve, context, {
+        ...args,
+        items: [await queueReference(context, id)],
+      });
+      expect(onlyOutcome(blocked).error).toMatchObject({ code: "conflict", recoverable: false });
+      expect(JSON.stringify(blocked)).not.toMatch(/example-download|\/media\/example/u);
+    }
+    expect(writesSince(target, 0)).toEqual(["DELETE queue/501"]);
+  });
 
   it.each(["accepted", "lost", "failed"] as const)(
     "protects a tracked source by both identifiers during and after dispatch (%s)",

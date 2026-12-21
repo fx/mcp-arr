@@ -55,8 +55,8 @@ export interface PendingOutcome {
   readonly attemptedAt: number;
   /** Monotonic milliseconds at the album reply. No reply means no safe retry window. */
   readonly albumReplyAt?: number | undefined;
-  /** The library record the download is filed under. */
-  readonly mediaId: number;
+  /** A whole-download deletion can also target a row with no known artist. */
+  readonly mediaId: number | undefined;
   /** The tracks or episodes an import is for; empty for a movie and for a replacement. */
   readonly unitIds: readonly number[];
 }

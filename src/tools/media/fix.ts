@@ -4,7 +4,6 @@ import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/a
 import { submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
-import { isUpstreamError } from "../../http/errors.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
@@ -21,6 +20,7 @@ import {
   fileHoldExtent,
   finishFileChecks,
   groupDownloads,
+  hasReplacementReply,
   importingOthers,
   judgeDownload,
   libraryFileProblem,
@@ -212,19 +212,6 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
     unitIds,
   });
   return { action: "import_started" };
-}
-
-/**
- * A missing queue entry or unreadable success is a reply. A proxy can send
- * a 500 while the original DELETE is still in flight.
- */
-function hasReplacementReply(error: unknown): boolean {
-  if (!isUpstreamError(error)) return false;
-  if (error.kind === "not-found") return true;
-  const { status } = error;
-  return (
-    error.kind === "unexpected-response" && status !== undefined && status >= 200 && status < 300
-  );
 }
 
 /**

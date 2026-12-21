@@ -39,6 +39,14 @@ import {
   toolErrorForUpstreamFailure,
   toolErrorProvesNoEffect,
 } from "./errors.js";
+import {
+  hasReplacementReply,
+  refreshPending,
+  reserveQueueRemoval,
+  sourceBarriers,
+  sourceConflict,
+  unansweredReplacement,
+} from "./media/downloads.js";
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
 import { type QueueResolveIntentInput, queueResolveIntentSchema } from "./schemas/activity.js";
@@ -51,8 +59,8 @@ import { type QueueResolveIntentInput, queueResolveIntentSchema } from "./schema
  * reader: references become upstream identities, the row's *current* state is
  * read back from the instance, and the transition is compiled from what was just
  * read. The dispatcher fingerprints that read for a plan and compares it again
- * before a planned apply, so the handler never asks whether it may send — only
- * what to send, against the state the reader validated.
+ * before a planned apply. A destructive whole-download transition must also
+ * reserve the source at dispatch, since import claims can change at any time.
  *
  * Two things are particular to the queue.
  *
@@ -77,11 +85,10 @@ interface ValidatedItem {
   /** The row as the reader just observed it, which is what was compiled from. */
   readonly observed: ObservedQueueItem;
   /**
-   * The row's salted download digest, kept for reconciliation alone.
+   * The row's salted download digest, kept for source claims and reconciliation.
    *
    * It is deliberately not part of {@link ObservedQueueItem}: compilation must
-   * not see a download identifier in any form, and this one exists only so a
-   * lost outcome can be tied to the download it was about.
+   * not see a download identifier in any form.
    */
   readonly downloadIdentity?: string | undefined;
   /**
@@ -340,7 +347,6 @@ function distinctReferences(
 async function readFromQueue(
   invocation: OperationInvocation,
   application: MediaApplication,
-  profile: MediaProfile,
   version: string,
   intent: QueueResolveIntentInput,
 ): Promise<{ items: readonly ItemValidation[] } | { blocked: ToolError }> {
@@ -366,7 +372,26 @@ async function readFromQueue(
   let snapshot: QueueSnapshot = { status: "complete", rows: [] };
   if (selected.some((entry) => entry.resolved.ok)) {
     try {
-      snapshot = await readQueueSnapshot(invocation.adapter.client, profile);
+      const read = queueSnapshotReader(invocation.adapter.client, application);
+      // Refresh before the final queue read. Waiting for command checks
+      // after it could leave us acting on a different download or extent.
+      if (
+        invocation.mode === "apply" &&
+        (intent.intent === "blocklist_and_remove" ||
+          intent.intent === "remove_from_client_and_delete_data")
+      ) {
+        const { clock, downloadClaims: claims } = invocation.state;
+        const { shared, blockedBy } = sourceBarriers(application, "replace");
+        // No command read can clear an unanswered import. Still validate
+        // the row and check the actual reservations again at dispatch.
+        if (sourceConflict(claims, [blockedBy])?.recoverable !== false) {
+          await refreshPending({ claims, clock }, invocation.adapter, undefined, blockedBy);
+        }
+        // A previous deletion with a direct reply can release its slot
+        // on this very snapshot, even if the application is at capacity.
+        await refreshPending({ claims, clock }, invocation.adapter, read, shared);
+      }
+      snapshot = await read();
     } catch (error) {
       return { blocked: toolErrorForThrown(error, application) };
     }
@@ -643,7 +668,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
     profile.downloadScope.kind === "download" &&
     queueIntentItemKind(intent.intent) === "tracked_download"
   ) {
-    scoped = await readFromQueue(invocation, application, profile, capability.version, intent);
+    scoped = await readFromQueue(invocation, application, capability.version, intent);
   } else {
     // Where the application acts on whole downloads, a selection is held to
     // the same rule here too; Sonarr and Radarr keep the selection as given.
@@ -782,14 +807,47 @@ interface AppliedItems {
  * mutation that was attempted.
  */
 async function sendTransition(
-  client: UpstreamClient,
-  transition: QueueTransition,
+  invocation: OperationInvocation,
+  item: ValidatedItem,
 ): Promise<{ error?: ToolError; warnings: readonly string[]; dispatched: boolean }> {
+  const { client } = invocation.adapter;
+  const { transition } = item;
   const action = transition.action;
   if (action.kind === "inspect") {
     return { warnings: [manualImportNote], dispatched: false };
   }
 
+  const { clock, downloadClaims: claims } = invocation.state;
+  const { application } = transition;
+  let owner: string | undefined;
+  if (item.download !== undefined && action.query.removeFromClient === true) {
+    const reservation =
+      item.downloadIdentity === undefined
+        ? undefined
+        : reserveQueueRemoval(
+            claims,
+            application,
+            item.observed.queueItemId,
+            item.downloadIdentity,
+          );
+    if (!reservation?.ok) {
+      return {
+        error: {
+          ...toolError(
+            "conflict",
+            application,
+            "the download source could not be reserved, so nothing was sent",
+          ),
+          ...reservation?.error,
+        },
+        warnings: [],
+        dispatched: false,
+      };
+    }
+    owner = reservation.owner;
+  }
+
+  const attemptedAt = clock.now();
   try {
     if (action.method === "DELETE") {
       await client.delete(action.path, action.query);
@@ -798,13 +856,37 @@ async function sendTransition(
       // the empty object is what the client's `post` requires to send one.
       await client.post(action.path, {}, action.query);
     }
+    if (owner !== undefined) claims.release(owner);
     return { warnings: [], dispatched: true };
   } catch (error) {
-    return {
-      error: toolErrorForThrown(error, transition.application),
-      warnings: [],
-      dispatched: true,
-    };
+    const failure = toolErrorForThrown(error, application);
+    if (owner !== undefined) {
+      const replied = hasReplacementReply(error);
+      // A 404 remains a stale reference for the receipt. As in media_fix,
+      // wait for both identities to disappear before releasing its source.
+      if (replied || !toolErrorProvesNoEffect(failure.code)) {
+        claims.markPending(owner, {
+          application,
+          action: "replace",
+          kind: "album",
+          queueItemId: item.observed.queueItemId,
+          mediaId: item.observed.mediaId,
+          attemptedAt,
+          albumReplyAt: replied ? clock.elapsedMs() : undefined,
+          unitIds: [],
+        });
+        if (!replied) {
+          return {
+            error: { ...failure, ...unansweredReplacement },
+            warnings: [unansweredReplacement.remediation],
+            dispatched: true,
+          };
+        }
+      } else {
+        claims.release(owner);
+      }
+    }
+    return { error: failure, warnings: [], dispatched: true };
   }
 }
 
@@ -850,7 +932,7 @@ async function applyItems(
       record = attempt.record.reference;
     }
 
-    const sent = await sendTransition(invocation.adapter.client, item.transition);
+    const sent = await sendTransition(invocation, item);
     if (sent.dispatched) {
       dispatched += 1;
     }
@@ -861,7 +943,7 @@ async function applyItems(
     // now, while this call still holds the state the mutation was compiled
     // against.
     if (sent.error !== undefined && !toolErrorProvesNoEffect(sent.error.code)) {
-      const settled = await reconcileLostItem(invocation, context, item, sent.error);
+      const settled = await reconcileLostItem(invocation, context, item, sent.error, sent.warnings);
       if (settled.unresolved !== undefined && unresolved === undefined) {
         unresolved = settled.unresolved;
       }
@@ -919,6 +1001,7 @@ async function reconcileLostItem(
   context: QueueResolveContext,
   item: { readonly status: "ok" } & ValidatedItem,
   lost: ToolError,
+  warnings: readonly string[],
 ): Promise<{
   outcome: ItemOutcome;
   settlement: ApplySettlement;
@@ -948,6 +1031,9 @@ async function reconcileLostItem(
   if (verdict === "succeeded") {
     const outcome = itemOutcome(item.reference, undefined, [
       "the answer to this request was lost, and upstream state confirms it was applied",
+      // Queue absence establishes the receipt, but a late client deletion
+      // can still race an import even after the queue entry has gone.
+      ...warnings,
     ]);
     // Settled carrying this item's own outcome, because a receipt is the whole
     // of what a repeat is answered from: a later single-item apply is replayed
