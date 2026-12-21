@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { SearchStartRequest } from "../../adapters/acquisition/requests.js";
-import type { QueueItem } from "../../adapters/activity/model.js";
+import type { HistoryRecord, QueueItem } from "../../adapters/activity/model.js";
 import {
   type ConfigurationRecord,
   type LookupCandidate,
@@ -25,8 +25,10 @@ import {
   readArtistIncludingMerged,
   readEpisodeFileResolutions,
   readEpisodeStates,
+  readOverviewAlbums,
   readRecordTitleByExternalId,
   readRecordTitleById,
+  readRecordTitles,
   readTrackStates,
 } from "../../adapters/library/titles.js";
 import {
@@ -107,6 +109,12 @@ export interface KindIdentity<TId extends TitleId = TitleId> {
 export interface KindLibrary<TId extends TitleId = TitleId> {
   /** The record a title of this kind is filed as, held or not, by its metadata identifier. */
   read(client: UpstreamClient, id: TId): Promise<LibraryTitle | undefined>;
+  /** The library id named by queue and history activity of this kind. */
+  activityId(row: QueueItem | HistoryRecord): number | undefined;
+  /** The records the overview can verify for that activity and the calendar. */
+  readByIds(client: UpstreamClient, ids: readonly number[]): Promise<readonly LibraryTitle[]>;
+  /** A calendar entry can carry further evidence of the record it names. */
+  matchesEntry?(media: MediaItem, title: LibraryTitle): boolean;
   /** An optional lookup that accepts merged ids for status and search only. */
   readIncludingMerged?(client: UpstreamClient, id: TId): Promise<LibraryTitle | undefined>;
   /**
@@ -375,6 +383,8 @@ export type PublishedKindProfile = KindProfile<number> & {
 function titleRecordLibrary<TId extends TitleId>(record: TitleRecordKind): KindLibrary<TId> {
   return {
     read: (client, id) => readRecordTitleByExternalId(client, record, id),
+    activityId: (row) => row.context.mediaId,
+    readByIds: (client) => readRecordTitles(client, record),
     held: () => true,
     monitored: (title) => title.monitored,
     heldOf: async (_client, ids) => new Set(ids),
@@ -619,6 +629,8 @@ function albumLibrary(): KindLibrary<string> {
     (await readAlbumTitles(client, { foreignAlbumId: id }))[0];
   return {
     read,
+    activityId: (row) => albumOf(row.album),
+    readByIds: readOverviewAlbums,
     held,
     monitored: (title) =>
       albumMonitored(title, musicMonitoring(title, "album", title.parent?.monitored)),
@@ -745,7 +757,15 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
       );
     },
   },
-  library: albumLibrary(),
+  library: {
+    ...albumLibrary(),
+    matchesEntry: (media, title) =>
+      served(media) &&
+      media.lidarr.kind === "album" &&
+      media.lidarr.artistId === title.parent?.id &&
+      (media.lidarr.musicBrainzId === undefined ||
+        musicBrainzIdOf(media.lidarr.musicBrainzId) === title.externalId),
+  },
   units: {
     ...musicUnits(),
     read: async (_client, title) => [
@@ -828,10 +848,10 @@ export const declaredKindProfiles: Readonly<Record<DeclaredKind, KindProfile>> =
  * here until it is placed. `null` places an application no kind serves yet:
  * none of its downloads is reported as any kind's.
  */
-export const downloadKindFor: Readonly<Record<MediaApplication, TitleKind | null>> = {
+export const downloadKindFor: Readonly<Record<MediaApplication, DeclaredKind | null>> = {
   sonarr: "series",
   radarr: "movie",
-  lidarr: null,
+  lidarr: "album",
 };
 
 /**
@@ -839,7 +859,7 @@ export const downloadKindFor: Readonly<Record<MediaApplication, TitleKind | null
  * one of a kind's. An application no kind serves has none, and no such
  * download can reach here.
  */
-export function downloadKindOf(application: MediaApplication): TitleKind {
+export function downloadKindOf(application: MediaApplication): DeclaredKind {
   const kind = downloadKindFor[application];
   if (kind === null) {
     throw new Error(`no kind serves the downloads of ${application}`);
@@ -855,7 +875,7 @@ export function downloadKindOf(application: MediaApplication): TitleKind {
  */
 export function ownsDownloads(
   kind: DeclaredKind,
-  table: Readonly<Record<MediaApplication, TitleKind | null>> = downloadKindFor,
+  table: Readonly<Record<MediaApplication, DeclaredKind | null>> = downloadKindFor,
 ): boolean {
   return table[declaredKindProfiles[kind].application] === kind;
 }
@@ -867,11 +887,11 @@ export function ownsDownloads(
  * load when it is not.
  */
 export function misplacedDownloadKinds(
-  table: Readonly<Record<MediaApplication, TitleKind | null>> = downloadKindFor,
+  table: Readonly<Record<MediaApplication, DeclaredKind | null>> = downloadKindFor,
 ): readonly MediaApplication[] {
   return mediaApplicationIds.filter((application) => {
     const kind = table[application];
-    return kind !== null && kindProfiles[kind].application !== application;
+    return kind !== null && declaredKindProfiles[kind].application !== application;
   });
 }
 

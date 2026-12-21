@@ -57,7 +57,6 @@ import {
   declaredKindProfiles,
   downloadKindOf,
   type KindUnits,
-  kindProfiles,
   ownRows,
   ownsDownloads,
   type QueueScope,
@@ -558,7 +557,7 @@ export interface ImportGuard {
  * downloads is for: the key the unit's own kind claims it by.
  */
 export function targetKey(application: MediaApplication, id: number): string {
-  return kindProfiles[downloadKindOf(application)].units.claimKey(id);
+  return declaredKindProfiles[downloadKindOf(application)].units.claimKey(id);
 }
 
 /** Whether another download being imported covers any of these units. */

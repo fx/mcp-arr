@@ -13,7 +13,7 @@ import {
 } from "../src/tools/media/downloads.js";
 import { notInLibraryError } from "../src/tools/media/errors.js";
 import { type DeclaredFixResult, fixReasons, fixTitle } from "../src/tools/media/fix.js";
-import { readStatus } from "../src/tools/media/status.js";
+import { readOverview, readStatus } from "../src/tools/media/status.js";
 import {
   type LidarrInstance,
   lidarrInstanceEnvironment,
@@ -187,6 +187,12 @@ function context() {
     lidarrInstanceEnvironment(instance),
     { claims, clock },
   );
+}
+
+function overview() {
+  instance.answerRead("history", () => ({ records: [], totalRecords: 0 }));
+  instance.answerRead("calendar", () => []);
+  return readOverview(context(), ["artist", "album"]);
 }
 
 function fix(kind: "artist" | "album" = "album") {
@@ -930,6 +936,107 @@ describe("media_fix importing an album", () => {
       expect(sent("POST", "command")).toHaveLength(1);
     },
   );
+
+  it("confirms imports and replacements from one overview snapshot without acting", async () => {
+    staged.queue.push(queueRow(502, { download: "second" }));
+    const result = await overview();
+    expect(result.kinds).toEqual(["artist", "album"]);
+    expect(result.downloads).toMatchObject([
+      { kind: "album", id: albumMbid, remedy: "import" },
+      { kind: "album", id: albumMbid, remedy: "replace" },
+    ]);
+    expect(sent("GET", "queue")).toHaveLength(1);
+    expect(sent("POST", "manualimport")).toHaveLength(1);
+    expect(writes()).toEqual([]);
+    staged.total = () => defaultScanLimit + 1;
+    const incomplete = await overview();
+    expect(incomplete.downloads).toMatchObject([
+      { remedy: "none", reason: downloadReasons.extentUnread },
+      { remedy: "none", reason: downloadReasons.extentUnread },
+    ]);
+    expect(sent("GET", "queue")).toHaveLength(2);
+    expect(sent("POST", "manualimport")).toHaveLength(1);
+  });
+
+  it.each(["downloadFailed", "importBlocked"])(
+    "checks the exact download id for a %s remedy in the overview",
+    async (state) => {
+      staged.queue = [queueRow(501, { state })];
+      staged.snapshot = () => [queueRow(501, { state, download: " example-download-1 " })];
+      expect((await overview()).downloads).toMatchObject([
+        { remedy: "none", reason: downloadReasons.extentUnread },
+      ]);
+      expect(sent("GET", "manualimport")).toHaveLength(0);
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  it("rechecks an overview remedy when an earlier candidate outlives a hold", async () => {
+    staged.queue = [queueRow(502, { download: "other" })];
+    instance.fail({ method: "DELETE", route: "queue/502", status: 504, body: {} });
+    await fix();
+    staged.queue.unshift(queueRow(501));
+    let reads = 0;
+    instance.onRequest(({ route }) => {
+      if (route !== "queue/details" || reads++ !== 0) return;
+      for (const [key, hold] of claims.pending()) claims.releasePending(key, hold);
+      staged.queue.pop();
+    });
+    const result = await overview();
+    expect(result.downloads).toMatchObject([
+      { remedy: "replace" },
+      { remedy: "none", reason: downloadReasons.extentUnread },
+    ]);
+    expect(reads).toBe(2);
+  });
+
+  it("does not replace a download that acquired another album since the snapshot", async () => {
+    staged.queue = [queueRow(501), queueRow(502, { album: 65 })];
+    staged.snapshot = () => [queueRow(501)];
+    expect((await overview()).downloads).toMatchObject([{ remedy: "none" }]);
+  });
+
+  it("reports held imports and the replacements they exclude in the overview", async () => {
+    expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    staged.queue.push(queueRow(502, { download: "other" }));
+    expect((await overview()).downloads).toMatchObject([
+      { state: "stuck", remedy: "none", reason: downloadReasons.sourceInUse },
+      { state: "importing" },
+    ]);
+    expect(writes()).toEqual(["POST command"]);
+  });
+
+  it("warns about omitted holds without reading their files or scoped rows", async () => {
+    staged.queue = [queueRow(502, { download: "other" })];
+    instance.fail({ method: "DELETE", route: "queue/502", status: 504, body: {} });
+    await fix();
+    staged.queue.unshift(
+      ...Array.from({ length: 10 }, (_, i) =>
+        queueRow(600 + i, { download: `failed-${i}`, state: "importFailed" }),
+      ),
+    );
+    const before = sent("GET", "queue/details").length;
+    const result = await overview();
+    expect(result.downloads_total).toBe(11);
+    expect(result.downloads).toHaveLength(10);
+    expect(result.warnings.join(" ")).toContain("restart");
+    expect(sent("GET", "queue/details")).toHaveLength(before);
+    expect(sent("GET", "manualimport")).toHaveLength(0);
+  });
+
+  it("warns about unanswered replacements and the imports they exclude in the overview", async () => {
+    staged.queue = [queueRow(502, { download: "other" })];
+    instance.fail({ method: "DELETE", route: "queue/502", status: 504, body: {} });
+    await fix();
+    staged.queue.push(blocked());
+    const result = await overview();
+    expect(result.downloads).toMatchObject([
+      { state: "stuck", remedy: "none", reason: downloadReasons.alreadyFixing },
+      { state: "stuck", remedy: "none", reason: downloadReasons.sourceInUse },
+    ]);
+    expect(result.warnings.join(" ")).toContain("restart");
+    expect(sent("GET", "manualimport")).toHaveLength(0);
+  });
 
   it("reports an import without starting it, then reports the import a fix started", async () => {
     const request = { kind: "album", id: albumMbid } as const;
