@@ -194,6 +194,7 @@ describe("music write destinations", () => {
 describe("music write reservations", () => {
   it.each([
     ["a new artist", removeArtist, other],
+    ["a new album in a separate folder", removeArtist, { ...album, ...other, artistId: 18 }],
     ["an album under a new artist", removeAlbum, { ...sibling, ...other, createsArtist: true }],
     ["an album under an existing artist", removeAlbum, { ...sibling, ...other, artistId: 18 }],
     ["a sibling", removeAlbum, sibling],
@@ -251,9 +252,12 @@ describe("music write reservations", () => {
     },
   );
 
-  it.each([artist, album])(
+  it.each([
+    [artist, true],
+    [album, false],
+  ] as const)(
     "matches a confirmed local artist even after a rename and move (%j)",
-    async (destination) => {
+    async (destination, canDeleteAnotherArtist) => {
       const locks = createTitleLocks();
       await withTitleWrite(locks, async (remove) => {
         await withTitleWrite(locks, async (add) => {
@@ -263,7 +267,7 @@ describe("music write reservations", () => {
         const moved = { ...removeArtist, artistKey: otherKey, folder: other.path };
         remove.beginDeletionRead();
         expect(remove.reserveDeletion(moved)).toBe(false);
-        expect(remove.reserveDeletion({ ...moved, artistId: 18 })).toBe(true);
+        expect(remove.reserveDeletion({ ...moved, artistId: 18 })).toBe(canDeleteAnotherArtist);
       });
     },
   );
@@ -358,6 +362,9 @@ describe("music write reservations", () => {
         add.confirmAdd(18, 64);
         expect(remove.reserveDeletion(removeAlbum)).toBe(true);
       });
+    });
+    await withTitleWrite(locks, async (remove) => {
+      remove.beginDeletionRead();
       await withTitleWrite(locks, async (add) => {
         expect(add.reserveAdd(other)).toBeUndefined();
         expect(remove.reserveDeletion(removeArtist)).toBe(false);
@@ -382,20 +389,15 @@ describe("music write reservations", () => {
     [
       "the same local artist after a move",
       removeArtist,
-      { ...album, ...other, artistId: 17, albumId: 64 },
+      { ...album, ...other, artistId: 17 },
       "folder",
     ],
+    ["an existing artist with an unknown id", removeArtist, { ...album, ...other }, "folder"],
     [
-      "an existing artist with an unknown id",
-      removeArtist,
-      { ...album, ...other, albumId: 64 },
-      "folder",
-    ],
-    [
-      "a separate known artist",
+      "an existing album whose last known artist and folder are disjoint",
       removeArtist,
       { ...album, ...other, artistId: 18, albumId: 64 },
-      undefined,
+      "folder",
     ],
   ] as const)("checks %s in either dispatch order", async (_, deletion, destination, reason) => {
     const locks = createTitleLocks();
@@ -412,6 +414,47 @@ describe("music write reservations", () => {
         remove.beginDeletionRead();
         expect(remove.reserveDeletion(deletion)).toBe(reason === undefined);
       });
+    });
+  });
+
+  const removeOtherArtist = { artistKey: otherKey, artistId: 18, folder: other.path };
+
+  it.each([monitored, { ...album, artistId: 17 }, { ...album, createsArtist: true }])(
+    "blocks deletion of a possible new artist even after an album reply confirms its old artist (%j)",
+    async (destination) => {
+      const locks = createTitleLocks();
+      await withTitleWrite(locks, async (remove) => {
+        remove.beginDeletionRead();
+        await withTitleWrite(locks, async (add) => {
+          expect(add.reserveAdd(destination)).toBeUndefined();
+          add.confirmAdd(17, 63);
+          expect(remove.reserveDeletion(removeArtist)).toBe(false);
+          expect(remove.reserveDeletion(removeOtherArtist)).toBe(false);
+          // Even a fresh artist read cannot show whether album 63 has
+          // since moved to artist 18 and now uses that artist's folder.
+          remove.beginDeletionRead();
+          expect(remove.reserveDeletion(removeOtherArtist)).toBe(false);
+        });
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeOtherArtist)).toBe(false);
+        expect(remove.reserveDeletion(removeArtist)).toBe(true);
+      });
+      await withTitleWrite(locks, async (later) => {
+        later.beginDeletionRead();
+        expect(later.reserveDeletion(removeOtherArtist)).toBe(true);
+      });
+    },
+  );
+
+  it("distinguishes monitoring from creating an album after a different artist deletion", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (add) => {
+      await withTitleWrite(locks, async (remove) => {
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(removeOtherArtist)).toBe(true);
+      });
+      expect(add.reserveAdd(monitored)).toBe("folder");
+      expect(add.reserveAdd({ ...album, artistId: 17 })).toBeUndefined();
     });
   });
 
@@ -607,7 +650,7 @@ describe("music write reservations", () => {
         expect(remove.reserveDeletion(removeArtist)).toBe(false);
         expect(
           remove.reserveDeletion({ artistKey: otherKey, artistId: 18, folder: other.path }),
-        ).toBe(true);
+        ).toBe(false);
       });
       await withTitleWrite(locks, async (retry) => {
         retry.beginDeletionRead();

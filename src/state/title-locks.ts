@@ -211,6 +211,10 @@ export function destinationConflict(deletion: MusicTarget, add: AddTarget): Conf
       return "files";
     }
     if (!add.createsArtist) return undefined;
+  } else if (add.albumId !== undefined) {
+    // An existing album may have moved into the deleted artist's folder.
+    // Neither its last known parent nor the artist read proves separation.
+    return "folder";
   }
   if (
     deletion.artistKey === add.artistKey ||
