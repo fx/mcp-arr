@@ -86,12 +86,15 @@ const unmonitoredParentWarning =
   "its artist is not monitored, so no search for it runs until the artist is, and it has to be searched for again then";
 
 /** Warned when a record was monitored but the search for it could not be started. */
-const searchNotStartedWarning =
-  "it is now monitored, but the search for it could not be started; search again for it";
+const searchNotStartedWarning = "it is now monitored, but the search for it could not be started";
 
 /** Monitoring was verified, but the search command may have taken effect. */
 const unconfirmedSearchWarning =
   "it is now monitored, but the search for it could not be confirmed";
+
+/** A repeated add starts no search once the album is monitored. */
+const albumSearchRecovery =
+  "Use media_search_again only if the album is released, track files are confirmed missing, and both the album and its artist are monitored. Otherwise, start an album search directly in the application.";
 
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
@@ -511,8 +514,7 @@ function searchDestinationConflict(kind: DeclaredKind): DeclaredAddResult {
     errors: [
       {
         ...mediaError(kind, "conflict"),
-        remediation:
-          "Recheck the album, its artist and the folder. If the album is unmonitored, retry the add. Otherwise use media_search_again when the artist is monitored.",
+        remediation: `Recheck the album, its artist and the folder. If the album is unmonitored, retry the add. If it is monitored, repeating the add starts no search. ${albumSearchRecovery}`,
       },
     ],
     warnings: ["Monitoring may have changed, but no search was started."],
@@ -1056,8 +1058,8 @@ async function monitorChild(
         {
           ...mediaError(kind, "partial_failure"),
           remediation: refused
-            ? "Use media_search_again once the album and its artist are monitored."
-            : "Check whether the search started. If it did not, use media_search_again once the album and its artist are monitored.",
+            ? albumSearchRecovery
+            : `Check whether the search started before trying again. ${albumSearchRecovery}`,
         },
       ],
     };

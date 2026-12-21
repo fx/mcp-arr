@@ -3889,7 +3889,7 @@ describe("artist folder reuse by a different artist", () => {
           code: "conflict",
           recoverable: true,
           remediation: expect.stringMatching(
-            /album.*artist.*folder.*retry the add.*media_search_again.*artist.*monitored/u,
+            /album.*artist.*folder.*retry the add.*media_search_again only if.*released.*confirmed missing.*artist.*monitored.*album search directly in the application/u,
           ),
         },
       ]);
