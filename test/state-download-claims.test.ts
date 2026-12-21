@@ -122,6 +122,32 @@ describe("download claims", () => {
     expect(claims.tryClaimTargets("two", ["episode:2", "episode:3"])).toBe(true);
   });
 
+  it("shares a target through dispatch without taking a slot or releasing a later owner", () => {
+    const claims = createDownloadClaims(1);
+    claims.tryClaim("bulk");
+    const first = claims.tryShareTarget("files");
+    const second = claims.tryShareTarget("files");
+    if (!first || !second) throw new Error("Expected both writes to share the target");
+    const holders = [...claims.blockingClaims(["files"], [])];
+    expect(holders).toHaveLength(2);
+    expect(claims.pendingForTarget("files")).toBeUndefined();
+    expect(claims.size).toBe(1);
+    first();
+    expect(holders.map((h) => h.current())).toEqual([false, true]);
+    expect(claims.tryClaimTargets("bulk", ["files"])).toBe(false);
+    second();
+    expect(claims.tryClaimTargets("bulk", ["files", "album"])).toBe(true);
+    expect(claims.tryShareTarget("files")).toBeUndefined();
+    claims.markPending("bulk", started("1"), ["files"]);
+    const fresh = claims.tryShareTarget("files");
+    if (!fresh) throw new Error("Expected file marker to be free");
+    second();
+    expect(claims.targetHeldByOther("bulk", "files")).toBe(true);
+    expect(claims.targetHeldByOther("other", "album")).toBe(true);
+    fresh();
+    expect(claims.targetHeldByOther("bulk", "files")).toBe(false);
+  });
+
   it("admits sibling imports but excludes a folder deletion until the last import ends", () => {
     const claims = createDownloadClaims();
     for (const key of ["a", "b", "remove"]) claims.tryClaim(key);

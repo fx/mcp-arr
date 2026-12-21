@@ -71,8 +71,8 @@ export interface PendingAlbumRemoval {
     readonly id: number;
     readonly parent: { readonly id: number; readonly externalId: string };
   };
-  /** Absent for a PUT. A null list exceeds the bound for automatic recovery. */
-  readonly files?: { readonly ids: readonly number[] | null; readonly target: MusicTarget };
+  /** Only an unanswered file deletion can still affect this destination. */
+  readonly files?: MusicTarget;
   readonly commandId?: never;
 }
 
@@ -100,7 +100,7 @@ export interface DownloadClaims {
   /** Releases a claim, whatever it held, and every target it claimed. */
   release(key: string): void;
   /** Keeps a held claim until the outcome of what it sent is known. */
-  markPending(key: string, claimed: PendingOutcome, releaseShared?: readonly string[]): void;
+  markPending(key: string, claimed: PendingOutcome, releaseTargets?: readonly string[]): void;
   /** What a claim is waiting on, where it is waiting on anything. */
   pendingOf(key: string): PendingOutcome | undefined;
   /**
@@ -125,6 +125,8 @@ export interface DownloadClaims {
    * admit other shared holders but exclude an exclusive claim.
    */
   tryClaimTargets(owner: string, targets: readonly string[], shared?: readonly string[]): boolean;
+  /** A write that needs no download slot can share a target until its reply. */
+  tryShareTarget(target: string): (() => void) | undefined;
   /** Whether a download other than this one holds a target. */
   targetHeldByOther(owner: string, target: string, shared?: readonly string[]): boolean;
   /** Current blockers, including acting owners which have no pending outcome yet. */
@@ -156,7 +158,7 @@ function applicationOf(key: string): string {
 export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadClaims {
   const claims = new Map<string, Claim>();
   // A target has one exclusive owner or a set of shared owners, never both.
-  const targets = new Map<string, string | Set<string>>();
+  const targets = new Map<string, string | Set<string | BlockingClaim>>();
   function* blockers(exclusive: readonly string[], shared: readonly string[] = []) {
     for (const target of exclusive) {
       const owners = targets.get(target);
@@ -214,16 +216,17 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
     release(key) {
       drop(key);
     },
-    markPending(key, claimed, releaseShared = []) {
+    markPending(key, claimed, releaseTargets = []) {
       const claim = claims.get(key);
       if (!claim || claim.pending !== undefined) return;
       claim.pending = claimed;
-      // An unanswered replacement retains its source claims, but cannot
-      // change the library record once its request has been dispatched.
-      for (const target of releaseShared) {
+      // Retain only the targets the outstanding request can still affect.
+      // For example a delayed unmonitor cannot delete files.
+      for (const target of releaseTargets) {
         const owners = targets.get(target);
-        if (owners instanceof Set && owners.delete(key) && owners.size === 0)
+        if (owners === key || (owners instanceof Set && owners.delete(key) && owners.size === 0)) {
           targets.delete(target);
+        }
       }
     },
     pendingOf(key) {
@@ -263,17 +266,28 @@ export function createDownloadClaims(maxEntries = maxDownloadClaims): DownloadCl
       }
       return true;
     },
+    tryShareTarget(target) {
+      const owners = targets.get(target) ?? new Set<string | BlockingClaim>();
+      if (typeof owners === "string") return undefined;
+      const claim: BlockingClaim = { current: () => owners.has(claim), pending: undefined };
+      owners.add(claim);
+      targets.set(target, owners);
+      return () => {
+        if (owners.delete(claim) && owners.size === 0) targets.delete(target);
+      };
+    },
     targetHeldByOther(owner, target, shared) {
       return heldByOther(owner, [target], shared);
     },
     *blockingClaims(exclusive, shared) {
       for (const key of new Set(blockers(exclusive, shared))) {
-        const holder = claims.get(key);
+        const holder = typeof key === "string" ? claims.get(key) : key;
         if (holder) yield holder;
       }
     },
     pendingForTarget(target) {
       for (const key of blockers([target])) {
+        if (typeof key !== "string") continue;
         const pending = claims.get(key)?.pending;
         if (pending) return pending;
       }

@@ -39,7 +39,7 @@ import {
 } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
-import { pendingRemovalConflict, removalPending, reserveMusicAdd } from "./downloads.js";
+import { removalPending, reserveMusicAdd, sourceConflict } from "./downloads.js";
 import {
   type DeploymentProblem,
   deploymentError,
@@ -617,7 +617,7 @@ async function addTitleRecord(
       path: candidate.resource.path,
       root: chosen.rootFolder,
     }));
-  if (conflict === "removal") return failed(pendingRemovalConflict);
+  if (typeof conflict === "object") return failed(conflict);
   if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   let created: Awaited<ReturnType<typeof createRecord>>;
   try {
@@ -744,7 +744,8 @@ async function decideChild(
 
   const key = titleLockKey(kind, request.id);
   // Refresh before checking membership. A late PUT could undo an apparent no-op.
-  if (await removalPending(context, adapter, key)) return failed(pendingRemovalConflict);
+  const pending = await removalPending(context, adapter, key);
+  if (pending) return failed(pending);
   const record = await attempt(kind, () => readChild(adapter, request, candidate));
   if (write.overlapsFileDeletion(key)) return albumFileConflict(kind);
   if (!record.ok) {
@@ -770,10 +771,9 @@ async function decideChild(
       return missing;
     }
     if (write.overlapsFileDeletion(filedKey)) return folderConflict(kind);
-    if (
-      context.claims.pendingForTarget(route.units.claimKey(stored.record.id))?.action === "remove"
-    ) {
-      return failed(pendingRemovalConflict);
+    const local = route.units.claimKey(stored.record.id);
+    if (context.claims.pendingForTarget(local)?.action === "remove") {
+      return failed(sourceConflict(context.claims, [local]) ?? mediaError(kind, "conflict"));
     }
     if (stored.held) {
       return succeeded(request, candidate, "already_in_library", undefined);
@@ -938,7 +938,7 @@ async function createChild(
     path: destination.resource.path,
     root: chosen.rootFolder,
   });
-  if (conflict === "removal") return failed(pendingRemovalConflict);
+  if (typeof conflict === "object") return failed(conflict);
   if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   try {
     const created = await createChildRecord(adapter.client, childAdd.kind, payload);
@@ -1014,7 +1014,7 @@ async function monitorChild(
   // A local album may have moved even while we awaited its artist.
   // Its id protects both monitoring and search through any reassignment.
   const conflict = await reserveMusicAdd(context, adapter, write, destination);
-  if (conflict === "removal") return failed(pendingRemovalConflict);
+  if (typeof conflict === "object") return failed(conflict);
   if (conflict) return conflict === "files" ? albumFileConflict(kind) : folderConflict(kind);
   let failure: MediaError | undefined;
   try {
