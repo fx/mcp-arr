@@ -521,18 +521,22 @@ async function unmonitor(
       deleted = true;
     }
     try {
+      // Verify the DELETE before reporting its effect if the identity check fails.
+      if (deleted && (await list()).length) return partial(named, false);
+      const checked = await check();
+      if (!("folder" in checked)) {
+        return deleted
+          ? partial(named, true, checked.errors[0] ?? mediaError(kind, "conflict"))
+          : checked;
+      }
+      // An independent import can finish during the identity reads. Keep
+      // the validated listing adjacent to the PUT, even for an empty album.
       if ((await list()).length) {
         return deleted ? partial(named, false) : failed(mediaError(kind, "conflict"), named);
       }
     } catch (error) {
       const failure = mediaErrorFor(kind, error);
       return deleted ? partial(named, false, failure) : failed(failure, named);
-    }
-    const checked = await check();
-    if (!("folder" in checked)) {
-      return deleted
-        ? partial(named, true, checked.errors[0] ?? mediaError(kind, "conflict"))
-        : checked;
     }
   }
 

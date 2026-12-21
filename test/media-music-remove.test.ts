@@ -764,6 +764,7 @@ describe("album removal", () => {
       { query: { albumId: "64" } },
       { query: { albumId: "64" } },
       { query: { albumId: "64" } },
+      { query: { albumId: "64" } },
     ]);
     expect(writes()).toMatchObject([
       {
@@ -929,21 +930,73 @@ describe("album removal", () => {
     },
   );
 
-  it("reports partial failure and leaves monitoring alone when the post-delete listing is unreadable", async () => {
-    let reads = 0;
-    lidarr.answerRead("trackfile", () => (++reads === 3 ? [{ id: 404 }] : lidarr.trackFiles()));
-    const failed = await removeAlbum();
-    expect(failed.outcome).toBeUndefined();
-    expect(failed.errors[0]).toMatchObject({ ...incompleteDeletion, recoverable: true });
-    expect(monitored()).toBe(true);
-    expect(files()).toEqual([]);
-    expect(writes()).toMatchObject([{ route: "trackfile/bulk" }]);
-    expectNoFilesDeleted(await removeAlbum());
-  });
+  it.each([true, false])(
+    "keeps monitoring when an import arrives during the final artist read (initially empty %s)",
+    async (empty) => {
+      // Hold back recorded tracks until the artist read between the last
+      // empty listing and the PUT, as an independent import could do.
+      let arrived = false;
+      let listed = false;
+      lidarr.answerRead("trackfile", () => {
+        listed = true;
+        const current = lidarr.trackFiles().filter((file) => file.albumId === 64);
+        if (arrived) return current;
+        return empty ? [] : current.filter((file) => file.id !== 410);
+      });
+      lidarr.onRequest(({ route }) => {
+        if (route === "artist/17" && listed && (empty || writes().length)) arrived = true;
+      });
+      const result = await removeAlbum();
+      expect(arrived).toBe(true);
+      expect(result.errors).toMatchObject([
+        { code: empty ? "conflict" : "partial_failure", recoverable: true },
+      ]);
+      expect(result.outcome).toBeUndefined();
+      expect(result.files_deleted).toBeUndefined();
+      expect(monitored()).toBe(true);
+      expect(writes().map((request) => request.route)).toEqual(empty ? [] : ["trackfile/bulk"]);
+      const remaining = files();
+      expect(remaining).toHaveLength(empty ? 7 : 1);
+      expect(await removeAlbum()).toMatchObject({ outcome: "removed", files_deleted: true });
+      expect(writes().slice(-2)).toMatchObject([
+        { route: "trackfile/bulk", body: { trackFileIds: remaining } },
+        { route: "album/monitor" },
+      ]);
+      const put = lidarr.requests.findIndex(({ method }) => method === "PUT");
+      expect(lidarr.requests[put - 1]).toMatchObject({
+        method: "GET",
+        route: "trackfile",
+        query: { albumId: "64" },
+      });
+    },
+  );
+
+  it.each([3, 4])(
+    "reports partial failure when post-delete listing %s is unreadable",
+    async (listing) => {
+      let reads = 0;
+      lidarr.answerRead("trackfile", () =>
+        ++reads === listing ? [{ id: 404 }] : lidarr.trackFiles(),
+      );
+      const failed = await removeAlbum();
+      expect(failed.outcome).toBeUndefined();
+      expect(failed.errors[0]).toMatchObject({ ...incompleteDeletion, recoverable: true });
+      expect(monitored()).toBe(true);
+      expect(files()).toEqual([]);
+      expect(writes()).toMatchObject([{ route: "trackfile/bulk" }]);
+      expectNoFilesDeleted(await removeAlbum());
+    },
+  );
 
   it("does not claim a deletion when there were no files", async () => {
     lidarr.answerRead("trackfile", () => []);
     expectNoFilesDeleted(await removeAlbum());
+    const put = lidarr.requests.findIndex(({ method }) => method === "PUT");
+    expect(lidarr.requests[put - 1]).toMatchObject({
+      method: "GET",
+      route: "trackfile",
+      query: { albumId: "64" },
+    });
     expect(writes()).toMatchObject([{ route: "album/monitor" }]);
   });
 
