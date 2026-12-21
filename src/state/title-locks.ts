@@ -233,7 +233,7 @@ export function destinationConflict(deletion: MusicTarget, add: AddTarget): Conf
 export interface TitleWrite {
   /** Check and reserve in one synchronous step, immediately before sending. */
   reserveAdd(destination: AddDestination): Conflict | undefined;
-  /** A create reply can supply the local album id that was unknown at dispatch. */
+  /** Record the one upstream reply, even if it only establishes a partial identity. */
   confirmAdd(artistId: number | undefined, createdAlbumId?: number): void;
   /** Cancel a reservation only when the upstream response proves no effect. */
   cancelAdd(): void;
@@ -267,8 +267,14 @@ function accountsFor(deletion: FileDeletion, add: ConfirmedAdd): boolean {
   return sameRecord === sameMetadata;
 }
 
+// Only a pending request can receive a reply. An uncertain reply must
+// keep blocking overlapping writes even if a caller tries to settle it again.
+type AddReservation =
+  | { readonly status: "pending" | "uncertain"; readonly target: AddTarget }
+  | { readonly status: "accepted"; readonly target: ConfirmedAdd };
+
 interface ActiveWrite {
-  add?: { readonly target: AddTarget; accepted?: ConfirmedAdd };
+  add?: AddReservation;
   readonly uncertainAdds: AddTarget[];
   readonly acceptedAdds: ConfirmedAdd[];
   acceptedBeforeRead?: number;
@@ -305,7 +311,11 @@ function rememberOverlap(other: ActiveWrite, finished: ActiveWrite): void {
     if (other.completedDeletions.length >= historyLimit) break;
     other.completedDeletions.push(deletion);
   }
-  if (finished.add && !finished.add.accepted && other.uncertainAdds.length < historyLimit) {
+  if (
+    finished.add &&
+    finished.add.status !== "accepted" &&
+    other.uncertainAdds.length < historyLimit
+  ) {
     other.uncertainAdds.push(finished.add.target);
   }
 }
@@ -327,7 +337,7 @@ export async function withTitleWrite<T>(
   // An accepted add may still be finishing when a deletion starts.
   for (const other of writes) {
     if (write.acceptedAdds.length >= historyLimit) break;
-    if (other.add?.accepted) write.acceptedAdds.push(other.add.accepted);
+    if (other.add?.status === "accepted") write.acceptedAdds.push(other.add.target);
   }
 
   function* overlappingDeletions() {
@@ -358,11 +368,11 @@ export async function withTitleWrite<T>(
         const reason = destinationConflict(deletion, target);
         if (reason) return reason;
       }
-      write.add = { target };
+      write.add = { status: "pending", target };
       return undefined;
     },
     confirmAdd(artistId, createdAlbumId) {
-      if (!write.add || write.add.accepted || !writes.has(write)) return;
+      if (write.add?.status !== "pending" || !writes.has(write)) return;
       // An album reply can establish just one of the two local ids. Retain
       // what is known but never treat a partial identity as confirmation.
       const target = write.add.target;
@@ -371,15 +381,18 @@ export async function withTitleWrite<T>(
         target.albumKey === undefined
           ? undefined
           : localId(createdAlbumId ?? target.albumId, target.albumId);
-      write.add = { target: { ...target, artistId: parent, albumId } };
-      if (parent === undefined || (target.albumKey !== undefined && albumId === undefined)) return;
-      write.add.accepted = { ...write.add.target, artistId: parent };
+      if (parent === undefined || (target.albumKey !== undefined && albumId === undefined)) {
+        write.add = { status: "uncertain", target: { ...target, artistId: parent, albumId } };
+        return;
+      }
+      const accepted = { ...target, artistId: parent, albumId };
+      write.add = { status: "accepted", target: accepted };
       for (const other of writes) {
-        if (other.acceptedAdds.length < historyLimit) other.acceptedAdds.push(write.add.accepted);
+        if (other.acceptedAdds.length < historyLimit) other.acceptedAdds.push(accepted);
       }
     },
     cancelAdd() {
-      if (!write.add?.accepted) delete write.add;
+      if (write.add?.status === "pending") delete write.add;
     },
     beginDeletionRead() {
       // A fresh read sees its own artist, never another artist that could
@@ -409,7 +422,8 @@ export async function withTitleWrite<T>(
         (add.createsArtist && add.artistId === undefined) ||
         destinationConflict(target, add) !== undefined;
       for (const other of writes) {
-        if (other.add && !other.add.accepted && conflicts(other.add.target)) return false;
+        if (other.add && other.add.status !== "accepted" && conflicts(other.add.target))
+          return false;
       }
       if (
         write.uncertainAdds.some(conflicts) ||

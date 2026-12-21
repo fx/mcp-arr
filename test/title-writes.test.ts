@@ -301,6 +301,53 @@ describe("music write reservations", () => {
     },
   );
 
+  const monitored = { ...album, artistId: 17, albumId: 63 };
+  const reassigned = { ...removeAlbum, albumKey: sibling.albumKey };
+  const moved = { ...removeArtist, artistKey: otherKey, folder: other.path };
+
+  it.each([
+    ["repeated album mismatch", monitored, [17, 64], [17, 64], reassigned],
+    ["repeated artist mismatch", monitored, [18, 63], [18, 63], moved],
+    ["corrected mismatch", monitored, [17, 64], [17, 63], removeAlbum],
+    ["missing artist", album, [undefined, 63], [17, 63], removeAlbum],
+    ["missing album", album, [17, undefined], [17, 63], removeAlbum],
+    ["cancel after mismatch", monitored, [17, 64], undefined, reassigned],
+    ["cancel after missing artist", album, [undefined, 63], undefined, removeAlbum],
+    ["cancel after missing album", album, [17, undefined], undefined, removeAlbum],
+  ] as const)(
+    "cannot replace or cancel an uncertain first reply (%s)",
+    async (_, destination, first, second, deletion) => {
+      const locks = createTitleLocks();
+      await withTitleWrite(locks, async (remove) => {
+        await withTitleWrite(locks, async (add) => {
+          expect(add.reserveAdd(destination)).toBeUndefined();
+          add.confirmAdd(first[0], first[1]);
+          if (second) add.confirmAdd(second[0], second[1]);
+          else add.cancelAdd();
+          remove.beginDeletionRead();
+          expect(remove.reserveDeletion(deletion)).toBe(false);
+          expect(add.reserveAdd(other)).toBe("folder");
+        });
+        remove.beginDeletionRead();
+        expect(remove.reserveDeletion(deletion)).toBe(false);
+      });
+    },
+  );
+
+  it("keeps a partial reply's known album id after a second partial reply", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (remove) => {
+      await withTitleWrite(locks, async (add) => {
+        expect(add.reserveAdd(album)).toBeUndefined();
+        add.confirmAdd(undefined, 63);
+        add.confirmAdd(undefined, 64);
+      });
+      remove.beginDeletionRead();
+      expect(remove.reserveDeletion(reassigned)).toBe(false);
+      expect(remove.reserveDeletion({ ...reassigned, albumId: 64 })).toBe(true);
+    });
+  });
+
   it("allows a disjoint deletion after the local ids are known or the create is refused", async () => {
     const locks = createTitleLocks();
     await withTitleWrite(locks, async (remove) => {
