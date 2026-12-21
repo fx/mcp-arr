@@ -38,6 +38,7 @@ import {
   mediaApplicationProfiles,
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
+import { isUpstreamError } from "../../http/errors.js";
 import {
   type ClaimRefusal,
   folderTarget,
@@ -1048,6 +1049,26 @@ export const albumRestartRemediation =
 
 type PendingContext = Pick<MediaContext, "claims" | "clock">;
 
+/** Acquire the owner and all source markers together, without yielding. */
+function claimSources(
+  claims: MediaContext["claims"],
+  owner: string,
+  exclusive: readonly string[],
+  shared: readonly string[],
+  blockedBy: string | undefined,
+) {
+  const attempt = claims.tryClaim(owner);
+  if (attempt !== "claimed") return attempt;
+  if (
+    (blockedBy === undefined || !claims.targetHeldByOther(owner, blockedBy)) &&
+    claims.tryClaimTargets(owner, exclusive, shared)
+  ) {
+    return "claimed";
+  }
+  claims.release(owner);
+  return "held";
+}
+
 /**
  * Hold the album and its source files through an explicit import. Sibling imports
  * can share the artist folder and the same tracked source.
@@ -1064,18 +1085,7 @@ export async function reserveImportTarget(
   const { claims } = context;
   const exclusive = [target, ...files];
   const owner = `${target}\u0000import`;
-  const reserve = () => {
-    const attempt = claims.tryClaim(owner);
-    if (attempt !== "claimed") return attempt;
-    if (
-      (blockedBy === undefined || !claims.targetHeldByOther(owner, blockedBy)) &&
-      claims.tryClaimTargets(owner, exclusive, shared)
-    ) {
-      return "claimed";
-    }
-    claims.release(owner);
-    return "held";
-  };
+  const reserve = () => claimSources(claims, owner, exclusive, shared, blockedBy);
   const conflicts = blockedBy === undefined ? exclusive : [...exclusive, blockedBy];
   let attempt = reserve();
   if (attempt === "held") {
@@ -1096,6 +1106,19 @@ export async function reserveImportTarget(
       sourceConflict(claims, conflicts, shared) ??
       (attempt === "full" ? capacityConflict(claims, adapter.application) : undefined),
   };
+}
+
+/**
+ * A missing queue entry or unreadable success is a reply. A proxy can send
+ * a 500 while the original DELETE is still in flight.
+ */
+export function hasReplacementReply(error: unknown): boolean {
+  if (!isUpstreamError(error)) return false;
+  if (error.kind === "not-found") return true;
+  const { status } = error;
+  return (
+    error.kind === "unexpected-response" && status !== undefined && status >= 200 && status < 300
+  );
 }
 
 export const unansweredReplacement = {
@@ -1186,6 +1209,26 @@ function capacityConflict(
       message: "All write slots for this application are held by unresolved requests.",
     }
   );
+}
+
+/** Reserve both identities and the replacement marker in one synchronous step. */
+export function reserveQueueRemoval(
+  claims: MediaContext["claims"],
+  application: MediaApplication,
+  queueItemId: number,
+  identity: string,
+): { ok: true; owner: string } | { ok: false; error: MediaError | undefined } {
+  const owner = keyOf(application, identity, queueItemId).key;
+  const targets = [owner, entryTarget(application, queueItemId)];
+  const { shared, blockedBy } = sourceBarriers(application, "replace");
+  const attempt = claimSources(claims, owner, targets, [shared], blockedBy);
+  if (attempt === "claimed") return { ok: true, owner };
+  return {
+    ok: false,
+    error:
+      sourceConflict(claims, [...targets, blockedBy]) ??
+      (attempt === "full" ? capacityConflict(claims, application) : undefined),
+  };
 }
 
 /**
@@ -1317,6 +1360,7 @@ async function downloadGone(
       )
     );
   }
+  if (claimed.mediaId === undefined) return false;
   const rows = await readQueueForMedia(adapter.client, claimed.mediaId, activity, "summary");
   return !rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key);
 }
@@ -1363,6 +1407,7 @@ async function everyTargetHasFile(
   adapter: ApplicationAdapter,
   claimed: PendingOutcome,
 ): Promise<boolean> {
+  if (claimed.mediaId === undefined) return false;
   const units = declaredKindProfiles[claimed.kind].units;
   const targets = units.ofImport(claimed.mediaId, claimed.unitIds);
   const files = await units.fileStates(adapter.client, claimed.mediaId, targets);
