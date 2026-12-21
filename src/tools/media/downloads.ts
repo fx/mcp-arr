@@ -485,28 +485,37 @@ export function downloadTarget(
     record ??= read(adapter.client, id);
     return record;
   };
+  const publishableId = (externalId: TitleId | undefined): externalId is TitleId =>
+    externalId !== undefined &&
+    canPublishTitleId(context, externalId) &&
+    declaredKindProfiles[scope.reportAs ?? kind].identity.schema.safeParse(externalId).success;
+  let failedIdentity = false;
   return {
+    // A failed mandatory read already has an action error. In status the
+    // omitted entry gets a single warning instead of two for the same read.
+    get failedIdentity() {
+      return failedIdentity;
+    },
     unit: units.claimKey(id),
     folder: folderTarget(application, scope.mediaId),
     // Monitoring the parent affects counts and search, not whether a
     // monitored child already in the library can be repaired.
     check: async () => {
-      const target = await current();
+      const target = await current().catch((error: unknown) => {
+        failedIdentity = scope.reportAs !== undefined;
+        throw error;
+      });
       return (
-        target !== undefined && declaredKindProfiles[scope.reportAs ?? kind].library.held(target)
+        target !== undefined &&
+        publishableId(target.externalId) &&
+        declaredKindProfiles[scope.reportAs ?? kind].library.held(target)
       );
     },
     async title() {
-      if (!scope.reportAs) return undefined;
+      if (!scope.reportAs || failedIdentity) return undefined;
       const target = await current();
       const externalId = target?.externalId;
-      if (
-        externalId === undefined ||
-        !canPublishTitleId(context, externalId) ||
-        !declaredKindProfiles[scope.reportAs].identity.schema.safeParse(externalId).success
-      ) {
-        return undefined;
-      }
+      if (!publishableId(externalId)) return undefined;
       return namedTitle(
         scope.reportAs,
         externalId,

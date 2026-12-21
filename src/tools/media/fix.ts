@@ -71,6 +71,8 @@ export const fixReasons = {
 const truncatedQueueWarning =
   "this title has more queue entries than could be read, so remaining counts only those read";
 
+const unreadTitleWarning = "one or more download titles could not be read";
+
 export interface FixRequest {
   readonly kind: DeclaredKind;
   readonly id: TitleId;
@@ -562,8 +564,8 @@ export async function fixTitle(
         : downloadTarget(context, adapter, kind, scope, download);
       try {
         title = (await target?.title())?.title;
-      } catch (error) {
-        scope.errors.push(mediaErrorFor(kind, error));
+      } catch {
+        if (!warnings.includes(unreadTitleWarning)) warnings.push(unreadTitleWarning);
         title = undefined;
       }
     }

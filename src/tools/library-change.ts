@@ -96,6 +96,8 @@ import {
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
+import { reserveImportTarget } from "./media/downloads.js";
+import { declaredKindProfiles } from "./media/kinds.js";
 import type {
   ClaimReader,
   OperationHandler,
@@ -167,6 +169,11 @@ type ItemValidation =
  * carrying every change asked of it.
  */
 interface ResourceWrite {
+  /** A bulk monitoring request can leave out records busy with other writes. */
+  readonly monitoring?: {
+    readonly ids: readonly number[];
+    select(ids: readonly number[]): ResourceWrite;
+  };
   /** The upstream route this resource is read from and written back to. */
   readonly path: string;
   readonly payload: UpstreamBody;
@@ -1608,8 +1615,7 @@ async function readItems(
     changed: write.changed,
   }));
   if (bulk !== undefined && monitored !== undefined) {
-    const ids = [...bulkIds];
-    writes.push({
+    const select = (ids: readonly number[]): ResourceWrite => ({
       path: bulk.route,
       payload: bulk.body(ids, monitored),
       changed: ids.length > 0,
@@ -1624,6 +1630,7 @@ async function readItems(
         );
       },
     });
+    writes.push({ ...select(bulkIds), monitoring: { ids: bulkIds, select } });
   }
 
   return { items, writes, guard };
@@ -3290,6 +3297,58 @@ interface AppliedItems {
 }
 
 /**
+ * The dispatcher already holds every artist lock. Reserve the albums in
+ * the bulk request through its confirmation read, never waiting for another
+ * holder to release a claim. A busy album fails alone. Neither the plan
+ * nor its observations depend on this process's current reservations.
+ */
+async function applyItems(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  context: ItemsContext,
+): Promise<AppliedItems> {
+  const batch = context.writes.find((write) => write.changed && write.monitoring);
+  if (!batch?.monitoring || mediaApplicationProfiles[application].importUnit !== "album") {
+    return sendItems(invocation, application, context);
+  }
+  const { clock, downloadClaims: claims } = invocation.state;
+  const owners: string[] = [];
+  const failures = new Map<number, ToolError>();
+  const ids: number[] = [];
+  try {
+    for (const id of batch.monitoring.ids) {
+      const target = declaredKindProfiles.album.units.claimKey(id);
+      const held = await reserveImportTarget({ clock, claims }, invocation.adapter, target, []);
+      if (held.ok) {
+        owners.push(held.owner);
+        ids.push(id);
+      } else {
+        failures.set(id, {
+          ...conflict(
+            invocation,
+            "this album could not be reserved for a monitoring change",
+            "Wait for competing writes and imports to finish before retrying the change.",
+          ),
+          ...held.error,
+        });
+      }
+    }
+    const selected = batch.monitoring.select(ids);
+    return await sendItems(invocation, application, {
+      ...context,
+      writes: context.writes.map((write) => (write === batch ? selected : write)),
+      items: context.items.map((item) => {
+        if (item.status === "error" || item.resourcePath !== batch.path) return item;
+        const error = failures.get(item.id);
+        return error ? { status: "error", reference: item.reference, error } : item;
+      }),
+    });
+  } finally {
+    for (const owner of owners) claims.release(owner);
+  }
+}
+
+/**
  * Sends each resource once and reports each item's own outcome.
  *
  * The write is per resource and the outcome is per item, because those are two
@@ -3297,7 +3356,7 @@ interface AppliedItems {
  * succeeded or failed exactly as that request did. A resource nothing changed
  * is not sent at all, and every item resting on it says so.
  */
-async function applyItems(
+async function sendItems(
   invocation: OperationInvocation,
   application: MediaApplication,
   context: ItemsContext,

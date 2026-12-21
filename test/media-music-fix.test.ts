@@ -4,6 +4,8 @@ import { defaultUpstreamTimeoutMs } from "../src/http/client.js";
 import { UpstreamError } from "../src/http/errors.js";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
+import { createWorkflowState } from "../src/state/workflow.js";
+import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import {
   downloadReasons,
   uncertainCommandWindowMs,
@@ -18,6 +20,7 @@ import {
   startLidarrInstance,
 } from "./support/lidarr-instance.js";
 import { createMediaContext, noMediaDefaults } from "./support/media.js";
+import { createTestToolContext } from "./support/tool-context.js";
 
 /**
  * `media_fix` for the music kinds, which are served and not yet published, so
@@ -188,6 +191,43 @@ function context() {
 
 function fix(kind: "artist" | "album" = "album") {
   return fixTitle(context(), { kind, id: kind === "album" ? albumMbid : artistMbid });
+}
+
+/** Both toolsets share the process claims and the artist locks. */
+async function monitoring() {
+  const media = context();
+  const arr = createTestToolContext({
+    environment: lidarrInstanceEnvironment(instance),
+    state: {
+      ...createWorkflowState({ clock }),
+      downloadClaims: claims,
+      titleLocks: media.titleLocks,
+    },
+  });
+  const query = findToolDefinition("arr_library_query") as ToolDefinition;
+  const change = findToolDefinition("arr_library_change") as ToolDefinition;
+  async function list(args: Row) {
+    const result = await query.handle(
+      arr,
+      query.inputSchema.parse({ ...args, applications: ["lidarr"] }),
+    );
+    return (result.applications[0]?.data as { items: { id: string; reference: string }[] }).items;
+  }
+  const artist = (await list({ view: "artists" })).find((item) => item.id === String(artistId));
+  const albums = await list({ view: "albums", artist: artist?.reference });
+  return {
+    media,
+    set: (monitored: boolean, ...ids: number[]) =>
+      change.handle(
+        arr,
+        change.inputSchema.parse({
+          intent: "set_monitoring",
+          mode: "apply",
+          monitored,
+          items: ids.map((id) => albums.find((item) => item.id === String(id))?.reference),
+        }),
+      ),
+  };
 }
 
 /** A racing removal finishes after the original read, before the reserved read. */
@@ -783,6 +823,28 @@ describe("media_fix importing an album", () => {
       { path: "/media/example", freeSpace: 1e12, totalSpace: 2e12 },
     ]);
     instance.answerReprocess((rows) => redecide(scan, rows));
+  });
+
+  it("excludes an album monitoring change while a fix is importing it", async () => {
+    const { media, set } = await monitoring();
+    let checked = false;
+    instance.onRequest(async ({ route }) => {
+      if (route !== "diskspace") return;
+      instance.onRequest(undefined);
+      const result = await set(false, albumId);
+      expect(result.applications[0]?.items?.[0]?.error?.code).toBe("conflict");
+      checked = true;
+    });
+    expect(outcomes(await fixTitle(media, { kind: "artist", id: artistMbid }))).toEqual([
+      { action: "import_started" },
+    ]);
+    expect(checked).toBe(true);
+    expect(writes()).toEqual(["POST command"]);
+    const id = Number(claims.pending()[0]?.[1].commandId);
+    instance.replaceCommands([{ id, name: "ManualImport", status: "completed" }]);
+    expect((await set(false, albumId)).status).toBe("ok");
+    expect(writes()).toEqual(["POST command", "PUT album/monitor"]);
+    expect(claims.size).toBe(0);
   });
 
   it("imports once across artist and album calls with a monitored album under an unmonitored artist", async () => {
@@ -1811,6 +1873,140 @@ describe("media_fix importing an album", () => {
 describe("media_fix for an artist", () => {
   const request = { kind: "artist", id: artistMbid } as const;
 
+  it("keeps a replacement's album out of a concurrent monitoring request", async () => {
+    const { media, set } = await monitoring();
+    let checked = false;
+    instance.onRequest(async ({ route }) => {
+      if (route !== "queue") return;
+      instance.onRequest(undefined);
+      const result = await set(false, albumId, 65);
+      expect(result.applications[0]?.items?.map((item) => item.error?.code)).toEqual([
+        "conflict",
+        undefined,
+      ]);
+      checked = true;
+    });
+    expect(outcomes(await fixTitle(media, request))).toEqual([{ action: "replaced" }]);
+    expect(checked).toBe(true);
+    expect(writes()).toEqual(["PUT album/monitor", "DELETE queue/501"]);
+    expect(instance.writes[0]?.body).toEqual({ albumIds: [65], monitored: false });
+    expect(claims.size).toBe(0);
+  });
+
+  it.each([
+    ["downloadFailed", false],
+    ["downloadFailed", true],
+    ["importBlocked", false],
+    ["importBlocked", true],
+  ] as const)(
+    "withholds the %s remedy while set_monitoring sets the album to %s",
+    async (state, monitored) => {
+      instance.patchAlbum(albumId, { monitored: !monitored });
+      staged.queue = [queueRow(501, { state })];
+      const { media, set } = await monitoring();
+      let checked = false;
+      instance.onRequest(async ({ route }) => {
+        if (route !== "album/monitor") return;
+        instance.onRequest(undefined);
+        const status = await readStatus(media, request);
+        expect(status.downloads).toMatchObject([
+          {
+            remedy: "none",
+            reason:
+              state === "importBlocked"
+                ? downloadReasons.albumBeingFixed
+                : downloadReasons.sourceInUse,
+          },
+        ]);
+        expect(outcomes(await fixTitle(media, request))).toEqual([
+          { action: "none", reason: status.downloads?.[0]?.reason },
+        ]);
+        checked = true;
+      });
+      expect((await set(monitored, albumId)).status).toBe("ok");
+      expect(checked).toBe(true);
+      expect(claims.size).toBe(0);
+      expect(writes()).toEqual(["PUT album/monitor"]);
+      expect(instance.requests.some(({ route }) => route === "manualimport")).toBe(false);
+    },
+  );
+
+  it.each(["artist", "album"] as const)(
+    "handles a failed reserved album read for %s only once",
+    async (kind) => {
+      const selected = { kind, id: kind === "artist" ? artistMbid : albumMbid };
+      let reads = 0;
+      instance.onRequest(({ route, query }) => {
+        if (route !== "album" || query.albumIds !== String(albumId)) return;
+        reads++;
+        instance.fail({
+          method: "GET",
+          route: "album",
+          status: 500,
+          body: { message: `/media/example ${instance.apiKey}` },
+          times: 1,
+        });
+      });
+      const status = await readStatus(context(), selected);
+      const result = await fix(kind);
+      expect(reads).toBe(2);
+      expect(outcomes(result)).toEqual([{ action: "none", reason: fixReasons.requestFailed }]);
+      expect(result.errors).toHaveLength(1);
+      expect(result.warnings).toEqual([]);
+      expect(status.warnings).toHaveLength(1);
+      if (kind === "artist") {
+        expect(status.downloads).toEqual([]);
+        expect(result.downloads?.[0]).not.toHaveProperty("title");
+      } else {
+        expect(status.downloads).toMatchObject([
+          { kind, id: albumMbid, remedy: "none", reason: downloadReasons.checkFailed },
+        ]);
+      }
+      expect(JSON.stringify([status, result])).not.toContain(instance.apiKey);
+      expect(JSON.stringify([status, result])).not.toContain("/media/example");
+      expect(writes()).toEqual([]);
+      expect(claims.size).toBe(0);
+    },
+  );
+
+  it("warns once when only held downloads' labels cannot be read", async () => {
+    staged.queue.push(queueRow(502, { download: "second" }));
+    claims.tryClaim("deletion");
+    claims.tryClaimTargets("deletion", ["lidarr\u0000album:64"]);
+    instance.fail({
+      method: "GET",
+      route: "album",
+      status: 500,
+      body: { message: instance.apiKey },
+    });
+    const result = await fix("artist");
+    expect(result.downloads).toEqual(
+      [0, 1].map(() => ({ action: "none", reason: downloadReasons.sourceInUse })),
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain(instance.apiKey);
+    expect(writes()).toEqual([]);
+  });
+
+  it("omits unverifiable album identities without hiding other downloads or using the artist", async () => {
+    instance.patchAlbum(65, { foreignAlbumId: "invalid" });
+    staged.queue.push(
+      queueRow(502, { album: 65, download: "second" }),
+      queueRow(503, { album: 74, download: "third" }),
+    );
+    const status = await readStatus(context(), request);
+    expect(status.downloads).toMatchObject([{ kind: "album", id: albumMbid }]);
+    expect(status.warnings).toHaveLength(1);
+    expect(status.downloads_total).toBe(3);
+    expect((await fix("artist")).downloads?.map((item) => item.action)).toEqual([
+      "replaced",
+      "none",
+      "none",
+    ]);
+    expect(writes()).toEqual(["DELETE queue/501"]);
+  });
+
   it("respects a pending album replacement", async () => {
     staged.onDelete = () => undefined;
     instance.loseWriteAnswers(true);
@@ -1855,10 +2051,8 @@ describe("media_fix for an artist", () => {
   it("refuses a stale queue row for an album that moved to a different artist", async () => {
     instance.patchAlbum(albumId, { artistId: 7 });
     const status = await readStatus(context(), request);
-    expect(status.downloads).toMatchObject([
-      { remedy: "none", reason: downloadReasons.albumUnavailable },
-    ]);
-    expect(status.downloads?.[0]).not.toHaveProperty("title");
+    expect(status.downloads).toEqual([]);
+    expect(status.warnings).toHaveLength(1);
     expect((await fix("artist")).downloads).toEqual([
       { action: "none", reason: downloadReasons.albumUnavailable },
     ]);

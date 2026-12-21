@@ -110,6 +110,9 @@ const partialCalendarWarning =
 const truncatedRowsWarning =
   "this title has more queue entries than could be read, so its downloads may be incomplete";
 
+const omittedDownloadWarning =
+  "one or more downloads were omitted because their titles could not be identified";
+
 const uncheckedWarning = "a download's files could not be checked, so its remedy is none";
 
 const unreadProfileWarning =
@@ -250,7 +253,7 @@ async function judgeForStatus(
   try {
     return await judgeDownload(adapter, kind, mediaId, download, claimed, guard);
   } catch {
-    if (!warnings.includes(uncheckedWarning)) {
+    if (!target?.failedIdentity && !warnings.includes(uncheckedWarning)) {
       warnings.push(uncheckedWarning);
     }
     return { state: "stuck", remedy: "none", reason: downloadReasons.checkFailed };
@@ -912,13 +915,12 @@ async function titleStatus(
       extent,
       target,
     );
-    let title = namedTitle(kind, id, scoped?.reportAs ? undefined : resolved.title);
-    if (scoped?.reportAs) {
-      try {
-        title = (await target?.title()) ?? title;
-      } catch {
-        warnings.push("a download's title could not be read");
-      }
+    const title = scoped?.reportAs
+      ? await target?.title().catch(() => undefined)
+      : namedTitle(kind, id, resolved.title);
+    if (!title) {
+      if (!warnings.includes(omittedDownloadWarning)) warnings.push(omittedDownloadWarning);
+      continue;
     }
     reported.push(
       reportDownload(title, download, judgement, downloadLabel(kind, download, parts, warnings)),
