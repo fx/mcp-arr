@@ -5,7 +5,7 @@ import { metadataIdOf } from "../../adapters/library/titles.js";
 import { maxPageSize } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError, mediaErrorFor, mediaErrorForCode } from "./errors.js";
-import { type DeclaredKind, declaredKindProfiles, type TitleKind, titleKinds } from "./kinds.js";
+import { profileForKind, type TitleKind, titleKinds } from "./kinds.js";
 import { configuredKinds, kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import type { FindResult, FoundTitle } from "./schemas.js";
@@ -17,23 +17,11 @@ export const maxFoundTitlesPerKind = 5;
 
 export interface FindRequest {
   readonly text: string;
-  readonly kind?: DeclaredKind | undefined;
+  readonly kind?: TitleKind | undefined;
 }
 
-/** A found title of a kind that may not be published yet. */
-export type DeclaredFoundTitle = Omit<FoundTitle, "kind" | "id"> & {
-  readonly kind: DeclaredKind;
-  readonly id: TitleId;
-};
-
-/** A result for a kind that may not be published yet. */
-export type DeclaredFindResult = Omit<FindResult, "titles" | "unavailable"> & {
-  readonly titles: readonly DeclaredFoundTitle[];
-  readonly unavailable: readonly { readonly kind: DeclaredKind; readonly error: MediaError }[];
-};
-
 type KindSearch =
-  | { readonly ok: true; readonly titles: readonly DeclaredFoundTitle[] }
+  | { readonly ok: true; readonly titles: readonly FoundTitle[] }
   | { readonly ok: false; readonly error: MediaError };
 
 /**
@@ -41,8 +29,8 @@ type KindSearch =
  * kind's own identity admits it: anything else — a value that is no id, or
  * text that is not one, a credential among them — is never published.
  */
-function metadataId(kind: DeclaredKind, result: LookupResult): TitleId | undefined {
-  const { identity } = declaredKindProfiles[kind];
+function metadataId(kind: TitleKind, result: LookupResult): TitleId | undefined {
+  const { identity } = profileForKind(kind);
   const id = identity.schema.safeParse(identity.of(result));
   return id.success ? id.data : undefined;
 }
@@ -52,8 +40,8 @@ function metadataId(kind: DeclaredKind, result: LookupResult): TitleId | undefin
  * an id the kind's own identity admits, the term that asks for exactly that
  * id. An integer-identified kind admits no text, so it searches by name.
  */
-function searchTerm(kind: DeclaredKind, text: string): string {
-  const { identity, lookup } = declaredKindProfiles[kind];
+function searchTerm(kind: TitleKind, text: string): string {
+  const { identity, lookup } = profileForKind(kind);
   const id = identity.schema.safeParse(metadataIdOf(text));
   return id.success ? lookupProfiles[lookup].term(id.data) : text;
 }
@@ -70,16 +58,14 @@ function searchTerm(kind: DeclaredKind, text: string): string {
  */
 function foundTitle(
   context: MediaContext,
-  kind: DeclaredKind,
+  kind: TitleKind,
   result: LookupResult,
-):
-  | { readonly result: LookupResult; readonly found: Omit<DeclaredFoundTitle, "in_library"> }
-  | undefined {
+): { readonly result: LookupResult; readonly found: Omit<FoundTitle, "in_library"> } | undefined {
   const id = metadataId(kind, result);
   if (id === undefined || !canPublishTitleId(context, id)) {
     return undefined;
   }
-  const title = publishedText(context, declaredKindProfiles[kind].identity.titleOf(result));
+  const title = publishedText(context, profileForKind(kind).identity.titleOf(result));
   if (title === undefined) {
     return undefined;
   }
@@ -106,14 +92,14 @@ function foundTitle(
  */
 async function searchKind(
   context: MediaContext,
-  kind: DeclaredKind,
+  kind: TitleKind,
   text: string,
 ): Promise<KindSearch> {
   const served = await kindAdapter(context, kind);
   if (!served.ok) {
     return served;
   }
-  const declared = declaredKindProfiles[kind];
+  const declared = profileForKind(kind);
   const outcome = await runLookupQuery(declared.lookup, served.adapter.client, {
     view: "lookup",
     term: searchTerm(kind, text),
@@ -170,20 +156,8 @@ async function searchKind(
  * and the call fails only when no kind could be searched at all. Nothing here
  * writes anything upstream.
  */
-export function findTitles(
-  context: MediaContext,
-  request: FindRequest & { readonly kind?: TitleKind | undefined },
-): Promise<FindResult>;
-export function findTitles(
-  context: MediaContext,
-  request: FindRequest,
-): Promise<DeclaredFindResult>;
-export async function findTitles(
-  context: MediaContext,
-  request: FindRequest,
-): Promise<DeclaredFindResult> {
-  // Only the published kinds are searched when none is named.
-  const kinds: readonly DeclaredKind[] =
+export async function findTitles(context: MediaContext, request: FindRequest): Promise<FindResult> {
+  const kinds: readonly TitleKind[] =
     request.kind === undefined ? configuredKinds(context, titleKinds) : [request.kind];
   if (kinds.length === 0) {
     // Nothing this toolset serves is configured; each kind says so for itself.

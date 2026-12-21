@@ -7,7 +7,6 @@ import {
 import { defaultUpstreamTimeoutMs } from "../http/client.js";
 import { describeBaseUrlProblem, normalizeBaseUrl } from "./base-url.js";
 import {
-  type DeclaredKind,
   kindSettings,
   type MediaDefaultSetting,
   type TitleKind,
@@ -82,7 +81,7 @@ function variableWord(name: string): string {
 }
 
 /** The variable one kind's setting is read from: `ARR_MCP_MEDIA_<KIND>_<SETTING>`. */
-export function mediaDefaultVariable(kind: DeclaredKind, setting: MediaDefaultSetting): string {
+export function mediaDefaultVariable(kind: TitleKind, setting: MediaDefaultSetting): string {
   return `ARR_MCP_MEDIA_${variableWord(kind)}_${variableWord(setting)}`;
 }
 

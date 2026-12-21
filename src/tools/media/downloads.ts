@@ -63,13 +63,13 @@ import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError } from "./errors.js";
 import {
-  type DeclaredKind,
-  declaredKindProfiles,
   downloadKindOf,
   type KindUnits,
+  kindProfiles,
   ownRows,
   ownsDownloads,
   type QueueScope,
+  type TitleKind,
 } from "./kinds.js";
 import { publishedText } from "./published-text.js";
 import { type Resolution, resolutionOf } from "./resolution.js";
@@ -437,11 +437,11 @@ function matchedTo(units: KindUnits, candidate: ImportCandidate): readonly numbe
  */
 export async function libraryFileProblem(
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  kind: TitleKind,
   mediaId: number,
   mapped: readonly number[],
 ): Promise<string | undefined> {
-  const files = await declaredKindProfiles[kind].units.fileStates(adapter.client, mediaId, mapped);
+  const files = await kindProfiles[kind].units.fileStates(adapter.client, mediaId, mapped);
   let cannotSay = false;
   for (const id of mapped) {
     const hasFile = files.get(id);
@@ -481,11 +481,11 @@ function fileRequest(candidate: ImportCandidate, mediaId: number): ImportFileReq
 export function downloadTarget(
   context: MediaContext,
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  kind: TitleKind,
   scope: QueueScope | undefined,
   download: Download,
 ) {
-  const { application, units } = declaredKindProfiles[kind];
+  const { application, units } = kindProfiles[kind];
   const first = download.rows[0];
   const id = first && units.ofRow(first);
   if (!scope?.readTarget || id === undefined) return undefined;
@@ -498,7 +498,7 @@ export function downloadTarget(
   const publishableId = (externalId: TitleId | undefined): externalId is TitleId =>
     externalId !== undefined &&
     canPublishTitleId(context, externalId) &&
-    declaredKindProfiles[scope.reportAs ?? kind].identity.schema.safeParse(externalId).success;
+    kindProfiles[scope.reportAs ?? kind].identity.schema.safeParse(externalId).success;
   let failedIdentity = false;
   return {
     // A failed mandatory read already has an action error. In status the
@@ -518,7 +518,7 @@ export function downloadTarget(
       return (
         target !== undefined &&
         publishableId(target.externalId) &&
-        declaredKindProfiles[scope.reportAs ?? kind].library.held(target)
+        kindProfiles[scope.reportAs ?? kind].library.held(target)
       );
     },
     async title() {
@@ -567,7 +567,7 @@ export interface ImportGuard {
  * downloads is for: the key the unit's own kind claims it by.
  */
 export function targetKey(application: MediaApplication, id: number): string {
-  return declaredKindProfiles[downloadKindOf(application)].units.claimKey(id);
+  return kindProfiles[downloadKindOf(application)].units.claimKey(id);
 }
 
 /** Whether another download being imported covers any of these units. */
@@ -615,12 +615,12 @@ export function importingOthers(
  */
 async function confirmImport(
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  kind: TitleKind,
   mediaId: number,
   download: Download,
   guard: ImportGuard,
 ): Promise<Confirmation> {
-  const { application, units } = declaredKindProfiles[kind];
+  const { application, units } = kindProfiles[kind];
   if (mediaApplicationProfiles[application].importUnit === "album") {
     return confirmAlbumImport(adapter, kind, mediaId, download, guard);
   }
@@ -752,12 +752,12 @@ export function albumRefusalReason({ code, remediation }: ToolError): string {
  */
 async function confirmAlbumImport(
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  kind: TitleKind,
   mediaId: number,
   download: Download,
   guard: ImportGuard,
 ): Promise<Confirmation> {
-  const { application, units } = declaredKindProfiles[kind];
+  const { application, units } = kindProfiles[kind];
   const client = adapter.client;
   const first = download.rows[0];
   const albumId = first === undefined ? undefined : units.ofRow(first);
@@ -934,14 +934,14 @@ export function multiEntryReason(
  */
 export async function judgeDownload(
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  kind: TitleKind,
   mediaId: number,
   download: Download,
   pending: PendingAction | undefined,
   guard: ImportGuard,
 ): Promise<Judgement> {
   const classified = classifyDownload(download, pending);
-  const application = declaredKindProfiles[kind].application;
+  const application = kindProfiles[kind].application;
   const manual = multiEntryReason(download, classified);
   if (manual !== undefined) return { state: "stuck", remedy: "none", reason: manual };
   if (classified.state === "stuck" && guard.claimRefusal !== undefined) {
@@ -1132,8 +1132,8 @@ export function importSourceTargets(
  * has every row filed under the title's own record where it owns its
  * application's downloads, and otherwise none.
  */
-export function queueScopeOf(kind: DeclaredKind, title: LibraryTitle): QueueScope | undefined {
-  const scoped = declaredKindProfiles[kind].queueScope;
+export function queueScopeOf(kind: TitleKind, title: LibraryTitle): QueueScope | undefined {
+  const scoped = kindProfiles[kind].queueScope;
   if (scoped !== undefined) {
     return scoped(title);
   }
@@ -1166,7 +1166,7 @@ export function importDeletionAdvice(
   if (
     write?.overlapsRecordDeletion(
       sourceBarriers(application, "import").shared,
-      declaredKindProfiles.album.units.claimKey(albumId),
+      kindProfiles.album.units.claimKey(albumId),
     )
   ) {
     return "Wait for record deletion to finish and check the artist and album before retrying the import.";
@@ -1335,7 +1335,7 @@ export async function reserveAlbumRemoval(
   const { application } = adapter;
   const key = titleLockKey("album", metadataId);
   const folder = folderTarget(application, album.parent.id);
-  const target = declaredKindProfiles.album.units.claimKey(album.id);
+  const target = kindProfiles.album.units.claimKey(album.id);
   const held = await reserveLibraryRemoval(context, adapter, target, deleteFiles, { key, folder });
   if (!held.ok) return { ok: false as const, error: held.error ?? mediaError("album", "conflict") };
   const { owner } = held;
@@ -1719,7 +1719,7 @@ export function downloadConflict(
   const { blockedBy } = sourceBarriers(application, classified.remedy);
   const targets = [blockedBy, ...direct];
   const shared: string[] = [];
-  const units = declaredKindProfiles.album.units;
+  const units = kindProfiles.album.units;
   const albumId = units.ofRow(first);
   const album = albumId === undefined ? undefined : units.claimKey(albumId);
   let file: FileHold | undefined;
@@ -1882,7 +1882,7 @@ async function everyTargetHasFile(
   claimed: PendingDownload,
 ): Promise<boolean> {
   if (claimed.mediaId === undefined) return false;
-  const units = declaredKindProfiles[claimed.kind].units;
+  const units = kindProfiles[claimed.kind].units;
   const targets = units.ofImport(claimed.mediaId, claimed.unitIds);
   const files = await units.fileStates(adapter.client, claimed.mediaId, targets);
   return targets.length > 0 && targets.every((id) => files.get(id) === true);
@@ -2111,12 +2111,12 @@ export const unnamedEpisodesWarning =
  * do not cover.
  */
 export function downloadLabel(
-  kind: DeclaredKind,
+  kind: TitleKind,
   download: Download,
   parts: UnitParts | undefined,
   warnings: string[],
 ): string | undefined {
-  const { label, units } = declaredKindProfiles[kind];
+  const { label, units } = kindProfiles[kind];
   if (label === undefined) {
     return undefined;
   }
@@ -2150,7 +2150,7 @@ function resolutionOfDownload(download: Download): Resolution | undefined {
 }
 
 /** One download as `media_status` reports it. */
-export function reportDownload<TKind extends DeclaredKind, TId extends TitleId>(
+export function reportDownload<TKind extends TitleKind, TId extends TitleId>(
   title: { readonly kind: TKind; readonly id: TId; readonly title?: string | undefined },
   download: Download,
   judgement: Judgement,

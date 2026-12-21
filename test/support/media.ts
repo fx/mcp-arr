@@ -300,7 +300,7 @@ export async function createMediaInstances(): Promise<MediaInstances> {
   };
 }
 
-export const noMediaDefaults: MediaDefaults = { movie: {}, series: {} };
+export const noMediaDefaults: MediaDefaults = { movie: {}, series: {}, artist: {}, album: {} };
 
 /** The process state a `media` context shares with every other call. */
 export interface MediaProcessState {
@@ -363,6 +363,7 @@ export async function callMediaTool<TContent = Record<string, unknown>>(
 export const forbiddenWords: readonly string[] = [
   "sonarr",
   "radarr",
+  "lidarr",
   "prowlarr",
   "application",
   "applications",
@@ -378,6 +379,8 @@ export const forbiddenWords: readonly string[] = [
   "reference",
   "references",
   "qualityprofile",
+  "metadataprofile",
+  "metadataprofiles",
   "rootfolder",
   "downloadclient",
 ];
@@ -385,6 +388,8 @@ export const forbiddenWords: readonly string[] = [
 export const forbiddenPhrases: readonly string[] = [
   "quality profile",
   "quality profiles",
+  "metadata profile",
+  "metadata profiles",
   "root folder",
   "root folders",
   "download client",

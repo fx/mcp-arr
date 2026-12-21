@@ -5,7 +5,7 @@
 Serve music through the `media` toolset by declaring two kinds, `artist` and `album`, both served by Lidarr. A caller finds an artist or an album by name or by its MusicBrainz id, adds either — an artist with all its albums or only future ones, an album on its own without the rest of the artist's discography — asks how it is going, fixes a stuck download, searches again, and, where removal is enabled, removes it, with the same six tools and the same inputs it uses for movies and series. The album is the unit the music kinds count, search, and import by. The published `id` widens to admit a MusicBrainz id beside the integer ids the existing kinds keep, `resolution` is refused for a kind with no picture size, a metadata-profile setting joins each music kind's deployment defaults, and the listing cap is re-measured and raised once, with every byte the kinds add accounted for. [Media Toolset](../specs/media-toolset/) owns the behavior.
 
 **Spec:** [Media Toolset](../specs/media-toolset/)
-**Status:** draft
+**Status:** complete
 **Depends On:** 0037, 0039, 0040, 0041
 
 ## Motivation
@@ -139,6 +139,8 @@ Measured against today's listing of 11,866 bytes, the parts the kinds change are
 
 That is about 0.8–1.2 KB, a listing of about 12.7–13.1 KB. The cap rises to 13,500 bytes.
 
+The completed listing measured **12,682 bytes** over stdio with removal enabled, including the response newline. The test ceiling of 12,700 bytes leaves 18 bytes, less than the smallest tool (1,683 bytes). The `arr` listing remained at 63,638 bytes.
+
 ### Decisions
 
 - **Decision:** Serialize music adds and album removals per artist in process memory, keyed by MusicBrainz id.
@@ -190,11 +192,11 @@ That is about 0.8–1.2 KB, a listing of about 12.7–13.1 KB. The cap rises to 
 
 ## Tasks
 
-- [ ] Declare the music kinds and widen identity
+- [x] Declare the music kinds and widen identity
   - [x] Describe `artist` and `album` before publishing them: widen the declaration member types to a MusicBrainz id, a library membership rule, child-add and unmonitor-removal shapes, and an optional quality axis, and declare both kinds' lookup, identity matched in one lower-case form, membership, album units, search, due dates, and defaults, unit-tested over the Lidarr fixtures
-  - [ ] Add `artist` and `album` to `src/config/media-kinds.ts` with their settings, the metadata profile among them, and test the six derived variables and the metadata-profile rule
-  - [ ] Publish both kinds' declarations and set `downloadKindFor.lidarr` to `album`
-  - [ ] Widen the published `id` and the `kind` enumerations, add `albums`, refuse `resolution` for the music kinds, generalize the descriptions, and measure and record the listing with every byte attributed
+  - [x] Add `artist` and `album` to `src/config/media-kinds.ts` with their settings, the metadata profile among them, and test the six derived variables and the metadata-profile rule
+  - [x] Publish both kinds' declarations and set `downloadKindFor.lidarr` to `album`
+  - [x] Widen the published `id` and the `kind` enumerations, add `albums`, refuse `resolution` for the music kinds, generalize the descriptions, and measure and record the listing with every byte attributed
 - [x] Find and add
   - [x] Serve `media_find` for both kinds before publishing them, by name and by MusicBrainz id — the id form tested by asserting the `lidarr:<id>` request it sends over the same captured lookup bodies, since [0039](./0039-lidarr-library-and-activity-reads.md) records one fixture per route — with the composed album title, and `media_add` for both, with the safe album add, the existing-artist album add over two successive adds of one artist's albums and the settled-artist guard refusing the second while the first's add options are pending, and the per-artist claim serializing concurrent adds of one artist, and an add with an `arr` write to that artist, and the monitored-album path for an album Lidarr holds unmonitored, tested against fixtures and a loopback stub for repeated and concurrent calls, partial failure, and redaction
   - [x] Compare file paths and artist folders lexically in `src/state/title-locks.ts`, testing case and Unicode variants, dot segments, drive letters and ambiguous paths that cannot rule out overlap
@@ -202,7 +204,7 @@ That is about 0.8–1.2 KB, a listing of about 12.7–13.1 KB. The cap rises to 
   - [x] Track overlapping music writes in `src/state/title-locks.ts`, testing reservation cleanup, bounded histories and parent hints, and claim retries after accepted, refused and uncertain adds
   - [x] Protect adds in both toolsets during an `arr` artist or album deletion with background file removal. Test the first lookup, parent changes during claim retries, artist recreation, partial failures, lost answers and receipt replay against the loopback instance.
   - [x] Test the per-artist claim serializing a `media_add` overlapping a `media_remove` of that artist or of another of its albums
-- [ ] Status, fix, search again, and remove
+- [x] Status, fix, search again, and remove
   - [x] Serve `media_fix` for the album kind before publishing it: judgement and replacement, with the album unit, deciding each download's remedy through the judgement `media_status` reports it from, tested against a loopback stub for repeated and concurrent calls, partial failure, and redaction
   - [x] Serve the album kind's `media_fix` import before publishing it, checking the whole download, selected release, track files and free space, and reprocessing the exact group before sending with replacement disabled, tested against a loopback stub for repeated and concurrent calls, partial failure and redaction
   - [x] Keep known album imports claimed until a matching command ends, testing missing records, mismatched ids, conflicting names and eventual release through `media_status` and `media_fix`
@@ -225,7 +227,7 @@ That is about 0.8–1.2 KB, a listing of about 12.7–13.1 KB. The cap rises to 
   - [x] Retain unanswered album removals in the shared claims, testing both add tools, monitoring in both directions, artist, album and single-file deletion, rename and artist update dispatch, imports, active reservations after an album moves, and operator verification before restart
   - [x] Serve `media_remove` for both kinds, with album removal as unmonitoring behind the settled-artist guard, deleting files before unmonitoring and retrying cleanly after a failure between the two, and artist file deletion reported as requested and unconfirmed only when `delete_files` is true and the artist was removed, tested for repeated and concurrent calls, partial failure, and redaction
   - [x] Serve artist `media_remove` before publication. Test exact identity, folder changes, repeated calls, uncertain replies, redaction and overlap with adds and album imports in both toolsets.
-  - [ ] Update `README.md`'s media section with the music kinds and their variables
+  - [x] Update `README.md`'s media section with the music kinds and their variables
 - [x] Amend [Media Toolset](../specs/media-toolset/) with the music kinds and the new cap, with a changelog row
 
 ## Open Questions

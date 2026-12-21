@@ -273,13 +273,18 @@ function referenceKindOf(node: JsonSchema): ReferenceKind | undefined {
  * no annotation; one that accepts less has to say so, or the narrowing would be
  * discoverable only by triggering a validation error. Fixed values and value
  * sets are named outright, and a reference-typed argument names the kind of
- * reference it takes, which is the only narrowing a value set cannot express.
+ * reference it takes. An alternative type names its description or primitive type.
  *
  * The root's shape arrives already serialized, because it is the same shape for
  * every variant that declares the property and only the variant's own side of
  * the comparison changes.
  */
-function describeArgument(name: string, branchNode: JsonSchema, publishedRoot: string): string {
+function describeArgument(
+  name: string,
+  branchNode: JsonSchema,
+  publishedRoot: string,
+  describeType: boolean,
+): string {
   if (JSON.stringify(branchNode) === publishedRoot) {
     return name;
   }
@@ -290,6 +295,11 @@ function describeArgument(name: string, branchNode: JsonSchema, publishedRoot: s
   const kind = referenceKindOf(branchNode);
   if (kind !== undefined) {
     return `${name}=${kind} ${branchNode.type === "array" ? "references" : "reference"}`;
+  }
+  // Mixed-type properties need the alternative on each form as well.
+  if (describeType) {
+    const label = branchNode.description ?? branchNode.type;
+    if (typeof label === "string") return `${name} (${label})`;
   }
   return name;
 }
@@ -332,6 +342,7 @@ function describeVariants(
   branches: readonly JsonSchema[],
   merged: MergedRoot,
   discriminator: string | undefined,
+  options: VariantDocumentation,
 ): string {
   // One serialization of each published shape for the whole union: every
   // variant compares its own node against the same root node, so serializing
@@ -355,7 +366,7 @@ function describeVariants(
       const branchNode = properties[name];
       const publishedRoot = publishedRoots.get(name);
       return isRecord(branchNode) && publishedRoot !== undefined
-        ? describeArgument(name, branchNode, publishedRoot)
+        ? describeArgument(name, branchNode, publishedRoot, options.describeTypes === true)
         : name;
     };
 
@@ -405,7 +416,7 @@ function describeVariants(
     return body === "" ? `- ${label}` : `- ${label}; ${body}`;
   });
 
-  return [exclusivityHeader, ...lines].join("\n");
+  return [options.header ?? exclusivityHeader, ...lines].join("\n");
 }
 
 /**
@@ -687,6 +698,12 @@ export function objectInput<TSchema extends z.ZodType>(object: TSchema): TSchema
   }) as TSchema;
 }
 
+interface VariantDocumentation {
+  readonly header?: string;
+  /** Name each narrower type beside the argument that takes it. */
+  readonly describeTypes?: boolean;
+}
+
 /**
  * Publishes a variant union as the one flat object a host will accept.
  *
@@ -717,7 +734,10 @@ export function objectInput<TSchema extends z.ZodType>(object: TSchema): TSchema
  * publishes. Only the metadata payload changes, so every accepted input, every
  * parsed result, and every rejection message is exactly what it was before.
  */
-export function variantUnion<TSchema extends z.ZodType>(union: TSchema): TSchema {
+export function variantUnion<TSchema extends z.ZodType>(
+  union: TSchema,
+  options: VariantDocumentation = {},
+): TSchema {
   const { converted, bounds } = convertForPublication(union);
 
   const branches = collectBranches(converted, []);
@@ -745,7 +765,7 @@ export function variantUnion<TSchema extends z.ZodType>(union: TSchema): TSchema
       ...(merged.required.length === 0 ? {} : { required: [...merged.required] }),
       additionalProperties: false,
       description: joinDescription(
-        describeVariants(branches, merged, discriminator),
+        describeVariants(branches, merged, discriminator, options),
         describeLengthBounds(bounds),
       ),
     });

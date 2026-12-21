@@ -7,7 +7,8 @@ import {
   instanceEnvironment,
   startFixtureInstance,
 } from "./support/instance-server.js";
-import { assertWellFormed, declaredKeywordPaths } from "./support/json-schema.js";
+import { assertWellFormed, declaredKeywordPaths, schemaFailures } from "./support/json-schema.js";
+import { lidarrInstanceEnvironment, startLidarrInstance } from "./support/lidarr-instance.js";
 import { forbiddenTermsInText } from "./support/media.js";
 import { assertCleanProtocolStdout, spawnBuiltServer } from "./support/spawned-stdio.js";
 
@@ -107,25 +108,25 @@ const removalEnabled = { ARR_MCP_MEDIA_ALLOW_REMOVE: "true" };
  * The most the `media` listing may cost on the wire, in bytes.
  *
  * A recorded measurement plus a margin, as the `arr` listing's ceiling is: it
- * was read off a spawned server at 11,866 bytes with all six `media` tools
+ * was read off a spawned server at 12,682 bytes with all six `media` tools
  * published, `media_remove` included, which is the listing the Media Toolset
- * specification caps at 12,000 bytes.
+ * specification caps at 13,500 bytes. Before music the listing measured 11,866 bytes.
  *
  * The margin is smaller than the smallest single `media` tool definition —
  * which the test computes from the listing itself — so a regression that
  * publishes one tool twice, or republishes one in full, cannot hide under it.
  */
-const mediaListingByteCeiling = 11_900;
+const mediaListingByteCeiling = 12_700;
 
 /** The Media Toolset specification's cap on the complete listing. */
-const mediaListingSpecificationCap = 12_000;
+const mediaListingSpecificationCap = 13_500;
 
 const rootCombinators = ["anyOf", "oneOf", "allOf"] as const;
 
 /** The input properties the Media Toolset specification names for each tool. */
 const specifiedInputs: Readonly<Record<string, readonly string[]>> = {
   media_find: ["text", "kind"],
-  media_add: ["kind", "id", "resolution", "episodes"],
+  media_add: ["kind", "id", "resolution", "episodes", "albums"],
   media_status: ["kind", "id"],
   media_fix: ["kind", "id"],
   media_search_again: ["kind", "id", "season", "episode"],
@@ -203,11 +204,29 @@ describe("media toolset over stdio", () => {
       (tools[0]?.inputSchema?.properties as Record<string, Record<string, unknown>>)?.text?.pattern,
     ).toBe("\\S");
     // The rules between properties are stated from the unions that validate.
+    for (const tool of tools) {
+      const properties = tool.inputSchema?.properties as Record<string, Record<string, unknown>>;
+      expect(properties.kind?.enum).toEqual(["movie", "series", "artist", "album"]);
+      if (tool.name === "media_find") continue;
+      const id = properties.id ?? {};
+      for (const value of [1, "aaaaaaaa-0000-4000-8000-000000000001"])
+        expect(schemaFailures(id, value)).toEqual([]);
+      for (const value of [0, 1.5, "1", "bad", "AAAAAAAA-0000-4000-8000-000000000001"])
+        expect(schemaFailures(id, value)).not.toEqual([]);
+      expect(tool.inputSchema?.description).toContain("id (MusicBrainz id)");
+    }
     const statusTool = tools.find((tool) => tool.name === "media_status");
-    expect(statusTool?.inputSchema?.description).toContain("- no arguments\n- kind, id");
+    expect(statusTool?.inputSchema?.description).toContain(
+      "- no arguments\n- kind=movie|series: id (integer)\n- kind=artist|album: id (MusicBrainz id)",
+    );
     const searchAgain = tools.find((tool) => tool.name === "media_search_again");
     expect(searchAgain?.inputSchema?.description).toContain(
-      "- kind=movie, id\n- kind=series, id; optional season\n- kind=series, id, season, episode",
+      "- kind=movie, id (integer)\n- kind=series, id (integer); optional season\n- kind=series, id (integer), season, episode\n" +
+        "- kind=artist, id (MusicBrainz id)\n- kind=album, id (MusicBrainz id)",
+    );
+    const add = tools.find((tool) => tool.name === "media_add");
+    expect(add?.inputSchema?.description).toContain(
+      "- kind=artist: id (MusicBrainz id); optional albums\n- kind=album: id (MusicBrainz id)",
     );
     const annotations = Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]));
     expect(annotations.media_status).toEqual({
@@ -261,6 +280,12 @@ describe("media toolset over stdio", () => {
     expect(forbiddenTermsInText("Sonarr tags and a PLAN")).toEqual(["sonarr", "tags", "plan"]);
     expect(forbiddenTermsInText("opaqueReference")).toEqual(["opaque", "reference"]);
     expect(forbiddenTermsInText("a download_client")).toEqual(["download client"]);
+    expect(forbiddenTermsInText("Lidarr metadataProfileId")).toEqual([
+      "lidarr",
+      "metadata profile",
+    ]);
+    expect(forbiddenTermsInText("metadataprofile")).toEqual(["metadataprofile"]);
+    expect(forbiddenTermsInText("MusicBrainz id")).toEqual([]);
     expect(forbiddenTermsInText("planet tagline")).toEqual([]);
   });
 
@@ -548,6 +573,142 @@ describe("media toolset over stdio", () => {
       }
     } finally {
       await child.forceCleanup().catch(() => undefined);
+    }
+  }, 30_000);
+
+  it("manages music by MusicBrainz id and validates every reply against the listing", async () => {
+    const { tools } = await listing("media", removalEnabled);
+    const lidarr = await startLidarrInstance();
+    const child = spawnBuiltServer(
+      {
+        ...lidarrInstanceEnvironment(lidarr),
+        ARR_MCP_TOOLSET: "media",
+        // An unobserved key from a different application reads as part of a
+        // normalized MusicBrainz id. No tool here can contact that application.
+        PROWLARR_URL: "https://prowlarr.example.invalid",
+        PROWLARR_API_KEY: "DEADbeef",
+        ARR_MCP_MEDIA_ARTIST_QUALITY_PROFILE: "Any",
+        ARR_MCP_MEDIA_ALBUM_QUALITY_PROFILE: "Any",
+        ...removalEnabled,
+      },
+      15_000,
+    );
+    // Recorded lookup candidates and library album 64.
+    const album = { kind: "album", id: "00000000-0000-4000-8000-000000000004" };
+    const artist = { kind: "artist", id: "00000000-0000-4000-8000-000000000002" };
+    const held = { kind: "album", id: "00000000-0000-4000-8000-000000000005" };
+    let request = 1;
+    async function call(name: string, args: Record<string, unknown>, error?: string) {
+      const tool = tools.find((tool) => tool.name === name);
+      expect(schemaFailures(tool?.inputSchema ?? {}, args), name).toEqual([]);
+      const { result } = (await child.request(++request, "tools/call", {
+        name,
+        arguments: args,
+      })) as ToolCallResult;
+      expect(result?.isError, JSON.stringify(result)).toBe(error !== undefined);
+      const content = result?.structuredContent;
+      expect(schemaFailures(tool?.outputSchema ?? {}, content), name).toEqual([]);
+      expect(result?.content?.[0]?.text).toContain(name);
+      expect(content?.errors).toEqual(error ? [expect.objectContaining({ code: error })] : []);
+      return content;
+    }
+    try {
+      await child.initializeSession(request, LATEST_PROTOCOL_VERSION);
+      for (const name of mediaToolNames) {
+        const args =
+          name === "media_find" ? { text: " ", kind: "artist" } : { kind: "album", id: 4 };
+        const invalid = (await child.request(++request, "tools/call", {
+          name,
+          arguments: args,
+        })) as ToolCallResult;
+        expect(invalid.result?.isError, name).toBe(true);
+      }
+      for (const name of mediaToolNames) {
+        if (name === "media_find") continue;
+        await call(
+          name,
+          { kind: "artist", id: "deadbeef-0000-4000-8000-000000000002" },
+          "invalid_input",
+        );
+      }
+      expect(lidarr.requests).toEqual([]);
+      // Unobserved states: the metadata service refuses a name lookup, the
+      // queue is empty and a released album has no files yet.
+      lidarr.fail({
+        method: "GET",
+        route: "album/lookup",
+        status: 503,
+        body: { message: `LidarrAPI down ${lidarr.apiKey}` },
+        times: 1,
+      });
+      const failure = await call(
+        "media_find",
+        { kind: "album", text: "Example" },
+        "metadata_unavailable",
+      );
+      expect(failure?.errors).toMatchObject([
+        { remediation: expect.stringContaining("MusicBrainz") },
+      ]);
+      lidarr.answerRead("queue/details", () => []);
+      lidarr.answerRead("queue", () => ({ totalRecords: 0, records: [] }));
+      lidarr.answerRead("history", () => ({ totalRecords: 0, records: [] }));
+      lidarr.answerRead("calendar", () => []);
+      expect(await call("media_status", {})).toMatchObject({
+        kinds: ["artist", "album"],
+        downloads: [],
+        imported: [],
+        upcoming: [],
+      });
+      lidarr.patchAlbum(64, {
+        releaseDate: "2020-01-01T00:00:00Z",
+        statistics: { trackFileCount: 0, trackCount: 7, totalTrackCount: 7 },
+      });
+      expect(await call("media_find", { text: album.id, kind: "album" })).toMatchObject({
+        titles: [{ ...album, in_library: false }],
+      });
+      expect(await call("media_add", album)).toMatchObject({ ...album, outcome: "added" });
+      await call("media_remove", album, "conflict");
+      const parent = lidarr
+        .artists()
+        .find((row) => row.foreignArtistId === "00000000-0000-4000-8000-000000000006");
+      if (typeof parent?.id !== "number") throw new Error("no created artist");
+      lidarr.settle(parent.id);
+      expect(await call("media_remove", album)).toMatchObject({
+        ...album,
+        outcome: "removed",
+        files_deleted: false,
+      });
+      await call("media_fix", album, "conflict");
+      await call("media_search_again", album, "conflict");
+      const status = await call("media_status", held);
+      expect(status).toMatchObject({ ...held, in_library: true, missing: 1 });
+      expect(status).not.toHaveProperty("resolution");
+      expect(status).not.toHaveProperty("file_resolutions");
+      expect(await call("media_fix", held)).toMatchObject({ ...held, downloads: [], remaining: 0 });
+      expect(await call("media_search_again", held)).toMatchObject({ ...held, searched: 1 });
+      expect(await call("media_add", { ...artist, albums: "future" })).toMatchObject({
+        ...artist,
+        outcome: "added",
+      });
+      expect(lidarr.writes.map((write) => write.route)).toEqual([
+        "album",
+        "album/monitor",
+        "command",
+        "artist",
+      ]);
+      expect(lidarr.writes[2]?.body).toMatchObject({ name: "AlbumSearch", albumIds: [64] });
+      expect(lidarr.writes[3]?.body).toMatchObject({
+        monitorNewItems: "new",
+        addOptions: { monitor: "future", searchForMissingAlbums: true },
+      });
+      await child.terminateGracefully();
+      assertCleanProtocolStdout(child.stdout);
+      expect(child.stderr).toBe("");
+      expect(child.stdout).not.toContain(lidarr.apiKey);
+      expect(child.stdout.toLowerCase()).not.toContain("deadbeef");
+    } finally {
+      await child.forceCleanup().catch(() => undefined);
+      await lidarr.close();
     }
   }, 30_000);
 });

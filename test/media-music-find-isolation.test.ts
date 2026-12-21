@@ -1,22 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/http/client.js";
 import { findTitles } from "../src/tools/media/find.js";
 import { type LidarrInstance, startLidarrInstance } from "./support/lidarr-instance.js";
 import { createMediaContext, createMediaInstances, type MediaInstances } from "./support/media.js";
 import { allApplicationsEnvironment } from "./support/tool-context.js";
 
-/**
- * `media_find` searching an unpublished music kind beside a published one, as
- * it will once the kinds are published: built with a test-only list of the
- * configured kinds in which the album kind is searched with the movie kind
- * when no kind is named. Movies come from the recorded Radarr fixtures;
- * albums from a loopback double holding the recorded Lidarr library.
- */
-vi.mock("../src/tools/media/probe.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../src/tools/media/probe.js")>();
-  return { ...actual, configuredKinds: () => ["movie", "album"] };
-});
-
+/** Search every configured kind together, with music from a loopback double. */
 let instances: MediaInstances;
 let lidarr: LidarrInstance;
 
@@ -47,7 +36,11 @@ describe("a music kind whose membership read fails", () => {
 
     expect(result.errors).toEqual([]);
     expect(result.titles.length).toBeGreaterThan(0);
-    expect(result.titles.every((title) => title.kind === "movie")).toBe(true);
+    expect([...new Set(result.titles.map((title) => title.kind))]).toEqual([
+      "movie",
+      "series",
+      "artist",
+    ]);
     expect(result.unavailable).toEqual([
       { kind: "album", error: expect.objectContaining({ code: "unexpected_response" }) },
     ]);

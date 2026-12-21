@@ -715,7 +715,8 @@ describe("unanswered album removals", () => {
     const args = await addArgs(newArtist, "artist");
     expect(outcome(await change(args)).error?.remediation).toMatch(advice);
     expect(
-      (await addTitle(sharedContext(), { kind: "artist", id: newArtist })).errors[0]?.remediation,
+      (await addTitle(sharedContext(), { kind: "artist", id: newArtist, albums: "all" })).errors[0]
+        ?.remediation,
     ).toMatch(advice);
     expect(writesSince(0)).toEqual([]);
   });
@@ -4738,7 +4739,12 @@ describe("artist folder reuse by a different artist", () => {
           added =
             toolset === "arr"
               ? (await change(args)).status === "ok"
-              : (await addTitle(mediaContext(), { kind, id })).outcome === "added";
+              : (
+                  await addTitle(
+                    mediaContext(),
+                    kind === "artist" ? { kind, id, albums: "all" } : { kind, id },
+                  )
+                ).outcome === "added";
         });
         const result = await change(remove);
         expect(added).toBe(true);
@@ -4762,7 +4768,12 @@ describe("artist folder reuse by a different artist", () => {
           added =
             toolset === "arr"
               ? (await change(args)).status === "ok"
-              : (await addTitle(mediaContext(), { kind, id })).outcome === "added";
+              : (
+                  await addTitle(
+                    mediaContext(),
+                    kind === "artist" ? { kind, id, albums: "all" } : { kind, id },
+                  )
+                ).outcome === "added";
           const artistId = Number(heldBy(kind === "artist" ? newArtist : newAlbumArtist).id);
           lidarr.settle(artistId);
           lidarr.patchAlbum(albumOne, { artistId });
@@ -4880,7 +4891,12 @@ describe("artist folder reuse by a different artist", () => {
         const error =
           toolset === "arr"
             ? outcome(await change(args)).error
-            : (await addTitle(mediaContext(), { kind, id })).errors[0];
+            : (
+                await addTitle(
+                  mediaContext(),
+                  kind === "artist" ? { kind, id, albums: "all" } : { kind, id },
+                )
+              ).errors[0];
         expect(deleted?.status).toBe("ok");
         if (conflict) {
           expect(error).toMatchObject({
@@ -4978,7 +4994,12 @@ describe("artist folder reuse by a different artist", () => {
         const error =
           toolset === "arr"
             ? outcome(await change(args)).error
-            : (await addTitle(mediaContext(), { kind, id })).errors[0];
+            : (
+                await addTitle(
+                  mediaContext(),
+                  kind === "artist" ? { kind, id, albums: "all" } : { kind, id },
+                )
+              ).errors[0];
         expect(error).toBeUndefined();
         expect(refused?.applications[0]?.items).toMatchObject([
           { error: { code: "conflict" }, warnings: [] },
@@ -5002,7 +5023,8 @@ describe("artist folder reuse by a different artist", () => {
         const error =
           toolset === "arr"
             ? outcome(await change(args)).error
-            : (await addTitle(mediaContext(), { kind: "artist", id: newArtist })).errors[0];
+            : (await addTitle(mediaContext(), { kind: "artist", id: newArtist, albums: "all" }))
+                .errors[0];
         failure = error?.code;
       });
       const result = await change(remove);
@@ -5230,7 +5252,8 @@ describe("the files of a deleted album", () => {
                 }),
               ),
             ).error
-          : (await addTitle(mediaContext(), { kind: "artist", id: newArtist })).errors[0];
+          : (await addTitle(mediaContext(), { kind: "artist", id: newArtist, albums: "all" }))
+              .errors[0];
       expect(removed?.status).toBe("ok");
       expect(error).toMatchObject({
         code: "conflict",
@@ -5493,7 +5516,7 @@ describe("one writer per new artist", () => {
       await editAlbumCandidate(newAlbum, (row) => ({ ...row, artist: { ...heldArtist() } }));
       const args = await addArgs(id, "artist");
       if (refused) lidarr.fail({ method: "DELETE", route: "artist/17", status: 400, body: {} });
-      const addArtist = () => addTitle(mediaContext(), { kind: "artist", id });
+      const addArtist = () => addTitle(mediaContext(), { kind: "artist", id, albums: "all" });
       let arr: ReturnType<typeof change> | undefined;
       let media: ReturnType<typeof addArtist> | undefined;
       lidarr.onRequest(({ method }) => {

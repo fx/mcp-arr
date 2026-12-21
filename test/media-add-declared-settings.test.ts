@@ -20,8 +20,8 @@ vi.mock("../src/tools/media/kinds.js", async (importOriginal) => {
   const movie = { ...actual.kindProfiles.movie, settings: ["rootFolder"] };
   return {
     ...actual,
-    kindProfiles: { ...actual.kindProfiles, movie },
-    declaredKindProfiles: { ...actual.declaredKindProfiles, movie },
+    profileForKind: (kind: keyof typeof actual.kindProfiles) =>
+      ({ ...actual.kindProfiles, movie })[kind],
   };
 });
 
@@ -34,7 +34,7 @@ beforeEach(async () => {
 function add() {
   return callMediaTool<AddResult>(
     "media_add",
-    createMediaContext(instances, { movie: {}, series: {} }),
+    createMediaContext(instances, { movie: {}, series: {}, artist: {}, album: {} }),
     { kind: "movie", id: 200_004 },
   );
 }

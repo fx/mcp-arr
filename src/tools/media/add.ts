@@ -23,7 +23,7 @@ import {
   type TitleRecordKind,
 } from "../../adapters/media-application.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
-import type { MediaDefaults, MediaKindDefaults } from "../../config/environment.js";
+import type { MediaKindDefaults } from "../../config/environment.js";
 import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
 import { isUpstreamError } from "../../http/errors.js";
@@ -47,12 +47,7 @@ import {
   mediaError,
   mediaErrorFor,
 } from "./errors.js";
-import {
-  type DeclaredAddInput,
-  type DeclaredKind,
-  declaredKindProfiles,
-  type KindProfile,
-} from "./kinds.js";
+import { type KindProfile, profileForKind, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import { chooseProfile, type RatedProfile, type Resolution, ratedOn } from "./resolution.js";
@@ -61,25 +56,11 @@ import { canPublishTitleId } from "./titles.js";
 import type { TitleId } from "./units.js";
 
 /** One kind's validated form, whose kind-specific options only its kind reads. */
-export type AddRequest = DeclaredAddInput;
-
-/** A result for a kind that may not be published yet, naming it as the call did. */
-export type DeclaredAddResult = Omit<AddResult, "kind" | "id"> & {
-  readonly kind?: DeclaredKind | undefined;
-  readonly id?: TitleId | undefined;
-};
+export type AddRequest = AddInput;
 
 /** The resolution a call asked for, where its kind's form accepts one. */
 function requestedResolution(request: AddRequest): Resolution | undefined {
   return "resolution" in request ? request.resolution : undefined;
-}
-
-/**
- * The defaults the operator configured for a kind; none for a kind no
- * variable configures yet.
- */
-function configuredDefaults(defaults: MediaDefaults, kind: DeclaredKind): MediaKindDefaults {
-  return (defaults as Partial<Record<DeclaredKind, MediaKindDefaults>>)[kind] ?? {};
 }
 
 /** Warned when an existing-title add sends a record under a title the application does not monitor. */
@@ -101,7 +82,7 @@ const albumSearchRecovery =
 const unreadResolutionWarning =
   "the resolution this title already targets could not be read, so none is reported";
 
-function failed(...errors: readonly MediaError[]): DeclaredAddResult {
+function failed(...errors: readonly MediaError[]): AddResult {
   return { warnings: [], errors: [...errors] };
 }
 
@@ -111,13 +92,13 @@ function succeeded(
   outcome: AddOutcome,
   resolution: Resolution | undefined,
   warnings: readonly string[] = [],
-): DeclaredAddResult {
+): AddResult {
   // Upstream text, published by `addTitle` alone, at the one exit every
   // outcome passes through.
   return {
     kind: request.kind,
     id: request.id,
-    title: declaredKindProfiles[request.kind].identity.titleOfCandidate(candidate),
+    title: profileForKind(request.kind).identity.titleOfCandidate(candidate),
     outcome,
     ...(resolution === undefined ? {} : { resolution }),
     warnings: [...warnings],
@@ -130,7 +111,7 @@ type Read<TValue> =
   | { readonly ok: false; readonly error: MediaError };
 
 async function attempt<TValue>(
-  kind: DeclaredKind,
+  kind: TitleKind,
   read: () => Promise<TValue>,
 ): Promise<Read<TValue>> {
   try {
@@ -142,10 +123,10 @@ async function attempt<TValue>(
 
 function readCandidate(
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  kind: TitleKind,
   id: TitleId,
 ): Promise<Read<LookupCandidate | undefined>> {
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   return attempt(kind, () =>
     readLookupCandidate(adapter.client, route.application, route.lookup, id),
   );
@@ -165,11 +146,11 @@ function profileIdOf(value: unknown): number | undefined {
  */
 async function existingResolution(
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  kind: TitleKind,
   candidate: LookupCandidate,
   profiles: readonly QualityProfileRecord[] | undefined,
 ): Promise<{ readonly resolution: Resolution | undefined; readonly warnings: readonly string[] }> {
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   const axis = route.qualityAxis;
   if (axis === undefined) {
     // A kind with no quality axis reports no resolution, and nothing is missing.
@@ -369,12 +350,12 @@ type DefaultsOutcome =
  */
 export async function chooseDefaults(
   client: UpstreamClient,
-  kind: DeclaredKind,
+  kind: TitleKind,
   settings: readonly MediaDefaultSetting[],
   configured: MediaKindDefaults,
   resolution: Resolution | undefined,
 ): Promise<DefaultsOutcome> {
-  const declared = declaredKindProfiles[kind];
+  const declared = profileForKind(kind);
   const { application, qualityAxis } = declared;
   const [folders, profiles, metadataProfiles] = await Promise.all([
     settings.includes("rootFolder")
@@ -441,7 +422,7 @@ async function settleUnconfirmed(
   request: AddRequest,
   profiles: readonly QualityProfileRecord[] | undefined,
   failure: MediaError | undefined,
-): Promise<DeclaredAddResult> {
+): Promise<AddResult> {
   const reread = await readCandidate(adapter, request.kind, request.id);
   const candidate = reread.ok ? reread.value : undefined;
   if (candidate?.existingId === undefined) {
@@ -460,12 +441,7 @@ async function settleUnconfirmed(
  * omitted: the outcome is what the caller acts on, and the title only
  * describes it.
  */
-export function addTitle(context: MediaContext, request: AddInput): Promise<AddResult>;
-export function addTitle(context: MediaContext, request: AddRequest): Promise<DeclaredAddResult>;
-export async function addTitle(
-  context: MediaContext,
-  request: AddRequest,
-): Promise<DeclaredAddResult> {
+export async function addTitle(context: MediaContext, request: AddRequest): Promise<AddResult> {
   if (!canPublishTitleId(context, request.id)) {
     return failed(mediaError(request.kind, "invalid_input"));
   }
@@ -489,8 +465,8 @@ async function settleAdd(
   context: MediaContext,
   request: AddRequest,
   write: TitleWrite,
-): Promise<DeclaredAddResult> {
-  const route = declaredKindProfiles[request.kind];
+): Promise<AddResult> {
+  const route = profileForKind(request.kind);
   const served = await kindAdapter(context, request.kind);
   if (!served.ok) {
     return failed(served.error);
@@ -511,7 +487,7 @@ async function settleAdd(
 }
 
 /** Keep the read failure and its remedy when verification could not finish. */
-function skippedSearch(error: MediaError): DeclaredAddResult {
+function skippedSearch(error: MediaError): AddResult {
   const remedy = error.code === "conflict" ? "" : `${error.remediation} `;
   return {
     errors: [
@@ -524,7 +500,7 @@ function skippedSearch(error: MediaError): DeclaredAddResult {
   };
 }
 
-function albumFileConflict(kind: DeclaredKind): DeclaredAddResult {
+function albumFileConflict(kind: TitleKind): AddResult {
   return failed({
     ...mediaError(kind, "conflict"),
     message: "A concurrent removal may still be deleting album files at this destination.",
@@ -532,7 +508,7 @@ function albumFileConflict(kind: DeclaredKind): DeclaredAddResult {
   });
 }
 
-function folderConflict(kind: DeclaredKind): DeclaredAddResult {
+function folderConflict(kind: TitleKind): AddResult {
   return failed({
     ...mediaError(kind, "conflict"),
     message: "A concurrent removal may still be deleting this folder.",
@@ -556,9 +532,9 @@ async function addTitleRecord(
   adapter: ApplicationAdapter,
   request: AddRequest,
   write?: TitleWrite,
-): Promise<DeclaredAddResult> {
+): Promise<AddResult> {
   const kind = request.kind;
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
 
   const read = await readCandidate(adapter, kind, request.id);
   if (!read.ok) {
@@ -591,7 +567,7 @@ async function addTitleRecord(
     adapter.client,
     kind,
     route.settings,
-    configuredDefaults(context.defaults, kind),
+    context.defaults[kind],
     requestedResolution(request),
   );
   if (!defaults.ok) {
@@ -677,9 +653,9 @@ async function addChild(
   request: AddRequest,
   parent: TitleRecordKind,
   write: TitleWrite,
-): Promise<DeclaredAddResult> {
+): Promise<AddResult> {
   const kind = request.kind;
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   const first = await readCandidate(adapter, kind, request.id);
   if (!first.ok) {
     return failed(first.error);
@@ -730,9 +706,9 @@ async function decideChild(
   parentId: string,
   held: readonly string[],
   write: TitleWrite,
-): Promise<DeclaredAddResult | Unheld> {
+): Promise<AddResult | Unheld> {
   const kind = request.kind;
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   const application = mediaApplicationProfiles[route.application];
   const childAdd = application.childAdd;
   const findTitle = application.findTitle;
@@ -819,7 +795,7 @@ async function decideChild(
  */
 export async function settledTitle(
   adapter: ApplicationAdapter,
-  kind: DeclaredKind,
+  kind: TitleKind,
   titleKind: TitleRecordKind,
   id: number,
   metadataId: string,
@@ -827,7 +803,7 @@ export async function settledTitle(
   | { readonly resource: UpstreamResource; readonly warnings: readonly string[] }
   | { readonly error: MediaError; readonly missing?: boolean }
 > {
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   const field = mediaApplicationProfiles[route.application].childAdd?.parentMetadataIdField;
   let title: UpstreamResource;
   try {
@@ -866,7 +842,7 @@ async function readChild(
   request: AddRequest,
   candidate: LookupCandidate,
 ): Promise<{ readonly record: LibraryTitle; readonly held: boolean } | undefined> {
-  const { library } = declaredKindProfiles[request.kind];
+  const { library } = profileForKind(request.kind);
   const record = await library.read(adapter.client, String(candidate.metadataId));
   return record === undefined ? undefined : { record, held: library.held(record) };
 }
@@ -892,9 +868,9 @@ async function createChild(
   candidate: LookupCandidate,
   write: TitleWrite,
   parent: ChildParent,
-): Promise<DeclaredAddResult> {
+): Promise<AddResult> {
   const kind = request.kind;
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   const childAdd = mediaApplicationProfiles[route.application].childAdd;
   if (childAdd === undefined) {
     return failed(mediaError(kind, "unsupported_capability"));
@@ -905,7 +881,7 @@ async function createChild(
       adapter.client,
       kind,
       route.settings,
-      configuredDefaults(context.defaults, kind),
+      context.defaults[kind],
       undefined,
     );
     if (!defaults.ok) {
@@ -978,7 +954,7 @@ async function settleChild(
   candidate: LookupCandidate,
   failure: MediaError | undefined,
   warnings: readonly string[],
-): Promise<DeclaredAddResult> {
+): Promise<AddResult> {
   const reread = await attempt(request.kind, () => readChild(adapter, request, candidate));
   const held = reread.ok && reread.value?.held === true;
   if (!held) {
@@ -1003,9 +979,9 @@ async function monitorChild(
   record: LibraryTitle,
   write: TitleWrite,
   destination: AddDestination,
-): Promise<DeclaredAddResult> {
+): Promise<AddResult> {
   const kind = request.kind;
-  const route = declaredKindProfiles[kind];
+  const route = profileForKind(kind);
   const monitoring = mediaApplicationProfiles[route.application].childMonitoring;
   const search = route.units.search([record.id]);
   const name = searchCommandName(route.application, search.target);

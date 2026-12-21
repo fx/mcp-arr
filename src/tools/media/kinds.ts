@@ -43,11 +43,8 @@ import {
 } from "../../adapters/media-application.js";
 import { mediaApplicationIds } from "../../applications.js";
 import {
-  type DeclaredKind,
   kindSettings,
   type MediaDefaultSetting,
-  type MusicKind,
-  musicKinds,
   type TitleKind,
   titleKinds,
 } from "../../config/media-kinds.js";
@@ -58,7 +55,7 @@ import { profileResolution, type QualityAxis } from "./resolution.js";
 import type { AddInput, SearchAgainInput } from "./schemas.js";
 import { episodesLabel, type NumberedPart, passed, type TitleId, type TitleUnit } from "./units.js";
 
-export { type DeclaredKind, type TitleKind, titleKinds } from "../../config/media-kinds.js";
+export { type TitleKind, titleKinds } from "../../config/media-kinds.js";
 
 /**
  * The kinds of title the `media` toolset talks about, and everything the kind
@@ -204,28 +201,10 @@ export interface QueueScope {
   /** Whether a row filed under that record is this title's. */
   includes(row: QueueItem): boolean;
   /** A download may name a title of its own, below the one the caller asked for. */
-  readonly reportAs?: DeclaredKind;
+  readonly reportAs?: TitleKind;
   /** Re-read the record being fixed after reserving it, including its membership. */
   readTarget?(client: UpstreamClient, unitId: number): Promise<LibraryTitle | undefined>;
 }
-
-/**
- * A `media_add` input of a kind not yet published: its kind and id alone, as
- * the call's own options are published with the kind.
- */
-export interface UnpublishedAddInput {
-  readonly kind: MusicKind;
-  readonly id: string;
-}
-
-/** A validated `media_add` input of any declared kind. */
-export type DeclaredAddInput = AddInput | UnpublishedAddInput;
-
-/**
- * A `media_search_again` input of any declared kind: one not yet published
- * names its kind and id alone, as an add does.
- */
-export type DeclaredSearchAgainInput = SearchAgainInput | UnpublishedAddInput;
 
 /** The monitoring an add sends: of the title's records, and of what its source reports later. */
 export interface AddMonitoring {
@@ -282,11 +261,11 @@ export interface KindProfile<TId extends TitleId = TitleId> {
   /** Absent for a kind whose downloads and calendar entries carry no label. */
   readonly label?: KindLabel | undefined;
   /** How a validated `media_search_again` input of this kind narrows its title. */
-  scope(request: DeclaredSearchAgainInput): UnitScope;
+  scope(request: SearchAgainInput): UnitScope;
   /** How a one-line summary names the scope a result repeats; empty for a whole title. */
   describeScope(fields: ScopeFields): string;
   /** The upstream monitoring a validated `media_add` input of this kind sends. */
-  addOptions(request: DeclaredAddInput): AddMonitoring;
+  addOptions(request: AddInput): AddMonitoring;
   readonly add: KindAddShape;
   readonly removal: KindRemoval;
   /** The axis a quality profile is chosen on for this kind; absent for a kind with none. */
@@ -325,7 +304,7 @@ type ServedBy<TApplication extends MediaApplication> = <
 ) => value is Served<TValue, TApplication>;
 
 /** Whether a validated input is one of the kind's own forms, narrowing it to them. */
-type OwnForm<TKind extends DeclaredKind> = <TValue extends { readonly kind: DeclaredKind }>(
+type OwnForm<TKind extends TitleKind> = <TValue extends { readonly kind: TitleKind }>(
   value: TValue,
 ) => value is Extract<TValue, { readonly kind: TKind }>;
 
@@ -333,7 +312,7 @@ type OwnForm<TKind extends DeclaredKind> = <TValue extends { readonly kind: Decl
  * What a kind's description is written with: its application's guard and
  * profile, and the guard that reads a validated input as one of its own forms.
  */
-interface KindContext<TKind extends DeclaredKind, TApplication extends MediaApplication> {
+interface KindContext<TKind extends TitleKind, TApplication extends MediaApplication> {
   readonly served: ServedBy<TApplication>;
   readonly own: OwnForm<TKind>;
   readonly profile: MediaApplicationProfile;
@@ -356,7 +335,7 @@ type KindDescription<TProfile extends KindProfile> = Omit<TProfile, "application
  */
 function declareKind<
   TProfile extends KindProfile,
-  TKind extends DeclaredKind,
+  TKind extends TitleKind,
   TApplication extends MediaApplication,
 >(
   kind: TKind,
@@ -366,7 +345,7 @@ function declareKind<
   const served = <TValue extends { readonly application: MediaApplication }>(
     value: TValue,
   ): value is Served<TValue, TApplication> => value.application === application;
-  const own = <TValue extends { readonly kind: DeclaredKind }>(
+  const own = <TValue extends { readonly kind: TitleKind }>(
     value: TValue,
   ): value is Extract<TValue, { readonly kind: TKind }> => value.kind === kind;
   const description = describe({ served, own, profile: mediaApplicationProfiles[application] });
@@ -380,12 +359,8 @@ function declareKind<
   } as unknown as TProfile;
 }
 
-/**
- * A published kind: identified by an integer, filed as a title record of its
- * own, and with a quality axis. The music kinds are none of these, and are
- * declared apart until they are published.
- */
-export type PublishedKindProfile = KindProfile<number> & {
+/** A movie or series has its own title record and a picture size. */
+export type VideoKindProfile = KindProfile<number> & {
   readonly record: TitleRecordKind;
   readonly qualityAxis: QualityAxis;
 };
@@ -435,7 +410,7 @@ function movieUnit(title: LibraryTitle): TitleUnit {
 /** A movie is a library record of its own, and is its own one unit. */
 const movieRecord = "movie";
 
-const movie: PublishedKindProfile = declareKind("movie", "radarr", ({ served }) => ({
+const movie: VideoKindProfile = declareKind("movie", "radarr", ({ served }) => ({
   lookup: "movie_lookup",
   record: movieRecord,
   identity: {
@@ -490,7 +465,7 @@ const movie: PublishedKindProfile = declareKind("movie", "radarr", ({ served }) 
   pluralSentence: "Movies",
 }));
 
-const series: PublishedKindProfile = declareKind("series", "sonarr", ({ served, own, profile }) => {
+const series: VideoKindProfile = declareKind("series", "sonarr", ({ served, own, profile }) => {
   /** A calendar entry's own episode, where it is one. */
   const episodeOf = (media: MediaItem) =>
     served(media) && media.sonarr.kind === "episode" ? media.sonarr : undefined;
@@ -673,7 +648,7 @@ const wholeTitle = (): UnitScope => ({
   includes: () => true,
 });
 
-const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, profile }) => {
+const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, profile, own }) => {
   const record = titleRecordOf[profile.application];
   return {
     lookup: "artist_lookup",
@@ -745,9 +720,10 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     }),
     scope: wholeTitle,
     describeScope: () => "",
-    // Every album, and every album its source reports later; the choice of
-    // only future albums is published with the kind.
-    addOptions: () => ({ monitor: "all", monitorNewItems: "all" }),
+    addOptions: (request) =>
+      own(request) && request.albums === "future"
+        ? { monitor: "future", monitorNewItems: "new" }
+        : { monitor: "all", monitorNewItems: "all" },
     add: { as: "title", record },
     removal: { as: "delete", files: profile.recordFileDeletion },
     settings: kindSettings.artist,
@@ -851,33 +827,18 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
   pluralSentence: "Albums",
 }));
 
-/**
- * One profile per published kind.
- *
- * Typed as a record over the published kinds, so publishing a further kind
- * fails to compile here until it is described.
- */
-export const kindProfiles: Readonly<Record<TitleKind, PublishedKindProfile>> = { movie, series };
-
-/**
- * One profile per music kind, described and not yet published: no published
- * input reaches it, and every check below holds it to the same rules as the
- * published one.
- */
-export const musicKindProfiles: Readonly<Record<MusicKind, KindProfile<string>>> = {
+/** Every kind must supply its own identity and behavior. */
+export const kindProfiles = {
+  movie,
+  series,
   artist,
   album,
-};
+} as const satisfies Readonly<Record<TitleKind, KindProfile>>;
 
-/**
- * Every declared kind's profile, published or not: what the checks hold each
- * to its rules, and what the internals that already serve an unpublished kind
- * read it from.
- */
-export const declaredKindProfiles: Readonly<Record<DeclaredKind, KindProfile>> = {
-  ...kindProfiles,
-  ...musicKindProfiles,
-};
+/** After validation, a dynamic kind and its id travel together through the tools. */
+export function profileForKind(kind: TitleKind): KindProfile {
+  return kindProfiles[kind];
+}
 
 /**
  * The kind each application's downloads are reported as.
@@ -889,7 +850,7 @@ export const declaredKindProfiles: Readonly<Record<DeclaredKind, KindProfile>> =
  * here until it is placed. `null` places an application no kind serves yet:
  * none of its downloads is reported as any kind's.
  */
-export const downloadKindFor: Readonly<Record<MediaApplication, DeclaredKind | null>> = {
+export const downloadKindFor: Readonly<Record<MediaApplication, TitleKind | null>> = {
   sonarr: "series",
   radarr: "movie",
   lidarr: "album",
@@ -900,7 +861,7 @@ export const downloadKindFor: Readonly<Record<MediaApplication, DeclaredKind | n
  * one of a kind's. An application no kind serves has none, and no such
  * download can reach here.
  */
-export function downloadKindOf(application: MediaApplication): DeclaredKind {
+export function downloadKindOf(application: MediaApplication): TitleKind {
   const kind = downloadKindFor[application];
   if (kind === null) {
     throw new Error(`no kind serves the downloads of ${application}`);
@@ -915,10 +876,10 @@ export function downloadKindOf(application: MediaApplication): DeclaredKind {
  * and the same number would name someone else's download or import.
  */
 export function ownsDownloads(
-  kind: DeclaredKind,
-  table: Readonly<Record<MediaApplication, DeclaredKind | null>> = downloadKindFor,
+  kind: TitleKind,
+  table: Readonly<Record<MediaApplication, TitleKind | null>> = downloadKindFor,
 ): boolean {
-  return table[declaredKindProfiles[kind].application] === kind;
+  return table[kindProfiles[kind].application] === kind;
 }
 
 /**
@@ -928,11 +889,11 @@ export function ownsDownloads(
  * load when it is not.
  */
 export function misplacedDownloadKinds(
-  table: Readonly<Record<MediaApplication, DeclaredKind | null>> = downloadKindFor,
+  table: Readonly<Record<MediaApplication, TitleKind | null>> = downloadKindFor,
 ): readonly MediaApplication[] {
   return mediaApplicationIds.filter((application) => {
     const kind = table[application];
-    return kind !== null && declaredKindProfiles[kind].application !== application;
+    return kind !== null && kindProfiles[kind].application !== application;
   });
 }
 
@@ -964,16 +925,16 @@ function shapedAsItsRecord({ application, record, add, removal }: KindProfile): 
 }
 
 /**
- * The kinds, published or not, whose record and add do not agree, whose
+ * The kinds whose record and add do not agree, whose
  * lookup answers for another record, or whose record or lookup another
  * application owns, which would read or create the wrong records or read one
  * application's records through another's routes. Empty unless a declaration
  * is wrong; the module refuses to load when it is not.
  */
 export function kindsServedElsewhere(
-  profiles: Readonly<Record<DeclaredKind, KindProfile>> = declaredKindProfiles,
-): readonly DeclaredKind[] {
-  return [...titleKinds, ...musicKinds].filter((kind) => {
+  profiles: Readonly<Record<TitleKind, KindProfile>> = kindProfiles,
+): readonly TitleKind[] {
+  return titleKinds.filter((kind) => {
     const { application, record, lookup } = profiles[kind];
     return (
       !shapedAsItsRecord(profiles[kind]) ||

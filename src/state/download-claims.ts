@@ -1,5 +1,5 @@
 import type { ApplicationId } from "../applications.js";
-import type { DeclaredKind } from "../config/media-kinds.js";
+import type { TitleKind } from "../config/media-kinds.js";
 import type { MusicTarget } from "./title-locks.js";
 
 /**
@@ -40,7 +40,7 @@ export interface PendingDownload {
   readonly action: PendingAction;
   readonly application: ApplicationId;
   /** Which kind to consult when checking for files after a lost answer. */
-  readonly kind: DeclaredKind;
+  readonly kind: TitleKind;
   /**
    * The upstream command identifier an import was accepted as, or `undefined`
    * where the request was sent and no usable answer came back. A replacement

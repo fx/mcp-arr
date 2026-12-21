@@ -7,7 +7,7 @@ import {
   toolErrorForThrown,
   toolErrorPolicy,
 } from "../errors.js";
-import { type DeclaredKind, declaredKindProfiles } from "./kinds.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 
 /**
  * The `media` toolset's normalized failure.
@@ -83,32 +83,32 @@ const messages: Readonly<Record<ToolErrorCode, (noun: string) => string>> = {
  * this toolset — it mints no references — and read like an unexpected
  * response for the same reason {@link mediaErrorFor} maps them onto one.
  */
-const remediations: Readonly<Record<ToolErrorCode, (kind: DeclaredKind) => string>> = {
+const remediations: Readonly<Record<ToolErrorCode, (kind: TitleKind) => string>> = {
   invalid_input: () =>
     "Correct the arguments to match the tool's declared input schema and call it again.",
   unconfigured_application: (kind) =>
-    `${declaredKindProfiles[kind].pluralSentence} are not available on this server; ask its operator to configure them.`,
+    `${kindProfiles[kind].pluralSentence} are not available on this server; ask its operator to configure them.`,
   unsupported_capability: (kind) =>
-    `Ask this server's operator to upgrade the source of ${declaredKindProfiles[kind].plural}.`,
+    `Ask this server's operator to upgrade the source of ${kindProfiles[kind].plural}.`,
   unavailable_application: (kind) =>
-    `Retry later; if it persists, ask this server's operator to check the source of ${declaredKindProfiles[kind].plural}.`,
+    `Retry later; if it persists, ask this server's operator to check the source of ${kindProfiles[kind].plural}.`,
   upstream_authentication: (kind) =>
-    `Ask this server's operator to correct the credentials for the source of ${declaredKindProfiles[kind].plural}.`,
+    `Ask this server's operator to correct the credentials for the source of ${kindProfiles[kind].plural}.`,
   upstream_rejection: () => "Find the title again and retry with the kind and id it returned.",
   rate_limit: () => "Wait before retrying.",
   timeout: () => "Retry once; if it persists, wait before trying again.",
   stale_reference: (kind) =>
-    `Ask this server's operator to check the version of the source of ${declaredKindProfiles[kind].plural}.`,
+    `Ask this server's operator to check the version of the source of ${kindProfiles[kind].plural}.`,
   stale_plan: (kind) =>
-    `Ask this server's operator to check the version of the source of ${declaredKindProfiles[kind].plural}.`,
+    `Ask this server's operator to check the version of the source of ${kindProfiles[kind].plural}.`,
   conflict: () => "Find the title again to see its current state, then retry.",
   partial_failure: () => "Retry the call.",
   unexpected_response: (kind) =>
-    `Ask this server's operator to check the version of the source of ${declaredKindProfiles[kind].plural}.`,
+    `Ask this server's operator to check the version of the source of ${kindProfiles[kind].plural}.`,
   not_found: () => "Search for the title again and use an id the search returned.",
   deployment_configuration: () =>
     "Ask this server's operator to correct its configuration before retrying.",
-  metadata_unavailable: () => "Retry later.",
+  metadata_unavailable: () => "Retry later, or use media_find with the MusicBrainz id as text.",
 };
 
 /**
@@ -131,10 +131,10 @@ export function callError(
 }
 
 /** A failure of one code for one kind of title. */
-export function mediaError(kind: DeclaredKind, code: ToolErrorCode): MediaError {
+export function mediaError(kind: TitleKind, code: ToolErrorCode): MediaError {
   return {
     code,
-    message: messages[code](declaredKindProfiles[kind].plural),
+    message: messages[code](kindProfiles[kind].plural),
     recoverable: toolErrorPolicy(code).recoverable,
     remediation: remediations[code](kind),
   };
@@ -148,7 +148,7 @@ export function mediaError(kind: DeclaredKind, code: ToolErrorCode): MediaError 
  * and never by something this server minted, so it is reported as the
  * unexpected response it is.
  */
-export function mediaErrorForCode(kind: DeclaredKind, code: ToolErrorCode): MediaError {
+export function mediaErrorForCode(kind: TitleKind, code: ToolErrorCode): MediaError {
   return mediaError(
     kind,
     code === "stale_reference" || code === "stale_plan" ? "unexpected_response" : code,
@@ -156,10 +156,10 @@ export function mediaErrorForCode(kind: DeclaredKind, code: ToolErrorCode): Medi
 }
 
 /** A failure thrown while serving one kind, normalized as above. */
-export function mediaErrorFor(kind: DeclaredKind, thrown: unknown): MediaError {
+export function mediaErrorFor(kind: TitleKind, thrown: unknown): MediaError {
   return mediaErrorForCode(
     kind,
-    toolErrorForThrown(thrown, declaredKindProfiles[kind].application, "server_composed").code,
+    toolErrorForThrown(thrown, kindProfiles[kind].application, "server_composed").code,
   );
 }
 
@@ -174,10 +174,10 @@ const settingNouns: Readonly<Record<MediaDefaultSetting, string>> = {
 };
 
 function describeDeploymentProblem(
-  kind: DeclaredKind,
+  kind: TitleKind,
   problem: DeploymentProblem,
 ): { readonly message: string; readonly remediation: string } {
-  const noun = declaredKindProfiles[kind].plural;
+  const noun = kindProfiles[kind].plural;
   if (problem.setting === "resolution") {
     return {
       message: `no quality profile for ${noun} has a cutoff with a known resolution`,
@@ -215,7 +215,7 @@ function describeDeploymentProblem(
  * concepts, because it is addressed to the operator through the caller and the
  * operator has to know which variable, or which setting, to change.
  */
-export function deploymentError(kind: DeclaredKind, problem: DeploymentProblem): MediaError {
+export function deploymentError(kind: TitleKind, problem: DeploymentProblem): MediaError {
   const { message, remediation } = describeDeploymentProblem(kind, problem);
   return {
     code: "deployment_configuration",
@@ -229,10 +229,10 @@ export function deploymentError(kind: DeclaredKind, problem: DeploymentProblem):
  * A title that has to be in the library for the call to mean anything, and is
  * not. The remediation names the tool that puts it there.
  */
-export function notInLibraryError(kind: DeclaredKind): MediaError {
+export function notInLibraryError(kind: TitleKind): MediaError {
   return {
     code: "conflict",
-    message: `that ${declaredKindProfiles[kind].singular} is not in the library`,
+    message: `that ${kindProfiles[kind].singular} is not in the library`,
     recoverable: toolErrorPolicy("conflict").recoverable,
     remediation: "Add it with media_add first.",
   };

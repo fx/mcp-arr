@@ -2,7 +2,7 @@ import type { LibraryTitle } from "../../adapters/library/titles.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
-import { type DeclaredKind, declaredKindProfiles } from "./kinds.js";
+import { profileForKind, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
 import type { TitleId } from "./units.js";
@@ -39,7 +39,7 @@ export type ResolvedTitle =
  */
 export async function resolveTitle(
   context: MediaContext,
-  kind: DeclaredKind,
+  kind: TitleKind,
   id: TitleId,
   mode: "exact" | "include_merged" = "exact",
 ): Promise<ResolvedTitle> {
@@ -53,7 +53,7 @@ export async function resolveTitle(
   try {
     // A merged id can locate an artist for status or a search, but must
     // never redirect a removal or fix to a different id.
-    const { library } = declaredKindProfiles[kind];
+    const { library } = profileForKind(kind);
     const read =
       mode === "include_merged" ? (library.readIncludingMerged ?? library.read) : library.read;
     const record = await read(served.adapter.client, id);
@@ -65,7 +65,7 @@ export async function resolveTitle(
 }
 
 /** The title fields a result names a title with. */
-export function namedTitle<TKind extends DeclaredKind, TId extends TitleId>(
+export function namedTitle<TKind extends TitleKind, TId extends TitleId>(
   kind: TKind,
   id: TId,
   title: string | undefined,

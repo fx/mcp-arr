@@ -43,12 +43,7 @@ import {
   mediaErrorForCode,
   notInLibraryError,
 } from "./errors.js";
-import {
-  type DeclaredKind,
-  declaredKindProfiles,
-  type QueueScope,
-  type TitleKind,
-} from "./kinds.js";
+import { kindProfiles, type QueueScope, type TitleKind } from "./kinds.js";
 import { type FixedDownload, type FixResult, maxListedEntries } from "./schemas.js";
 import { resolveTitle } from "./titles.js";
 import { partsOf, type TitleId, type UnitParts } from "./units.js";
@@ -76,15 +71,9 @@ const truncatedQueueWarning =
 const unreadTitleWarning = "one or more download titles could not be read";
 
 export interface FixRequest {
-  readonly kind: DeclaredKind;
+  readonly kind: TitleKind;
   readonly id: TitleId;
 }
-
-/** A result for a kind that may not be published yet, naming it as the call did. */
-export type DeclaredFixResult = Omit<FixResult, "kind" | "id"> & {
-  readonly kind?: DeclaredKind | undefined;
-  readonly id?: TitleId | undefined;
-};
 
 /** The title's queue rows, and what acting on them needs. */
 interface FixScope extends QueueScope {
@@ -92,7 +81,7 @@ interface FixScope extends QueueScope {
   readonly context: MediaContext;
   readonly adapter: ApplicationAdapter;
   readonly version: string;
-  readonly kind: DeclaredKind;
+  readonly kind: TitleKind;
   readonly errors: MediaError[];
   readonly fileHolds: FileHold[];
   readonly targets: Map<string, DownloadTarget>;
@@ -122,7 +111,7 @@ function none(reason: string): Outcome {
 async function startImport(scope: FixScope, key: string, plan: ConfirmedImport): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
   const claims = context.claims;
-  const { application, units } = declaredKindProfiles[kind];
+  const { application, units } = kindProfiles[kind];
   const queueItemId =
     "wholeDownload" in plan ? plan.wholeDownload.row.context.queueItemId : undefined;
   const unitIds = [
@@ -246,7 +235,7 @@ async function replace(
     if (toolErrorProvesNoEffect(failure.code)) {
       throw error;
     }
-    const { application } = declaredKindProfiles[kind];
+    const { application } = kindProfiles[kind];
     const whole = profileFor(application).downloadScope.kind === "download";
     const replied = hasReplacementReply(error);
     context.claims.markPending(
@@ -308,7 +297,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
   // Once a claim was acquired, never fall back to the earlier album
   // if this read fails or the download has disappeared.
   scope.targets.set(key, undefined);
-  const application = declaredKindProfiles[kind].application;
+  const application = kindProfiles[kind].application;
   try {
     const fresh = await readQueueForMedia(
       adapter.client,
@@ -333,7 +322,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
     // refer to the same record, even within a single artist's discography.
     if (scope.reportAs && current.rows.length === 1) {
       const row = current.rows[0];
-      const units = declaredKindProfiles[kind].units;
+      const units = kindProfiles[kind].units;
       if (
         !row ||
         !download.rows.some(
@@ -435,15 +424,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
  * unanswered write, even if they now appear to be making progress.
  * The fresh read {@link fixOne} takes under the claim decides what to do.
  */
-export function fixTitle(
-  context: MediaContext,
-  request: { readonly kind: TitleKind; readonly id: number },
-): Promise<FixResult>;
-export function fixTitle(context: MediaContext, request: FixRequest): Promise<DeclaredFixResult>;
-export async function fixTitle(
-  context: MediaContext,
-  request: FixRequest,
-): Promise<DeclaredFixResult> {
+export async function fixTitle(context: MediaContext, request: FixRequest): Promise<FixResult> {
   return withTitleWrite(context.titleLocks, (write) => fixDownloads(context, request, write));
 }
 
@@ -451,14 +432,14 @@ async function fixDownloads(
   context: MediaContext,
   request: FixRequest,
   write: TitleWrite,
-): Promise<DeclaredFixResult> {
+): Promise<FixResult> {
   const { kind, id } = request;
   const resolved = await resolveTitle(context, kind, id);
   if (!resolved.ok) {
     return { warnings: [], errors: [resolved.error] };
   }
   const named = { kind, id, ...(resolved.title === undefined ? {} : { title: resolved.title }) };
-  const { application, label, library, units } = declaredKindProfiles[kind];
+  const { application, label, library, units } = kindProfiles[kind];
   const record = resolved.record;
   // A record the kind does not count as held — an album its application
   // keeps unmonitored — is not in the library either; one that does not say

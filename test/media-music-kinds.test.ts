@@ -8,14 +8,13 @@ import {
   readRecordTitles,
 } from "../src/adapters/library/titles.js";
 import { titleKinds } from "../src/config/media-kinds.js";
-import { kindProfiles, musicKindProfiles } from "../src/tools/media/kinds.js";
+import { kindProfiles } from "../src/tools/media/kinds.js";
 import { fixtureBody, jsonResponse, libraryHarness, paging } from "./support/library.js";
 
 /**
  * The artist and album declarations over the recorded Lidarr 3.1.6.5079
  * fixtures: what each kind is identified, held, counted, searched, filed, and
- * dated by, and how it is added and leaves the library. Neither kind is
- * published yet, so these exercise the declarations themselves.
+ * dated by, and how it is added and leaves the library.
  *
  * Each route these declarations read with a query no fixture was recorded
  * with is answered with the body recorded for that route, and the test asserts
@@ -79,11 +78,10 @@ async function lookup(kind: "artist_lookup" | "album_lookup", route: string) {
 }
 
 describe("the music kinds", () => {
-  it("are described and not published", () => {
-    expect(titleKinds).toEqual(["movie", "series"]);
-    expect(Object.keys(kindProfiles)).toEqual(["movie", "series"]);
-    expect(Object.keys(musicKindProfiles)).toEqual(["artist", "album"]);
-    for (const declared of Object.values(musicKindProfiles)) {
+  it("are published after movies and series", () => {
+    expect(titleKinds).toEqual(["movie", "series", "artist", "album"]);
+    expect(Object.keys(kindProfiles)).toEqual(titleKinds);
+    for (const declared of [kindProfiles.artist, kindProfiles.album]) {
       expect(declared.application).toBe("lidarr");
       expect(declared.label).toBeUndefined();
       expect(declared.qualityAxis).toBeUndefined();
@@ -94,7 +92,7 @@ describe("the music kinds", () => {
   it("checks only the named tracks for an unsettled import", async () => {
     const body = await fixtureBody<UpstreamRecord[]>("lidarr", "track");
     const { client, calls } = libraryHarness("lidarr", () => jsonResponse(body));
-    const states = await musicKindProfiles.album.units.fileStates(client, 17, [1782, 1783, 1782]);
+    const states = await kindProfiles.album.units.fileStates(client, 17, [1782, 1783, 1782]);
     expect([...states]).toEqual([
       [1782, true],
       [1783, true],
@@ -105,7 +103,7 @@ describe("the music kinds", () => {
   });
 
   it("accept a lower-case MusicBrainz id and no other form", () => {
-    const schema = musicKindProfiles.artist.identity.schema;
+    const schema = kindProfiles.artist.identity.schema;
     const written = "abcdef01-2345-4678-89ab-cdef01234567";
     expect(schema.safeParse(written).success).toBe(true);
     for (const refused of [written.toUpperCase(), ` ${written}`, "example", 17]) {
@@ -115,7 +113,7 @@ describe("the music kinds", () => {
 });
 
 describe("the artist kind", () => {
-  const artist = musicKindProfiles.artist;
+  const artist = kindProfiles.artist;
 
   it("is identified by the MusicBrainz id an artist lookup result carries", async () => {
     const items = await lookup("artist_lookup", "artist/lookup");
@@ -128,7 +126,7 @@ describe("the artist kind", () => {
       items.map((result) => result.title),
     );
     // An album kind's id is never read off an artist result.
-    expect(items.map((result) => musicKindProfiles.album.identity.of(result))).toEqual(
+    expect(items.map((result) => kindProfiles.album.identity.of(result))).toEqual(
       ids.map(() => undefined),
     );
   });
@@ -227,8 +225,8 @@ describe("the artist kind", () => {
     const events = outcome.data.items;
     // An album's release is its artist's due date as well as its own.
     expect(events.map((event) => artist.recordOf(event.media))).toEqual([5, 12]);
-    expect(events.map((event) => musicKindProfiles.album.recordOf(event.media))).toEqual([23, 47]);
-    for (const declared of [artist, musicKindProfiles.album]) {
+    expect(events.map((event) => kindProfiles.album.recordOf(event.media))).toEqual([23, 47]);
+    for (const declared of [artist, kindProfiles.album]) {
       expect(events.map((event) => declared.dueDates(event))).toEqual([
         ["2247-05-12T00:00:00Z"],
         ["2247-11-10T00:00:00Z"],
@@ -247,7 +245,7 @@ describe("the artist kind", () => {
 });
 
 describe("the album kind", () => {
-  const album = musicKindProfiles.album;
+  const album = kindProfiles.album;
 
   it("is identified by its MusicBrainz id, and named with its artist", async () => {
     const items = await lookup("album_lookup", "album/lookup");
