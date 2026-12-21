@@ -460,6 +460,31 @@ describe("music write reservations", () => {
     });
   });
 
+  it("keeps local record deletions scoped to overlapping calls and bounds a long import's history", async () => {
+    const locks = createTitleLocks();
+    await withTitleWrite(locks, async (importing) => {
+      await withTitleWrite(locks, async (remove) => {
+        remove.noteRecordDeletion("album:64");
+        expect(importing.overlapsRecordDeletion("artist:17", "album:64")).toBe(true);
+      });
+      expect(importing.overlapsRecordDeletion("artist:17", "album:64")).toBe(true);
+      expect(importing.overlapsRecordDeletion("artist:17", "album:63")).toBe(false);
+      await withTitleWrite(locks, async (later) => {
+        expect(later.overlapsRecordDeletion("artist:17", "album:64")).toBe(false);
+      });
+      for (let id = 100; id < 200; id++) {
+        await withTitleWrite(locks, async (remove) => {
+          remove.noteRecordDeletion(`artist:${id}`);
+        });
+      }
+      expect(importing.overlapsRecordDeletion("artist:17", "album:63")).toBe(true);
+      expect(importing.overlapsFileDeletion()).toBe(false);
+    });
+    await withTitleWrite(locks, async (later) => {
+      expect(later.overlapsRecordDeletion("artist:17", "album:64")).toBe(false);
+    });
+  });
+
   it("checks deletions that settled during an add's lookup, including a lost response", async () => {
     const locks = createTitleLocks();
     await withTitleWrite(locks, async (add) => {

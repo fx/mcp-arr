@@ -220,6 +220,7 @@ interface ItemsContext {
 interface PendingRequest {
   /** Reservation contention is transient and never part of a plan's read set. */
   readonly importConflict?: ToolError | undefined;
+  readonly recordDeletion?: string | undefined;
   readonly deletion?: FileDeletion | undefined;
   readonly reuseWarning?: string | undefined;
   readonly path: string;
@@ -2057,17 +2058,16 @@ async function readDeletePreconditions(
     }
 
     const resourcePath = recordResourcePath(checked.value, identity.value.id);
+    const target =
+      profile.importUnit !== "album"
+        ? undefined
+        : child
+          ? declaredKindProfiles.album.units.claimKey(identity.value.id)
+          : folderTarget(application, identity.value.id);
     // Refresh pending imports before reading what the deletion would take.
     // Each distinct record stays reserved until this claim attempt ends.
-    if (
-      profile.importUnit === "album" &&
-      invocation.mode === "apply" &&
-      !reservations.has(resourcePath)
-    ) {
+    if (target !== undefined && invocation.mode === "apply" && !reservations.has(resourcePath)) {
       const { clock, downloadClaims: claims } = invocation.state;
-      const target = child
-        ? declaredKindProfiles.album.units.claimKey(identity.value.id)
-        : folderTarget(application, identity.value.id);
       const held =
         invocation.onRelease &&
         (await reserveLibraryRemoval(
@@ -2080,13 +2080,15 @@ async function readDeletePreconditions(
         invocation.onRelease?.(() => claims.release(held.owner));
         reservations.set(resourcePath, undefined);
       } else {
+        const advice =
+          held?.error?.remediation ?? "Wait for competing writes and imports to finish.";
         reservations.set(resourcePath, {
           ...conflict(
             invocation,
             "the record or files could not be reserved for deletion, so nothing was sent for this record",
-            "Wait for competing writes and imports to finish before retrying the deletion.",
           ),
           ...held?.error,
+          remediation: `${advice} Then make a new deletion call naming only this refused record.`,
         });
       }
     }
@@ -2197,6 +2199,7 @@ async function readDeletePreconditions(
         path: resourcePath,
         deletion,
         importConflict: reservations.get(resourcePath),
+        recordDeletion: choices.deleteFiles ? undefined : target,
         reuseWarning,
         send: (client) =>
           deleteRecordResource(client, resourcePath, recordDeletionQuery(application, choices)),
@@ -3479,6 +3482,10 @@ async function applyRequests(
         );
       }
     }
+    // Active reservations protect the request itself. Keep the target for
+    // overlapping imports after the reservation is released, except when
+    // the upstream response proved no effect and continued above.
+    if (request.recordDeletion) invocation.titleWrite?.noteRecordDeletion(request.recordDeletion);
   }
 
   const outcomes = context.items.map((item) => {

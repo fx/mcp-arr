@@ -47,6 +47,7 @@ import {
   type PendingAction,
   type PendingOutcome,
 } from "../../state/download-claims.js";
+import type { TitleWrite } from "../../state/title-locks.js";
 import type { ToolError } from "../errors.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
@@ -1063,8 +1064,25 @@ export function importFileTargets(
     : { exclusive: files.map((digest) => `${application}\u0000file:${digest}`), shared: [marker] };
 }
 
-export const importDeletionAdvice =
-  "Wait for file deletion to finish and check the source and destination before retrying the import.";
+export function importDeletionAdvice(
+  write: TitleWrite | undefined,
+  application: MediaApplication,
+  mediaId: number,
+  albumId: number,
+): string | undefined {
+  if (write?.overlapsFileDeletion()) {
+    return "Wait for file deletion to finish and check the source and destination before retrying the import.";
+  }
+  if (
+    write?.overlapsRecordDeletion(
+      folderTarget(application, mediaId),
+      declaredKindProfiles.album.units.claimKey(albumId),
+    )
+  ) {
+    return "Wait for record deletion to finish and check the artist and album before retrying the import.";
+  }
+  return undefined;
+}
 
 export const albumRestartRemediation =
   "An unanswered album import holds its album and files and blocks replacements, destructive queue deletions and removals of artists or albums with their files until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.";

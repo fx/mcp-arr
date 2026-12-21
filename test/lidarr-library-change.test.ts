@@ -874,7 +874,8 @@ describe("Lidarr deletions during album imports", () => {
     const second = await albumRecord(albumTwo);
     const { downloadClaims } = context.state;
     holdAlbum();
-    const result = await change(deletion([second.reference, first.reference], false));
+    const batch = deletion([second.reference, first.reference], false);
+    const result = await change(batch);
     expect(outcome(result).items).toMatchObject([
       { error: { code: "conflict" } },
       { status: "ok" },
@@ -882,6 +883,12 @@ describe("Lidarr deletions during album imports", () => {
     expect(sent("DELETE", /./u)).toMatchObject([{ route: "album/63" }]);
     expect(downloadClaims.size).toBe(1);
     downloadClaims.release(owner);
+    const replay = await change(batch);
+    expect(replay.mutation?.receipt).toEqual(result.mutation?.receipt);
+    expect(outcome(replay).items?.[0]?.error?.remediation).toMatch(/new.*only.*record/i);
+    expect(sent("DELETE", /./u)).toHaveLength(1);
+    expect((await change(deletion([second.reference], false))).status).toBe("ok");
+    expect(sent("DELETE", "album/64")).toHaveLength(1);
     expect(downloadClaims.size).toBe(0);
   });
 });

@@ -575,15 +575,21 @@ export const albumImportHandler = async (
   const { owner } = reservation;
   // The source barrier now excludes new file deletions. A prior one can
   // still be running in the background even after its DELETE answered.
-  if (invocation.titleWrite?.overlapsFileDeletion()) {
+  const advice = importDeletionAdvice(
+    invocation.titleWrite,
+    application,
+    album.mediaId,
+    album.albumId,
+  );
+  if (advice) {
     claims.release(owner);
     return {
       status: "ok",
       unattempted: createToolError({
         code: "conflict",
         application,
-        message: `${application}: file deletion overlapped validation, so the import was not sent`,
-        remediation: importDeletionAdvice,
+        message: `${application}: deletion overlapped validation, so the import was not sent`,
+        remediation: advice,
       }),
     };
   }

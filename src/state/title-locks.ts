@@ -246,6 +246,10 @@ export interface TitleWrite {
   reserveDeletion(deletion: FileDeletion): boolean;
   /** Cancel just this request after a confirmed refusal, even in a batch. */
   cancelDeletion(deletion: FileDeletion): void;
+  /** Record a successful or uncertain record-only DELETE while its local target is held. */
+  noteRecordDeletion(target: string): void;
+  /** Check the local artist and album targets after reserving them for an import. */
+  overlapsRecordDeletion(artist: string, album: string): boolean;
   /** Probe one record, or any deletion for an import whose source can be anywhere. */
   overlapsFileDeletion(key?: string): boolean;
   /** The metadata source and the library can file one child under different parents. */
@@ -273,6 +277,8 @@ interface ActiveWrite {
   artistsBeforeRead?: number;
   readonly deletingFiles: Map<FileDeletion, MusicTarget>;
   readonly completedDeletions: MusicTarget[];
+  readonly removedRecords: Set<string>;
+  readonly overlappingRecords: Set<string>;
   readonly parents: { key: string; id: string }[];
 }
 
@@ -300,6 +306,12 @@ export function addingParents(
 // Transfer only to calls already in flight. Neither returning nor throwing
 // tells us whether the upstream write took effect.
 function rememberOverlap(other: ActiveWrite, finished: ActiveWrite): void {
+  // Transfer only this call's own deletions. Inherited history belongs to
+  // the calls that actually overlapped the DELETE.
+  for (const target of finished.removedRecords) {
+    if (other.overlappingRecords.size >= historyLimit) break;
+    other.overlappingRecords.add(target);
+  }
   for (const deletion of finished.deletingFiles.values()) {
     if (other.completedDeletions.length >= historyLimit) break;
     other.completedDeletions.push(deletion);
@@ -324,6 +336,8 @@ export async function withTitleWrite<T>(
     confirmedArtists: [],
     deletingFiles: new Map(),
     completedDeletions: [],
+    removedRecords: new Set(),
+    overlappingRecords: new Set(),
     parents: [],
   };
 
@@ -339,6 +353,19 @@ export async function withTitleWrite<T>(
   }
 
   const reservation: TitleWrite = {
+    noteRecordDeletion(target) {
+      // At most one target per record in this call's bounded selection.
+      write.removedRecords.add(target);
+    },
+    overlapsRecordDeletion(artist, album) {
+      const matches = (records: Set<string>) => records.has(artist) || records.has(album);
+      if (write.overlappingRecords.size >= historyLimit || matches(write.overlappingRecords))
+        return true;
+      for (const other of writes) {
+        if (matches(other.removedRecords)) return true;
+      }
+      return false;
+    },
     overlapsFileDeletion(key) {
       if (write.completedDeletions.length >= historyLimit) return true;
       for (const deletion of overlappingDeletions()) {

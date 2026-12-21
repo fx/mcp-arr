@@ -369,9 +369,17 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
     if (judgement.remedy === "import") {
       // The source is now reserved. Check even deletions that answered
       // during the title or queue read, before we took the reservation.
-      if ("album" in judgement && scope.write.overlapsFileDeletion()) {
-        claims.release(key);
-        return none(importDeletionAdvice);
+      if ("album" in judgement) {
+        const advice = importDeletionAdvice(
+          scope.write,
+          application,
+          mediaId,
+          judgement.album.albumId,
+        );
+        if (advice) {
+          claims.release(key);
+          return none(advice);
+        }
       }
       return await startImport(scope, key, judgement);
     }
