@@ -658,7 +658,7 @@ describe("published kinds", () => {
     }
   });
 
-  it("report a second fault beside an id that does not fit, and never the refused id", () => {
+  it("follow the id message with the union's own issues for the rest of the call", () => {
     const refusal = "kind=series needs id (digits, no leading zero)";
     const refused = "0987654321";
     const messages = (tool: string, input: unknown) =>

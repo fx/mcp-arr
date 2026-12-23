@@ -32,7 +32,7 @@ Additionally:
 
 - Over stdio, the published `id` of all five tools MUST be exactly `{"type":"string"}`, and every variant line of each MUST be asserted in full.
 - Every accepted and refused form MUST be tested for every tool and kind, with an integer and its digits parsing to equal input.
-- Over stdio, a wrong form MUST be refused by all five tools with the form named and no upstream request sent. A second fault in the same call MUST be reported beside it, and the refused id MUST NOT appear.
+- Over stdio, a wrong form MUST be refused by all five tools with the form named and no upstream request sent. A call with a second fault MUST still say that something else is wrong, in the union's own wording, and the id message MUST NOT repeat the refused value.
 - An integer call and a string call for one title MUST be shown to share one claim in `media_fix`.
 - Existing tests that send integer ids MUST pass with their inputs unedited.
 - The `media` listing MUST be re-measured over stdio with `media_remove` published and its ceiling lowered to the measurement plus a margin smaller than the smallest `media` tool. The `arr` listing MUST be byte-identical.
@@ -47,7 +47,7 @@ Additionally:
 
 - **Two schemas per kind.** A kind's identity keeps its strict schema, which parses ids read from upstream, and gains the schema a caller's `id` is validated with, beside the words for its form. The movie and series input parses an integer or canonical digits to the same number, so everything after validation, locks and claims included, sees what it always did.
 - **One published string.** The publication generator now collapses strings that differ only by description into one, but only for a union that names each description on its variant lines. The `arr` unions do not, so nothing they publish changes.
-- **A reworded refusal.** The generator takes an optional hook, asked only after the union has refused an input. The `media` hook answers when `kind` is declared and `id` is missing or does not fit it, with a message and the same input carrying a made-up id that fits. The message is raised first, followed by whatever the union still refuses in that corrected input, so a second fault is reported in the same answer. Every other refusal keeps its wording. The refused id is never repeated.
+- **A reworded refusal.** The generator takes an optional hook, asked only after the union has refused an input. The `media` hook answers when `kind` is declared and `id` is missing or does not fit it, with a message and the same input carrying a made-up id that fits. The message is raised first, followed by the issues the union raises for that corrected input, worded as they always were, so for some tools a second fault reads only `Invalid input`. The id message never repeats the refused value.
 
 The `media` listing went from 12,682 to **12,109 bytes** over stdio with removal enabled, including the response newline: each published `id` is 157 bytes smaller, and the longer form names add 212 bytes of documentation. The ceiling is 12,150 bytes; the smallest tool is 1,554 bytes. The `arr` listing is byte-identical at 63,638 bytes.
 
@@ -68,6 +68,7 @@ The `media` listing went from 12,682 to **12,109 bytes** over stdio with removal
 - Establishing why a host sent an id of the wrong form.
 - Renaming or splitting `id`, or changing the id a result carries.
 - Any change to the `arr` tools, or to what a `media` call does to the library.
+- Rewording any fault other than the id's.
 - The code a schema refusal carries. The specification calls it `invalid_input`, while a refusal raised by the server SDK's own validation reads `MCP error -32602: Input validation error`. That difference predates this change and is left as it is.
 
 ## Tasks

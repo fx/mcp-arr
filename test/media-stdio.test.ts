@@ -634,6 +634,28 @@ describe("media toolset over stdio", () => {
           );
         }
       }
+      // A second fault follows the id message, in the union's own wording.
+      const combined = [
+        ...mediaToolNames
+          .filter((name) => name !== "media_find")
+          .map((name) => ({ name, extra: { unexpected: true }, second: /\S/u })),
+        { name: "media_add", extra: { episodes: "invalid" }, second: /episodes/u },
+      ];
+      for (const { name, extra, second } of combined) {
+        const { result } = (await child.request(++request, "tools/call", {
+          name,
+          arguments: { kind: "series", id: "0123", ...extra },
+        })) as ToolCallResult;
+        expect(result?.isError, name).toBe(true);
+        const text = result?.content?.[0]?.text ?? "";
+        const lines = text.split("\n");
+        expect(lines, name).toHaveLength(2);
+        expect(lines[0], name).toBe(
+          `MCP error -32602: Input validation error: Invalid arguments for tool ${name}: kind=series needs id (${digits})`,
+        );
+        expect(lines[1], name).toMatch(second);
+        expect(text, name).not.toContain("0123");
+      }
       for (const running of [sonarr, radarr, lidarr]) {
         expect(running.requests).toEqual([]);
       }
