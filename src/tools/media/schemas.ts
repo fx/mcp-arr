@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isRecord } from "../schemas/json-schema.js";
 import { objectInput, variantUnion } from "../schemas/publish.js";
 import { mediaErrorSchema } from "./errors.js";
 import {
@@ -54,7 +55,7 @@ const countSchema = z.number().int().min(0);
 interface Leaves<TError extends z.ZodType, TKind extends z.ZodType> {
   /** A title's kind, which a caller passes back as it came. */
   readonly kind: TKind;
-  /** The metadata id, in the same form that the caller passes back. */
+  /** The metadata id: an integer or a UUID, which every input accepts as it came. */
   readonly id: z.ZodType<number | string>;
   readonly positive: z.ZodNumber;
   readonly count: z.ZodNumber;
@@ -151,14 +152,14 @@ export const addVariants = {
   movie: [
     z.strictObject({
       kind: z.literal("movie"),
-      id: kindProfiles.movie.identity.schema,
+      id: kindProfiles.movie.identity.input.schema,
       resolution: resolutionSchema.optional(),
     }),
   ],
   series: [
     z.strictObject({
       kind: z.literal("series"),
-      id: kindProfiles.series.identity.schema,
+      id: kindProfiles.series.identity.input.schema,
       resolution: resolutionSchema.optional(),
       episodes: z.enum(monitoringChoices).default("all"),
     }),
@@ -166,16 +167,35 @@ export const addVariants = {
   artist: [
     z.strictObject({
       kind: z.literal("artist"),
-      id: kindProfiles.artist.identity.schema,
+      id: kindProfiles.artist.identity.input.schema,
       albums: z.enum(monitoringChoices).default("all"),
     }),
   ],
-  album: [z.strictObject({ kind: z.literal("album"), id: kindProfiles.album.identity.schema })],
+  album: [
+    z.strictObject({ kind: z.literal("album"), id: kindProfiles.album.identity.input.schema }),
+  ],
 } as const satisfies KindVariants;
+
+/**
+ * What a call whose id does not fit its declared kind is told, in place of the
+ * union's own issues, which name no kind and at worst say only that the input
+ * is invalid. Never the value itself.
+ */
+function idRefusal(input: unknown): string | undefined {
+  if (!isRecord(input)) return undefined;
+  const kind = titleKindSchema.safeParse(input.kind);
+  if (!kind.success) return undefined;
+  const { schema, form } = kindProfiles[kind.data].identity.input;
+  return schema.safeParse(input.id).success ? undefined : `kind=${kind.data} needs id (${form})`;
+}
 
 // Each line states one complete input. Keep that instruction short in the
 // five tools that publish it alongside their kind-specific id forms.
-const forms = { header: "Supply one complete form. Do not combine forms.", describeTypes: true };
+const forms = {
+  header: "Supply one complete form. Do not combine forms.",
+  describeTypes: true,
+  refusal: idRefusal,
+};
 
 export const addInputSchema = variantUnion(
   z.discriminatedUnion("kind", variantsOf(addVariants)),
@@ -238,10 +258,14 @@ export const remedies = ["replace", "import", "none"] as const;
 
 export type Remedy = (typeof remedies)[number];
 
-/** Each kind takes only its own form of id, even on tools with no other options. */
+/** Each kind validates its own form of id, even on tools with no other options. */
 function titleForms<T extends z.core.$ZodLooseShape>(extra: T) {
   return titleKinds.map((kind) =>
-    z.strictObject({ kind: z.literal(kind), id: kindProfiles[kind].identity.schema, ...extra }),
+    z.strictObject({
+      kind: z.literal(kind),
+      id: kindProfiles[kind].identity.input.schema,
+      ...extra,
+    }),
   );
 }
 
@@ -350,22 +374,28 @@ function fixResultShape<TError extends z.ZodType, TKind extends z.ZodType>(
 
 /** Only a series can be narrowed to a season or an episode. */
 export const searchAgainVariants = {
-  movie: [z.strictObject({ kind: z.literal("movie"), id: kindProfiles.movie.identity.schema })],
+  movie: [
+    z.strictObject({ kind: z.literal("movie"), id: kindProfiles.movie.identity.input.schema }),
+  ],
   series: [
     z.strictObject({
       kind: z.literal("series"),
-      id: kindProfiles.series.identity.schema,
+      id: kindProfiles.series.identity.input.schema,
       season: seasonSchema.optional(),
     }),
     z.strictObject({
       kind: z.literal("series"),
-      id: kindProfiles.series.identity.schema,
+      id: kindProfiles.series.identity.input.schema,
       season: seasonSchema,
       episode: episodeSchema,
     }),
   ],
-  artist: [z.strictObject({ kind: z.literal("artist"), id: kindProfiles.artist.identity.schema })],
-  album: [z.strictObject({ kind: z.literal("album"), id: kindProfiles.album.identity.schema })],
+  artist: [
+    z.strictObject({ kind: z.literal("artist"), id: kindProfiles.artist.identity.input.schema }),
+  ],
+  album: [
+    z.strictObject({ kind: z.literal("album"), id: kindProfiles.album.identity.input.schema }),
+  ],
 } as const satisfies KindVariants;
 
 export const searchAgainInputSchema = variantUnion(z.union(variantsOf(searchAgainVariants)), forms);

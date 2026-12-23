@@ -335,3 +335,11 @@ changes:
     spec: media-toolset
     status: complete
     depends_on: ["0037", "0039", "0040", "0041"]
+
+  - id: "0043"
+    name: string-title-ids
+    path: changes/0043-string-title-ids.md
+    description: Publish a media title's id as a plain string for every kind, accept digits beside the integer, and name the needed form in a refusal
+    spec: media-toolset
+    status: complete
+    depends_on: ["0017", "0042"]

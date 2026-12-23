@@ -69,3 +69,4 @@ Changes 0036 and 0037 are a behavior-preserving refactor: no published byte, fix
 | 0040 | [Lidarr Library Mutations](changes/0040-lidarr-library-mutations.md) | [Library Management](specs/library-management/) | complete | 0036, 0039 |
 | 0041 | [Lidarr Acquisition and Guarded Import](changes/0041-lidarr-acquisition-and-import.md) | [Acquisition and Import](specs/acquisition-and-import/) | complete | 0036, 0039 |
 | 0042 | [Music Media Kinds](changes/0042-music-media-kinds.md) | [Media Toolset](specs/media-toolset/) | complete | 0037, 0039, 0040, 0041 |
+| 0043 | [String Title Ids](changes/0043-string-title-ids.md) | [Media Toolset](specs/media-toolset/) | complete | 0017, 0042 |

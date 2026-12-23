@@ -69,9 +69,11 @@ A kind of title is the `media` toolset's unit of vocabulary: `movie`, `series`, 
 ### Media Identity
 
 - Each kind MUST be identified by `kind` and the identifier its metadata source gives a title: a movie by `kind: "movie"` and its TMDB id, a series by `kind: "series"` and its TVDB id, an artist by `kind: "artist"` and its MusicBrainz artist id, and an album by `kind: "album"` and its MusicBrainz release-group id.
-- An `id` MUST be a positive integer for a movie or a series and a lowercase MusicBrainz UUID for an artist or an album; an `id` of the other form MUST be refused with `invalid_input` before any upstream request.
+- An `id` a caller passes MUST be, for a movie or a series, a positive integer or the same number as a string of digits with no leading zero, both naming the same title, and for an artist or an album a lowercase MusicBrainz UUID.
+- An `id` in any other form MUST be refused with `invalid_input` before any upstream request, and the message MUST name the kind and the form its `id` needs.
+- Every `media` tool that takes an `id` MUST publish it as a plain string, with no integer alternative, and its generated documentation MUST state which form each kind takes. An integer is accepted without being published, as [Tool Contracts](../tool-contracts/#stable-typed-surface) allows for this input alone.
 - Every `media` tool that acts on a title MUST accept that pair as its only identification of the title.
-- Every title a `media` tool returns MUST carry its kind and id, so any result can be passed to any other `media` tool without translation.
+- Every title a `media` tool returns MUST carry its kind and id, so any result can be passed to any other `media` tool without translation. A result carries a movie's or a series' id as an integer, which the server accepts as it came; a host that holds a call to the published schema sends the same digits as a string.
 - A `media` tool MUST NOT require a value that an earlier call minted, and an id MUST remain valid across server restarts.
 
 #### Scenario: Identity survives a restart
@@ -79,6 +81,18 @@ A kind of title is the `media` toolset's unit of vocabulary: `movie`, `series`, 
 - **GIVEN** a caller found a series and received its kind and id
 - **WHEN** the server restarts and the caller passes that pair to `media_status`
 - **THEN** the series' status is returned, with no stale-reference error
+
+#### Scenario: A host that can only send strings
+
+- **GIVEN** a host that holds every call to the published input schema, and a series `media_find` returned with an integer id
+- **WHEN** the caller passes that id's digits as a string to any `media` tool
+- **THEN** the call acts on the same title the integer names
+
+#### Scenario: An id of another kind's form
+
+- **GIVEN** a caller passes an integer id for an album
+- **WHEN** any `media` tool that takes an `id` is called
+- **THEN** the call is refused saying an album needs a lowercase MusicBrainz UUID, and no instance is asked anything
 
 ### Deployment Defaults
 
@@ -458,3 +472,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-11-08 | What a title lacks, and what a movie, series, or season search covers, are the monitored, released media only; one named episode is searched monitored or not | [0032-media-toolset-activity](../../changes/0032-media-toolset-activity.md) |
 | 2026-12-18 | Kinds made a declared contract: one declaration per kind names its application, record, lookup, unit, labels, settings, and words, tools decide from the kind alone, identity is each kind's metadata identifier, and default variables follow `ARR_MCP_MEDIA_<KIND>_<SETTING>` | [0037-media-toolset-kind-profiles](../../changes/0037-media-toolset-kind-profiles.md) |
 | 2026-12-18 | Artist and album kinds served by Lidarr: MusicBrainz identity, album membership as monitoring, metadata-profile defaults, resolution refused for kinds with no quality axis, find by id, the one-album add and adds of further albums under an existing artist once its initial add has settled, the album as the unit, re-validation before an import whose command validates nothing, and the listing cap raised to 13 500 bytes | [0042-music-media-kinds](../../changes/0042-music-media-kinds.md) |
+| 2026-12-23 | A title's `id` published as a plain string for every kind, with a movie's or a series' accepted as digits beside the integer, and a refusal that names the form the kind needs | [0043-string-title-ids](../../changes/0043-string-title-ids.md) |

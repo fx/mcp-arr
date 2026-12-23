@@ -182,12 +182,12 @@ Minimum supported versions are Sonarr 4.0.19.2979 and Radarr 6.3.0.10514 (both A
 
 ## Media tools
 
-Use `media_find` to look up a title. Pass its `kind` and `id` unchanged to any of the other tools, even after a server restart. The server chooses the application, profiles and folder.
+Use `media_find` to look up a title. Pass its `kind` and `id` to any of the other tools, even after a server restart. The tools publish `id` as a string; a movie or series `id` is accepted as the integer `media_find` returns or as the same digits in a string. The server chooses the application, profiles and folder.
 
 | Kind | Identifier | What the library counts and searches for |
 |---|---|---|
-| `movie` | TMDB positive integer | One movie |
-| `series` | TVDB positive integer | Episodes |
+| `movie` | TMDB ID, digits with no leading zero | One movie |
+| `series` | TVDB ID, digits with no leading zero | Episodes |
 | `artist` | MusicBrainz artist ID, lowercase UUID | Albums |
 | `album` | MusicBrainz release-group ID, lowercase UUID | One album |
 

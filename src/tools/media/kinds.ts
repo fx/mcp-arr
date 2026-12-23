@@ -82,15 +82,51 @@ export const titleIdSchema = z.number().int().min(1);
  * A MusicBrainz id for an artist or an album: a UUID, in the lower case every
  * match of it uses.
  */
-export const musicBrainzIdSchema = z
-  .string()
-  .regex(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u)
-  .describe("MusicBrainz id");
+export const musicBrainzIdSchema = z.string().regex(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u);
+
+/** The id as a caller writes it, which every `media` input publishes as a plain string. */
+export interface KindIdInput<TId extends TitleId = TitleId> {
+  /** Parses every accepted form to the id {@link KindIdentity.schema} admits. */
+  readonly schema: z.ZodType<TId>;
+  /** The form this kind needs, in the words the listing and a refusal share. */
+  readonly form: string;
+}
+
+/**
+ * An integer id, or the same digits as a string. Only the string is published:
+ * a host that constrains a call to the published schema then has one type to
+ * write for every kind, while a caller that sends the integer a result carries
+ * is still accepted. Only the canonical spelling is, so one title has one
+ * string, and both forms parse to the same number.
+ */
+const digitsForm = "digits, no leading zero";
+const titleIdInput: KindIdInput<number> = {
+  form: digitsForm,
+  schema: z
+    .union([
+      titleIdSchema,
+      z
+        .string()
+        .regex(/^[1-9][0-9]*$/u)
+        .transform(Number)
+        .pipe(titleIdSchema),
+    ])
+    .meta({ type: "string", description: digitsForm, anyOf: undefined }),
+};
+
+/** Validated as strictly as ever; the pattern is stated by the form instead of published. */
+const musicBrainzForm = "lowercase MusicBrainz UUID";
+const musicBrainzIdInput: KindIdInput<string> = {
+  form: musicBrainzForm,
+  schema: musicBrainzIdSchema.meta({ description: musicBrainzForm, pattern: undefined }),
+};
 
 /** How a title of a kind is identified by its metadata source. */
 export interface KindIdentity<TId extends TitleId = TitleId> {
-  /** The leaf the id is validated with. */
+  /** The leaf an id read from upstream is validated with, in its one internal form. */
   readonly schema: z.ZodType<TId>;
+  /** What a caller's id is validated with. */
+  readonly input: KindIdInput<TId>;
   /**
    * The metadata identifier a lookup result carries, in the form every match
    * of it uses. The lookup route and the term that asks for one identifier are
@@ -415,6 +451,7 @@ const movie: VideoKindProfile = declareKind("movie", "radarr", ({ served }) => (
   record: movieRecord,
   identity: {
     schema: titleIdSchema,
+    input: titleIdInput,
     of: (result) => (served(result) ? result.radarr.tmdbId : undefined),
     titleOf: ownTitle,
     titleOfCandidate: ownCandidateTitle,
@@ -474,6 +511,7 @@ const series: VideoKindProfile = declareKind("series", "sonarr", ({ served, own,
     record: "series",
     identity: {
       schema: titleIdSchema,
+      input: titleIdInput,
       of: (result) => (served(result) ? result.sonarr.tvdbId : undefined),
       titleOf: ownTitle,
       titleOfCandidate: ownCandidateTitle,
@@ -655,6 +693,7 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     record,
     identity: {
       schema: musicBrainzIdSchema,
+      input: musicBrainzIdInput,
       of: (result) =>
         served(result) && result.lidarr.kind === "artist"
           ? musicBrainzIdOf(result.lidarr.musicBrainzId)
@@ -748,6 +787,7 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
   record: "album",
   identity: {
     schema: musicBrainzIdSchema,
+    input: musicBrainzIdInput,
     of: (result) =>
       served(result) && result.lidarr.kind === "album"
         ? musicBrainzIdOf(result.lidarr.musicBrainzId)
