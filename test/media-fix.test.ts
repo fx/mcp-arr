@@ -4,7 +4,7 @@ import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
 import { downloadReasons, targetKey, uncertainHoldMs } from "../src/tools/media/downloads.js";
 import { fixReasons } from "../src/tools/media/fix.js";
-import type { FixResult, StatusResult } from "../src/tools/media/schemas.js";
+import { type FixResult, fixInputSchema, type StatusResult } from "../src/tools/media/schemas.js";
 import {
   callMediaTool,
   createMediaContext,
@@ -394,6 +394,22 @@ describe("media_fix replacing a download", () => {
     await Promise.all([fix(undefined, shared), fix(undefined, shared)]);
 
     expect(instances.mutations().map(describeRequest)).toEqual(["DELETE queue/502"]);
+  });
+
+  it("replaces once between an integer id and the same id as a string", async () => {
+    // Parsed first, because the handler receives what validation returns, as it
+    // does from the server.
+    const forms = [100_001, "100001"].map((id) => fixInputSchema.parse({ kind: "series", id }));
+
+    instances.state("sonarr").queue = [failedRow(502, "one")];
+    const calls = await Promise.all(forms.map((input) => fix(input)));
+
+    const actions = calls
+      .flatMap((call) => call.content.downloads ?? [])
+      .map((download) => download.action);
+    expect(actions.filter((action) => action === "replaced")).toEqual(["replaced"]);
+    expect(instances.mutations().map(describeRequest)).toEqual(["DELETE queue/502"]);
+    expect(calls.map((call) => call.content.id)).toEqual([100_001, 100_001]);
   });
 
   it("acts on ten stuck downloads and reports how many are left", async () => {

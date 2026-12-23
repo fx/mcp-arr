@@ -1046,6 +1046,81 @@ describe("published variant merge", () => {
     });
   });
 
+  /** Two variants whose `target` is a string, told apart only by its description. */
+  const describedStrings = () =>
+    z.union([
+      z.strictObject({ kind: z.literal("near"), target: z.string().describe("a short name") }),
+      z.strictObject({ kind: z.literal("far"), target: z.string().describe("a full address") }),
+    ]);
+
+  it("publishes strings that differ only by description as one, where the lines name each", () => {
+    const published = publishedInput(variantUnion(describedStrings(), { describeTypes: true }));
+
+    expect((published.properties as Record<string, unknown>).target).toEqual({ type: "string" });
+    expect(published.description).toContain(
+      "- kind=near: target (a short name)\n- kind=far: target (a full address)",
+    );
+  });
+
+  it("keeps those strings apart where the lines would not name their descriptions", () => {
+    const published = publishedInput(variantUnion(describedStrings()));
+
+    expect((published.properties as Record<string, unknown>).target).toEqual({
+      anyOf: [
+        { type: "string", description: "a short name" },
+        { type: "string", description: "a full address" },
+      ],
+    });
+    expect(published.description).not.toContain("a short name");
+  });
+
+  it("keeps a string that carries a constraint apart from a plain one", () => {
+    const published = publishedInput(
+      variantUnion(
+        z.union([
+          z.strictObject({ kind: z.literal("near"), target: z.string() }),
+          z.strictObject({ kind: z.literal("far"), target: z.string().regex(/^x/u) }),
+        ]),
+        { describeTypes: true },
+      ),
+    );
+
+    expect((published.properties as Record<string, unknown>).target).toEqual({
+      anyOf: [{ type: "string" }, { type: "string", pattern: "^x" }],
+    });
+  });
+
+  it("asks for a refusal only once the union has refused, and reports what else is wrong", () => {
+    const asked: unknown[] = [];
+    const reworded = variantUnion(describedStrings(), {
+      refusal: (input) => {
+        asked.push(input);
+        return (input as { target?: unknown }).target === 1
+          ? { message: "target takes text", corrected: { ...(input as object), target: "x" } }
+          : undefined;
+      },
+    });
+
+    expect(reworded.safeParse({ kind: "near", target: "x" }).success).toBe(true);
+    expect(asked).toEqual([]);
+
+    const refused = reworded.safeParse({ kind: "near", target: 1 });
+    expect(refused.error?.issues).toEqual([
+      { code: "custom", message: "target takes text", path: [] },
+    ]);
+
+    // Without a refusal the union's own issues stand; with one, they follow it.
+    const other = { kind: "near", target: "x", extra: true };
+    const own = describedStrings().safeParse(other).error?.issues ?? [];
+    expect(own.length).toBeGreaterThan(0);
+    expect(reworded.safeParse(other).error?.issues).toEqual(own);
+    expect(reworded.safeParse({ ...other, target: 1 }).error?.issues).toEqual([
+      { code: "custom", message: "target takes text", path: [] },
+      ...own,
+    ]);
+    expect(asked).toHaveLength(3);
+  });
+
   it("names the offending variant when one is not a closed object", () => {
     // A module-load throw aborts the whole server, not one tool, so the message
     // is the only thing a reader has to go on. It has to say which variant of

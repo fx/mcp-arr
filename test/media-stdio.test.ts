@@ -108,15 +108,16 @@ const removalEnabled = { ARR_MCP_MEDIA_ALLOW_REMOVE: "true" };
  * The most the `media` listing may cost on the wire, in bytes.
  *
  * A recorded measurement plus a margin, as the `arr` listing's ceiling is: it
- * was read off a spawned server at 12,682 bytes with all six `media` tools
+ * was read off a spawned server at 12,109 bytes with all six `media` tools
  * published, `media_remove` included, which is the listing the Media Toolset
- * specification caps at 13,500 bytes. Before music the listing measured 11,866 bytes.
+ * specification caps at 13,500 bytes. While each `id` published an integer
+ * beside a patterned string the listing measured 12,682 bytes.
  *
  * The margin is smaller than the smallest single `media` tool definition —
  * which the test computes from the listing itself — so a regression that
  * publishes one tool twice, or republishes one in full, cannot hide under it.
  */
-const mediaListingByteCeiling = 12_700;
+const mediaListingByteCeiling = 12_150;
 
 /** The Media Toolset specification's cap on the complete listing. */
 const mediaListingSpecificationCap = 13_500;
@@ -208,26 +209,45 @@ describe("media toolset over stdio", () => {
       const properties = tool.inputSchema?.properties as Record<string, Record<string, unknown>>;
       expect(properties.kind?.enum).toEqual(["movie", "series", "artist", "album"]);
       if (tool.name === "media_find") continue;
-      const id = properties.id ?? {};
-      for (const value of [1, "aaaaaaaa-0000-4000-8000-000000000001"])
-        expect(schemaFailures(id, value)).toEqual([]);
-      for (const value of [0, 1.5, "1", "bad", "AAAAAAAA-0000-4000-8000-000000000001"])
-        expect(schemaFailures(id, value)).not.toEqual([]);
-      expect(tool.inputSchema?.description).toContain("id (MusicBrainz id)");
+      // One type for every kind, so a host that holds a call to the published
+      // schema can write either form; which kind takes which is in the lines below.
+      expect(properties.id, tool.name).toEqual({ type: "string" });
     }
-    const statusTool = tools.find((tool) => tool.name === "media_status");
-    expect(statusTool?.inputSchema?.description).toContain(
-      "- no arguments\n- kind=movie|series: id (integer)\n- kind=artist|album: id (MusicBrainz id)",
-    );
-    const searchAgain = tools.find((tool) => tool.name === "media_search_again");
-    expect(searchAgain?.inputSchema?.description).toContain(
-      "- kind=movie, id (integer)\n- kind=series, id (integer); optional season\n- kind=series, id (integer), season, episode\n" +
-        "- kind=artist, id (MusicBrainz id)\n- kind=album, id (MusicBrainz id)",
-    );
-    const add = tools.find((tool) => tool.name === "media_add");
-    expect(add?.inputSchema?.description).toContain(
-      "- kind=artist: id (MusicBrainz id); optional albums\n- kind=album: id (MusicBrainz id)",
-    );
+    // Every line in full, so a form published against the wrong kind fails.
+    expect(
+      Object.fromEntries(
+        tools
+          .filter((tool) => tool.name !== "media_find")
+          .map((tool) => [tool.name, String(tool.inputSchema?.description).split("\n").slice(1)]),
+      ),
+    ).toEqual({
+      media_add: [
+        "- kind=movie: id (digits, no leading zero); optional resolution",
+        "- kind=series: id (digits, no leading zero); optional resolution, episodes",
+        "- kind=artist: id (lowercase MusicBrainz UUID); optional albums",
+        "- kind=album: id (lowercase MusicBrainz UUID)",
+      ],
+      media_status: [
+        "- no arguments",
+        "- kind=movie|series: id (digits, no leading zero)",
+        "- kind=artist|album: id (lowercase MusicBrainz UUID)",
+      ],
+      media_fix: [
+        "- kind=movie|series: id (digits, no leading zero)",
+        "- kind=artist|album: id (lowercase MusicBrainz UUID)",
+      ],
+      media_search_again: [
+        "- kind=movie, id (digits, no leading zero)",
+        "- kind=series, id (digits, no leading zero); optional season",
+        "- kind=series, id (digits, no leading zero), season, episode",
+        "- kind=artist, id (lowercase MusicBrainz UUID)",
+        "- kind=album, id (lowercase MusicBrainz UUID)",
+      ],
+      media_remove: [
+        "- kind=movie|series: id (digits, no leading zero); optional delete_files",
+        "- kind=artist|album: id (lowercase MusicBrainz UUID); optional delete_files",
+      ],
+    });
     const annotations = Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]));
     expect(annotations.media_status).toEqual({
       readOnlyHint: true,
@@ -573,6 +593,105 @@ describe("media toolset over stdio", () => {
       }
     } finally {
       await child.forceCleanup().catch(() => undefined);
+    }
+  }, 30_000);
+
+  it("takes a returned id as a string, and refuses the wrong form before any request", async () => {
+    const sonarr = await instance("sonarr");
+    const radarr = await instance("radarr");
+    const lidarr = await startLidarrInstance();
+    const child = spawnBuiltServer(
+      {
+        ...instanceEnvironment([sonarr, radarr]),
+        ...lidarrInstanceEnvironment(lidarr),
+        ARR_MCP_TOOLSET: "media",
+        ...removalEnabled,
+      },
+      15_000,
+    );
+    const uuid = "aaaaaaaa-0000-4000-8000-000000000001";
+    const digits = "digits, no leading zero";
+    const musicBrainz = "lowercase MusicBrainz UUID";
+    const refused = [
+      { kind: "movie", id: uuid, form: digits },
+      { kind: "series", id: "0123", form: digits },
+      { kind: "artist", id: "123", form: musicBrainz },
+      { kind: "album", id: 123, form: musicBrainz },
+    ];
+    try {
+      await child.initializeSession(1, LATEST_PROTOCOL_VERSION);
+      let request = 1;
+      for (const name of mediaToolNames) {
+        if (name === "media_find") continue;
+        for (const { kind, id, form } of refused) {
+          const { result } = (await child.request(++request, "tools/call", {
+            name,
+            arguments: { kind, id },
+          })) as ToolCallResult;
+          expect(result?.isError, name).toBe(true);
+          expect(result?.content?.[0]?.text).toBe(
+            `MCP error -32602: Input validation error: Invalid arguments for tool ${name}: kind=${kind} needs id (${form})`,
+          );
+        }
+      }
+      // A second fault follows the id message, worded exactly as the same call
+      // is refused with an id that fits.
+      const combined = [
+        ...mediaToolNames
+          .filter((name) => name !== "media_find")
+          .map((name) => ({ name, extra: { unexpected: true } })),
+        { name: "media_add", extra: { episodes: "invalid" } },
+      ];
+      for (const { name, extra } of combined) {
+        const prefix = `MCP error -32602: Input validation error: Invalid arguments for tool ${name}: `;
+        const refusalOf = async (id: string | number) => {
+          const { result } = (await child.request(++request, "tools/call", {
+            name,
+            arguments: { kind: "series", id, ...extra },
+          })) as ToolCallResult;
+          expect(result?.isError, name).toBe(true);
+          const text = result?.content?.[0]?.text ?? "";
+          expect(text.startsWith(prefix), text).toBe(true);
+          return text.slice(prefix.length);
+        };
+        const alone = await refusalOf(100001);
+        const both = await refusalOf("0123");
+        expect(alone, name).not.toBe("");
+        expect(both, name).toBe(`kind=series needs id (${digits})\n${alone}`);
+        expect(both, name).not.toContain("0123");
+        if ("episodes" in extra) {
+          expect(alone, name).toContain("episodes");
+        }
+      }
+      for (const running of [sonarr, radarr, lidarr]) {
+        expect(running.requests).toEqual([]);
+      }
+
+      // The id is returned as the integer it always was, and either form names it.
+      const [fromString, fromInteger] = [
+        (await child.request(++request, "tools/call", {
+          name: "media_status",
+          arguments: { kind: "series", id: "100001" },
+        })) as ToolCallResult,
+        (await child.request(++request, "tools/call", {
+          name: "media_status",
+          arguments: { kind: "series", id: 100001 },
+        })) as ToolCallResult,
+      ];
+      expect(fromString.result?.isError).toBe(false);
+      expect(fromString.result?.structuredContent).toMatchObject({
+        kind: "series",
+        id: 100001,
+        in_library: true,
+      });
+      expect(fromString.result).toEqual(fromInteger.result);
+
+      await child.terminateGracefully();
+      assertCleanProtocolStdout(child.stdout);
+      expect(child.stderr).toBe("");
+    } finally {
+      await child.forceCleanup().catch(() => undefined);
+      await lidarr.close();
     }
   }, 30_000);
 

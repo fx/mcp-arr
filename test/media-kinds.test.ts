@@ -584,7 +584,21 @@ describe("published kinds", () => {
         const ids =
           kind === "artist" || kind === "album"
             ? [1, "1", id.toUpperCase(), "bad", ` ${id}`]
-            : [id, "1", 0, 1.5];
+            : [
+                id,
+                "",
+                "0",
+                "0123",
+                "1.5",
+                "1e3",
+                " 123",
+                "-1",
+                "9007199254740992",
+                "1\n",
+                0,
+                1.5,
+                -1,
+              ];
         for (const invalid of ids) {
           expect(tool.inputSchema.safeParse({ kind, id: invalid }).success, tool.name).toBe(false);
         }
@@ -601,6 +615,83 @@ describe("published kinds", () => {
       albums: "all",
     });
     expect(addInputSchema.safeParse({ kind: "album", id, albums: "all" }).success).toBe(false);
+  });
+
+  it("accept a movie or series id as an integer or as the same digits, parsed alike", () => {
+    for (const tool of mediaToolDefinitions) {
+      if (tool.name === "media_find") continue;
+      for (const kind of ["movie", "series"] as const) {
+        for (const request of requests[tool.name][kind]) {
+          for (const number of [1, 123, Number.MAX_SAFE_INTEGER]) {
+            const fromInteger = tool.inputSchema.parse({ ...request, id: number });
+            const fromString = tool.inputSchema.parse({ ...request, id: String(number) });
+            expect(fromInteger, tool.name).toMatchObject({ kind, id: number });
+            expect(fromString, tool.name).toEqual(fromInteger);
+          }
+        }
+      }
+    }
+  });
+
+  it("name the form a kind needs when its id does not fit, and nothing else otherwise", () => {
+    const digits = "digits, no leading zero";
+    const uuid = "lowercase MusicBrainz UUID";
+    const forms = { movie: digits, series: digits, artist: uuid, album: uuid };
+    for (const tool of mediaToolDefinitions) {
+      if (tool.name === "media_find") continue;
+      const messages = (input: unknown) =>
+        tool.inputSchema.safeParse(input).error?.issues.map((issue) => issue.message);
+      for (const kind of titleKinds) {
+        const expected = [`kind=${kind} needs id (${forms[kind]})`];
+        expect(messages({ kind, id: "bad value" }), tool.name).toEqual(expected);
+        expect(messages({ kind }), tool.name).toEqual(expected);
+        // A fitting id leaves the union's own wording, whatever else is wrong.
+        const [request] = requests[tool.name][kind];
+        const extra = messages({ ...request, unexpected: true });
+        expect(extra?.length, tool.name).toBeGreaterThan(0);
+        expect(extra?.join(), tool.name).not.toContain("needs id");
+      }
+      for (const input of [{ kind: "music", id: "bad" }, { id: "bad" }, null, "text"]) {
+        expect(messages(input)?.join() ?? "accepted", tool.name).not.toContain("needs id");
+        expect(tool.inputSchema.safeParse(input).success, tool.name).toBe(false);
+      }
+    }
+  });
+
+  it("follow the id message with the union's own issues for the rest of the call", () => {
+    const refusal = "kind=series needs id (digits, no leading zero)";
+    const refused = "0987654321";
+    const messages = (tool: string, input: unknown) =>
+      mediaToolDefinitions
+        .find((definition) => definition.name === tool)
+        ?.inputSchema.safeParse(input)
+        .error?.issues.map((issue) => issue.message) ?? [];
+
+    expect(messages("media_add", { kind: "series", id: refused, episodes: "invalid" })).toEqual([
+      refusal,
+      'Invalid option: expected one of "all"|"future"',
+    ]);
+
+    for (const tool of mediaToolDefinitions) {
+      if (tool.name === "media_find") continue;
+      const request = { kind: "series", id: refused, unexpected: true };
+      const reported = messages(tool.name, request);
+      expect(reported[0], tool.name).toBe(refusal);
+      // Whatever the union says of the same request with a fitting id.
+      expect(reported.slice(1), tool.name).toEqual(messages(tool.name, { ...request, id: 1 }));
+      expect(reported.length, tool.name).toBeGreaterThan(1);
+      expect(reported.join(), tool.name).not.toMatch(/"kind"|"id"/u);
+      expect(JSON.stringify(tool.inputSchema.safeParse(request).error), tool.name).not.toContain(
+        refused,
+      );
+    }
+  });
+
+  it("use an example id that fits its kind's strict form", () => {
+    for (const kind of titleKinds) {
+      const { schema, input } = kindProfiles[kind].identity;
+      expect(schema.safeParse(input.example).success, kind).toBe(true);
+    }
   });
 
   it("accept a complete request through every form that names a kind", () => {
