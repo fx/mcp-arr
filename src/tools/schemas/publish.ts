@@ -112,17 +112,28 @@ function describeBranch(node: JsonSchema): string {
   return declared.length === 0 ? "no properties" : declared.join(", ");
 }
 
+/** Whether a node is any string at all, with nothing but a description beside its type. */
+function isPlainString(node: JsonSchema): boolean {
+  return (
+    node.type === "string" &&
+    Object.keys(node).every((keyword) => keyword === "type" || keyword === "description")
+  );
+}
+
 /**
  * One published node for a property several variants declare differently.
  *
  * String choices collapse into a single `enum` so the accepted set reads as one
  * list — which is also what makes a discriminator's complete value set
- * discoverable at the root. Anything else is published as a nested `anyOf`,
- * because a host never inspects a combinator below the root and every shape any
- * variant accepts has to remain admissible. There is no first-branch-wins here:
- * dropping a shape would publish a schema that refuses a call the tool accepts.
+ * discoverable at the root. Plain strings that differ only in what they are
+ * described as collapse into one string, but only where every variant's line
+ * names its own description, so none is lost. Anything else is published as a
+ * nested `anyOf`, because a host never inspects a combinator below the root and
+ * every shape any variant accepts has to remain admissible. There is no
+ * first-branch-wins here: dropping a shape would publish a schema that refuses
+ * a call the tool accepts.
  */
-function mergeProperty(shapes: readonly JsonSchema[]): JsonSchema {
+function mergeProperty(shapes: readonly JsonSchema[], describeTypes: boolean): JsonSchema {
   const first = shapes[0];
   if (first === undefined) {
     throw new Error("A published property must have at least one variant shape");
@@ -156,6 +167,9 @@ function mergeProperty(shapes: readonly JsonSchema[]): JsonSchema {
       ...(description === undefined ? {} : { description }),
     };
   }
+  if (describeTypes && shapes.every(isPlainString)) {
+    return { type: "string" };
+  }
   // Published verbatim, so each alternative keeps its own annotations; there is
   // nothing to carry across.
   return { anyOf: [...shapes] };
@@ -172,7 +186,11 @@ interface DistinctShapes {
   readonly keys: Set<string>;
 }
 
-function mergeBranches(branches: readonly JsonSchema[]): MergedRoot {
+/**
+ * The variants as one object: every property any of them declares, each
+ * published as {@link mergeProperty} merges its distinct shapes.
+ */
+function mergeBranches(branches: readonly JsonSchema[], describeTypes: boolean): MergedRoot {
   const distinct = new Map<string, DistinctShapes>();
   for (const branch of branches) {
     for (const [name, declared] of Object.entries(propertiesOf(branch))) {
@@ -197,7 +215,7 @@ function mergeBranches(branches: readonly JsonSchema[]): MergedRoot {
 
   const properties: Record<string, JsonSchema> = {};
   for (const [name, known] of distinct) {
-    properties[name] = mergeProperty(known.shapes);
+    properties[name] = mergeProperty(known.shapes, describeTypes);
   }
 
   // The intersection, so the published root never refuses a call some variant
@@ -273,7 +291,9 @@ function referenceKindOf(node: JsonSchema): ReferenceKind | undefined {
  * no annotation; one that accepts less has to say so, or the narrowing would be
  * discoverable only by triggering a validation error. Fixed values and value
  * sets are named outright, and a reference-typed argument names the kind of
- * reference it takes. An alternative type names its description or primitive type.
+ * reference it takes. With `describeType`, any other narrowing is named by its
+ * description or primitive type, which is the only place a description survives
+ * once {@link mergeProperty} has collapsed the strings that differ by it.
  *
  * The root's shape arrives already serialized, because it is the same shape for
  * every variant that declares the property and only the variant's own side of
@@ -296,7 +316,7 @@ function describeArgument(
   if (kind !== undefined) {
     return `${name}=${kind} ${branchNode.type === "array" ? "references" : "reference"}`;
   }
-  // Mixed-type properties need the alternative on each form as well.
+  // The root may publish several types, or one string for several forms.
   if (describeType) {
     const label = branchNode.description ?? branchNode.type;
     if (typeof label === "string") return `${name} (${label})`;
@@ -342,7 +362,7 @@ function describeVariants(
   branches: readonly JsonSchema[],
   merged: MergedRoot,
   discriminator: string | undefined,
-  options: VariantDocumentation,
+  options: VariantOptions,
 ): string {
   // One serialization of each published shape for the whole union: every
   // variant compares its own node against the same root node, so serializing
@@ -698,10 +718,19 @@ export function objectInput<TSchema extends z.ZodType>(object: TSchema): TSchema
   }) as TSchema;
 }
 
-interface VariantDocumentation {
+interface VariantOptions {
   readonly header?: string;
-  /** Name each narrower type beside the argument that takes it. */
+  /**
+   * Name each narrower type beside the argument that takes it, and publish
+   * strings that differ only by description as one.
+   */
   readonly describeTypes?: boolean;
+  /**
+   * One message to refuse an input with in place of the union's own issues, or
+   * `undefined` to keep them. Asked only once the union has refused the input,
+   * so it can reword a refusal but never cause one.
+   */
+  readonly refusal?: (input: unknown) => string | undefined;
 }
 
 /**
@@ -716,7 +745,8 @@ interface VariantDocumentation {
  *
  * So the variants are merged into one object. Its properties are the union of
  * every variant's, a property several variants shape differently keeps every
- * shape (as one `enum` where they are all string choices, otherwise as a nested
+ * shape (as one `enum` where they are all string choices, as one string where
+ * they differ only by a description the prose names, otherwise as a nested
  * `anyOf`, which a host never inspects), and its `required` list is the
  * intersection, so the published root refuses no call the tool accepts. What
  * merging discards — which arguments belong to which variant, and which values
@@ -727,21 +757,24 @@ interface VariantDocumentation {
  * takeLengthBounds} gives, and restated in the same description.
  *
  * The published schema is therefore deliberately looser than what validates,
- * and that prose is what closes the gap. Validation itself is untouched: the
+ * and that prose is what closes the gap. Merging never makes it narrower; only
+ * a variant that publishes less than it accepts, as a `media` title id does,
+ * can. Validation itself is untouched: the
  * wrapper still parses by handing the caller's object to the union and
  * re-raising the union's own finalized issues, and the server SDK validates an
  * incoming call against this Zod schema rather than against the JSON Schema it
- * publishes. Only the metadata payload changes, so every accepted input, every
- * parsed result, and every rejection message is exactly what it was before.
+ * publishes. Every accepted input and every parsed result is therefore exactly
+ * the union's own, and so is every rejection message unless the caller's
+ * {@link VariantOptions.refusal} replaces it.
  */
 export function variantUnion<TSchema extends z.ZodType>(
   union: TSchema,
-  options: VariantDocumentation = {},
+  options: VariantOptions = {},
 ): TSchema {
   const { converted, bounds } = convertForPublication(union);
 
   const branches = collectBranches(converted, []);
-  const merged = mergeBranches(branches);
+  const merged = mergeBranches(branches, options.describeTypes === true);
   const discriminator = inferDiscriminator(branches, merged);
 
   const published = z
@@ -750,6 +783,11 @@ export function variantUnion<TSchema extends z.ZodType>(
       const parsed = union.safeParse(context.value);
       if (parsed.success) {
         context.value = parsed.data as Record<string, unknown>;
+        return;
+      }
+      const refusal = options.refusal?.(context.value);
+      if (refusal !== undefined) {
+        context.issues.push({ code: "custom", message: refusal, input: context.value });
         return;
       }
       // Each issue is already finalized, message included, so re-raising it
