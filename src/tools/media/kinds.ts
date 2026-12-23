@@ -90,6 +90,8 @@ export interface KindIdInput<TId extends TitleId = TitleId> {
   readonly schema: z.ZodType<TId>;
   /** The form this kind needs, in the words the listing and a refusal share. */
   readonly form: string;
+  /** A made-up id in that form, which stands in for a refused one while the rest is checked. */
+  readonly example: TId;
 }
 
 /**
@@ -102,6 +104,7 @@ export interface KindIdInput<TId extends TitleId = TitleId> {
 const digitsForm = "digits, no leading zero";
 const titleIdInput: KindIdInput<number> = {
   form: digitsForm,
+  example: 1,
   schema: z
     .union([
       titleIdSchema,
@@ -118,6 +121,7 @@ const titleIdInput: KindIdInput<number> = {
 const musicBrainzForm = "lowercase MusicBrainz UUID";
 const musicBrainzIdInput: KindIdInput<string> = {
   form: musicBrainzForm,
+  example: "00000000-0000-4000-8000-000000000000",
   schema: musicBrainzIdSchema.meta({ description: musicBrainzForm, pattern: undefined }),
 };
 

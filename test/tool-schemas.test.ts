@@ -1090,12 +1090,14 @@ describe("published variant merge", () => {
     });
   });
 
-  it("asks for a refusal only once the union has refused, and keeps its issues without one", () => {
+  it("asks for a refusal only once the union has refused, and reports what else is wrong", () => {
     const asked: unknown[] = [];
     const reworded = variantUnion(describedStrings(), {
       refusal: (input) => {
         asked.push(input);
-        return (input as { target?: unknown }).target === 1 ? "target takes text" : undefined;
+        return (input as { target?: unknown }).target === 1
+          ? { message: "target takes text", corrected: { ...(input as object), target: "x" } }
+          : undefined;
       },
     });
 
@@ -1107,11 +1109,16 @@ describe("published variant merge", () => {
       { code: "custom", message: "target takes text", path: [] },
     ]);
 
+    // Without a refusal the union's own issues stand; with one, they follow it.
     const other = { kind: "near", target: "x", extra: true };
-    expect(reworded.safeParse(other).error?.issues).toEqual(
-      describedStrings().safeParse(other).error?.issues,
-    );
-    expect(asked).toHaveLength(2);
+    const own = describedStrings().safeParse(other).error?.issues ?? [];
+    expect(own.length).toBeGreaterThan(0);
+    expect(reworded.safeParse(other).error?.issues).toEqual(own);
+    expect(reworded.safeParse({ ...other, target: 1 }).error?.issues).toEqual([
+      { code: "custom", message: "target takes text", path: [] },
+      ...own,
+    ]);
+    expect(asked).toHaveLength(3);
   });
 
   it("names the offending variant when one is not a closed object", () => {

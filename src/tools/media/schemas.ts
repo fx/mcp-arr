@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isRecord } from "../schemas/json-schema.js";
-import { objectInput, variantUnion } from "../schemas/publish.js";
+import { objectInput, type Refusal, variantUnion } from "../schemas/publish.js";
 import { mediaErrorSchema } from "./errors.js";
 import {
   kindProfiles,
@@ -177,16 +177,20 @@ export const addVariants = {
 } as const satisfies KindVariants;
 
 /**
- * What a call whose id does not fit its declared kind is told, in place of the
- * union's own issues, which name no kind and at worst say only that the input
- * is invalid. Never the value itself.
+ * What a call whose id does not fit its declared kind is told about the id, in
+ * place of the union's own wording, which names no kind and at worst says only
+ * that the input is invalid. Never the value itself.
  */
-function idRefusal(input: unknown): string | undefined {
+function idRefusal(input: unknown): Refusal | undefined {
   if (!isRecord(input)) return undefined;
   const kind = titleKindSchema.safeParse(input.kind);
   if (!kind.success) return undefined;
-  const { schema, form } = kindProfiles[kind.data].identity.input;
-  return schema.safeParse(input.id).success ? undefined : `kind=${kind.data} needs id (${form})`;
+  const { schema, form, example } = kindProfiles[kind.data].identity.input;
+  if (schema.safeParse(input.id).success) return undefined;
+  return {
+    message: `kind=${kind.data} needs id (${form})`,
+    corrected: { ...input, id: example },
+  };
 }
 
 // Each line states one complete input. Keep that instruction short in the

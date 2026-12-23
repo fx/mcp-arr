@@ -397,6 +397,8 @@ describe("media_fix replacing a download", () => {
   });
 
   it("replaces once between an integer id and the same id as a string", async () => {
+    // Parsed first, because the handler receives what validation returns, as it
+    // does from the server.
     const forms = [100_001, "100001"].map((id) => fixInputSchema.parse({ kind: "series", id }));
 
     instances.state("sonarr").queue = [failedRow(502, "one")];

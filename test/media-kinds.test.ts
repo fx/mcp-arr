@@ -658,6 +658,42 @@ describe("published kinds", () => {
     }
   });
 
+  it("report a second fault beside an id that does not fit, and never the refused id", () => {
+    const refusal = "kind=series needs id (digits, no leading zero)";
+    const refused = "0987654321";
+    const messages = (tool: string, input: unknown) =>
+      mediaToolDefinitions
+        .find((definition) => definition.name === tool)
+        ?.inputSchema.safeParse(input)
+        .error?.issues.map((issue) => issue.message) ?? [];
+
+    expect(messages("media_add", { kind: "series", id: refused, episodes: "invalid" })).toEqual([
+      refusal,
+      'Invalid option: expected one of "all"|"future"',
+    ]);
+
+    for (const tool of mediaToolDefinitions) {
+      if (tool.name === "media_find") continue;
+      const request = { kind: "series", id: refused, unexpected: true };
+      const reported = messages(tool.name, request);
+      expect(reported[0], tool.name).toBe(refusal);
+      // Whatever the union says of the same request with a fitting id.
+      expect(reported.slice(1), tool.name).toEqual(messages(tool.name, { ...request, id: 1 }));
+      expect(reported.length, tool.name).toBeGreaterThan(1);
+      expect(reported.join(), tool.name).not.toMatch(/"kind"|"id"/u);
+      expect(JSON.stringify(tool.inputSchema.safeParse(request).error), tool.name).not.toContain(
+        refused,
+      );
+    }
+  });
+
+  it("use an example id that fits its kind's strict form", () => {
+    for (const kind of titleKinds) {
+      const { schema, input } = kindProfiles[kind].identity;
+      expect(schema.safeParse(input.example).success, kind).toBe(true);
+    }
+  });
+
   it("accept a complete request through every form that names a kind", () => {
     // A form no complete request satisfies would publish its kind and refuse it.
     for (const [name, forms] of Object.entries(formsByTool)) {

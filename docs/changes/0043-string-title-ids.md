@@ -30,9 +30,9 @@ Skipping or weakening any of these rules to land the PR MUST be treated as a bug
 
 Additionally:
 
-- Over stdio, the published `id` of all five tools MUST be exactly `{"type":"string"}`, and each kind's form MUST appear on its variant line.
+- Over stdio, the published `id` of all five tools MUST be exactly `{"type":"string"}`, and every variant line of each MUST be asserted in full.
 - Every accepted and refused form MUST be tested for every tool and kind, with an integer and its digits parsing to equal input.
-- Over stdio, a wrong form MUST be refused by all five tools with the form named and no upstream request sent.
+- Over stdio, a wrong form MUST be refused by all five tools with the form named and no upstream request sent. A second fault in the same call MUST be reported beside it, and the refused id MUST NOT appear.
 - An integer call and a string call for one title MUST be shown to share one claim in `media_fix`.
 - Existing tests that send integer ids MUST pass with their inputs unedited.
 - The `media` listing MUST be re-measured over stdio with `media_remove` published and its ceiling lowered to the measurement plus a margin smaller than the smallest `media` tool. The `arr` listing MUST be byte-identical.
@@ -47,7 +47,7 @@ Additionally:
 
 - **Two schemas per kind.** A kind's identity keeps its strict schema, which parses ids read from upstream, and gains the schema a caller's `id` is validated with, beside the words for its form. The movie and series input parses an integer or canonical digits to the same number, so everything after validation, locks and claims included, sees what it always did.
 - **One published string.** The publication generator now collapses strings that differ only by description into one, but only for a union that names each description on its variant lines. The `arr` unions do not, so nothing they publish changes.
-- **A reworded refusal.** The generator takes an optional hook, asked only after the union has refused an input. The `media` hook answers when `kind` is declared and `id` is missing or does not fit it; every other refusal keeps its wording. The message never repeats the value.
+- **A reworded refusal.** The generator takes an optional hook, asked only after the union has refused an input. The `media` hook answers when `kind` is declared and `id` is missing or does not fit it, with a message and the same input carrying a made-up id that fits. The message is raised first, followed by whatever the union still refuses in that corrected input, so a second fault is reported in the same answer. Every other refusal keeps its wording. The refused id is never repeated.
 
 The `media` listing went from 12,682 to **12,109 bytes** over stdio with removal enabled, including the response newline: each published `id` is 157 bytes smaller, and the longer form names add 212 bytes of documentation. The ceiling is 12,150 bytes; the smallest tool is 1,554 bytes. The `arr` listing is byte-identical at 63,638 bytes.
 
@@ -60,7 +60,7 @@ The `media` listing went from 12,682 to **12,109 bytes** over stdio with removal
   - **Why:** [0042](./0042-music-media-kinds.md) rejected string ids for every kind as a breaking change. Keeping validation lenient removes that objection, and results still carry integers for movies and series, which a caller may pass back as they came.
   - **Alternatives considered:** Refusing integers, rejected because it breaks existing callers for no gain.
 - **Decision:** Accept only canonical digits.
-  - **Why:** One title has one string form, and `"0123"` or `"1e3"` is more likely a mistake than an id.
+  - **Why:** One title has one string form, and `"0123"` or `"1e3"` is more likely a mistake than an id. As an integer, the digits name at most 9007199254740991 (2^53 − 1, the largest safe integer); the published form and the refusal leave that bound out, since it is far above any id either source issues.
   - **Alternatives considered:** General numeric coercion, rejected because it also accepts blanks, signs, and exponents.
 
 ### Non-Goals

@@ -718,6 +718,13 @@ export function objectInput<TSchema extends z.ZodType>(object: TSchema): TSchema
   }) as TSchema;
 }
 
+/** One fault of a refused input, worded by the tool rather than by the union. */
+export interface Refusal {
+  readonly message: string;
+  /** The same input with that fault repaired, so what else is wrong is still reported. */
+  readonly corrected: unknown;
+}
+
 interface VariantOptions {
   readonly header?: string;
   /**
@@ -726,11 +733,12 @@ interface VariantOptions {
    */
   readonly describeTypes?: boolean;
   /**
-   * One message to refuse an input with in place of the union's own issues, or
-   * `undefined` to keep them. Asked only once the union has refused the input,
-   * so it can reword a refusal but never cause one.
+   * The fault to word in place of the union, or `undefined` to keep the union's
+   * own issues. The issues the union still raises for the corrected input
+   * follow the message. Asked only once the union has refused the input, so it
+   * can reword a refusal but never cause one.
    */
-  readonly refusal?: (input: unknown) => string | undefined;
+  readonly refusal?: (input: unknown) => Refusal | undefined;
 }
 
 /**
@@ -759,13 +767,12 @@ interface VariantOptions {
  * The published schema is therefore deliberately looser than what validates,
  * and that prose is what closes the gap. Merging never makes it narrower; only
  * a variant that publishes less than it accepts, as a `media` title id does,
- * can. Validation itself is untouched: the
- * wrapper still parses by handing the caller's object to the union and
- * re-raising the union's own finalized issues, and the server SDK validates an
- * incoming call against this Zod schema rather than against the JSON Schema it
- * publishes. Every accepted input and every parsed result is therefore exactly
- * the union's own, and so is every rejection message unless the caller's
- * {@link VariantOptions.refusal} replaces it.
+ * can. Validation itself is untouched: the wrapper still parses by handing the
+ * caller's object to the union and re-raising the union's own finalized issues,
+ * and the server SDK validates an incoming call against this Zod schema rather
+ * than against the JSON Schema it publishes. Every accepted input and every
+ * parsed result is therefore exactly the union's own, and so is every rejection
+ * message except for the one fault {@link VariantOptions.refusal} words.
  */
 export function variantUnion<TSchema extends z.ZodType>(
   union: TSchema,
@@ -787,13 +794,14 @@ export function variantUnion<TSchema extends z.ZodType>(
       }
       const refusal = options.refusal?.(context.value);
       if (refusal !== undefined) {
-        context.issues.push({ code: "custom", message: refusal, input: context.value });
-        return;
+        context.issues.push({ code: "custom", message: refusal.message, input: context.value });
       }
+      const remaining =
+        refusal === undefined ? parsed.error : union.safeParse(refusal.corrected).error;
       // Each issue is already finalized, message included, so re-raising it
       // reproduces the union's own wording; only the raw-issue input field has
       // to be restored.
-      for (const issue of parsed.error.issues) {
+      for (const issue of remaining?.issues ?? []) {
         context.issues.push({ input: context.value, ...issue } as z.core.$ZodRawIssue);
       }
     })

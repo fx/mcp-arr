@@ -210,24 +210,44 @@ describe("media toolset over stdio", () => {
       expect(properties.kind?.enum).toEqual(["movie", "series", "artist", "album"]);
       if (tool.name === "media_find") continue;
       // One type for every kind, so a host that holds a call to the published
-      // schema can write either form; which kind takes which is in the lines.
+      // schema can write either form; which kind takes which is in the lines below.
       expect(properties.id, tool.name).toEqual({ type: "string" });
-      expect(tool.inputSchema?.description).toContain("id (digits, no leading zero)");
-      expect(tool.inputSchema?.description).toContain("id (lowercase MusicBrainz UUID)");
     }
-    const statusTool = tools.find((tool) => tool.name === "media_status");
-    expect(statusTool?.inputSchema?.description).toContain(
-      "- no arguments\n- kind=movie|series: id (digits, no leading zero)\n- kind=artist|album: id (lowercase MusicBrainz UUID)",
-    );
-    const searchAgain = tools.find((tool) => tool.name === "media_search_again");
-    expect(searchAgain?.inputSchema?.description).toContain(
-      "- kind=movie, id (digits, no leading zero)\n- kind=series, id (digits, no leading zero); optional season\n- kind=series, id (digits, no leading zero), season, episode\n" +
-        "- kind=artist, id (lowercase MusicBrainz UUID)\n- kind=album, id (lowercase MusicBrainz UUID)",
-    );
-    const add = tools.find((tool) => tool.name === "media_add");
-    expect(add?.inputSchema?.description).toContain(
-      "- kind=artist: id (lowercase MusicBrainz UUID); optional albums\n- kind=album: id (lowercase MusicBrainz UUID)",
-    );
+    // Every line in full, so a form published against the wrong kind fails.
+    expect(
+      Object.fromEntries(
+        tools
+          .filter((tool) => tool.name !== "media_find")
+          .map((tool) => [tool.name, String(tool.inputSchema?.description).split("\n").slice(1)]),
+      ),
+    ).toEqual({
+      media_add: [
+        "- kind=movie: id (digits, no leading zero); optional resolution",
+        "- kind=series: id (digits, no leading zero); optional resolution, episodes",
+        "- kind=artist: id (lowercase MusicBrainz UUID); optional albums",
+        "- kind=album: id (lowercase MusicBrainz UUID)",
+      ],
+      media_status: [
+        "- no arguments",
+        "- kind=movie|series: id (digits, no leading zero)",
+        "- kind=artist|album: id (lowercase MusicBrainz UUID)",
+      ],
+      media_fix: [
+        "- kind=movie|series: id (digits, no leading zero)",
+        "- kind=artist|album: id (lowercase MusicBrainz UUID)",
+      ],
+      media_search_again: [
+        "- kind=movie, id (digits, no leading zero)",
+        "- kind=series, id (digits, no leading zero); optional season",
+        "- kind=series, id (digits, no leading zero), season, episode",
+        "- kind=artist, id (lowercase MusicBrainz UUID)",
+        "- kind=album, id (lowercase MusicBrainz UUID)",
+      ],
+      media_remove: [
+        "- kind=movie|series: id (digits, no leading zero); optional delete_files",
+        "- kind=artist|album: id (lowercase MusicBrainz UUID); optional delete_files",
+      ],
+    });
     const annotations = Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]));
     expect(annotations.media_status).toEqual({
       readOnlyHint: true,
