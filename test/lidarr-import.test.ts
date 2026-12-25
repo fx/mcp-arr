@@ -3905,6 +3905,23 @@ describe("Lidarr album import", () => {
     },
   );
 
+  it.each([
+    ["missing", undefined],
+    ["null", null],
+    ["one rejection", [{ reason: "Example rejection", type: "permanent" }]],
+  ])(
+    "imports a selected album on the reprocess's empty lists when only a later scan's are %s",
+    async (_case, rejections) => {
+      const files = [row(1), row(2)];
+      const target = stub(byDownload({ "example-download-1": files }));
+      const scanned = await inspectDownload(target, 501);
+      files[1] = { ...row(2), rejections };
+
+      expect(onlyOutcome(await importAll(target, references(scanned))).status).toBe("ok");
+      expect(target.commands).toHaveLength(1);
+    },
+  );
+
   it("refuses the same file named through two inspections", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1)] }));
     const [first] = (await inspectDownload(target, 501)).candidates;

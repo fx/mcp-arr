@@ -264,6 +264,32 @@ describe.each(applications)("a %s row that does not state its rejections", (appl
   });
 });
 
+describe.each(applications)("a %s import its caller selected", (application) => {
+  it.each([
+    ...unstated,
+    ["one rejection", [{ reason: "Example rejection", type: "permanent" }]],
+  ] as const)(
+    "rests on the reprocess's empty list when only a later scan's rejections are %s",
+    async (_case, rejections) => {
+      const candidate = await inspected(application);
+      expect(candidate.decision.importable).toBe(true);
+      let later = 0;
+      scanned = (row) => {
+        later += 1;
+        return { ...row, rejections };
+      };
+
+      expect((await execute(application, candidate.reference)).error).toBeUndefined();
+      expect(later).toBeGreaterThan(0);
+      expect(imported()).toEqual([[expect.objectContaining({ path: file[application] })]]);
+
+      // Nobody selected the file here, so the scan has to accept it as well.
+      expect(await fix(application)).toEqual([{ action: "none", reason: downloadReasons.refused }]);
+      expect(imported()).toHaveLength(1);
+    },
+  );
+});
+
 describe.each(applications)("a %s mount that does not state its free space", (application) => {
   const parent = { path: "/media", freeSpace: 1e12, totalSpace: 2e12 };
   const nested = { ...parent, path: "/media/example" };

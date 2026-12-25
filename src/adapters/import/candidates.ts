@@ -510,7 +510,7 @@ function rejectionType(value: string | null | undefined): ImportRejectionType {
  * A row that states no list is not a row with no rejections: Sonarr
  * 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079 write the list on
  * every scan and reprocess row, empty where there is nothing to reject. That
- * is a rejection of its own, so the file is importable nowhere.
+ * is a rejection of its own, so a candidate read from the row is not importable.
  */
 function candidateRejections(
   context: ImportScanContext,
