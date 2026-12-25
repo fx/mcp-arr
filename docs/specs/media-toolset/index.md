@@ -272,7 +272,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 #### Scenario: Overview with a stuck download
 
-- **GIVEN** one download is progressing and another failed in the download client
+- **GIVEN** one download is progressing and another failed in the download client while the application still tracked it as downloading
 - **WHEN** a caller asks for the overview
 - **THEN** the first is reported `downloading` with its percentage, and the second is reported `stuck` with its reason and the remedy `replace`
 
@@ -308,7 +308,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 #### Scenario: Replace a failed download
 
-- **GIVEN** a series episode's download failed in the download client
+- **GIVEN** a series episode's download failed in the download client while the application still tracked it as downloading
 - **WHEN** a caller fixes that series
 - **THEN** the release is blocklisted, the failed download and its data are removed from the client, a replacement search is left to the application, and the result reports `replaced`
 
@@ -396,28 +396,37 @@ Kind selects the application: movies go to Radarr, series to Sonarr, and artists
 
 ### Download States
 
-The five states are this toolset's own vocabulary over the applications' queue evidence. The mapping is:
+The five states are this toolset's own vocabulary over the applications' queue evidence. The first line that matches decides. Unless the client is unavailable, an import's tracked state comes before the client's status, because the applications keep it while that status goes on changing. The mapping is:
 
 | Upstream evidence | State |
 |---|---|
+| An import this process started for it has not been seen to finish | `importing` |
+| A replacement this process sent for it went unanswered | `stuck` |
 | Delayed or fallback pending release | `waiting` |
+| Client unavailable | `stuck` |
+| Tracked as import blocked or import failed, or as pending import with a warning or error | `stuck` |
+| Failed in the client, and either its tracked state is missing or unreadable, or it is tracked as pending import and its tracked status is missing or unreadable | `stuck` |
+| Tracked as pending import, importing, or imported, or completed in the client with no tracked state | `importing` |
+| Failed in the client, or tracked as failed or failed pending | `stuck` |
 | Queued or paused in the client | `queued` |
-| Downloading with no warning or error | `downloading` |
-| Downloaded and importing, or pending import with no warning | `importing` |
-| An import this process started for it is still queued or running | `importing` |
-| Failed, failed pending, import blocked, import failed, client unavailable, or a client warning such as a stalled download | `stuck` |
-| Evidence that is missing, unreadable, or not named above, where it leaves the state open | `stuck` |
+| A warning from the client, or a warning or error on the tracked download, such as a stalled download | `stuck` |
+| Downloading in the client, and tracked as downloading or with no tracked state | `downloading` |
+| Anything else, such as evidence that is missing or unreadable | `stuck` |
 
-And the remedy for a `stuck` download:
+The first two lines settle the whole download. Otherwise, a download listed in several queue rows takes the most pressing state among them: `stuck`, then `importing`, `downloading`, `queued`, and `waiting`.
+
+The remedy for a `stuck` download is `none` while a replacement this process sent for it is unanswered, because it is already being fixed. Otherwise the first line below that matches any of its stuck rows decides. Each line names the line of the state table that decided the row: "failed" is "Failed in the client, or tracked as failed or failed pending", and "stalled" is the warning or error line where the application tracks the download as downloading and the client's status is known.
 
 | Stuck because | Remedy |
 |---|---|
-| The download failed, or the client reports a problem while the application still tracks it as downloading | `replace` |
-| The download failed or stalled, but the queue does not say which download it is | `none`, with the reason |
-| The queue does not say enough to tell what is wrong: a client warning with no readable tracked state, or, for an album, a failure that may be a blocked import | `none`, with the reason |
-| Import blocked, a scan finds every file importable with no correction, and the library's records show no file for any movie, episode, or track the files map to — for an album, into its selected release and as its whole album group | `import` |
-| Import blocked or failed for any other reason, including that the library already has a file for a mapped movie, episode, or track or its records cannot say | `none`, with the reason |
 | The download client is unavailable | `none`, because no change can reach the client |
+| The download failed or stalled, but the queue does not say which download it is | `none`, with the reason |
+| The download failed or stalled | `replace` |
+| The queue does not say enough to tell what is wrong: the warning or error line where the download is not stalled, the line for a failure in the client beside missing or unreadable evidence, or the last line | `none`, with the reason |
+| Import failed | `none`, with the reason |
+| Import blocked, or pending with a warning or error, but the queue does not say which download it is | `none`, with the reason |
+| Import blocked, or pending with a warning or error, a scan finds every file importable with no correction, and the library's records show no file for any movie, episode, or track the files map to — for an album, into its selected release and as its whole album group | `import` |
+| Import blocked, or pending with a warning or error, for any other reason, including that the library already has a file for a mapped movie, episode, or track or its records cannot say | `none`, with the reason |
 
 What the queue leaves out is not read as a "no". Another download whose rows do not rule out an import into the same movie, episode, or album holds an `import` back, and a queue row that belongs to a download without saying which does not show that a replaced or imported download has left the queue.
 

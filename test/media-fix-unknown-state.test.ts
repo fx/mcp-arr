@@ -119,10 +119,10 @@ const unread = [
 ] as const;
 
 describe.each(applications)(
-  "media_fix on a warning that does not say what is wrong (%s)",
+  "media_fix on a warning or failure that does not say what is wrong (%s)",
   (application) => {
     it.each(unread)("replaces nothing while the tracked state is %s", async (_case, value) => {
-      for (const status of ["warning", "downloading", undefined]) {
+      for (const status of ["warning", "downloading", "failed", undefined]) {
         instances.state(application).queue = [
           row(application, { ...stalled, status, trackedDownloadState: value }),
         ];
@@ -166,6 +166,70 @@ describe.each(applications)(
 );
 
 describe.each(applications)(
+  "media_fix on a download whose client reports a failure (%s)",
+  (application) => {
+    it.each(["importPending", "importing", "imported"])(
+      "leaves it alone while its tracked state is %s",
+      async (trackedDownloadState) => {
+        instances.state(application).queue = [
+          row(application, { ...failed, trackedDownloadState, trackedDownloadStatus: "ok" }),
+        ];
+        expect((await status(application)).downloads).toMatchObject([{ state: "importing" }]);
+        expect((await fix(application)).downloads).toEqual([]);
+        expect(writes()).toEqual([]);
+      },
+    );
+
+    it.each([null, "somethingNew"])(
+      "replaces nothing while its import is pending with tracked status %s",
+      async (trackedDownloadStatus) => {
+        instances.state(application).queue = [
+          row(application, {
+            ...failed,
+            trackedDownloadState: "importPending",
+            trackedDownloadStatus,
+          }),
+        ];
+        expect((await fix(application)).downloads).toMatchObject([
+          { action: "none", reason: downloadReasons.unrecognized },
+        ]);
+        expect(writes()).toEqual([]);
+      },
+    );
+
+    it.each(["importBlocked", "importPending"])(
+      "judges its files when its import is blocked (%s)",
+      async (trackedDownloadState) => {
+        const files = instances.state(application).manualimport;
+        instances.state(application).queue = [
+          row(application, { ...failed, trackedDownloadState }),
+        ];
+        instances.state(application).manualimport = [];
+        expect((await fix(application)).downloads).toMatchObject([
+          { action: "none", reason: downloadReasons.noFiles },
+        ]);
+        expect(writes()).toEqual([]);
+
+        instances.state(application).manualimport = files;
+        expect((await fix(application)).downloads).toMatchObject([{ action: "import_started" }]);
+        expect(writes()).toEqual(["POST command"]);
+      },
+    );
+
+    it.each(["failed", "failedPending", "downloading"])(
+      "still replaces it when its tracked state is %s",
+      async (trackedDownloadState) => {
+        instances.state(application).queue = [
+          row(application, { ...failed, trackedDownloadState }),
+        ];
+        expect((await fix(application)).downloads).toMatchObject([{ action: "replaced" }]);
+        expect(writes()).toEqual([`DELETE queue/${setups[application].row}`]);
+      },
+    );
+  },
+);
+
+describe.each(applications)(
   "media_fix beside a download that may be importing (%s)",
   (application) => {
     const other = { id: 950, downloadId: "another-release", trackedDownloadStatus: "ok" };
@@ -183,8 +247,7 @@ describe.each(applications)(
         action: "none",
         reason: downloadReasons.targetImporting,
       });
-      // A failure its client reports is still the other download's own to fix.
-      expect(writes()).toEqual(fields.status === "failed" ? ["DELETE queue/950"] : []);
+      expect(writes()).toEqual([]);
     }
 
     it.each(unread)(
@@ -192,14 +255,14 @@ describe.each(applications)(
       async (_case, value) => {
         // The client's status does not say: the application keeps a tracked
         // state while that status goes on changing.
-        for (const status of ["completed", "paused", "somethingNew", undefined]) {
+        for (const status of ["completed", "paused", "failed", "somethingNew", undefined]) {
           await refuses({ status, trackedDownloadState: value });
         }
       },
     );
 
     it("imports nothing while the other is importing, whatever its client says", async () => {
-      for (const status of ["completed", "paused", "warning"]) {
+      for (const status of ["completed", "paused", "warning", "failed"]) {
         await refuses({ status, trackedDownloadState: "importing" });
       }
     });
