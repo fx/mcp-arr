@@ -421,9 +421,10 @@ export async function readQualityProfiles(
  * id of zero is left out of the answer, and zero means the same. For a term
  * naming an identifier, `SkyHookProxy` asks Sonarr's and Radarr's own library
  * first (`FindByTvdbId`, `FindByTmdbId`), so a title they hold comes back with
- * its id. A null or negative id is one none of them writes, and says nothing.
- * Where the lookup is all that answers, it is refused; an application whose
- * library is asked for the title itself is decided by that read instead.
+ * its id. A null or negative id is one none of them writes, and says nothing,
+ * and neither do several rows of one title that disagree about it. Where the
+ * lookup is all that answers, either is refused; an application whose library
+ * is asked for the title itself is decided by that read instead.
  */
 export async function readLookupCandidate(
   client: UpstreamClient,
@@ -438,18 +439,20 @@ export async function readLookupCandidate(
   // A MusicBrainz id is compared in its canonical form, so one the source
   // writes in another case, or padded, is still the one asked for; an integer
   // id is compared as it is.
-  const match = results.find((result) => {
+  const matches = results.filter((result) => {
     const found = result[lookup.metadataIdField];
     return typeof found === "string"
       ? canonicalMetadataId(found) === canonicalMetadataId(metadataId)
       : found === metadataId;
   });
+  const [match] = matches;
   if (match === undefined) {
     return undefined;
   }
+  const held = match.id ?? 0;
   if (
-    (match.id === null || (match.id !== undefined && match.id < 0)) &&
-    mediaApplicationProfiles[application].findTitle === undefined
+    mediaApplicationProfiles[application].findTitle === undefined &&
+    (held < 0 || matches.some(({ id = 0 }) => id !== held))
   ) {
     throw new UpstreamError("unexpected-response", { application, operation: route });
   }

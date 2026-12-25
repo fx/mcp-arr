@@ -1143,6 +1143,43 @@ describe("media_add over the id a lookup reports", () => {
   });
 
   it.each(kinds)(
+    "reads every row a lookup answers for one %s, not the first alone",
+    async (kind, application, id, defaults) => {
+      const route = application === "radarr" ? "movie/lookup" : "series/lookup";
+      const row = candidateOf(application, id);
+      const answer = (ids: readonly unknown[]) =>
+        instances.serve(
+          application,
+          route,
+          ids.map((held) => ({ ...row, id: held })),
+        );
+      for (const ids of [
+        [undefined, null],
+        [0, -1],
+        [undefined, 77],
+        [77, undefined],
+        [77, null],
+        [77, 78],
+        [-1, -1],
+      ]) {
+        answer(ids);
+        const { content } = await add({ kind, id }, defaults);
+        expect(
+          content.errors.map((error) => error.code),
+          JSON.stringify(ids),
+        ).toEqual(["unexpected_response"]);
+      }
+      answer([77, 77]);
+      expect((await add({ kind, id }, defaults)).content.outcome).toBe("already_in_library");
+      expect(instances.writes()).toEqual([]);
+
+      answer([undefined, 0]);
+      expect((await add({ kind, id }, defaults)).content.outcome).toBe("added");
+      expect(creates()).toHaveLength(1);
+    },
+  );
+
+  it.each(kinds)(
     "adds a %s whose id is absent or zero",
     async (kind, application, id, defaults) => {
       expect(candidateOf(application, id)).not.toHaveProperty("id");
@@ -1171,23 +1208,39 @@ describe("media_add over the id a lookup reports", () => {
   );
 
   it.each(kinds)(
-    "does not settle a lost create of a %s from an unreadable id",
+    "does not settle a lost create of a %s from a lookup that does not say it is held",
     async (kind, application, id, defaults) => {
-      const outcomes: (string | undefined)[] = [];
-      for (const unreadable of [undefined, null]) {
+      const route = application === "radarr" ? "movie/lookup" : "series/lookup";
+      const rereads = {
+        "no id": () => {
+          candidateOf(application, id).id = undefined;
+        },
+        "a null id": () => {
+          candidateOf(application, id).id = null;
+        },
+        "rows that disagree": () => {
+          const row = candidateOf(application, id);
+          instances.serve(application, route, [{ ...row, id: 77 }, row]);
+        },
+        "a failed read": () => instances.failRoute(application, route, 500),
+        "the title left out": () => instances.serve(application, route, []),
+      };
+      for (const [label, answerReread] of Object.entries(rereads)) {
         instances = await createMediaInstances();
-        // The create never took effect, its answer was lost, and the lookup
-        // read after it answers with this id.
+        // The create's answer was lost, and the lookup read after it answers so.
         instances.beforeCreate(() => {
-          candidateOf(application, id).id = unreadable;
+          answerReread();
           throw new TypeError("fetch failed");
         });
         const { content } = await add({ kind, id }, defaults);
-        expect(content.outcome).toBeUndefined();
-        expect(creates()).toHaveLength(1);
-        outcomes.push(content.errors[0]?.code);
+        expect(content.outcome, label).toBeUndefined();
+        expect(
+          content.errors.map((error) => error.code),
+          label,
+        ).toEqual(["unavailable_application"]);
+        expect(creates(), label).toHaveLength(1);
+        expect(instances.requests.at(-1), label).toMatchObject({ method: "GET", route });
       }
-      expect(outcomes).toEqual(["unavailable_application", "unavailable_application"]);
     },
   );
 });

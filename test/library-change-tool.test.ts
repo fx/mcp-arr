@@ -2910,6 +2910,40 @@ describe("arr_library_change add_media over the id a lookup reports", () => {
   );
 
   it.each(candidates)(
+    "refuses a $application add when the rows of its candidate disagree about the id",
+    async (subject) => {
+      const { application, route, title } = subject;
+      const args = { ...(await addArgs(subject)), mode: "apply" };
+      const row = (instances.body(application, route) as Record<string, unknown>[]).find(
+        (record) => record.title === title,
+      );
+      const answer = (ids: readonly unknown[]) =>
+        instances.replace(
+          application,
+          route,
+          ids.map((id) => ({ ...row, id })),
+        );
+      for (const ids of [
+        [undefined, null],
+        [undefined, 77],
+        [77, 78],
+      ]) {
+        answer(ids);
+        expect(errorCodes(await change(args)), JSON.stringify(ids)).toEqual([
+          "unexpected_response",
+        ]);
+      }
+      answer([77, 77]);
+      expect(errorCodes(await change(args))).toEqual(["conflict"]);
+      expect(writes(application)).toEqual([]);
+
+      answer([undefined, 0]);
+      expect((await change(args)).status).toBe("ok");
+      expect(writes(application)).toHaveLength(1);
+    },
+  );
+
+  it.each(candidates)(
     "adds a $application candidate whose id is absent or zero, whatever the row beside it says",
     async (subject) => {
       const { application, route, title } = subject;
