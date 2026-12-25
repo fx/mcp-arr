@@ -1451,11 +1451,15 @@ async function readFromSnapshot(
  * an ignore, so a failure or ignore event for the download is not its own. A
  * category change, a pending removal, and a pending blocklisting leave no
  * record this server can attribute to the download either.
+ *
+ * Neither does a forced grab. A pending release has not been sent to a download
+ * client yet, so its row names no download, while the grabbed event names the
+ * one the grab created: nothing ties the two, and another grab's event could
+ * pass for it. Only the row leaving the queue settles it.
  */
 const confirmingEvents: Partial<Record<QueueResolveIntent, readonly HistoryEventType[]>> = {
   ignore_tracking: ["download_ignored"],
   blocklist_and_remove: ["download_failed"],
-  force_pending_grab: ["grabbed", "release_grabbed"],
 };
 
 /**

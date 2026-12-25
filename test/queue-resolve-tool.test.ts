@@ -112,7 +112,8 @@ async function createInstance(application: Instance["application"] = "sonarr"): 
   const marked = (record: QueueRow): QueueRow => ({
     ...record,
     title: `${String(record.title)} ${canary}`,
-    downloadId: canary,
+    // A pending release is recorded without a download id, and keeps none.
+    ...(record.downloadId === undefined ? {} : { downloadId: canary }),
     outputPath: `/downloads/${canary}/payload`,
     errorMessage: `stalled at /downloads/${canary}`,
   });
@@ -755,6 +756,20 @@ describe("queue resolution apply mode", () => {
     expect(posted[0]?.route).toBe(`queue/grab/${String(pendingRelease)}`);
   });
 
+  it("settles a forced grab whose answer was lost once its row has left the queue", async () => {
+    const reference = await referenceFor(pendingRelease);
+    instance.deleteBehavior = "lose_after_applying";
+
+    const result = await run(resolveTool, {
+      intent: "force_pending_grab",
+      mode: "apply",
+      items: [reference],
+    });
+
+    expect(outcomeOf(result).items?.[0]?.status).toBe("ok");
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
+  });
+
   it("reports an unavailable application without sending anything", async () => {
     const reference = await referenceFor(blockedImport);
     instance.unreachable = true;
@@ -797,12 +812,17 @@ describe("a lost answer whose row is still queued in another state", async () =>
   ) {
     const id = args === grab ? pendingRelease : blockedImport;
     const reference = await referenceFor(id);
-    const { seriesId } = instance.rows.find((candidate) => candidate.id === id) as QueueRow;
+    const row = instance.rows.find((candidate) => candidate.id === id) as QueueRow;
+    const { seriesId, downloadId } = row;
     const ofSeries = (record: Record<string, unknown>) => ({ ...record, seriesId });
     instance.history = before.map(ofSeries);
     instance.deleteBehavior = "lose";
     instance.onLoss = () => {
-      changeRowAfterWrite(id, { status: "warning", trackedDownloadState: "importing" });
+      changeRowAfterWrite(id, {
+        status: "warning",
+        trackedDownloadState: "importing",
+        downloadId,
+      });
       instance.history = after.map(ofSeries);
     };
     const result = await run(resolveTool, { ...args, mode: "apply", items: [reference] });
@@ -814,7 +834,6 @@ describe("a lost answer whose row is still queued in another state", async () =>
   const confirming = [
     [ignore, "downloadIgnored"],
     [blocklist, "downloadFailed"],
-    [grab, "grabbed"],
   ] as const;
 
   it.each(confirming)("settles %j from its own new %s event", async (args, type) => {
@@ -828,6 +847,22 @@ describe("a lost answer whose row is still queued in another state", async () =>
 
     await expect(settle(args, [old], [old])).resolves.toBe("outcome_unknown");
   });
+
+  it.each([
+    ["no download", undefined],
+    ["a download", canary],
+  ])(
+    "does not settle a forced grab whose row names %s from a new grabbed event",
+    async (_case, downloadId) => {
+      const row = instance.rows.find((candidate) => candidate.id === pendingRelease) as QueueRow;
+      expect(row.downloadId).toBeUndefined();
+      row.downloadId = downloadId;
+
+      await expect(settle(grab, [], [event(9001, "grabbed")])).resolves.toBe("outcome_unknown");
+      // No event could confirm it, so the history is not asked for one.
+      expect(instance.requests.some(({ route }) => route.startsWith("history"))).toBe(false);
+    },
+  );
 
   it.each([
     ["a missing event type", { eventType: undefined }],
