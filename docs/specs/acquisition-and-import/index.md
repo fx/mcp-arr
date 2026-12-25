@@ -72,12 +72,19 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - The default tool surface MUST NOT accept arbitrary filesystem paths.
 - Candidate results MUST include proposed media mapping, episode mapping where applicable, file size/fingerprint, quality, languages, release group/type, custom formats, indexer flags, and structured rejections.
 - Canonical server filesystem paths and raw download IDs MUST remain internal.
+- Where a rejection from a scan or a reprocessing answer repeats the scan's folder path, folder name, or download identifier as the application reported it, a value of at least eight characters, not counting spaces around it, MUST be hidden whole, a name with a space in it included, also where a general rule takes only part of it. Occurrences of one value that overlap each other are taken from the left.
 
 #### Scenario: Scan a tracked download
 
 - **GIVEN** a completed queue item has a tracked download identity
 - **WHEN** import candidates are inspected
 - **THEN** candidate references and safe mappings are returned without exposing the canonical output path
+
+#### Scenario: Rejection names a folder with a space in it
+
+- **GIVEN** a download's folder is `/downloads/Example Series`
+- **WHEN** its scan rejects a file with `Not found in /downloads/Example Series today`
+- **THEN** the rejection reads `Not found in [redacted] today`
 
 ### Candidate Reprocessing
 
@@ -198,3 +205,4 @@ None.
 | 2026-12-25 | A release that another grab is still sending, or whose earlier grab lost its answer, held back whichever selection names it; after a loss, a new search returns a reference that can grab it, with a warning | [Tasks](../../tasks.md) |
 | 2026-12-25 | The folder path, folder name, and download identifier of an import's scan hidden in the application's messages about its command, in the import's answer and in later job reads | [Tasks](../../tasks.md) |
 | 2026-12-25 | An import refused when a row does not state its rejections or identify an episode it names, or when its destination's mount states no free space | [Tasks](../../tasks.md) |
+| 2026-12-25 | The folder path, folder name, and download identifier of a scan hidden whole in its rejections, a name with a space in it included | [Tasks](../../tasks.md) |

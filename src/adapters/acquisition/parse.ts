@@ -144,7 +144,9 @@ export type UpstreamRelease = z.infer<typeof releaseSchema>;
  * written that way and its value ends at the space *inside* it; without that a
  * `cookie=a=b; c=secret` reason would publish everything after the first space.
  * The continuation has to look like a pair, so ordinary prose after a semicolon
- * is left alone.
+ * is left alone. A value that is itself a credential's name, as in
+ * `password: token: value`, is not where the credential ends: the run goes on
+ * to the value after the last name.
  */
 
 /**
@@ -172,8 +174,18 @@ const protectedPathPattern = new RegExp(
 
 const linkPattern = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bmagnet:\?)\S+/giu;
 
-const credentialPattern =
-  /(?<![\w-])(?:api[\s_-]?key|rss[\s_-]?key|passkey|auth(?:orization)?|token|secret|password|passwd|session|cookie)\s*[=:]\s*[^\s;]+(?:\s*;\s*[^\s;=]+\s*=\s*[^\s;]+)*/giu;
+/** A credential's name and the sign after it, up to where its value begins. */
+const credentialName =
+  String.raw`(?<![\w-])(?:api[\s_-]?key|rss[\s_-]?key|passkey|auth(?:orization)?|token|secret|password|passwd|session|cookie)` +
+  String.raw`\s*[=:]\s*`;
+
+/** A credential's value, past every further name written before it. */
+const credentialValue = String.raw`(?:[^\s;]*?${credentialName})*[^\s;]+`;
+
+const credentialPattern = new RegExp(
+  String.raw`${credentialName}${credentialValue}(?:\s*;\s*[^\s;=]+\s*=\s*${credentialValue})*`,
+  "giu",
+);
 
 const protectedPatterns: readonly RegExp[] = [linkPattern, credentialPattern, protectedPathPattern];
 
@@ -188,29 +200,93 @@ const maxRejectionReasonLength = 300;
  */
 const minimumRedactableSecretLength = 8;
 
+/**
+ * The parts of a text outside its hidden spans, in order and never empty. They
+ * are made one at a time, because a long message can have very many.
+ */
+function* shownParts(length: number, hidden: Span[]): Generator<Span> {
+  let from = 0;
+  for (const { start, end } of hidden.sort((one, other) => one.start - other.start)) {
+    if (start > from) {
+      yield { start: from, end: start };
+    }
+    from = Math.max(from, end);
+  }
+  if (length > from) {
+    yield { start: from, end: length };
+  }
+}
+
+/**
+ * A text with every run of it that is protected written as one `[redacted]`.
+ *
+ * Each secret is looked for twice. In the text as it was written, because a
+ * pattern stops at a space and can take only the first part of a secret that
+ * has one. And in each part still shown, because where occurrences of one
+ * secret overlap, hiding the first by another rule uncovers the next.
+ * Overlapping occurrences are not looked for otherwise: each search goes on
+ * from the end of the one it found.
+ */
+function redactProtected(value: string, secrets: readonly string[]): string {
+  const hidden: Span[] = [];
+  // Each pattern reads what the ones before it left. What they took is
+  // overwritten one for one, which keeps every position, with a character that
+  // ends a path as the marker's own bracket does.
+  protectedPatterns.reduce(
+    (rest, pattern) =>
+      rest.replaceAll(pattern, (match: string, start: number) => {
+        hidden.push({ start, end: start + match.length });
+        return "]".repeat(match.length);
+      }),
+    value,
+  );
+  for (const secret of secrets) {
+    if (secret.length < minimumRedactableSecretLength) {
+      continue;
+    }
+    const found: Span[] = [];
+    // Literal search, so nothing a caller or an instance supplied is ever
+    // compiled as a pattern.
+    const find = (part: string, offset: number) => {
+      let at = part.indexOf(secret);
+      while (at >= 0) {
+        found.push({ start: offset + at, end: offset + at + secret.length });
+        at = part.indexOf(secret, at + secret.length);
+      }
+    };
+    find(value, 0);
+    if (hidden.length > 0) {
+      for (const { start, end } of shownParts(value.length, hidden)) {
+        find(value.slice(start, end), start);
+      }
+    }
+    for (const span of found) {
+      hidden.push(span);
+    }
+  }
+  let shown = "";
+  let from = 0;
+  for (const { start, end } of shownParts(value.length, hidden)) {
+    shown += (start > from ? "[redacted]" : "") + value.slice(start, end);
+    from = end;
+  }
+  return from < value.length ? `${shown}[redacted]` : shown;
+}
+
+/**
+ * An upstream sentence without what {@link protectedPatterns} describe and
+ * without the `secrets` this server holds, each hidden whole from
+ * {@link minimumRedactableSecretLength} characters on, bounded in length.
+ */
 export function safeReason(
   value: string | null | undefined,
   secrets: readonly string[] = [],
 ): string | undefined {
-  const trimmed = text(value);
-  if (trimmed === undefined) {
+  if (!value?.trim()) {
     return undefined;
   }
-  const patterned = protectedPatterns.reduce(
-    (reason, pattern) => reason.replaceAll(pattern, "[redacted]"),
-    trimmed,
-  );
-  // Literal replacement, so nothing a caller or an instance supplied is ever
-  // compiled as a pattern.
-  const scrubbed = text(
-    secrets.reduce(
-      (reason, secret) =>
-        secret.length < minimumRedactableSecretLength
-          ? reason
-          : reason.replaceAll(secret, "[redacted]"),
-      patterned,
-    ),
-  );
+  // Trimmed only afterwards, because a secret may begin or end with a space.
+  const scrubbed = text(redactProtected(value, secrets));
   if (scrubbed === undefined) {
     return undefined;
   }

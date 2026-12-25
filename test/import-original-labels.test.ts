@@ -54,6 +54,7 @@ const languageNamed = (name: string, index = 0) => ({ id: index + 1, name });
 
 interface Candidate {
   readonly reference: string;
+  readonly decision?: { readonly rejections: readonly { readonly reason: string }[] };
   readonly quality?: { readonly name?: string };
   readonly languages?: readonly string[];
   readonly releaseGroup?: string;
@@ -409,6 +410,99 @@ for (const application of ["sonarr", "radarr"] as const) {
       for (const literal of [folder, download]) {
         expect([...shown, ...kept].join("\n")).not.toContain(literal);
       }
+    });
+
+    it("hides its scan's folder path, folder name, and download id in rejections", async () => {
+      const name = "Example Series";
+      details = details.map((item) =>
+        String(item.id) === queueId
+          ? { ...item, downloadId: "exdl-204", outputPath: "/downloads/Example Download" }
+          : item,
+      );
+      const reasons = [
+        ["Not found in /downloads/Example Series today", "Not found in [redacted] today"],
+        ["Not found in /downloads/Example Download today", "Not found in [redacted] today"],
+        ["No files in Example Series today", "No files in [redacted] today"],
+        ["Unknown download exdl-204 today", "Unknown download [redacted] today"],
+        // What the path rules hide without knowing the name stays hidden around it.
+        ["Bad /downloads/Example Series/Season One Two/file.mkv now", "Bad [redacted] now"],
+        ["Bad /mnt/My Big Disk/Example Series/x.mkv now", "Bad [redacted] now"],
+        // Hiding the name uncovers no credential and takes no ordinary words.
+        ["Bad x\u200Bpassword: sample for Example Series", "Bad x[redacted] for [redacted]"],
+        [
+          "Bad /downloads/Example Series today https://example.invalid/a later",
+          "Bad [redacted] today [redacted] later",
+        ],
+        ["Not an upgrade for existing file, 3 of 4", "Not an upgrade for existing file, 3 of 4"],
+      ] as const;
+      row = {
+        ...row,
+        folderName: name,
+        rejections: reasons.map(([reason]) => ({ reason, type: "permanent" })),
+      };
+      const candidate = await scanned(ordinary);
+      expect(candidate.decision?.rejections.map(({ reason }) => reason)).toEqual(
+        reasons.map(([, published]) => published),
+      );
+    });
+
+    for (const [what, folder, folderName, reasons] of [
+      [
+        "with punctuation, one of which begins with the other",
+        "/downloads/Example (2020) Series",
+        "Example (2020) Series Extended",
+        [
+          "Not found in /downloads/Example (2020) Series today",
+          "Not found in Example (2020) Series today",
+          "Not found in Example (2020) Series Extended today",
+          "Not found in /mnt/Example (2020) Series Extended today",
+        ],
+      ],
+      [
+        "that repeats itself, where a path takes its beginning",
+        "/downloads/Example Download",
+        "Example Example",
+        ["Not found in /mnt/Example Example Example today"],
+      ],
+      [
+        "that begins with a space",
+        "/downloads/ Example Series",
+        "Example Download",
+        [" Example Series today", "Not found in /downloads/ Example Series today"],
+      ],
+    ] as const) {
+      it(`hides a name ${what} whole in rejections`, async () => {
+        details = details.map((item) =>
+          String(item.id) === queueId ? { ...item, outputPath: folder } : item,
+        );
+        row = {
+          ...row,
+          folderName,
+          rejections: reasons.map((reason) => ({ reason, type: "permanent" })),
+        };
+        const candidate = await scanned(ordinary);
+        expect(candidate.decision?.rejections.map(({ reason }) => reason)).toEqual(
+          reasons.map((reason) =>
+            reason.startsWith("Not found") ? "Not found in [redacted] today" : "[redacted] today",
+          ),
+        );
+      });
+    }
+
+    it("keeps a word that only begins like a known name before a hidden path", async () => {
+      row = {
+        ...row,
+        folderName: "Example ]",
+        rejections: [
+          { reason: "Not found in Example /downloads/Other today", type: "permanent" },
+          { reason: "Not found in Example ] today", type: "permanent" },
+        ],
+      };
+      const candidate = await scanned(ordinary);
+      expect(candidate.decision?.rejections.map(({ reason }) => reason)).toEqual([
+        "Not found in Example [redacted] today",
+        "Not found in [redacted] today",
+      ]);
     });
 
     it("quotes an undefined name a caller wrote as written", async () => {

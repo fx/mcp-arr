@@ -438,7 +438,10 @@ interface Inspection {
     readonly album?: Identity;
     readonly release?: string;
     readonly tracks?: readonly string[];
-    readonly decision: { readonly importable: boolean };
+    readonly decision: {
+      readonly importable: boolean;
+      readonly rejections: readonly { readonly reason: string }[];
+    };
   }[];
   readonly albums?: readonly {
     readonly album?: Identity;
@@ -536,6 +539,31 @@ describe("Lidarr import inspection", () => {
       }),
     ]);
     expect(JSON.stringify(result)).not.toMatch(/\/media\/example|example-download/u);
+  });
+
+  it("hides its scan's folder path, folder name, and download id in rejections", async () => {
+    const reasons = [
+      ["Not found in /downloads/Example Album today", "Not found in [redacted] today"],
+      ["No files in Example Album today", "No files in [redacted] today"],
+      ["Unknown download exdl-204 today", "Unknown download [redacted] today"],
+    ] as const;
+    const rejected = {
+      ...row(1, { download: "exdl-204" }),
+      rejections: reasons.map(([reason]) => ({ reason, type: "permanent" })),
+    };
+    const target = stub(() => [rejected], createWorkflowState(), {
+      queue: queueRows
+        .filter(({ id }) => id === 501)
+        .map((entry) => ({
+          ...entry,
+          downloadId: "exdl-204",
+          outputPath: "/downloads/Example Album",
+        })),
+    });
+    const [candidate] = (await inspectDownload(target, 501)).candidates;
+    expect(candidate?.decision.rejections.map(({ reason }) => reason)).toEqual(
+      reasons.map(([, published]) => published),
+    );
   });
 
   it("inspects a download as one album group, never asking for the destructive replace default", async () => {
