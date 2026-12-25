@@ -272,7 +272,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 #### Scenario: Overview with a stuck download
 
-- **GIVEN** one download is progressing and another failed in the download client
+- **GIVEN** one download is progressing and another failed in the download client while the application still tracked it as downloading
 - **WHEN** a caller asks for the overview
 - **THEN** the first is reported `downloading` with its percentage, and the second is reported `stuck` with its reason and the remedy `replace`
 
@@ -308,7 +308,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 
 #### Scenario: Replace a failed download
 
-- **GIVEN** a series episode's download failed in the download client
+- **GIVEN** a series episode's download failed in the download client while the application still tracked it as downloading
 - **WHEN** a caller fixes that series
 - **THEN** the release is blocklisted, the failed download and its data are removed from the client, a replacement search is left to the application, and the result reports `replaced`
 
