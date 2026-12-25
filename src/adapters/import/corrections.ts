@@ -278,20 +278,34 @@ export function staleFacts(
  *
  * A raw prefix makes `/media` look like the mount for `/media2/show`, which is
  * a different disk entirely — so an import could be approved against the free
- * space of somewhere it will never be written, or refused because of it. The
- * separator is checked in both forms because these instances run on both kinds
- * of platform, and the mount path is the instance's own rather than a caller's.
+ * space of somewhere it will never be written, or refused because of it. Both
+ * paths arrive in their comparable form, so `/` is the only separator here.
  */
-function isUnderMount(destination: string, mount: string): boolean {
-  const root = mount.replace(/[\\/]+$/u, "");
+function isUnderMount(destination: string, root: string): boolean {
   if (root === "") {
     return true;
   }
   if (destination === root) {
     return true;
   }
-  const next = destination.slice(root.length, root.length + 1);
-  return destination.startsWith(root) && (next === "/" || next === "\\");
+  return destination.startsWith(`${root}/`);
+}
+
+/**
+ * A path as it is compared, and never as it is shown: without its trailing
+ * separators, so two spellings of one place are equal.
+ *
+ * These instances run on both kinds of platform. A path from a drive or a
+ * network share reads the same in either separator and either case, so it is
+ * given one of each; two leading separators, whichever they are, begin a share.
+ * On any other path a backslash is part of a name and case tells two names
+ * apart, so both stay.
+ */
+function comparablePath(path: string): string {
+  const unified = /^(?:[a-z]:|[\\/]{2})/iu.test(path)
+    ? path.replaceAll("\\", "/").toLowerCase()
+    : path;
+  return unified.replace(/\/+$/u, "");
 }
 
 /**
@@ -320,9 +334,10 @@ const diskSpaceSchema = z.object({
  *
  * The margin is bytes rather than a path: what a caller needs to know is
  * whether the import fits, and naming the mount it would land on would disclose
- * a server location for no gain. An instance that reports no disk space at all
- * yields `unknown` rather than a pass — this is a precondition, and a
- * precondition nobody checked has not been met.
+ * a server location for no gain. An instance that reports no disk space at all,
+ * or none for the mount the file would land on, yields `unknown` rather than a
+ * pass — this is a precondition, and a precondition nobody checked has not been
+ * met.
  */
 export interface FreeSpaceCheck {
   readonly status: "sufficient" | "insufficient" | "unknown";
@@ -360,44 +375,93 @@ export async function checkFreeSpace(
   };
 }
 
-/** One mount as the instance reports it: its path and its free bytes. */
-interface Mount {
-  readonly path: string;
+/**
+ * One mount as the instance reports it: its path in comparable form, so two
+ * spellings of one mount are equal, and its free bytes where it says.
+ */
+interface ReportedMount {
+  readonly root: string;
+  readonly free: number | undefined;
+}
+
+/** A mount whose free bytes are known, zero included. */
+interface Mount extends ReportedMount {
   readonly free: number;
 }
 
+/**
+ * A path from one `/`, from a drive's root, or from a network share named with
+ * its server after two separators, whichever they are. A drive letter alone, a
+ * lone backslash, and a server alone say where no mount is.
+ */
+const absolutePath = /^(?:\/(?![\\/])|[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/iu;
+
+/**
+ * The mounts the instance reports.
+ *
+ * Sonarr 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079 write the path
+ * and the free bytes of every mount they list, a full one's zero included. So a
+ * mount without a figure is kept, since leaving it out would let the mount
+ * above it answer in its place; and a list holding one without an absolute path
+ * answers for no destination, since that one could be the mount itself.
+ */
 async function readMounts(
   client: UpstreamClient,
   application: MediaApplication,
-): Promise<readonly Mount[]> {
+): Promise<readonly ReportedMount[]> {
   const mounts = parseUpstream(
     z.array(diskSpaceSchema),
     await client.get(diskSpaceRoute),
     application,
     diskSpaceRoute,
   );
-  return mounts.flatMap((mount) => {
-    const path = mount.path ?? undefined;
-    const free = count(mount.freeSpace);
-    return path === undefined || path === "" || free === undefined ? [] : [{ path, free }];
-  });
+  const reported = mounts.flatMap(({ path, freeSpace }) =>
+    path && absolutePath.test(path)
+      ? [{ root: comparablePath(path), free: freeBytes(freeSpace) }]
+      : [],
+  );
+  return reported.length === mounts.length ? reported : [];
+}
+
+/**
+ * The free bytes a mount states, or nothing where what it states is no byte
+ * count. A count past 2^53 is one, though not read to the byte: a very large
+ * volume may report it, so this does not ask for a safe integer.
+ */
+function freeBytes(value: number | null | undefined): number | undefined {
+  const free = count(value);
+  return free !== undefined && Number.isInteger(free) && free >= 0 ? free : undefined;
 }
 
 /**
  * The mount a destination sits on: the longest reported path it is under, by
  * path component, which is how a nested mount is told from the root under it.
+ * Nothing where that mount states no free bytes, whatever the ones above it say.
+ *
+ * Where several rows name that one mount, the first with the smallest figure
+ * answers, and one with no figure counts as smaller than any. So the order of
+ * the rows decides nothing, and every destination on the mount gets one object.
  */
-function mountOf(mounts: readonly Mount[], destination: string): Mount | undefined {
-  let best: Mount | undefined;
+function mountOf(mounts: readonly ReportedMount[], destination: string): Mount | undefined {
+  const path = comparablePath(destination);
+  let best: ReportedMount | undefined;
   for (const mount of mounts) {
-    if (!isUnderMount(destination, mount.path)) {
+    if (!isUnderMount(path, mount.root)) {
       continue;
     }
-    if (best === undefined || mount.path.length > best.path.length) {
+    if (
+      best === undefined ||
+      mount.root.length > best.root.length ||
+      (mount.root === best.root && (mount.free ?? -1) < (best.free ?? -1))
+    ) {
       best = mount;
     }
   }
-  return best;
+  return best !== undefined && statesFreeBytes(best) ? best : undefined;
+}
+
+function statesFreeBytes(mount: ReportedMount): mount is Mount {
+  return mount.free !== undefined;
 }
 
 /**
@@ -407,7 +471,8 @@ function mountOf(mounts: readonly Mount[], destination: string): Mount | undefin
  * Two destinations on one filesystem share its free space, so what both are to
  * receive is summed onto the one mount each resolves to before it is compared
  * — two albums that each fit can still not fit together. A destination on no
- * reported mount answers `unknown`, which is not room enough.
+ * reported mount, or on one that states no free bytes, answers `unknown`, which
+ * is not room enough.
  */
 export async function checkFreeSpaceTogether(
   client: UpstreamClient,

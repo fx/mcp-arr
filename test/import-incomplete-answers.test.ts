@@ -1,0 +1,514 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { fileIdentity } from "../src/adapters/import/candidates.js";
+import { submitManualImport } from "../src/adapters/import/execute.js";
+import { createWorkflowState } from "../src/state/workflow.js";
+import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
+import type { ToolContext } from "../src/tools/dispatch.js";
+import { downloadReasons } from "../src/tools/media/downloads.js";
+import type { FixResult } from "../src/tools/media/schemas.js";
+import { fixtureBody, jsonResponse, libraryHarness } from "./support/library.js";
+import { reprocessAnswer } from "./support/manual-import.js";
+import { callMediaTool, createMediaContext, noMediaDefaults } from "./support/media.js";
+import {
+  type ActivityApplication,
+  type ActivityInstances,
+  createActivityInstances,
+} from "./support/media-activity.js";
+import { allApplicationsEnvironment, createTestToolContext } from "./support/tool-context.js";
+
+/**
+ * An import whose answers leave out something it rests on.
+ *
+ * Whether a file is rejected, whether it fits, and which episodes it holds are
+ * each read from the application, and each can come back missing. Every case
+ * runs through to the command: `arr_import_execute` with a candidate its caller
+ * inspected, and `media_fix`, which imports what the application decided by
+ * itself. Every altered value is set here; no recorded answer carries one.
+ */
+
+type Row = Record<string, unknown>;
+
+const inspectTool = findToolDefinition("arr_import_inspect") as ToolDefinition;
+const executeTool = findToolDefinition("arr_import_execute") as ToolDefinition;
+const activityTool = findToolDefinition("arr_activity_query") as ToolDefinition;
+const libraryTool = findToolDefinition("arr_library_query") as ToolDefinition;
+
+const applications = ["sonarr", "radarr"] as const;
+const setups = {
+  sonarr: { title: { kind: "series", id: 100_001 }, queueId: 502 },
+  radarr: { title: { kind: "movie", id: 200_002 }, queueId: 602 },
+} as const;
+const file = {
+  sonarr: "/media/example/downloads/complete/example-series/Example Series - S02E01.mkv",
+  radarr: "/media/example/downloads/complete/example-movie/Example Awaited Movie.mkv",
+};
+const episode = { id: 1003, seasonNumber: 2, episodeNumber: 1 };
+
+let instances: ActivityInstances;
+let context: ToolContext;
+/** Changes a scan's row; the scan's ordinal counts from 1. */
+let scanned: (row: Row, scan: number) => Row;
+/** Changes a reprocess's answered row. */
+let answered: (row: Row) => Row;
+
+beforeEach(async () => {
+  instances = await createActivityInstances();
+  context = createTestToolContext({
+    environment: { ...allApplicationsEnvironment },
+    fetch: instances.fetch,
+    state: createWorkflowState(),
+  });
+  scanned = (row) => row;
+  answered = (row) => row;
+  const definitions = new Map<string, unknown>();
+  for (const application of applications) {
+    const state = instances.state(application);
+    state.queue = state.queue.filter((row) => row.id === setups[application].queueId);
+    state.diskspace = [{ path: "/media", freeSpace: 1e12, totalSpace: 2e12 }];
+    const [row] = state.manualimport;
+    state.manualimport = [
+      {
+        ...row,
+        path: file[application],
+        relativePath: file[application].split("/").at(-1),
+        rejections: [],
+        ...(application === "sonarr"
+          ? { seasonNumber: 2, episodes: [episode] }
+          : { movie: { id: 9, title: "Example Awaited Movie" } }),
+      },
+    ];
+    for (const route of ["qualitydefinition", "language"] as const) {
+      definitions.set(`${application} ${route}`, await fixtureBody(application, route));
+    }
+  }
+  let scans = 0;
+  instances.intercept(({ application, method, route, body }) => {
+    const definition = definitions.get(`${application} ${route}`);
+    if (definition !== undefined) {
+      return jsonResponse(definition);
+    }
+    if (route !== "manualimport") {
+      return undefined;
+    }
+    if (method === "POST") {
+      return jsonResponse((body as Row[]).map((element) => answered(reprocessAnswer(element))));
+    }
+    scans += 1;
+    const rows = instances.state(application as ActivityApplication).manualimport;
+    return jsonResponse(rows.map((row) => scanned(row, scans)));
+  });
+});
+
+interface Outcome {
+  readonly data?: {
+    readonly items?: readonly { readonly reference: string; readonly id?: string }[];
+    readonly candidates?: readonly {
+      readonly reference: string;
+      readonly episodes?: unknown;
+      readonly decision: {
+        readonly importable: boolean;
+        readonly rejections: readonly { readonly reason: string; readonly type: string }[];
+      };
+    }[];
+  };
+  readonly error?: { readonly code: string; readonly message: string };
+}
+
+/** The one application's outcome of a call made as a caller makes it. */
+async function run(
+  application: ActivityApplication,
+  definition: ToolDefinition,
+  args: Row,
+): Promise<Outcome> {
+  // An import names no application: its candidates' references do.
+  const scoped = definition === executeTool ? args : { ...args, applications: [application] };
+  const result = await definition.handle(context, definition.inputSchema.parse(scoped));
+  expect(definition.outputSchema.safeParse(result).success).toBe(true);
+  const [outcome] = (result as unknown as { applications: readonly Outcome[] }).applications;
+  if (outcome === undefined) {
+    throw new Error("Expected an outcome");
+  }
+  return outcome;
+}
+
+async function referenceOf(
+  application: ActivityApplication,
+  definition: ToolDefinition,
+  args: Row,
+  id: number,
+): Promise<string> {
+  const { data } = await run(application, definition, args);
+  const item = data?.items?.find((entry) => entry.id === String(id));
+  if (item === undefined) {
+    throw new Error(`Expected record ${String(id)}`);
+  }
+  return item.reference;
+}
+
+/** Inspects the application's blocked download, as a caller does. */
+async function inspect(application: ActivityApplication) {
+  const { queueId } = setups[application];
+  const queue = { view: "queue", detail: "summary" };
+  return run(application, inspectTool, {
+    source: "queue_item",
+    queue: await referenceOf(application, activityTool, queue, queueId),
+  });
+}
+
+/** The candidate that inspecting the blocked download answers with. */
+async function inspected(application: ActivityApplication) {
+  const { data } = await inspect(application);
+  const [candidate] = data?.candidates ?? [];
+  if (candidate === undefined) {
+    throw new Error("Expected a candidate");
+  }
+  return candidate;
+}
+
+function execute(application: ActivityApplication, reference: string) {
+  return run(application, executeTool, {
+    mode: "apply",
+    candidates: [reference],
+    importMode: "auto",
+  });
+}
+
+async function fix(application: ActivityApplication) {
+  const media = createMediaContext(instances, noMediaDefaults, allApplicationsEnvironment);
+  const { content } = await callMediaTool<FixResult>("media_fix", media, setups[application].title);
+  return content.downloads?.map(({ action, reason }) => ({ action, reason }));
+}
+
+/** The files of every import command sent. */
+function imported(): unknown[] {
+  return instances.mutations().map(({ route, body }) => {
+    expect(route).toBe("command");
+    return (body as { files: unknown }).files;
+  });
+}
+
+/** How a row can leave its rejections unsaid. */
+const unstated = [
+  ["missing", undefined],
+  ["null", null],
+] as const;
+
+describe.each(applications)("a %s import whose answers are complete", (application) => {
+  const entry = {
+    path: file[application],
+    ...(application === "sonarr" ? { seriesId: 12, episodeIds: [1003] } : { movieId: 9 }),
+  };
+
+  it("is sent once, whether its caller or media_fix starts it", async () => {
+    const candidate = await inspected(application);
+    expect(candidate.decision).toEqual({ importable: true, rejections: [] });
+    await execute(application, candidate.reference);
+    expect(imported()).toEqual([[expect.objectContaining(entry)]]);
+
+    const again = createMediaContext(instances, noMediaDefaults, allApplicationsEnvironment);
+    instances.state(application).commands.clear();
+    await callMediaTool<FixResult>("media_fix", again, setups[application].title);
+    expect(imported()).toEqual([
+      [expect.objectContaining(entry)],
+      [expect.objectContaining(entry)],
+    ]);
+  });
+});
+
+describe.each(applications)("a %s row that does not state its rejections", (application) => {
+  const unknown = {
+    importable: false,
+    rejections: [
+      { reason: "this instance did not say whether it rejects the file", type: "unknown" },
+    ],
+  };
+
+  it.each(unstated)("is not importable when the scan's are %s", async (_case, rejections) => {
+    scanned = (row) => ({ ...row, rejections });
+    const candidate = await inspected(application);
+    expect(candidate.decision).toEqual(unknown);
+
+    expect((await execute(application, candidate.reference)).error?.code).toBe("stale_reference");
+    expect(await fix(application)).toEqual([{ action: "none", reason: downloadReasons.refused }]);
+    expect(imported()).toEqual([]);
+  });
+
+  it.each(unstated)(
+    "is refused when the reprocess's are %s, though the scan stated none",
+    async (_case, rejections) => {
+      const candidate = await inspected(application);
+      expect(candidate.decision.importable).toBe(true);
+      answered = (row) => ({ ...row, rejections });
+
+      const decided = await run(application, inspectTool, {
+        source: "candidate_reprocess",
+        candidate: candidate.reference,
+        mapping: { releaseGroup: "OtherGroup" },
+      });
+      expect(decided.data?.candidates?.[0]?.decision).toEqual(unknown);
+      expect((await execute(application, candidate.reference)).error?.code).toBe("stale_reference");
+      expect((await fix(application))?.[0]?.action).toBe("none");
+      expect(imported()).toEqual([]);
+    },
+  );
+
+  it.each(["scan", "reprocess"])("fails the read when the %s's are not a list", async (from) => {
+    const garbled = (row: Row) => ({ ...row, rejections: "none" });
+    let read: Outcome;
+    if (from === "scan") {
+      scanned = garbled;
+      read = await inspect(application);
+    } else {
+      const { reference } = await inspected(application);
+      answered = garbled;
+      read = await execute(application, reference);
+    }
+
+    expect(read.error?.code).toBe("unexpected_response");
+    expect((await fix(application))?.[0]?.action).toBe("none");
+    expect(imported()).toEqual([]);
+  });
+});
+
+describe.each(applications)("a %s import its caller selected", (application) => {
+  it.each([
+    ...unstated,
+    ["one rejection", [{ reason: "Example rejection", type: "permanent" }]],
+  ] as const)(
+    "rests on the reprocess's empty list when only a later scan's rejections are %s",
+    async (_case, rejections) => {
+      const candidate = await inspected(application);
+      expect(candidate.decision.importable).toBe(true);
+      let later = 0;
+      scanned = (row) => {
+        later += 1;
+        return { ...row, rejections };
+      };
+
+      expect((await execute(application, candidate.reference)).error).toBeUndefined();
+      expect(later).toBeGreaterThan(0);
+      expect(imported()).toEqual([[expect.objectContaining({ path: file[application] })]]);
+
+      // Nobody selected the file here, so the scan has to accept it as well.
+      expect(await fix(application)).toEqual([{ action: "none", reason: downloadReasons.refused }]);
+      expect(imported()).toHaveLength(1);
+    },
+  );
+});
+
+describe.each(applications)("a %s mount that does not state its free space", (application) => {
+  const parent = { path: "/media", freeSpace: 1e12, totalSpace: 2e12 };
+  const nested = { ...parent, path: "/media/example" };
+
+  async function importsWith(mounts: readonly Row[]) {
+    instances.state(application).diskspace = [...mounts];
+    const { reference } = await inspected(application);
+    return { explicit: await execute(application, reference), fixed: await fix(application) };
+  }
+
+  it.each([
+    ["free space is missing", { ...nested, freeSpace: undefined }],
+    ["free space is null", { ...nested, freeSpace: null }],
+    ["free space is fractional", { ...nested, freeSpace: 1e12 + 0.5 }],
+    ["free space is negative", { ...nested, freeSpace: -1 }],
+    ["path is missing", { ...nested, path: undefined }],
+    ["path is null", { ...nested, path: null }],
+    ["path is blank", { ...nested, path: " " }],
+    ["path is relative", { path: "media/example" }],
+  ])("sends nothing on the mount above it when its %s", async (_case, mount) => {
+    const { explicit, fixed } = await importsWith([parent, mount]);
+    expect(explicit.error?.message).toContain("did not report free space");
+    expect(fixed).toEqual([{ action: "none", reason: downloadReasons.unverifiedSpace }]);
+    expect(imported()).toEqual([]);
+  });
+
+  it.each([
+    ["free space is not a number", { ...nested, freeSpace: "plenty" }],
+    ["path is not text", { ...nested, path: 7 }],
+  ])("fails the read when its %s", async (_case, mount) => {
+    const { explicit, fixed } = await importsWith([parent, mount]);
+    expect(explicit.error?.code).toBe("unexpected_response");
+    expect(fixed?.[0]?.action).toBe("none");
+    expect(imported()).toEqual([]);
+  });
+
+  it("reads a free space of zero as a full mount", async () => {
+    const { explicit, fixed } = await importsWith([parent, { ...nested, freeSpace: 0 }]);
+    expect(explicit.error?.message).toContain("does not have room");
+    expect(fixed).toEqual([{ action: "none", reason: downloadReasons.noSpace }]);
+    expect(imported()).toEqual([]);
+  });
+
+  it.each([
+    ["elsewhere", "/media/other"],
+    ["above the one it lands on", "/"],
+  ])("changes nothing when it is %s", async (_case, path) => {
+    const { explicit, fixed } = await importsWith([nested, { path }]);
+    expect(explicit.error).toBeUndefined();
+    expect(fixed).toEqual([{ action: "import_started", reason: undefined }]);
+    expect(imported()).toHaveLength(2);
+  });
+});
+
+describe("an episode a row names without identifying it", () => {
+  const unidentified = [
+    ["missing", {}],
+    ["null", { id: null }],
+    ["zero", { id: 0 }],
+    ["negative", { id: -1 }],
+  ] as const;
+  const beside = (entry: Row) => (row: Row) => ({ ...row, episodes: [episode, entry] });
+  const reason = "this instance names an episode for the file without identifying it";
+
+  it.each(unidentified)(
+    "is never left out of the mapping when its id is %s in the scan",
+    async (_case, entry) => {
+      scanned = beside(entry);
+      const candidate = await inspected("sonarr");
+      expect(candidate).not.toHaveProperty("episodes");
+      expect(candidate.decision).toEqual({
+        importable: false,
+        rejections: [{ reason, type: "unknown" }],
+      });
+
+      expect((await execute("sonarr", candidate.reference)).error?.code).toBe("stale_reference");
+      expect(await fix("sonarr")).toEqual([{ action: "none", reason: downloadReasons.unmatched }]);
+      expect(imported()).toEqual([]);
+    },
+  );
+
+  it.each(unidentified)(
+    "stops the import when its id is %s in the reprocess",
+    async (_case, entry) => {
+      const { reference } = await inspected("sonarr");
+      answered = beside(entry);
+
+      expect((await execute("sonarr", reference)).error?.message).toContain("episodes");
+      expect(await fix("sonarr")).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+      expect(imported()).toEqual([]);
+    },
+  );
+
+  it.each(unidentified)(
+    "stops the import when its id is %s only in the scan just before the command",
+    async (_case, entry) => {
+      // Two scans confirm the import, and the third is the one the command is
+      // built from. What it does identify is exactly what was approved.
+      let last = 0;
+      scanned = (row, scan) => {
+        last = scan;
+        return scan === 3 ? beside(entry)(row) : row;
+      };
+      expect(await fix("sonarr")).toEqual([{ action: "none", reason: downloadReasons.changed }]);
+      expect(last).toBe(3);
+      expect(imported()).toEqual([]);
+    },
+  );
+
+  it("fails the read when its id is not a number", async () => {
+    const { reference } = await inspected("sonarr");
+    scanned = beside({ id: "1004" });
+    expect((await execute("sonarr", reference)).error?.code).toBe("unexpected_response");
+    expect((await fix("sonarr"))?.[0]?.action).toBe("none");
+    expect(imported()).toEqual([]);
+  });
+
+  it.each([
+    ["rejects a file with no episode", [{ reason: "Episodes not selected", type: "permanent" }]],
+    ["accepts a file with no episode", []],
+  ])(
+    "is not dropped by a quality correction, where the reprocess %s",
+    async (_case, rejections) => {
+      scanned = beside({});
+      answered = (row) => ((row.episodes as unknown[]).length === 0 ? { ...row, rejections } : row);
+      const { reference } = await inspected("sonarr");
+      const decided = await run("sonarr", inspectTool, {
+        source: "candidate_reprocess",
+        candidate: reference,
+        mapping: { quality: "WEBDL-720p" },
+      });
+      const [corrected] = decided.data?.candidates ?? [];
+      expect(corrected).toBeDefined();
+      expect(corrected).not.toHaveProperty("episodes");
+
+      expect((await execute("sonarr", corrected?.reference ?? "")).error).toBeDefined();
+      for (const { method, route, body } of instances.requests) {
+        if (method === "POST" && route === "manualimport") {
+          expect((body as Row[])[0]).not.toHaveProperty("episodeIds");
+        }
+      }
+      expect(imported()).toEqual([]);
+    },
+  );
+
+  it("is settled by a caller who names the episodes", async () => {
+    scanned = beside({});
+    const { reference } = await inspected("sonarr");
+    const series = await referenceOf("sonarr", libraryTool, { view: "series" }, 12);
+    const named = await referenceOf("sonarr", libraryTool, { view: "episodes", series }, 1003);
+    const decided = await run("sonarr", inspectTool, {
+      source: "candidate_reprocess",
+      candidate: reference,
+      mapping: { episodes: [named] },
+    });
+    const [corrected] = decided.data?.candidates ?? [];
+    expect(corrected?.decision).toEqual({ importable: true, rejections: [] });
+
+    expect((await execute("sonarr", corrected?.reference ?? "")).error).toBeUndefined();
+    expect(imported()).toEqual([[expect.objectContaining({ episodeIds: [1003] })]]);
+  });
+
+  it("leaves the mapping a caller selected as it is when only a later scan names it", async () => {
+    const { reference } = await inspected("sonarr");
+    let last = 0;
+    scanned = (row, scan) => {
+      last = scan;
+      return beside({})(row);
+    };
+    const reprocessed: unknown[] = [];
+    answered = (row) => {
+      reprocessed.push(row.episodes);
+      return row;
+    };
+
+    expect((await execute("sonarr", reference)).error).toBeUndefined();
+    expect(last).toBeGreaterThan(1);
+    expect(reprocessed).toEqual([[expect.objectContaining({ id: 1003 })]]);
+    expect(imported()).toEqual([[expect.objectContaining({ episodeIds: [1003] })]]);
+  });
+
+  it.each([
+    ["with no approved mapping", undefined],
+    ["approved for the rest", { mediaId: 12, episodeIds: [1003] }],
+  ])("is refused by the sender for a file %s", async (_case, approved) => {
+    const state = instances.state("sonarr");
+    const commands: unknown[] = [];
+    const { client } = libraryHarness("sonarr", ({ url, init }) => {
+      if (init.method === "POST") {
+        commands.push(init.body);
+      }
+      return jsonResponse(
+        url.pathname.endsWith("/manualimport") ? state.manualimport.map(beside({})) : state.queue,
+      );
+    });
+    const submission = await submitManualImport(
+      client,
+      "sonarr",
+      [
+        {
+          origin: { sourceKind: "tracked_download", queueItemId: 502, mediaId: 12 },
+          identity: fileIdentity(file.sonarr),
+          patch: {},
+          approved,
+        },
+      ],
+      "auto",
+    );
+    expect(submission).toMatchObject({
+      status: "moved",
+      identity: fileIdentity(file.sonarr),
+      error: { code: "conflict" },
+    });
+    expect(commands).toEqual([]);
+  });
+});
