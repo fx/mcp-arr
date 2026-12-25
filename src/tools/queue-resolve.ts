@@ -1,4 +1,4 @@
-import { readWholeHistory } from "../adapters/activity/changes.js";
+import { type DownloadEvent, readWholeHistory } from "../adapters/activity/changes.js";
 import {
   type MediaProfile,
   profileFor,
@@ -10,7 +10,6 @@ import {
 } from "../adapters/activity/media.js";
 import type {
   HistoryEventType,
-  HistoryRecord,
   QueueItem,
   QueueStatus,
   TrackedDownloadState,
@@ -962,7 +961,7 @@ async function applyItems(
     if (prior !== undefined) {
       context.priorRecordIds.set(
         item.reference,
-        new Set(prior.map((record) => record.context.historyRecordId)),
+        new Set(prior.map((event) => event.historyRecordId)),
       );
     }
 
@@ -1471,7 +1470,7 @@ async function readConfirmingHistory(
   application: MediaApplication,
   intent: QueueResolveIntent,
   row: Pick<QueueReconciliationTarget, "mediaId" | "downloadIdentity">,
-): Promise<readonly HistoryRecord[] | undefined> {
+): Promise<readonly DownloadEvent[] | undefined> {
   const profile = profileFor(application);
   const { mediaId, downloadIdentity } = row;
   if (
@@ -1533,10 +1532,10 @@ async function corroborate(
     target,
   );
   return history?.some(
-    (record) =>
-      !prior.has(record.context.historyRecordId) &&
-      record.downloadIdentity === target.downloadIdentity &&
-      events.includes(record.eventType),
+    (event) =>
+      !prior.has(event.historyRecordId) &&
+      event.downloadIdentity === target.downloadIdentity &&
+      events.includes(event.eventType),
   )
     ? "succeeded"
     : "indeterminate";

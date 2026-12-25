@@ -23,8 +23,13 @@ import {
   mediaRoutes,
 } from "./media.js";
 import type { BlocklistRecord, HistoryEventType, HistoryRecord } from "./model.js";
-import { parseActivity } from "./parse.js";
-import { type HistoryUpstream, historyRecordSchema, sharedRoutes } from "./shared.js";
+import { downloadIdentity, parseActivity } from "./parse.js";
+import {
+  type HistoryUpstream,
+  historyEventType,
+  historyRecordSchema,
+  sharedRoutes,
+} from "./shared.js";
 
 /**
  * The Sonarr, Radarr, and Lidarr history and blocklist write adapters.
@@ -221,43 +226,48 @@ export async function readHistoryRecord(
       : { status: found.status };
   }
 
-  const records = await readScopedHistory(client, profile, request.mediaId);
+  const { route, parameter } = recordHistoryRoute(profile);
+  const body = await client.get(route, { [parameter]: request.mediaId });
+  const records = parseActivity(z.array(historyRecordSchema), body, application, route);
   const match = records.find((record) => record.id === request.historyRecordId);
   return match === undefined
     ? { status: "absent" }
     : foundHistory(profile, match, records, client.carriesConfiguredKey);
 }
 
-/** One series' or movie's own history, which both applications answer in full and unpaged. */
-async function readScopedHistory(
-  client: UpstreamClient,
-  profile: MediaProfile,
-  mediaId: number,
-  schema: z.ZodType<HistoryUpstream> = historyRecordSchema,
-): Promise<readonly HistoryUpstream[]> {
-  const { route, parameter } = recordHistoryRoute(profile);
-  const body = await client.get(route, { [parameter]: mediaId });
-  return parseActivity(z.array(schema), body, profile.application, route);
+/** What a history record says happened, and to which download. */
+export interface DownloadEvent {
+  readonly historyRecordId: number;
+  readonly eventType: HistoryEventType;
+  readonly downloadIdentity: string | undefined;
 }
 
-/** A history record whose id tells it apart from every other one. */
-const identifiedHistorySchema = historyRecordSchema.extend({ id: upstreamId.min(1) });
+/**
+ * Only what a {@link DownloadEvent} is read from, so no other field of any
+ * record can fail the read. An id below 1 names no record, and does fail it.
+ */
+const downloadEventSchema = historyRecordSchema
+  .pick({ eventType: true, downloadId: true })
+  .extend({ id: upstreamId.min(1) });
 
 /**
- * Every record of one series' or movie's own history, mapped.
- *
- * Two of these reads are compared by record id to settle a lost write, so a
- * record whose id is below 1, and so names no record, fails the read.
+ * The event of every record in one series' or movie's own history, which both
+ * applications answer in full and unpaged. Two of these reads are compared by
+ * record id to settle a lost write.
  */
 export async function readWholeHistory(
   client: UpstreamClient,
   profile: MediaProfile,
   mediaId: number,
-): Promise<readonly HistoryRecord[]> {
-  const records = await readScopedHistory(client, profile, mediaId, identifiedHistorySchema);
-  return records.map((record) =>
-    mapMediaHistoryRecord(profile, record, "summary", client.carriesConfiguredKey),
-  );
+): Promise<readonly DownloadEvent[]> {
+  const { route, parameter } = recordHistoryRoute(profile);
+  const body = await client.get(route, { [parameter]: mediaId });
+  const records = parseActivity(z.array(downloadEventSchema), body, profile.application, route);
+  return records.map((record) => ({
+    historyRecordId: record.id,
+    eventType: historyEventType(record.eventType),
+    downloadIdentity: downloadIdentity(record.downloadId),
+  }));
 }
 
 /**

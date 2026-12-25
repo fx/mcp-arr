@@ -807,6 +807,24 @@ describe("a lost answer whose row is still queued in another state", () => {
     await expect(settle(ignore, [{ ...old, ...fields }], [old])).resolves.toBe("outcome_unknown");
   });
 
+  describe.each([
+    ["quality", { quality: "WEB-1080p" }],
+    ["data", { data: "none" }],
+    ["date", { date: 0 }],
+    ["episode id", { episodeId: 1.5 }],
+  ])("beside an unrelated record whose %s is malformed", (_case, fields) => {
+    const unrelated = { id: 8000, eventType: "grabbed", downloadId: "another-download", ...fields };
+    const own = event(9001, "downloadIgnored");
+
+    it.each([
+      ["before the write", [unrelated], [own]],
+      ["after the write", [], [own, unrelated]],
+      ["on both sides", [unrelated], [own, unrelated]],
+    ])("settles from a new event, %s", async (_when, before, after) => {
+      await expect(settle(ignore, before, after)).resolves.toBe("succeeded");
+    });
+  });
+
   it("knows an old event however far down the history it was", async () => {
     const newer = Array.from({ length: 60 }, (_unused, index) => ({ id: index + 1 }));
     const old = event(9000, "downloadIgnored");
