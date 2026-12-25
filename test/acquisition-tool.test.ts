@@ -24,6 +24,7 @@ import {
   loadStatusFixtures,
   sampleReferences,
   testApiKeys,
+  withoutReferences,
 } from "./support/tool-context.js";
 
 /**
@@ -294,7 +295,7 @@ describe("arr_release_search results", () => {
       expect(serialized).not.toContain(String(record.guid));
     }
     for (const forbidden of ["guid", "downloadUrl", "magnetUrl", "infoUrl"]) {
-      expect(serialized).not.toContain(forbidden);
+      expect(withoutReferences(serialized)).not.toContain(forbidden);
     }
 
     // The search itself is a read: nothing was posted to the instance.

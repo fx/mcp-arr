@@ -16,6 +16,7 @@ import {
   type SpawnedStdioProcess,
   spawnBuiltServer,
 } from "./support/spawned-stdio.js";
+import { withoutReferences } from "./support/tool-context.js";
 
 /**
  * `arr_activity_change` over the transport, against running instances.
@@ -208,7 +209,7 @@ describe("arr_activity_change over stdio", () => {
       expect(applied.raw).not.toContain("/media/example");
       expect(applied.raw).not.toContain(sonarr.apiKey);
       // Nor the upstream record identifier the reference stands in for.
-      expect(applied.raw).not.toContain("9001");
+      expect(withoutReferences(applied.raw)).not.toContain("9001");
       await child.terminateGracefully();
       assertCleanProtocolStdout(child.stdout);
       expect(child.stderr).toBe("");

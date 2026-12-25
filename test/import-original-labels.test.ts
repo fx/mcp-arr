@@ -12,6 +12,7 @@ import {
   createTestToolContext,
   jsonResponse,
   testApiKeys,
+  withoutReferences,
 } from "./support/tool-context.js";
 
 /**
@@ -354,9 +355,11 @@ for (const application of ["sonarr", "radarr"] as const) {
               `${application}: ${reason} “${withheldTextMarker}”`,
             );
           }
-          for (const part of [key, key.slice(0, 7), key.slice(-4)]) {
-            expect(shown.join("\n")).not.toContain(part);
+          const text = shown.join("\n");
+          for (const part of [key, key.slice(0, 7)]) {
+            expect(text).not.toContain(part);
           }
+          expect(withoutReferences(text)).not.toContain(key.slice(-4));
         });
       }
     }

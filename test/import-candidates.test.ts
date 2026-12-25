@@ -690,7 +690,9 @@ describe("candidate references", () => {
     const reference = mintCandidateReference(references, candidate);
 
     expect(reference).toMatch(/^imp_/u);
-    expect(reference).not.toContain("media");
+    // With its slash, which a token's alphabet lacks: the bare word could turn
+    // up in the random body by coincidence.
+    expect(reference).not.toContain("/media");
     // Nothing in the stored entry either: the reference is resolved by lookup,
     // and what it looks up must be as free of locations as what it answers.
     const entry = references.resolve(reference as string, "import_candidate");
