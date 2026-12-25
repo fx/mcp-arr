@@ -1333,7 +1333,7 @@ describe("disclosure", () => {
   });
 });
 
-describe("two candidates whose mapping text is withheld alike", () => {
+describe("two candidates whose mapping text is shown alike", () => {
   const key = testApiKeys.sonarr;
   const { references } = createWorkflowState();
 
@@ -1359,24 +1359,47 @@ describe("two candidates whose mapping text is withheld alike", () => {
     };
   }
 
+  it("names a candidate whose names are withheld without a marker", () => {
+    const candidate = mapCandidate(
+      { application: "sonarr", sourceKind: "tracked_download", queueItemId: 502, mediaId: 12 },
+      sonarr.candidates[0] as Parameters<typeof mapCandidate>[1],
+      () => true,
+    );
+    expect(candidate?.context.shownNames).toEqual({
+      quality: "[redacted]",
+      languages: ["[redacted]"],
+    });
+    expect(candidate && mintCandidateReference(references, candidate)).toBeDefined();
+  });
+
+  it("tells one language from two, whatever characters its name holds", () => {
+    const named = (...names: string[]) => minted({ languages: names.map((name) => ({ name })) });
+    expect(named("A\u0000string:B").fingerprint).not.toBe(named("A", "B").fingerprint);
+  });
+
   for (const [name, fieldOf] of [
     ["quality", (text: string) => ({ quality: { quality: { name: text } } })],
     ["languages", (text: string) => ({ languages: [{ name: text }] })],
     ["release group", (text: string) => ({ releaseGroup: text })],
   ] as const) {
-    it(`tells them apart by their ${name}`, () => {
-      const first = minted(fieldOf(`One ${key}`));
-      const same = minted(fieldOf(`One ${key}`));
-      const other = minted(fieldOf(`Two ${key}`));
+    for (const [how, one, two] of [
+      ["withheld", `One ${key}`, `Two ${key}`],
+      ["sanitized", "Example/One", "Example/Two"],
+    ] as const) {
+      it(`tells them apart by their ${name}, ${how}`, () => {
+        const first = minted(fieldOf(one));
+        const same = minted(fieldOf(one));
+        const other = minted(fieldOf(two));
 
-      expect(other.candidate.quality).toEqual(first.candidate.quality);
-      expect(other.candidate.languages).toEqual(first.candidate.languages);
-      expect(other.candidate.releaseGroup).toEqual(first.candidate.releaseGroup);
+        expect(other.candidate.quality).toEqual(first.candidate.quality);
+        expect(other.candidate.languages).toEqual(first.candidate.languages);
+        expect(other.candidate.releaseGroup).toEqual(first.candidate.releaseGroup);
 
-      expect(same.fingerprint).toBe(first.fingerprint);
-      expect(staleFacts(first.retained, same.candidate)).toEqual([]);
-      expect(other.fingerprint).not.toBe(first.fingerprint);
-      expect(staleFacts(first.retained, other.candidate)).toEqual([name]);
-    });
+        expect(same.fingerprint).toBe(first.fingerprint);
+        expect(staleFacts(first.retained, same.candidate)).toEqual([]);
+        expect(other.fingerprint).not.toBe(first.fingerprint);
+        expect(staleFacts(first.retained, other.candidate)).toEqual([name]);
+      });
+    }
   }
 });

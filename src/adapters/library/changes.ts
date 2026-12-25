@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
+import { UpstreamError } from "../../http/errors.js";
 import {
   type ChildAddParent,
   kindFacts,
@@ -23,7 +24,6 @@ import {
   mediaRecordKinds,
 } from "./model.js";
 import {
-  count,
   optionalUpstreamId,
   parseUpstream,
   text,
@@ -114,6 +114,11 @@ const configurationSchema = z.looseObject({
 });
 
 const seasonMemberSchema = z.looseObject({ seasonNumber: upstreamId });
+
+/** Whether a value is an identifier these applications give a record: a positive whole number. */
+export function isUsableId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
 
 /** One configuration object a mutation depends on, reduced to its identity. */
 export interface ConfigurationRecord {
@@ -301,6 +306,17 @@ export interface QualityProfileRecord {
   readonly items: readonly ProfileQualityItem[];
 }
 
+/** The quality profiles an instance answered with. */
+export interface QualityProfileList {
+  readonly profiles: readonly QualityProfileRecord[];
+  /**
+   * Those with no usable identifier, each under an id of zero, which no profile
+   * has: nothing can be added with one, but a choice may rest on it. A row that
+   * is no profile at all is one that says nothing.
+   */
+  readonly unidentified: readonly QualityProfileRecord[];
+}
+
 const profileQualitySchema = z.looseObject({
   quality: z.looseObject({ id: upstreamId, resolution: z.unknown() }),
   allowed: z.unknown(),
@@ -313,10 +329,10 @@ const profileGroupSchema = z.looseObject({
 });
 
 const qualityProfileSchema = z.looseObject({
-  id: upstreamId,
-  name: z.unknown(),
-  cutoff: z.unknown(),
-  items: z.unknown(),
+  id: z.unknown().optional(),
+  name: z.unknown().optional(),
+  cutoff: z.unknown().optional(),
+  items: z.unknown().optional(),
 });
 
 function profileQuality(value: unknown): ProfileQuality | undefined {
@@ -356,29 +372,31 @@ function profileQualityItem(value: unknown): ProfileQualityItem | undefined {
  * Every quality profile, with its cutoff and nested quality list.
  *
  * Read tolerantly, member by member. A profile with no usable identifier is
- * left out, because nothing could ever be added with it; a profile whose name,
+ * told apart, because nothing could ever be added with it, and kept, because a
+ * choice of the only profile, or of the one nearest a resolution, rests on all
+ * of them. A profile whose name,
  * cutoff, or quality entries arrive in a shape this server does not model keeps
  * what it could read and loses the rest. What that costs is decided where a
  * resolution is derived — a cutoff that names nothing readable gives its
  * profile no resolution — so an unreadable profile is never chosen by
  * resolution and nothing else fails because of it. Only a body that is not a
  * list at all is an unexpected response.
+ *
+ * The answer is a plain list, never a page, so nothing is left out of it.
  */
 export async function readQualityProfiles(
   client: UpstreamClient,
   application: MediaApplication,
-): Promise<readonly QualityProfileRecord[]> {
+): Promise<QualityProfileList> {
   const route = configurationRoutes.quality_profile;
   const records = parseUpstream(z.array(z.unknown()), await client.get(route), application, route);
   const profiles: QualityProfileRecord[] = [];
+  const unidentified: QualityProfileRecord[] = [];
   for (const record of records) {
-    const parsed = qualityProfileSchema.safeParse(record);
-    if (!parsed.success) {
-      continue;
-    }
-    const { id, name, cutoff, items } = parsed.data;
-    profiles.push({
-      id,
+    const { id, name, cutoff, items } = qualityProfileSchema.safeParse(record).data ?? {};
+    const identified = isUsableId(id);
+    (identified ? profiles : unidentified).push({
+      id: identified ? id : 0,
       name: typeof name === "string" ? text(name) : undefined,
       cutoff: typeof cutoff === "number" && Number.isInteger(cutoff) ? cutoff : undefined,
       items: (Array.isArray(items) ? items : [])
@@ -386,7 +404,7 @@ export async function readQualityProfiles(
         .filter((item): item is ProfileQualityItem => item !== undefined),
     });
   }
-  return profiles;
+  return { profiles, unidentified };
 }
 
 /**
@@ -397,6 +415,17 @@ export async function readQualityProfiles(
  * the reference stands for. Its `id` is what makes duplicate detection possible
  * without a second pass over the whole library: the instance itself reports the
  * library record a candidate already is.
+ *
+ * An absent `id` says a candidate is in no library, and is the ordinary answer
+ * for a new title. Sonarr 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079
+ * declare `RestResource.Id` with `JsonIgnoreCondition.WhenWritingDefault`, so an
+ * id of zero is left out of the answer, and zero means the same. For a term
+ * naming an identifier, `SkyHookProxy` answers one title or none, so several
+ * rows of it are refused. It asks Sonarr's and Radarr's own library first
+ * (`FindByTvdbId`, `FindByTmdbId`), so a title they hold comes back with its
+ * id. A null or negative id is one none of them writes, and says nothing: it is
+ * refused where the lookup is all that answers, and is no `existingId` where
+ * the library is asked for the title itself.
  */
 export async function readLookupCandidate(
   client: UpstreamClient,
@@ -411,22 +440,28 @@ export async function readLookupCandidate(
   // A MusicBrainz id is compared in its canonical form, so one the source
   // writes in another case, or padded, is still the one asked for; an integer
   // id is compared as it is.
-  const match = results.find((result) => {
+  const matches = results.filter((result) => {
     const found = result[lookup.metadataIdField];
     return typeof found === "string"
       ? canonicalMetadataId(found) === canonicalMetadataId(metadataId)
       : found === metadataId;
   });
+  const [match] = matches;
   if (match === undefined) {
     return undefined;
   }
-  const existingId = count(match.id);
+  const { id = 0 } = match;
+  const unknown = id === null || id < 0;
+  const lookupDecides = mediaApplicationProfiles[application].findTitle === undefined;
+  if (matches.length > 1 || (unknown && lookupDecides)) {
+    throw new UpstreamError("unexpected-response", { application, operation: route });
+  }
   const found = match[lookup.metadataIdField];
   return {
     metadataId: typeof found === "string" ? found : metadataId,
     title: String(match[lookup.titleField]),
-    existingId: existingId !== undefined && existingId > 0 ? existingId : undefined,
-    resource: { ...match, id: existingId ?? 0 },
+    existingId: isUsableId(id) ? id : undefined,
+    resource: { ...match, id: unknown ? 0 : id },
   };
 }
 
@@ -805,10 +840,20 @@ export function recordState(
   };
 }
 
-/** The current tag list of a record, as the identifiers an edit works from. */
-export function currentTagIds(resource: UpstreamResource): readonly number[] {
+/**
+ * The current tag list of a record, as the identifiers an edit works from, or
+ * `undefined` where the record does not say which tags it has.
+ *
+ * Sonarr, Radarr, and Lidarr write `tags` on every series, movie, collection,
+ * and artist record, as an empty list where it has none (a collection stored
+ * before Radarr gave them tags included), and their serializer leaves a member
+ * out only when it is null. So only a list is an answer: a missing or null one,
+ * or one holding an entry that is no tag identifier, is not known, and an edit
+ * written over it would erase the tags it did not say.
+ */
+export function currentTagIds(resource: UpstreamResource): readonly number[] | undefined {
   const tags = resource.tags;
-  return Array.isArray(tags) ? tags.filter((tag): tag is number => typeof tag === "number") : [];
+  return Array.isArray(tags) && tags.every(isUsableId) ? tags : undefined;
 }
 
 /**

@@ -54,7 +54,7 @@ async function readProfiles(body: unknown): Promise<readonly QualityProfileRecor
     expect(path).toBe("qualityprofile");
     return body;
   });
-  return readQualityProfiles(client, "sonarr");
+  return (await readQualityProfiles(client, "sonarr")).profiles;
 }
 
 /** A profile with one allowed quality per resolution named, cut off at `cutoff`. */
@@ -91,7 +91,8 @@ describe("readQualityProfiles", () => {
         "qualityprofile",
       );
       const client = readOnlyClient(application, async () => body);
-      const profiles = await readQualityProfiles(client, application);
+      const { profiles, unidentified } = await readQualityProfiles(client, application);
+      expect(unidentified, application).toEqual([]);
 
       expect(profiles.map((profile) => profile.id)).toEqual(body.map((profile) => profile.id));
       for (const profile of profiles) {
@@ -158,6 +159,28 @@ describe("readQualityProfiles", () => {
     ]);
     for (const profile of profiles) {
       expect(profileResolution(profile)).toBeUndefined();
+    }
+  });
+
+  it("tells a profile with no usable id apart, keeping what else it says", async () => {
+    const readable = profileBody(5, "Example", 4, [quality(4, 720)]);
+    const { id: _id, ...noId } = profileBody(6, "Example Lost", 3, [quality(3, 1080)]);
+    for (const [row, name, resolution] of [
+      [noId, "Example Lost", "1080p"],
+      [{ ...noId, id: null }, "Example Lost", "1080p"],
+      [{ ...noId, id: "6" }, "Example Lost", "1080p"],
+      [{ ...noId, id: 0 }, "Example Lost", "1080p"],
+      [{ ...noId, id: -6 }, "Example Lost", "1080p"],
+      [{ name: "Example" }, "Example", undefined],
+      [null, undefined, undefined],
+    ] as const) {
+      const client = readOnlyClient("radarr", async () => [readable, row]);
+      const { profiles, unidentified } = await readQualityProfiles(client, "radarr");
+      expect(profiles.map((profile) => profile.id)).toEqual([5]);
+      expect(
+        unidentified.map((profile) => [profile.id, profile.name, profileResolution(profile)]),
+        JSON.stringify(row),
+      ).toEqual([[0, name, resolution]]);
     }
   });
 
@@ -362,10 +385,11 @@ describe("quality profiles as newer instances record them", () => {
     body?: readonly Record<string, unknown>[],
   ): Promise<readonly QualityProfileRecord[]> {
     const served = body ?? (await recordedBody(application));
-    return readQualityProfiles(
+    const { profiles } = await readQualityProfiles(
       readOnlyClient(application, async () => served),
       application,
     );
+    return profiles;
   }
 
   function describeProfiles(profiles: readonly QualityProfileRecord[]) {

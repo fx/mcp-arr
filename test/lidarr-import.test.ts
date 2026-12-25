@@ -3766,6 +3766,33 @@ describe("Lidarr album import", () => {
     }
   });
 
+  it("tells a file's quality and release group apart from others the sanitizer shows alike", async () => {
+    const named = (name: string) => ({
+      quality: { quality: { id: 6, name }, revision: { version: 1, real: 0, isRepack: false } },
+    });
+    for (const [before, after] of [
+      [named("Example/One"), named("Example/Two")],
+      [{ releaseGroup: "Example/One" }, { releaseGroup: "Example/Two" }],
+    ]) {
+      const files = [{ ...row(1), ...before }, row(2)];
+      const target = stub(byDownload({ "example-download-1": files }));
+      const scanned = await inspectDownload(target, 501);
+
+      files[0] = { ...row(1), ...after };
+      const sent = target.requests.length;
+      const drifted = onlyOutcome(await importAll(target, references(scanned)));
+      expect(drifted.error?.code, JSON.stringify(after)).toBe("stale_reference");
+      expect(writesSince(target, sent)).toEqual([]);
+
+      files[0] = { ...row(1), ...before };
+      const unchanged = await importAll(target, references(scanned));
+      expect(onlyOutcome(unchanged).status, JSON.stringify(before)).toBe("ok");
+      expect(target.commands).toHaveLength(1);
+      expect(JSON.stringify(target.commands)).toContain("Example/One");
+      expect(JSON.stringify([scanned, drifted, unchanged])).not.toMatch(/Example\/(?:One|Two)/u);
+    }
+  });
+
   it("refuses, sending nothing, when a file's quality revision has drifted, corrected or not", async () => {
     for (const revision of [
       { version: 2, real: 0, isRepack: false },

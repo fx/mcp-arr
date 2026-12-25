@@ -96,7 +96,7 @@ The feature contracts are split across:
 - A result MUST NOT be refused because a value the answer does not depend on arrived in a shape this server does not model; the unusable value MUST be omitted and the rest of the result returned.
 - An upstream payload MUST NOT be required to carry a member the result does not read.
 - A read of an application that decides a write MUST distinguish "no" from "not known". A missing or null field, a row left out of the answer, a failed read, and whatever a page cut at the server's scan bound leaves out are not known, and the write MUST then be refused with nothing sent for it. An unusable value the decision does not depend on MUST NOT refuse the write; how a result reports it stays with the rules above.
-- Absence, null, or zero is a "no" only where the application's contract makes it the answer for that field or row, as an `id` of `0` on a Sonarr or Radarr lookup result says the title is not in the library, where a missing `id` does not. The code or its test MUST show that contract, by a recorded fixture or the application's source.
+- Absence, null, or zero is a "no" only where the application's contract makes it the answer for that field or row, as an absent `id`, or one of `0`, on a Sonarr or Radarr lookup result says the title is not in the library, where a null `id` does not. The code or its test MUST show that contract, by a recorded fixture or the application's source.
 - The outcome of a write whose answer was lost MUST stay unknown, as `outcome_unknown` where an apply record carries it, until a read settles it; a read that is itself not known settles nothing.
 
 #### Scenario: An advisory field changes shape
@@ -354,3 +354,4 @@ None.
 | 2026-12-18 | Text metadata identifiers given consistent same-form stand-ins, and enumeration words keyed to the applications that ship them | [0038-music-fixture-vocabulary](../../changes/0038-music-fixture-vocabulary.md) |
 | 2026-12-18 | Lidarr added as a media application: its instance variables, its 3.1.6.5079 minimum on API v1, and its outbound base path | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
 | 2026-12-25 | A read that decides a write required to tell "no" from "not known", with the write refused when the answer is not known and a lost write left unknown until a read settles it | [0044-unknown-is-not-no](../../changes/0044-unknown-is-not-no.md) |
+| 2026-12-25 | An absent `id` on a Sonarr or Radarr lookup result named as the "not in the library" answer, as zero is, since both applications leave a zero id out; a null one says nothing | [Tasks](../../tasks.md) |

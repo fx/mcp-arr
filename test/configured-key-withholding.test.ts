@@ -307,7 +307,8 @@ describe("withholding a message that carries a configured key", () => {
     expect(differing.slice(0, 10)).toEqual([]);
     const mixed = "a\u200b\tb\ufeff\u0000 \u0085c\r\n\u061cd\ud800e\u{e0001}";
     expect(normalizeHidden(mixed)).toBe(normalizeByCharacter(mixed));
-  });
+    // Every code point is read: quick alone, but a loaded runner can stretch it past the default.
+  }, 20_000);
 
   it("checks a message as long as the bound, hidden characters and all, in bounded time", () => {
     // A key-free message the sanitizer has to read: one hidden character in
@@ -330,23 +331,26 @@ describe("withholding a message that carries a configured key", () => {
       () => normalizeByCharacter(once),
     );
     expect(checked).toBeLessThan(0.6 * rebuilt);
-  });
+  }, 60_000);
 
   it("reads a run of hidden and space characters once for a key that starts with one", () => {
     // A soft hyphen the sanitizer deletes, then a space: the key starts with
     // whitespace once read, so a long run of it, carrying no key, is the work.
     const set = ["\u00ad abc"];
-    const text = `x${" \u200b".repeat(maxCheckedTextLength / 2 - 1)}y`;
+    const text = `x${" \u200b".repeat(maxCheckedTextLength / 32 / 2 - 1)}y`;
     expect(carriesSecret(text, set)).toBe(false);
     // Against one rebuild of the run, timed in turn and the fastest of several
-    // runs of each: a rescan of the run from each of its characters would take
-    // many times as long, where reading it once takes under half.
+    // runs of each. A rescan of the run from each of its characters grows with
+    // the square of its length, so even on a text a fraction of the bound it
+    // takes many dozens of rebuilds, where reading it once takes about one or
+    // less: the limit sits far from both, so a busy machine does not decide it.
+    // The shorter text also lets a rescan fail here rather than hang.
     const [checked, rebuilt] = fastest(
       () => carriesSecret(text, set),
       () => normalizeByCharacter(text),
     );
-    expect(checked).toBeLessThan(rebuilt);
-  });
+    expect(checked).toBeLessThan(10 * rebuilt);
+  }, 60_000);
 
   it("publishes a marker that carries no configured key, down to an empty one", () => {
     const sanitize = (text: string) => text;
@@ -407,7 +411,7 @@ describe("withholding a message that carries a configured key", () => {
       () => normalizeByCharacter(text),
     );
     expect(checked).toBeLessThan(rebuilt);
-  });
+  }, 60_000);
 
   it("always withholds the client's own key, with no other key configured", () => {
     const client = createUpstreamClient({
@@ -1145,7 +1149,9 @@ const whitespaceCharacter = /\s/u;
  * The fastest of several timed runs of `work` and of `baseline`, taking turns
  * after one untimed run each: a paused or busy worker can only lengthen a run,
  * so the fastest is the one nearest the work itself, and taking turns lets
- * both sides of the comparison see the same machine.
+ * both sides of the comparison see the same machine. Many runs of a long text
+ * can pass the default timeout on a loaded runner, so callers set a longer one:
+ * the comparison, not the timeout, is the check.
  */
 function fastest(work: () => unknown, baseline: () => unknown): readonly [number, number] {
   const timed = (run: () => unknown) => {

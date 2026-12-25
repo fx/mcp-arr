@@ -5,7 +5,7 @@ import {
   scanLibraryContext,
   scanTrackedDownload,
 } from "../adapters/import/candidates.js";
-import { compileCorrections } from "../adapters/import/corrections.js";
+import { compileCorrections, retainedLabels } from "../adapters/import/corrections.js";
 import type {
   ImportAlbumGroup,
   ImportCandidate,
@@ -495,12 +495,13 @@ async function reprocess(
   const movedMedia = mediaId !== undefined && mediaId.value !== retained.mediaId;
   const carriedEpisodeIds = movedMedia ? undefined : retained.episodeIds;
 
+  const labels = retainedLabels(retained);
   const compiled = await compileCorrections(invocation.adapter.client, application, {
     mediaId: mediaId?.value ?? retained.mediaId,
     episodeIds: episodeIds.length > 0 ? episodeIds : carriedEpisodeIds,
-    quality: mapping.quality ?? retained.selected?.quality,
-    languages: mapping.languages ?? retained.selected?.languages,
-    releaseGroup: mapping.releaseGroup ?? retained.selected?.releaseGroup,
+    quality: mapping.quality ?? labels.quality,
+    languages: mapping.languages ?? labels.languages,
+    releaseGroup: mapping.releaseGroup ?? labels.releaseGroup,
   });
   if (compiled.status !== "ok") {
     return { status: "error", error: invalid(invocation, compiled.reason) };

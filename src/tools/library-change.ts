@@ -1512,8 +1512,12 @@ interface ItemChanges {
   readonly removeTags: readonly number[];
 }
 
-function tagChangesFor(resource: UpstreamResource, changes: ItemChanges): readonly number[] {
-  const current = currentTagIds(resource);
+/** Whether a change adds or removes tags, which rests on the tags a record already has. */
+function changesTags(changes: ItemChanges): boolean {
+  return changes.addTags.length > 0 || changes.removeTags.length > 0;
+}
+
+function tagChangesFor(current: readonly number[], changes: ItemChanges): readonly number[] {
   const removed = new Set(changes.removeTags);
   const kept = current.filter((tag) => !removed.has(tag));
   return [...new Set([...kept, ...changes.addTags])];
@@ -1634,16 +1638,28 @@ async function readItems(
 
     // Tags are resolved against the record as it currently stands upstream, so
     // naming the same record twice cannot add a tag against a list that already
-    // includes it.
+    // includes it. A record that does not say which tags it has is refused
+    // whole: the list sent back would erase the ones it left out.
+    const currentTags = changesTags(changes) ? currentTagIds(original) : [];
+    if (currentTags === undefined) {
+      items.push({
+        status: "error",
+        reference,
+        error: createToolError({
+          code: "unexpected_response",
+          message: `${application}: this record does not report its current tags in a form this server can read, so they cannot be changed`,
+          application,
+        }),
+      });
+      continue;
+    }
     const base = rewritten.get(resourcePath)?.resource ?? original;
     const rewrite = rewriteResource(base, {
       kind,
       seasonNumber: identity.value.seasonNumber,
       changes: {
         ...changes.changes,
-        ...(changes.addTags.length === 0 && changes.removeTags.length === 0
-          ? {}
-          : { tagIds: tagChangesFor(original, changes) }),
+        ...(changesTags(changes) ? { tagIds: tagChangesFor(currentTags, changes) } : {}),
       },
     });
     if (rewrite.status === "blocked") {
