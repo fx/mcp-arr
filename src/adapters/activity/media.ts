@@ -149,25 +149,29 @@ type QueueUpstream = z.infer<typeof queueRecordSchema>;
  */
 const queueIdentitySchema = queueRecordSchema.pick({ id: true, downloadId: true });
 
+/** A row's state alone, whatever its associations read as. */
+const queueStateSchema = queueRecordSchema.pick({
+  id: true,
+  status: true,
+  trackedDownloadStatus: true,
+  trackedDownloadState: true,
+});
+
 /** The record and album a row is filed under, read only for a row acted on. */
 const queueAssociationSchema = queueRecordSchema.pick({ artistId: true, albumId: true });
 
 /** What a row the resolution acts on is also read for: its associations and its state. */
 const queueRowSchema = queueIdentitySchema.extend({
   ...queueAssociationSchema.shape,
-  ...queueRecordSchema.pick({
-    status: true,
-    trackedDownloadStatus: true,
-    trackedDownloadState: true,
-  }).shape,
+  ...queueStateSchema.shape,
 });
 
 /** The queue entry an unattended scan must still find before following it. */
 export interface JudgedDownload {
   readonly row: QueueItem;
   readonly verbatimIdentity: string;
-  /** The caller's import-state rule, applied to fresh siblings of this album. */
-  readonly isImporting: (item: QueueItem) => boolean;
+  /** The caller's import-state rule, applied to fresh rows that may be for this album. */
+  readonly mayBeImporting: (item: QueueItem) => boolean;
 }
 
 /** Unknown states cannot establish that the state stayed the same. */
@@ -182,23 +186,41 @@ export function sameQueueState(row: QueueItem, current: QueueItem): boolean {
   return compared.every(([was, is]) => was === is && was !== "unknown");
 }
 
-const siblingAlbumSchema = queueRowSchema.pick({ albumId: true });
+/** The record a row names in one field, or `undefined` where it names none that can be read. */
+function namedId(record: unknown, field: "albumId" | "artistId" | "seriesId" | "movieId") {
+  const fields = z.record(z.string(), z.unknown()).safeParse(record);
+  const id = optionalUpstreamId.safeParse(fields.data?.[field]).data;
+  return typeof id === "number" && id > 0 ? id : undefined;
+}
 
-/** Only a sibling of this album can block an import by its state. */
+/**
+ * Whether a row is, or may be, importing into the album being imported.
+ *
+ * Lidarr 3.1.6.5079's `QueueService.MapQueue` lists a download it matched to
+ * no album with no album id, and `CompletedDownloadService.Import` imports it
+ * all the same, into the artist it names. So such a row competes too, unless
+ * it names another artist. An album's own row competes by its state, and a
+ * state that cannot be read may be an import.
+ */
 export function competingAlbumImport(
   profile: MediaProfile,
   record: unknown,
   expected: JudgedDownload,
   withhold: ConfiguredKeyCheck,
 ): boolean {
-  const album = siblingAlbumSchema.safeParse(record);
-  if (!album.success || String(album.data.albumId) !== expected.row.album?.id) {
+  const album = namedId(record, "albumId");
+  if (album === undefined) {
+    const parent = namedId(record, profile.record.field);
+    if (parent !== undefined && parent !== expected.row.context.mediaId) {
+      return false;
+    }
+  } else if (String(album) !== expected.row.album?.id) {
     return false;
   }
-  const sibling = queueRowSchema.safeParse(record);
+  const state = queueStateSchema.safeParse(record);
   return (
-    !sibling.success ||
-    expected.isImporting(mapQueueItem(profile, sibling.data, "summary", withhold))
+    !state.success ||
+    expected.mayBeImporting(mapQueueItem(profile, state.data, "summary", withhold))
   );
 }
 

@@ -9,7 +9,7 @@ import {
   sameQueueState,
 } from "../../adapters/activity/media.js";
 import type { QueueItem } from "../../adapters/activity/model.js";
-import { allCommandsEnded, readCommands } from "../../adapters/activity/shared.js";
+import { allCommandsEnded, noUnfinishedCommand } from "../../adapters/activity/shared.js";
 import {
   type AlbumGroupRequest,
   heldKey,
@@ -178,6 +178,7 @@ export const downloadReasons = {
   failed: "The download failed.",
   stalled: "The downloader reports a problem with it, such as nothing to download it from.",
   unrecognized: "It is in a state this server does not recognize.",
+  unnamed: "The queue does not say which download it is, so it is left alone.",
   importable: "It finished downloading but its files were not moved into the library.",
   unidentified:
     "Its parts cannot be told apart from other downloads, so its files cannot be matched safely.",
@@ -197,7 +198,7 @@ export const downloadReasons = {
   changed: "Its files changed while they were being checked.",
   checkFailed: "Its files could not be checked because a request failed.",
   targetBeingFixed: "Another download for the same movie or episode is being fixed.",
-  targetImporting: "Another download for the same movie or episode is being imported.",
+  targetImporting: "Another download is, or may be, being imported into the same movie or episode.",
   alreadyFixing: "It is already being fixed.",
   tooManyFixes: "Too many fixes are in progress; try again later.",
   queueIncomplete: "This title's queue is too long to read in full, so it is left alone.",
@@ -207,7 +208,7 @@ export const downloadReasons = {
   tracksUnknown: "The library could not confirm the tracks and files on this release.",
   albumUnavailable: "The album is no longer monitored or could not be confirmed for this title.",
   albumBeingFixed: "Another call is already changing this album.",
-  albumImporting: "Another download for the same album is being imported.",
+  albumImporting: "Another download is, or may be, being imported into the same album.",
   otherRelease: "A file is matched to a release other than the one selected for its album.",
   tooManyReleases: "Its album has more releases than can be checked in one call.",
   mappingChanged: "The library could not confirm the files and their track matches.",
@@ -241,10 +242,19 @@ const failedStates = new Set([
  * still downloading is the stalled case. Anything the table does not name is
  * stuck with no remedy, because a state nobody wrote a rule for is not one to
  * act on.
+ *
+ * A warning alone does not say what is wrong: a blocked import carries the
+ * same one, and a download the client only holds back can. So it reads as
+ * stalled only where the row says both that the download has not reached its
+ * import and what the client is doing with it. `QueueService` in Sonarr
+ * 4.0.19.2979, Radarr 6.3.0.10514 and Lidarr 3.1.6.5079 writes the status, the
+ * tracked state and the tracked status of every tracked download, so a row
+ * without one is not known, never a "no".
  */
 function rowVerdict(item: QueueItem): RowVerdict {
   const { status, trackedState, trackedStatus } = item.evidence;
   const troubled = trackedStatus === "warning" || trackedStatus === "error";
+  const stateUnread = trackedState === undefined || trackedState === "unknown";
   if (item.kind === "pending_release") {
     return { state: "waiting" };
   }
@@ -262,11 +272,20 @@ function rowVerdict(item: QueueItem): RowVerdict {
   // replacing it would blocklist a release that downloaded. Elsewhere the
   // table reads as it always has.
   if (
-    needsPerson !== undefined &&
     isMediaApplication(item.application) &&
     profileFor(item.application).downloadScope.kind === "download"
   ) {
-    return { state: "stuck", cause: needsPerson };
+    if (needsPerson !== undefined) {
+      return { state: "stuck", cause: needsPerson };
+    }
+    // Nor is a failure replaced where the row cannot rule such an import out.
+    const statusUnread = trackedStatus === undefined || trackedStatus === "unknown";
+    if (
+      status === "failed" &&
+      (stateUnread || (trackedState === "import_pending" && statusUnread))
+    ) {
+      return { state: "stuck", cause: "unrecognized" };
+    }
   }
   if (status === "failed" || (trackedState !== undefined && failedStates.has(trackedState))) {
     return { state: "stuck", cause: "failed" };
@@ -285,14 +304,59 @@ function rowVerdict(item: QueueItem): RowVerdict {
   if (status === "queued" || status === "paused") {
     return { state: "queued" };
   }
-  const downloading = trackedState === undefined || trackedState === "downloading";
-  if (downloading && (status === "warning" || troubled)) {
-    return { state: "stuck", cause: "stalled" };
+  if (status === "warning" || troubled) {
+    return {
+      state: "stuck",
+      cause: trackedState === "downloading" && status !== "unknown" ? "stalled" : "unrecognized",
+    };
   }
-  if (status === "downloading" && downloading) {
+  if (status === "downloading" && (trackedState === undefined || trackedState === "downloading")) {
     return { state: "downloading" };
   }
   return { state: "stuck", cause: "unrecognized" };
+}
+
+/**
+ * Whether a row can be a release the application only holds and has not sent
+ * to a client. `PendingReleaseService` in all three applications lists one as
+ * delayed, fallback, or client unavailable, with no tracked state and no
+ * download identifier, so only there is their absence a real "no".
+ */
+function isPendingRelease(row: QueueItem): boolean {
+  const { status, trackedState } = row.evidence;
+  return (
+    row.kind === "pending_release" ||
+    (status === "download_client_unavailable" && trackedState === undefined)
+  );
+}
+
+/**
+ * Whether a row's download is being imported, or does not say that it is not.
+ *
+ * The tracked state decides, whatever the client's status says:
+ * `TrackedDownloadService` in all three applications keeps a state that has
+ * left `downloading` while the client's status goes on changing.
+ */
+function mayBeImporting(row: QueueItem): boolean {
+  const { trackedState } = row.evidence;
+  if (isPendingRelease(row)) {
+    return false;
+  }
+  return (
+    trackedState === undefined ||
+    trackedState === "unknown" ||
+    trackedState === "importing" ||
+    rowVerdict(row).state === "importing"
+  );
+}
+
+/**
+ * Whether a row belongs to a download but does not say which. The
+ * applications track a download by its identifier and refuse a blank one
+ * (`Cached.Set`), so such a row can be any download's.
+ */
+function namesNoDownload(row: QueueItem): boolean {
+  return row.origin?.downloadIdentity === undefined && !isPendingRelease(row);
 }
 
 /**
@@ -326,7 +390,8 @@ const statePrecedence: readonly DownloadState[] = [
  * stuck download's remedy is decided over all of its stuck rows — an
  * unreachable downloader blocks everything, a failed or stalled row means the
  * release is replaced, and only a download whose every stuck row is a blocked
- * import, and whose rows are identified, may be imported.
+ * import may be imported. A download with no identity gets neither: nothing
+ * would show whether it is one an earlier action was already sent for.
  */
 export function classifyDownload(
   download: Download,
@@ -352,11 +417,14 @@ export function classifyDownload(
   if (causes.has("unavailable")) {
     return { state, remedy: "none", reason: downloadReasons.unavailable };
   }
-  if (causes.has("failed")) {
-    return { state, remedy: "replace", reason: downloadReasons.failed };
-  }
-  if (causes.has("stalled")) {
-    return { state, remedy: "replace", reason: downloadReasons.stalled };
+  if (causes.has("failed") || causes.has("stalled")) {
+    return download.identified
+      ? {
+          state,
+          remedy: "replace",
+          reason: causes.has("failed") ? downloadReasons.failed : downloadReasons.stalled,
+        }
+      : { state, remedy: "none", reason: downloadReasons.unnamed };
   }
   if (causes.has("unrecognized")) {
     return { state, remedy: "none", reason: downloadReasons.unrecognized };
@@ -570,7 +638,14 @@ export function targetKey(application: MediaApplication, id: number): string {
   return kindProfiles[downloadKindOf(application)].units.claimKey(id);
 }
 
-/** Whether another download being imported covers any of these units. */
+/**
+ * Whether another download being imported covers any of these units, or may.
+ *
+ * A row that names no unit is a normal answer — `QueueService.MapQueue` lists a
+ * download it matched to no episode or album that way — and its import can
+ * still be for any of them. One that is only waiting on this process's own
+ * import holds its targets by its claim, so its rows are not guessed at.
+ */
 function coveredByOthers(
   units: KindUnits,
   mapped: readonly number[],
@@ -579,14 +654,15 @@ function coveredByOthers(
   return others.some((other) =>
     other.rows.some((row) => {
       const unit = units.ofRow(row);
-      return unit !== undefined && mapped.includes(unit);
+      return unit === undefined ? mayBeImporting(row) : mapped.includes(unit);
     }),
   );
 }
 
 /**
- * The downloads among these that are being imported, other than this one.
- * A download this process is importing counts whatever its rows say.
+ * The downloads among these that are being imported, or may be, other than
+ * this one. A download this process is importing counts whatever its rows say,
+ * and one with any such row counts whatever its other rows say.
  */
 export function importingOthers(
   context: MediaContext,
@@ -596,7 +672,7 @@ export function importingOthers(
   return downloads.filter(
     (other) =>
       other.key !== download.key &&
-      classifyDownload(other, pendingAction(context, other)).state === "importing",
+      (pendingAction(context, other) === "import" || other.rows.some(mayBeImporting)),
   );
 }
 
@@ -717,10 +793,6 @@ async function confirmImport(
   return { ok: true, files: approved };
 }
 
-function isImporting(row: QueueItem): boolean {
-  return rowVerdict(row).state === "importing";
-}
-
 /** Why the album import adapter refused a group, as the one sentence a download is explained with. */
 export function albumRefusalReason({ code, remediation }: ToolError): string {
   if (remediation === sourcePathRemediation) return sourcePathRemediation;
@@ -764,7 +836,7 @@ async function confirmAlbumImport(
   if (first === undefined || albumId === undefined || download.verbatimIdentity === undefined) {
     return { ok: false, reason: downloadReasons.filesNotFound };
   }
-  const wholeDownload = { row: first, verbatimIdentity: download.verbatimIdentity, isImporting };
+  const wholeDownload = { row: first, verbatimIdentity: download.verbatimIdentity, mayBeImporting };
   const scanned = await scanTrackedDownload(
     client,
     application,
@@ -1043,7 +1115,7 @@ async function extentProblem(
   const problem = entryProblem(entry, row, mediaId, download.verbatimIdentity);
   if (problem !== undefined) return problem;
   if (importing && entry?.verbatimIdentity !== undefined) {
-    const expected = { row, verbatimIdentity: entry.verbatimIdentity, isImporting };
+    const expected = { row, verbatimIdentity: entry.verbatimIdentity, mayBeImporting };
     if (snapshot.rows.some((other) => other !== entry && other.competesWith(expected))) {
       return downloadReasons.albumImporting;
     }
@@ -1814,7 +1886,8 @@ export type QueueSnapshotRead = (activity: MediaProfile) => Promise<QueueSnapsho
  * the title's own rows, read in full. A read that cannot show the whole of
  * what it covers shows nothing gone. In the whole queue, the entry the action
  * was sent for counts as the download as well as the download's own
- * identifier does: an entry that has since lost its identifier is still there.
+ * identifier does. In either read, a row that belongs to a download but does
+ * not say which may be this one, so nothing is shown gone beside it.
  */
 async function downloadGone(
   adapter: ApplicationAdapter,
@@ -1830,13 +1903,18 @@ async function downloadGone(
       !whole.rows.some(
         (row) =>
           row.queueItemId === claimed.queueItemId ||
+          (row.downloadIdentity === undefined && namesNoDownload(row.item())) ||
           keyOf(activity.application, row.downloadIdentity, row.queueItemId).key === key,
       )
     );
   }
   if (claimed.mediaId === undefined) return false;
   const rows = await readQueueForMedia(adapter.client, claimed.mediaId, activity, "summary");
-  return !rows.truncated && !groupDownloads(rows.items).some((download) => download.key === key);
+  return (
+    !rows.truncated &&
+    !rows.items.some(namesNoDownload) &&
+    !groupDownloads(rows.items).some((download) => download.key === key)
+  );
 }
 
 /** The command states after which an import will not move again. */
@@ -1892,9 +1970,9 @@ async function everyTargetHasFile(
  * Whether there is evidence that a file import whose answer was lost is over, or
  * never arrived: its download has left the queue, the library has a file for
  * everything it was for, or — once the request has had time to arrive — the
- * instance lists no unfinished import at all. Past the hold bound it is
- * released for want of evidence. A read that fails is no evidence, and nor is
- * an absence from a read that stopped at its bound.
+ * instance lists no command that is, or may be, an unfinished import. Past the
+ * hold bound it is released for want of evidence. A read that fails is no
+ * evidence, and nor is an absence from a read that stopped at its bound.
  */
 async function uncertainImportSettled(
   context: PendingContext,
@@ -1923,19 +2001,7 @@ async function uncertainImportSettled(
     if (age < uncertainCommandWindowMs) {
       return false;
     }
-    const commands = await readCommands(
-      adapter.client,
-      { offset: 0, pageSize: defaultScanLimit },
-      application,
-    );
-    const unfinished = commands.items.some(
-      (command) =>
-        command.name === manualImportCommandName &&
-        (command.status === "queued" || command.status === "started"),
-    );
-    // The same rule: no unfinished import is evidence only in a complete list.
-    const complete = !commands.hasMore && (commands.warnings?.length ?? 0) === 0;
-    return !unfinished && complete;
+    return await noUnfinishedCommand(adapter.client, manualImportCommandName, endedCommandStates);
   } catch {
     return false;
   }

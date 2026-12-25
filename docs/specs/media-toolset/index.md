@@ -406,15 +406,20 @@ The five states are this toolset's own vocabulary over the applications' queue e
 | Downloaded and importing, or pending import with no warning | `importing` |
 | An import this process started for it is still queued or running | `importing` |
 | Failed, failed pending, import blocked, import failed, client unavailable, or a client warning such as a stalled download | `stuck` |
+| Evidence that is missing, unreadable, or not named above, where it leaves the state open | `stuck` |
 
 And the remedy for a `stuck` download:
 
 | Stuck because | Remedy |
 |---|---|
-| The download failed, or the client reports it stalled | `replace` |
+| The download failed, or the client reports a problem while the application still tracks it as downloading | `replace` |
+| The download failed or stalled, but the queue does not say which download it is | `none`, with the reason |
+| The queue does not say enough to tell what is wrong: a client warning with no readable tracked state, or, for an album, a failure that may be a blocked import | `none`, with the reason |
 | Import blocked, a scan finds every file importable with no correction, and the library's records show no file for any movie, episode, or track the files map to — for an album, into its selected release and as its whole album group | `import` |
 | Import blocked or failed for any other reason, including that the library already has a file for a mapped movie, episode, or track or its records cannot say | `none`, with the reason |
 | The download client is unavailable | `none`, because no change can reach the client |
+
+What the queue leaves out is not read as a "no". Another download whose rows do not rule out an import into the same movie, episode, or album holds an `import` back, and a queue row that belongs to a download without saying which does not show that a replaced or imported download has left the queue.
 
 ### Business Logic
 
@@ -473,3 +478,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-18 | Kinds made a declared contract: one declaration per kind names its application, record, lookup, unit, labels, settings, and words, tools decide from the kind alone, identity is each kind's metadata identifier, and default variables follow `ARR_MCP_MEDIA_<KIND>_<SETTING>` | [0037-media-toolset-kind-profiles](../../changes/0037-media-toolset-kind-profiles.md) |
 | 2026-12-18 | Artist and album kinds served by Lidarr: MusicBrainz identity, album membership as monitoring, metadata-profile defaults, resolution refused for kinds with no quality axis, find by id, the one-album add and adds of further albums under an existing artist once its initial add has settled, the album as the unit, re-validation before an import whose command validates nothing, and the listing cap raised to 13 500 bytes | [0042-music-media-kinds](../../changes/0042-music-media-kinds.md) |
 | 2026-12-23 | A title's `id` published as a plain string for every kind, with a movie's or a series' accepted as digits beside the integer, and a refusal that names the form the kind needs | [0043-string-title-ids](../../changes/0043-string-title-ids.md) |
+| 2026-12-25 | `media_fix` leaves a download alone where the queue does not say what is wrong with it or which download it is, imports nothing beside a download that may be importing into the same place, and keeps a lost answer's claim until a read rules the action out | [Tasks](../../tasks.md) |

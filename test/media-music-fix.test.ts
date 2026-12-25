@@ -639,6 +639,58 @@ describe("media_fix for an album", () => {
     expect(instance.requests.filter((request) => request.method === "DELETE")).toHaveLength(1);
   });
 
+  it.each([undefined, null, " "])(
+    "keeps a replacement's claim after a 404 while another entry names no download (%j)",
+    async (downloadId) => {
+      instance.fail({ method: "DELETE", route: "queue/501", status: 404, body: {}, times: 1 });
+      await fix();
+      // Refiled under another artist, so under another entry id, and unnamed.
+      staged.queue = [{ ...queueRow(502, { artist: 7, album: 32 }), downloadId }];
+      await fix();
+      expect(claims.pending()).toHaveLength(1);
+
+      staged.queue = [queueRow(501)];
+      expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
+      expect(instance.requests.filter((request) => request.method === "DELETE")).toHaveLength(1);
+
+      // A release that is only held has no download to name.
+      staged.queue = [
+        { ...queueRow(503), downloadId, status: "delay", trackedDownloadState: null },
+      ];
+      await fix();
+      expect(claims.pending()).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ["a stalled download's tracked state", { status: "warning", trackedDownloadState: undefined }],
+    ["a stalled download's tracked state", { status: "warning", trackedDownloadState: null }],
+    ["a stalled download's tracked state", { status: "warning", trackedDownloadState: "newState" }],
+    ["a stalled download's status", { status: null, trackedDownloadState: "downloading" }],
+    ["a stalled download's status", { status: "newStatus", trackedDownloadState: "downloading" }],
+    ["a failed download's tracked state", { status: "failed", trackedDownloadState: undefined }],
+    ["a failed download's tracked state", { status: "failed", trackedDownloadState: null }],
+    ["a failed download's tracked state", { status: "failed", trackedDownloadState: "newState" }],
+    [
+      "whether a failed download's import is blocked",
+      { status: "failed", trackedDownloadState: "importPending", trackedDownloadStatus: null },
+    ],
+  ])("replaces nothing without knowing %s (%j)", async (_case, fields) => {
+    staged.queue = [{ ...queueRow(501), ...fields }];
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.unrecognized },
+    ]);
+    expect(instance.requests.filter((request) => request.method === "DELETE")).toEqual([]);
+  });
+
+  it.each([
+    { status: "warning", trackedDownloadState: "downloading" },
+    { status: "failed", trackedDownloadState: "downloading" },
+  ])("still replaces a download that says it is stalled or failed (%j)", async (fields) => {
+    staged.queue = [{ ...queueRow(501), ...fields }];
+    expect(outcomes(await fix())).toEqual([{ action: "replaced" }]);
+  });
+
   it("reads the whole queue once to settle every replacement that returned 404", async () => {
     staged.queue = [
       queueRow(501),
@@ -1237,6 +1289,74 @@ describe("media_fix importing an album", () => {
     ]);
     expect(sent("POST", "command")).toEqual([]);
   });
+
+  /** Shows an extra row to every read, or only to the final read of the whole queue. */
+  const stages = {
+    "every read": (extra: Row) => {
+      staged.queue.push(extra);
+    },
+    "the final whole-queue read": (extra: Row) => {
+      duringFinalTrackRead(() => {
+        staged.snapshot = () => [blocked(), extra];
+      });
+    },
+  } as const;
+  const competitor = (fields: Row): Row => ({
+    ...queueRow(502, { download: "example-download-2", state: "importing" }),
+    trackedDownloadStatus: "ok",
+    ...fields,
+  });
+
+  describe.each(Object.keys(stages) as (keyof typeof stages)[])(
+    "beside another download in %s",
+    (stage) => {
+      it.each([
+        ["album is missing", { albumId: undefined }],
+        ["album is null", { albumId: null }],
+        ["album and artist are missing", { albumId: undefined, artistId: undefined }],
+        ["album is missing and state is null", { albumId: undefined, trackedDownloadState: null }],
+        ["state is missing", { trackedDownloadState: undefined }],
+        ["state is null", { trackedDownloadState: null }],
+        ["state is a word nobody named", { trackedDownloadState: "somethingNew" }],
+        ["state is missing and client paused", { trackedDownloadState: null, status: "paused" }],
+      ])("imports nothing when its %s", async (_case, fields) => {
+        stages[stage](competitor(fields));
+        expect(outcomes(await fix())).toContainEqual({
+          action: "none",
+          reason: downloadReasons.albumImporting,
+        });
+        expect(sent("POST", "command")).toEqual([]);
+        expect(claims.size).toBe(0);
+      });
+
+      it.each([
+        [
+          "no album, and is still downloading",
+          { albumId: null, trackedDownloadState: "downloading" },
+        ],
+        ["no album, and another artist", { albumId: null, artistId: 18 }],
+        ["another album", { albumId: 65 }],
+        [
+          "this album, but is only held as a delayed release",
+          { status: "delay", downloadId: null, trackedDownloadState: null },
+        ],
+      ])("still imports when it names %s", async (_case, fields) => {
+        stages[stage](competitor(fields));
+        expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+      });
+    },
+  );
+
+  it.each([{ albumId: "64" }, { trackedDownloadState: 42 }])(
+    "imports nothing when the final whole-queue read holds a malformed row (%j)",
+    async (fields) => {
+      stages["the final whole-queue read"](competitor(fields));
+      expect(outcomes(await fix())).toEqual([
+        { action: "none", reason: downloadReasons.albumImporting },
+      ]);
+      expect(sent("POST", "command")).toEqual([]);
+    },
+  );
 
   it("refuses to correct a changed scan when a reprocess would accept the old mapping", async () => {
     instance.onRequest(({ route }) => {

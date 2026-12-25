@@ -383,6 +383,35 @@ export async function allCommandsEnded(
   });
 }
 
+const commandStatusSchema = commandSchema.pick({ status: true });
+
+/**
+ * Whether a complete command list shows no unfinished command of this name.
+ *
+ * `CommandResourceMapper` in Sonarr 4.0.19.2979, Radarr 6.3.0.10514 and Lidarr
+ * 3.1.6.5079 writes a name and a status for every command. So a command is
+ * ruled out only by a terminal status, or by names that are all another
+ * command's: one that says neither may be the one asked about. No other field
+ * decides, so a malformed one does not matter.
+ */
+export async function noUnfinishedCommand(
+  client: UpstreamClient,
+  wanted: string,
+  terminal: ReadonlySet<string>,
+): Promise<boolean> {
+  const body = await client.get(sharedRoutes.command);
+  if (!Array.isArray(body) || body.length > defaultScanLimit) return false;
+  const name = normalizeCommandName(wanted);
+  return body.every((command: unknown) => {
+    const { data: state } = commandStatusSchema.safeParse(command);
+    const status = text(state?.status)?.toLowerCase();
+    if (status !== undefined && terminal.has(status)) return true;
+    const { data: labels } = commandNameSchema.safeParse(command);
+    const names = labels === undefined ? [] : reportedNames(labels);
+    return names.length > 0 && !names.includes(name);
+  });
+}
+
 /**
  * The commands the instance is running or has recently run.
  *
