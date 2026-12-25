@@ -535,6 +535,25 @@ export async function readQueueDetails(
   if (request.mediaId === undefined && profile.unscopedDetail === "paged_queue") {
     return findOnQueuePage(client, request, profile);
   }
+  const row = await readQueueRow(client, request, profile);
+  return row.status === "found" ? row.item : undefined;
+}
+
+/** What looking for one row in a `queue/details` answer established. */
+export type QueueRowLookup =
+  | { readonly status: "found"; readonly item: QueueItem }
+  | { readonly status: "absent" }
+  | { readonly status: "beyond_scan" };
+
+/**
+ * One row of a `queue/details` answer, telling a row the answer does not hold
+ * from one the projection's scan bound stopped before.
+ */
+export async function readQueueRow(
+  client: UpstreamClient,
+  request: ActivityRequestFor<"queue_details">,
+  profile: MediaProfile,
+): Promise<QueueRowLookup> {
   const body = await client.get(mediaRoutes.queueDetails, {
     ...profile.queueInclude,
     ...(request.mediaId === undefined ? {} : { [profile.detailParameter]: request.mediaId }),
@@ -551,7 +570,12 @@ export async function readQueueDetails(
     include: (record) => record.id === request.queueItemId,
     map: (record) => mapQueueItem(profile, record, request.detail, client.carriesConfiguredKey),
   });
-  return page.items[0];
+  const item = page.items[0];
+  if (item !== undefined) {
+    return { status: "found", item };
+  }
+  // The projection warns only where it stopped before the end of the answer.
+  return { status: page.warnings === undefined ? "absent" : "beyond_scan" };
 }
 
 /**
