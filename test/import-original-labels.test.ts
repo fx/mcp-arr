@@ -54,6 +54,7 @@ const languageNamed = (name: string, index = 0) => ({ id: index + 1, name });
 
 interface Candidate {
   readonly reference: string;
+  readonly decision?: { readonly rejections: readonly { readonly reason: string }[] };
   readonly quality?: { readonly name?: string };
   readonly languages?: readonly string[];
   readonly releaseGroup?: string;
@@ -409,6 +410,34 @@ for (const application of ["sonarr", "radarr"] as const) {
       for (const literal of [folder, download]) {
         expect([...shown, ...kept].join("\n")).not.toContain(literal);
       }
+    });
+
+    it("hides its scan's folder path, folder name, and download id in rejections", async () => {
+      const name = "Example Series";
+      details = details.map((item) =>
+        String(item.id) === queueId
+          ? { ...item, downloadId: "exdl-204", outputPath: "/downloads/Example Download" }
+          : item,
+      );
+      const reasons = [
+        ["Not found in /downloads/Example Series today", "Not found in [redacted path] today"],
+        ["Not found in /downloads/Example Download today", "Not found in [redacted path] today"],
+        ["No files in Example Series today", "No files in [redacted id] today"],
+        ["Unknown download exdl-204 today", "Unknown download [redacted id] today"],
+        // What the path rules hide without knowing the name stays hidden around it.
+        ["Bad /downloads/Example Series/Season One Two/file.mkv now", "Bad [redacted path] now"],
+        ["Bad /mnt/My Big Disk/Example Series/x.mkv now", "Bad [redacted path] now"],
+        ["Not an upgrade for existing file, 3 of 4", "Not an upgrade for existing file, 3 of 4"],
+      ] as const;
+      row = {
+        ...row,
+        folderName: name,
+        rejections: reasons.map(([reason]) => ({ reason, type: "permanent" })),
+      };
+      const candidate = await scanned(ordinary);
+      expect(candidate.decision?.rejections.map(({ reason }) => reason)).toEqual(
+        reasons.map(([, published]) => published),
+      );
     });
 
     it("quotes an undefined name a caller wrote as written", async () => {

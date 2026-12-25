@@ -5,6 +5,8 @@ import { isUpstreamError } from "../../http/errors.js";
 import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import {
+  literalRedaction,
+  protectedPathPattern,
   safeReason,
   safeTaxonomyList,
   scrubLabel,
@@ -502,7 +504,11 @@ function rejectionType(value: string | null | undefined): ImportRejectionType {
  * A rejection is the field most likely to quote the very thing this module
  * refuses to disclose — "file already exists at …" names a path, and an
  * existing-file rejection names it every time — so each reason goes through the
- * activity sanitizer, which redacts anything carrying a path separator. A
+ * activity sanitizer, which redacts anything carrying a path separator. The
+ * values this scan knows are hidden before it, because its path rules stop at a
+ * space and would leave the rest of a folder name that has one; they are then
+ * removed by `safeReason` as well, which also takes the ones
+ * `literalRedaction` leaves: common folder names and parts of longer words. A
  * rejection whose reason is entirely redacted is kept with a stated placeholder
  * rather than dropped: that a file was rejected is itself the evidence, and a
  * silently shorter list would understate why a candidate cannot be imported.
@@ -518,11 +524,14 @@ function candidateRejections(
   withhold: ConfiguredKeyCheck,
 ): readonly ImportRejection[] {
   const known = knownLiterals(context, record);
+  // With the path pattern `safeReason` applies: it finds less of a path once a
+  // name inside that path is gone.
+  const redact = literalRedaction(known, [protectedPathPattern]);
 
   // A reason quoting a configured API key is withheld whole, and still stands
   // as the rejection's reason.
   const scrub = (value: string | null | undefined): string | undefined =>
-    publishableText(value, withhold, (reason) => safeText(safeReason(reason, known)));
+    publishableText(value, withhold, (reason) => safeText(safeReason(redact(reason), known)));
 
   if (record.rejections === undefined || record.rejections === null) {
     return [{ reason: "this instance did not say whether it rejects the file", type: "unknown" }];

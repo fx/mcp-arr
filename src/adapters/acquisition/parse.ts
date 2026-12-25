@@ -164,7 +164,7 @@ export type UpstreamRelease = z.infer<typeof releaseSchema>;
  */
 const pathBoundary = `"'()\\[\\],;`;
 
-const protectedPathPattern = new RegExp(
+export const protectedPathPattern = new RegExp(
   `(?<!\\w)(?:~|[a-z]:)?[\\\\/]{1,2}` +
     `[^\\s\\\\/${pathBoundary}]+` +
     `(?:[\\\\/][^\\s\\\\/${pathBoundary}][^\\\\/${pathBoundary}]*?(?=[\\\\/]))*` +
@@ -324,8 +324,9 @@ function occurrences(message: string, literal: string): readonly Span[] {
 }
 
 /**
- * A step that hides the literal values a scan knew in a message an application
- * wrote, for the shape rules to run after.
+ * A step that hides the literal values a scan knew in a text an application
+ * wrote, a command's message or a scan's rejection, for the shape rules to run
+ * after.
  *
  * It has to run first, because those rules stop at a space:
  * `/downloads/Example Series` would lose its first word to them and leave
@@ -338,8 +339,15 @@ function occurrences(message: string, literal: string): readonly Span[] {
  * {@link minimumRedactableSecretLength} characters on, counted as the
  * application reported the value, but not inside a longer word or number. A
  * message that repeats none is returned as it was.
+ *
+ * `protectedToo` names further patterns whose matches a value is hidden with.
+ * It is for a text whose later rules hide more than those of a command's
+ * message do, and find less once a value inside a match is gone.
  */
-export function literalRedaction(literals: readonly string[]): MessageRedaction {
+export function literalRedaction(
+  literals: readonly string[],
+  protectedToo: readonly RegExp[] = [],
+): MessageRedaction {
   const known = [
     ...new Set(
       literals
@@ -361,9 +369,9 @@ export function literalRedaction(literals: readonly string[]): MessageRedaction 
     }
     const marked = cut.join("");
     const protectedRuns = [
-      ...[linkPattern, credentialPattern, ...identifierPatterns].flatMap((pattern) => [
-        ...read.matchAll(pattern),
-      ]),
+      ...[linkPattern, credentialPattern, ...identifierPatterns, ...protectedToo].flatMap(
+        (pattern) => [...read.matchAll(pattern)],
+      ),
       ...[linkPattern, credentialPattern].flatMap((pattern) => [...marked.matchAll(pattern)]),
       ...[...read.matchAll(unbrokenRun)].filter(([run]) => separator.test(run)),
     ].map((match) => [match.index, match.index + match[0].length] as const);
