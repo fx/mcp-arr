@@ -107,10 +107,10 @@ const residualSeparator = /(?<![^\s"'])(?:[^\s"']*[\\/][^\s"']+|[^\s"']+[\\/][^\
 /**
  * What a matched token becomes.
  *
- * The subject is the whole value the token was found in, after the redactions
- * above ran and before whitespace was collapsed. Only the taxonomy rule reads
- * it, and it reads it to insist that the token is the entire value rather than
- * the surviving tail of something larger.
+ * The subject is the whole value the token was found in, trimmed, after the
+ * redactions above ran and before whitespace was collapsed. Only the taxonomy
+ * rule reads it, and it reads it to insist that the token is the entire value
+ * rather than the surviving tail of something larger.
  */
 type ResidualRule = (token: string, subject: string) => string;
 
@@ -146,7 +146,7 @@ function sanitize(
   for (const [pattern, marker] of redactions) {
     cleaned = cleaned.replaceAll(pattern, marker);
   }
-  const subject = cleaned;
+  const subject = cleaned.trim();
   cleaned = cleaned.replaceAll(residualSeparator, (token) => residual(token, subject));
   cleaned = cleaned.replaceAll(/\s+/gu, " ").trim();
   if (cleaned === "") {
@@ -317,7 +317,7 @@ function namesTaxonomy(token: string): boolean {
  */
 export function safeTaxonomyLabel(value: string | null | undefined): string | undefined {
   return sanitize(value, maxLabelLength, (token, subject) =>
-    token === subject.trim() && namesTaxonomy(token) ? token : redactResidual(),
+    token === subject && namesTaxonomy(token) ? token : redactResidual(),
   );
 }
 
