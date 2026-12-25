@@ -243,6 +243,8 @@ const commonFolderNames: ReadonlySet<string> = new Set([
  */
 const unbrokenRun = /[^\s"'([][^\s"']*/gu;
 const separator = /[\\/]/u;
+/** The rest of a path's last part, without the punctuation that ends it. */
+const pathTail = /(?:[^\s"']*[\p{L}\p{M}\p{N}])?/uy;
 
 /**
  * Whether the text goes on with the same word or number across a cut, told from
@@ -277,9 +279,12 @@ function occurrences(message: string, literal: string): readonly Span[] {
   const tail = literal.slice(-2);
   const standsAlone = (start: number) => {
     const end = start + literal.length;
+    const after = message.slice(end, end + 2);
+    // An accent of any script belongs to the literal's last character.
     return (
+      !/^\p{M}/u.test(after) &&
       !continues(message.slice(Math.max(0, start - 2), start), head) &&
-      !continues(tail, message.slice(end, end + 2))
+      !continues(tail, after)
     );
   };
   const spans: Span[] = [];
@@ -315,7 +320,8 @@ function occurrences(message: string, literal: string): readonly Span[] {
  * `Series`, which no longer matches anything. So that hiding a value never
  * uncovers what they would have hidden, a value is hidden together with all of
  * the link, credential, long identifier, or run holding a path separator it is
- * in or touches; an ordinary suffix, as in `Example Folder-based`, stays.
+ * in or touches, and a path also with the rest of its last part; an ordinary
+ * suffix, as in `Example Folder-based`, stays.
  * Literals are matched as a scan matches them, case-sensitively and from
  * {@link minimumRedactableSecretLength} characters on, counted as the
  * application reported the value, but not inside a longer word or number. A
@@ -354,23 +360,31 @@ export function literalRedaction(literals: readonly string[]): MessageRedaction 
     const spans = [
       ...found.map((span) => ({ ...span, hidden: true })),
       ...protectedRuns.map(([start, end]) => ({ start, end, hidden: false })),
-    ].sort((left, right) => left.start - right.start);
+    ]
+      .map((span) => ({ ...span, path: separator.test(read.slice(span.start, span.end)) }))
+      .sort((left, right) => left.start - right.start);
     const merged: typeof spans = [];
     for (const span of spans) {
-      const last = merged.at(-1);
+      let last = merged.at(-1);
       if (last !== undefined && span.start <= last.end) {
         last.end = Math.max(last.end, span.end);
         last.hidden ||= span.hidden;
+        last.path ||= span.path;
       } else {
-        merged.push(span);
+        last = span;
+        merged.push(last);
+      }
+      // Before the next span is compared, so one that begins in the rest joins.
+      if (last.hidden && last.path) {
+        pathTail.lastIndex = last.end;
+        last.end += pathTail.exec(read)?.[0].length ?? 0;
       }
     }
 
     let result = "";
     let shownTo = 0;
-    for (const { start, end } of merged.filter((span) => span.hidden)) {
-      const kind = separator.test(read.slice(start, end)) ? "path" : "id";
-      result += `${read.slice(shownTo, start)}[redacted ${kind}]`;
+    for (const { start, end, path } of merged.filter((span) => span.hidden)) {
+      result += `${read.slice(shownTo, start)}[redacted ${path ? "path" : "id"}]`;
       shownTo = end;
     }
     return result + read.slice(shownTo);
