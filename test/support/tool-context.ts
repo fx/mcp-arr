@@ -127,11 +127,12 @@ export const sampleReferences = {
  *
  * A reference's body is random, so it can spell a short literal by coincidence:
  * a test that such a literal was not published searches what is left. Only a
- * whole token of the exact minted length is removed, so an identifier published
- * in place of the random body, as in `his_9001`, is still there to be found.
+ * whole token of the exact minted length, standing on its own, is removed, so an
+ * identifier published in place of the random body, as in `his_9001`, or in a
+ * longer string that only ends like a token, is still there to be found.
  */
 export function withoutReferences(text: string): string {
-  return text.replace(/[a-z]{3}_[A-Za-z0-9_-]{30}(?![A-Za-z0-9_-])/gu, "");
+  return text.replace(/(?<![A-Za-z0-9_-])[a-z]{3}_[A-Za-z0-9_-]{30}(?![A-Za-z0-9_-])/gu, "");
 }
 
 /**
