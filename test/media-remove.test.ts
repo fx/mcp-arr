@@ -165,8 +165,16 @@ describe("media_remove", () => {
         ["movie", 200_001, "radarr", 8, "tmdbId"],
         ["series", 100_001, "sonarr", 12, "tvdbId"],
       ] as const
-    ).flatMap((title) =>
-      ([undefined, null, 0] as const).map((metadataId) => [...title, metadataId] as const),
+    ).flatMap(([kind, id, application, recordId, metadataField]) =>
+      (
+        [
+          [metadataField, undefined],
+          [metadataField, null],
+          [metadataField, 0],
+          ["id", undefined],
+          ["id", null],
+        ] as const
+      ).map(([field, value]) => [kind, id, application, recordId, field, value] as const),
     ),
   )(
     "does not confirm a lost removal of a %s still listed (%i, %s record %i, %s %s)",

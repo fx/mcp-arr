@@ -829,6 +829,22 @@ describe("a lost answer whose row is still queued in another state", () => {
     );
   });
 
+  it.each([
+    ["before", undefined],
+    ["before", null],
+    ["after", undefined],
+    ["after", null],
+  ])("does not settle from an event whose id %s the write was %s", async (when, id) => {
+    const readable = event(9001, "downloadIgnored");
+    const unreadable = { ...readable, id };
+
+    await expect(
+      when === "before"
+        ? settle(ignore, [unreadable], [readable])
+        : settle(ignore, [], [unreadable]),
+    ).resolves.toBe("outcome_unknown");
+  });
+
   it.each(["before_write", "after_write"] as const)(
     "sends the write and stays unknown when the history read %s fails",
     async (failing) => {

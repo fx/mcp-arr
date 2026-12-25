@@ -476,6 +476,8 @@ describe("arr_activity_change reconciliation", () => {
     ["without a total", (records: unknown) => ({ records })],
     ["with a null total", (records: unknown) => ({ records, totalRecords: null })],
     ["with a total larger than its rows", (records: unknown) => ({ records, totalRecords: 2 })],
+    ["with a row naming no id", () => ({ records: [{ id: undefined }], totalRecords: 1 })],
+    ["with a row whose id is null", () => ({ records: [{ id: null }], totalRecords: 1 })],
     ["with a failure", () => jsonResponse({ message: "busy" }, 500)],
   ])(
     "leaves a removal unknown when the blocklist answers the re-read %s",
@@ -559,13 +561,16 @@ describe("arr_activity_change reconciliation", () => {
     const page = (...records: readonly unknown[]) => ({ records, totalRecords: records.length });
 
     /** Loses the answer, over a history that names the series only after the query. */
-    async function markFailed(read: (route: string, sent: number) => unknown) {
+    async function markFailed(
+      read: (route: string, sent: number) => unknown,
+      listed: unknown = unnamed,
+    ) {
       let queried = false;
       const context = await stubContext({
         dropWrites: true,
         read: (route, sent) => {
           if (route === "history" && !queried) {
-            return page(unnamed);
+            return page(listed);
           }
           return read(route, sent);
         },
@@ -607,6 +612,30 @@ describe("arr_activity_change reconciliation", () => {
 
       expect(mutation(result).receipt?.state).toBe("outcome_unknown");
     });
+
+    it.each([
+      ["paged", "history", unnamed, undefined],
+      ["paged", "history", unnamed, null],
+      ["series'", "history/series", grab, undefined],
+      ["series'", "history/series", grab, null],
+    ])(
+      "stays unknown when the new failure on the %s history (%s) names no id",
+      async (_view, view, listed, id) => {
+        const answer = (...records: readonly unknown[]) =>
+          view === "history" ? page(...records) : records;
+        const result = await markFailed(
+          (route, sent) =>
+            route === view
+              ? sent === 0
+                ? answer(grab)
+                : answer({ ...failure, id }, grab)
+              : undefined,
+          listed,
+        );
+
+        expect(mutation(result).receipt?.state).toBe("outcome_unknown");
+      },
+    );
 
     it("succeeds when a new failure appeared", async () => {
       const result = await markFailed((route, sent) =>
