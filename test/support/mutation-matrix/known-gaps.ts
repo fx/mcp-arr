@@ -2,7 +2,9 @@ import type { KnownGaps } from "./model.js";
 
 /**
  * The cases no matrix cell runs yet, one entry per operation, application, and
- * case, with where the case is covered instead, if anywhere.
+ * case, with where the case is covered instead, if anywhere: elsewhere, by a
+ * test through the tool, or at adapter level, by a test of the code below it.
+ * A title its file uses more than once is given after its describe's.
  *
  * This list only shrinks: give the row the case and delete its line here. A
  * change that adds a mutation, or an application to one, adds no entry.
@@ -138,7 +140,7 @@ export const knownGaps: KnownGaps = {
   "queue.resolve.ignore_tracking sonarr redaction":
     'covered at adapter level: test/queue-transitions.test.ts, "compiles from a resolved queue reference and leaks nothing it was read from"',
   "queue.resolve.ignore_tracking radarr directApply":
-    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on %s"',
+    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on radarr"',
   "queue.resolve.ignore_tracking radarr plannedApply": "no test",
   "queue.resolve.ignore_tracking radarr stalePlan": "no test",
   "queue.resolve.ignore_tracking radarr retry": "no test",
@@ -150,7 +152,8 @@ export const knownGaps: KnownGaps = {
   "queue.resolve.ignore_tracking lidarr stalePlan": "no test",
   "queue.resolve.ignore_tracking lidarr retry":
     'covered elsewhere: test/lidarr-queue-resolve.test.ts, "replays a repeated apply, and refuses a selection of two downloads whole"',
-  "queue.resolve.ignore_tracking lidarr partialFailure": "no test",
+  "queue.resolve.ignore_tracking lidarr partialFailure":
+    'covered elsewhere: test/lidarr-queue-resolve.test.ts, "refuses a selection of two tracked downloads whole, sending nothing"',
   "queue.resolve.ignore_tracking lidarr redaction":
     'covered elsewhere: test/lidarr-queue-resolve.test.ts, "keeps a configured key the queue row quotes out of the view, the plan, and the apply"',
   "queue.resolve.remove_from_client_and_delete_data sonarr directApply":
@@ -162,7 +165,7 @@ export const knownGaps: KnownGaps = {
   "queue.resolve.remove_from_client_and_delete_data sonarr redaction":
     'covered at adapter level: test/queue-transitions.test.ts, "compiles from a resolved queue reference and leaks nothing it was read from"',
   "queue.resolve.remove_from_client_and_delete_data radarr directApply":
-    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on %s"',
+    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on radarr"',
   "queue.resolve.remove_from_client_and_delete_data radarr plannedApply": "no test",
   "queue.resolve.remove_from_client_and_delete_data radarr stalePlan": "no test",
   "queue.resolve.remove_from_client_and_delete_data radarr retry": "no test",
@@ -174,10 +177,11 @@ export const knownGaps: KnownGaps = {
   "queue.resolve.remove_from_client_and_delete_data lidarr stalePlan":
     'covered elsewhere: test/lidarr-queue-resolve.test.ts, "refuses a recorded plan as stale once the download gains a row, sending nothing"',
   "queue.resolve.remove_from_client_and_delete_data lidarr retry": "no test",
-  "queue.resolve.remove_from_client_and_delete_data lidarr partialFailure": "no test",
+  "queue.resolve.remove_from_client_and_delete_data lidarr partialFailure":
+    'covered elsewhere: test/lidarr-queue-resolve.test.ts, "replays a repeated apply, and refuses a selection of two downloads whole"',
   "queue.resolve.remove_from_client_and_delete_data lidarr redaction": "no test",
   "queue.resolve.blocklist_and_remove sonarr directApply":
-    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on %s"',
+    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on sonarr"',
   "queue.resolve.blocklist_and_remove sonarr plannedApply":
     'covered elsewhere: test/queue-resolve-tool.test.ts, "applies a plan whose state has not moved"',
   "queue.resolve.blocklist_and_remove sonarr stalePlan":
@@ -212,7 +216,7 @@ export const knownGaps: KnownGaps = {
   "queue.resolve.change_category_mark_imported sonarr redaction":
     'covered at adapter level: test/queue-transitions.test.ts, "compiles from a resolved queue reference and leaks nothing it was read from"',
   "queue.resolve.change_category_mark_imported radarr directApply":
-    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on %s"',
+    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on radarr"',
   "queue.resolve.change_category_mark_imported radarr plannedApply": "no test",
   "queue.resolve.change_category_mark_imported radarr stalePlan": "no test",
   "queue.resolve.change_category_mark_imported radarr retry": "no test",
@@ -254,7 +258,7 @@ export const knownGaps: KnownGaps = {
   "queue.resolve.force_pending_grab sonarr partialFailure": "no test",
   "queue.resolve.force_pending_grab sonarr redaction": "no test",
   "queue.resolve.force_pending_grab radarr directApply":
-    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on %s"',
+    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on radarr"',
   "queue.resolve.force_pending_grab radarr plannedApply": "no test",
   "queue.resolve.force_pending_grab radarr stalePlan": "no test",
   "queue.resolve.force_pending_grab radarr retry": "no test",
@@ -268,14 +272,14 @@ export const knownGaps: KnownGaps = {
   "queue.resolve.force_pending_grab lidarr partialFailure": "no test",
   "queue.resolve.force_pending_grab lidarr redaction": "no test",
   "queue.resolve.remove_pending sonarr directApply":
-    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on %s"',
+    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on sonarr"',
   "queue.resolve.remove_pending sonarr plannedApply": "no test",
   "queue.resolve.remove_pending sonarr stalePlan": "no test",
   "queue.resolve.remove_pending sonarr retry": "no test",
   "queue.resolve.remove_pending sonarr partialFailure": "no test",
   "queue.resolve.remove_pending sonarr redaction": "no test",
   "queue.resolve.remove_pending radarr directApply":
-    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on %s"',
+    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on radarr"',
   "queue.resolve.remove_pending radarr plannedApply": "no test",
   "queue.resolve.remove_pending radarr stalePlan": "no test",
   "queue.resolve.remove_pending radarr retry": "no test",
@@ -285,20 +289,19 @@ export const knownGaps: KnownGaps = {
     'covered elsewhere: test/lidarr-queue-resolve.test.ts, "resolves every remaining queue intent with its exact request, from one read of the queue"',
   "queue.resolve.remove_pending lidarr plannedApply": "no test",
   "queue.resolve.remove_pending lidarr stalePlan": "no test",
-  "queue.resolve.remove_pending lidarr retry":
-    'covered at adapter level: test/lidarr-queue-resolve.test.ts, "keeps a release the instance refused refused when a lost answer beside it is reconciled"',
+  "queue.resolve.remove_pending lidarr retry": "no test",
   "queue.resolve.remove_pending lidarr partialFailure":
-    'covered elsewhere: test/lidarr-queue-resolve.test.ts, "keeps a release the instance refused refused when a lost answer beside it is reconciled"',
+    'covered at adapter level: test/lidarr-queue-resolve.test.ts, "keeps a release the instance refused refused when a lost answer beside it is reconciled"',
   "queue.resolve.remove_pending lidarr redaction": "no test",
   "queue.resolve.blocklist_pending sonarr directApply":
-    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on %s"',
+    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on sonarr"',
   "queue.resolve.blocklist_pending sonarr plannedApply": "no test",
   "queue.resolve.blocklist_pending sonarr stalePlan": "no test",
   "queue.resolve.blocklist_pending sonarr retry": "no test",
   "queue.resolve.blocklist_pending sonarr partialFailure": "no test",
   "queue.resolve.blocklist_pending sonarr redaction": "no test",
   "queue.resolve.blocklist_pending radarr directApply":
-    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on %s"',
+    'covered at adapter level: test/queue-transitions.test.ts, "compiles each intent to its one reviewed request shape on radarr"',
   "queue.resolve.blocklist_pending radarr plannedApply": "no test",
   "queue.resolve.blocklist_pending radarr stalePlan": "no test",
   "queue.resolve.blocklist_pending radarr retry": "no test",
@@ -324,19 +327,23 @@ export const knownGaps: KnownGaps = {
     'covered elsewhere: test/tool-jobs.test.ts, "fails a recorded cancellation plan as stale once the job has ended"',
   "job.cancel sonarr retry":
     'covered elsewhere: test/tool-jobs.test.ts, "returns the existing receipt rather than requesting cancellation twice"',
+  "job.cancel sonarr redaction": "no test",
   "job.cancel radarr directApply": "no test",
   "job.cancel radarr plannedApply": "no test",
   "job.cancel radarr stalePlan": "no test",
   "job.cancel radarr retry": "no test",
+  "job.cancel radarr redaction": "no test",
   "job.cancel lidarr directApply":
     'covered elsewhere: test/lidarr-jobs.test.ts, "is reported uncancellable, and cancelling it sends nothing"',
   "job.cancel lidarr plannedApply": "no test",
   "job.cancel lidarr stalePlan": "no test",
   "job.cancel lidarr retry": "no test",
+  "job.cancel lidarr redaction": "no test",
   "job.cancel prowlarr directApply": "no test",
   "job.cancel prowlarr plannedApply": "no test",
   "job.cancel prowlarr stalePlan": "no test",
   "job.cancel prowlarr retry": "no test",
+  "job.cancel prowlarr redaction": "no test",
   "library.change.add_media sonarr directApply":
     'covered elsewhere: test/library-change-stdio.test.ts, "refuses to add a candidate the library already holds"',
   "library.change.add_media sonarr plannedApply":
@@ -360,7 +367,7 @@ export const knownGaps: KnownGaps = {
   "library.change.add_media lidarr retry":
     'covered elsewhere: test/lidarr-library-change.test.ts, "answers a repeat from its receipt and sends the add once"',
   "library.change.add_media lidarr redaction":
-    'covered elsewhere: test/lidarr-library-change.test.ts, "carries nothing an instance\'s answer said into the result"',
+    'covered elsewhere: test/lidarr-library-change.test.ts, "the Lidarr add plan-and-apply matrix > carries nothing an instance\'s answer said into the result"',
   "library.change.set_monitoring sonarr directApply":
     'covered elsewhere: test/library-change-tool.test.ts, "reports per-record outcomes and sends nothing for a record already in state"',
   "library.change.set_monitoring sonarr plannedApply":
@@ -372,7 +379,7 @@ export const knownGaps: KnownGaps = {
   "library.change.set_monitoring sonarr partialFailure":
     'covered elsewhere: test/library-change-tool.test.ts, "returns the working item and the failed item together"',
   "library.change.set_monitoring sonarr redaction":
-    'covered elsewhere: test/library-change-tool.test.ts, "keeps upstream payload content and credentials out of every published field"',
+    'covered elsewhere: test/library-change-tool.test.ts, "arr_library_change disclosure > keeps upstream payload content and credentials out of every published field"',
   "library.change.set_monitoring radarr directApply": "no test",
   "library.change.set_monitoring radarr plannedApply": "no test",
   "library.change.set_monitoring radarr stalePlan": "no test",
@@ -390,7 +397,7 @@ export const knownGaps: KnownGaps = {
   "library.change.set_monitoring lidarr partialFailure":
     'covered elsewhere: test/lidarr-library-change.test.ts, "fails only an album that cannot be read, and changes the other"',
   "library.change.set_monitoring lidarr redaction":
-    'covered elsewhere: test/lidarr-library-change.test.ts, "carries nothing an instance\'s answer said into the result"',
+    'covered elsewhere: test/lidarr-library-change.test.ts, "the Lidarr plan-and-apply matrix > carries nothing an instance\'s answer said into the result"',
   "library.change.edit_media sonarr directApply":
     'covered elsewhere: test/library-change-tool.test.ts, "applies typed profile and tag changes against each record\'s own tags"',
   "library.change.edit_media sonarr plannedApply": "no test",
@@ -445,12 +452,13 @@ export const knownGaps: KnownGaps = {
   "library.change.update_file_metadata sonarr directApply":
     'covered elsewhere: test/library-change-tool.test.ts, "writes the instance\'s own quality over the file and keeps the rest"',
   "library.change.update_file_metadata sonarr plannedApply":
-    'covered elsewhere: test/library-change-tool.test.ts, "keeps upstream payload content and credentials out of every published field"',
+    'covered elsewhere: test/library-change-tool.test.ts, "arr_library_change file and path disclosure > keeps upstream payload content and credentials out of every published field"',
   "library.change.update_file_metadata sonarr stalePlan": "no test",
   "library.change.update_file_metadata sonarr retry": "no test",
-  "library.change.update_file_metadata sonarr partialFailure": "no test",
+  "library.change.update_file_metadata sonarr partialFailure":
+    'covered elsewhere: test/library-change-tool.test.ts, "refuses a selection that spans two parent records rather than splitting it"',
   "library.change.update_file_metadata sonarr redaction":
-    'covered elsewhere: test/library-change-tool.test.ts, "keeps upstream payload content and credentials out of every published field"',
+    'covered elsewhere: test/library-change-tool.test.ts, "arr_library_change file and path disclosure > keeps upstream payload content and credentials out of every published field"',
   "library.change.update_file_metadata radarr directApply": "no test",
   "library.change.update_file_metadata radarr plannedApply": "no test",
   "library.change.update_file_metadata radarr stalePlan": "no test",
@@ -487,7 +495,7 @@ export const knownGaps: KnownGaps = {
   "library.change.rename sonarr directApply":
     'covered elsewhere: test/library-change-tool.test.ts, "renames exactly the files the preview named, as an allowlisted command"',
   "library.change.rename sonarr plannedApply":
-    'covered elsewhere: test/library-change-tool.test.ts, "keeps a rename plan applicable when the record itself moved"',
+    'covered elsewhere: test/library-change-stdio.test.ts, "previews a rename without starting one, then renames exactly what it previewed"',
   "library.change.rename sonarr stalePlan":
     'covered elsewhere: test/library-change-tool.test.ts, "refuses a plan whose proposed paths have changed"',
   "library.change.rename sonarr retry": "no test",
@@ -515,8 +523,7 @@ export const knownGaps: KnownGaps = {
   "library.change.move_media sonarr stalePlan": "no test",
   "library.change.move_media sonarr retry": "no test",
   "library.change.move_media sonarr redaction": "no test",
-  "library.change.move_media radarr directApply":
-    'covered at adapter level: test/library-files.test.ts, "reports a command the instance acknowledged with nothing as unconfirmed"',
+  "library.change.move_media radarr directApply": "no test",
   "library.change.move_media radarr plannedApply": "no test",
   "library.change.move_media radarr stalePlan": "no test",
   "library.change.move_media radarr retry": "no test",
@@ -531,7 +538,7 @@ export const knownGaps: KnownGaps = {
   "import.execute sonarr redaction":
     'covered elsewhere: test/import-inspect-tool.test.ts, "withholds a configured API key the instance\'s answer to the import quotes"',
   "import.execute radarr directApply":
-    'covered at adapter level: test/import-quality.test.ts, "is imported with the quality its scan reported, whole"',
+    'covered at adapter level: test/import-quality.test.ts, "an uncorrected radarr manual-import row > is imported with the quality its scan reported, whole"',
   "import.execute radarr plannedApply": "no test",
   "import.execute radarr stalePlan": "no test",
   "import.execute radarr retry": "no test",
@@ -546,7 +553,7 @@ export const knownGaps: KnownGaps = {
   "import.execute lidarr retry":
     'covered elsewhere: test/lidarr-import.test.ts, "never resends an accepted command, and discloses no path, download, or secret"',
   "import.execute lidarr partialFailure":
-    'covered elsewhere: test/lidarr-import.test.ts, "refuses, sending nothing, when the fresh reprocess rejects a file"',
+    'covered elsewhere: test/lidarr-import.test.ts, "refuses, sending nothing, when a file\'s scanned quality or release group has drifted"',
   "import.execute lidarr redaction":
     'covered elsewhere: test/lidarr-import.test.ts, "never resends an accepted command, and discloses no path, download, or secret"',
 };

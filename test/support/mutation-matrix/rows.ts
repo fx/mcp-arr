@@ -1,49 +1,23 @@
 import * as activity from "./activity-cases.js";
 import { knownGap, type MutationRow } from "./model.js";
 
-/** The recorded records the activity changes act on. */
-const sonarrGrab = { application: "sonarr", intent: "mark_history_failed", id: 9001 } as const;
-const radarrGrab = { application: "radarr", intent: "mark_history_failed", id: 9101 } as const;
-const lidarrGrab = {
-  application: "lidarr",
-  intent: "mark_history_failed",
-  id: activity.grab,
-} as const;
-const sonarrRemoval = {
-  application: "sonarr",
-  intent: "remove_blocklist_record",
-  id: 7001,
-  other: 7002,
-} as const;
-const radarrRemoval = {
-  application: "radarr",
-  intent: "remove_blocklist_record",
-  id: 7101,
-} as const;
-const lidarrRemoval = {
-  application: "lidarr",
-  intent: "remove_blocklist_record",
-  id: 85,
-  other: 84,
-} as const;
+/** The recorded records the activity changes act on, and a second to pair one with. */
+const sonarrGrab = 9001;
+const radarrGrab = 9101;
+const lidarrGrab = activity.grab;
+const sonarrBlocked = [7001, 7002] as const;
+const radarrBlocked = 7101;
+const lidarrBlocked = [85, 84] as const;
 
-/** Why a case cannot apply, each a property of the operation itself. */
-const oneRecordSearched = {
-  notApplicable: "one call names one record and sends one command, so nothing can fail apart",
-};
-const wholeListSearched = {
-  notApplicable: "one call names no records and sends one command, so nothing can fail apart",
-};
-const oneJobCancelled = { notApplicable: "one call cancels one job" };
-const cancelPublishesNoAnswer = {
-  notApplicable:
-    "every job this server starts is uncancellable, so a cancel sends no request and has no answer to publish",
-};
-const oneTitleAdded = { notApplicable: "one call adds one lookup candidate with one create" };
+/** Why a call has no partial failure: it never names several records. */
+const oneRecordSearched = { notApplicable: "one call names one record to search" };
+const wholeListSearched = { notApplicable: "one call names an application's list, and no records" };
+const oneJobCancelled = { notApplicable: "one call names one job" };
+const oneTitleAdded = { notApplicable: "one call names one lookup candidate" };
 const oneRecordRenamed = {
-  notApplicable: "one call renames one record's files with one command, which has one outcome",
+  notApplicable: "one call names one record, whose files one command renames",
 };
-const oneRecordMoved = { notApplicable: "one call moves one record with one command" };
+const oneRecordMoved = { notApplicable: "one call names one record" };
 
 /** One row per implemented mutation and application it serves, each giving all six cases. */
 export const mutationRows: readonly MutationRow[] = [
@@ -567,36 +541,36 @@ export const mutationRows: readonly MutationRow[] = [
     operation: "activity.change.remove_blocklist_record",
     application: "sonarr",
     cases: {
-      directApply: activity.directApply(sonarrRemoval),
-      plannedApply: activity.plannedApply(sonarrRemoval),
-      stalePlan: activity.staleRemovalPlan(sonarrRemoval),
-      retry: activity.retry(sonarrRemoval),
-      partialFailure: activity.partialRemoval(sonarrRemoval),
-      redaction: activity.redaction(sonarrRemoval),
+      directApply: activity.directApply(sonarrBlocked[0]),
+      plannedApply: activity.plannedApply(sonarrBlocked[0]),
+      stalePlan: activity.staleRemovalPlan(...sonarrBlocked),
+      retry: activity.retry(sonarrBlocked[0]),
+      partialFailure: activity.partialRemoval(...sonarrBlocked),
+      redaction: activity.redaction(sonarrBlocked[0]),
     },
   },
   {
     operation: "activity.change.remove_blocklist_record",
     application: "radarr",
     cases: {
-      directApply: activity.directApply(radarrRemoval),
-      plannedApply: activity.plannedApply(radarrRemoval),
+      directApply: activity.directApply(radarrBlocked),
+      plannedApply: activity.plannedApply(radarrBlocked),
       stalePlan: knownGap,
-      retry: activity.retry(radarrRemoval),
+      retry: activity.retry(radarrBlocked),
       partialFailure: knownGap,
-      redaction: activity.redaction(radarrRemoval),
+      redaction: activity.redaction(radarrBlocked),
     },
   },
   {
     operation: "activity.change.remove_blocklist_record",
     application: "lidarr",
     cases: {
-      directApply: activity.directApply(lidarrRemoval),
-      plannedApply: activity.plannedApply(lidarrRemoval),
-      stalePlan: activity.staleRemovalPlan(lidarrRemoval),
-      retry: activity.retry(lidarrRemoval),
-      partialFailure: activity.partialRemoval(lidarrRemoval),
-      redaction: activity.redaction(lidarrRemoval),
+      directApply: activity.directApply(lidarrBlocked[0]),
+      plannedApply: activity.plannedApply(lidarrBlocked[0]),
+      stalePlan: activity.staleRemovalPlan(...lidarrBlocked),
+      retry: activity.retry(lidarrBlocked[0]),
+      partialFailure: activity.partialRemoval(...lidarrBlocked),
+      redaction: activity.redaction(lidarrBlocked[0]),
     },
   },
   {
@@ -608,7 +582,7 @@ export const mutationRows: readonly MutationRow[] = [
       stalePlan: knownGap,
       retry: knownGap,
       partialFailure: oneJobCancelled,
-      redaction: cancelPublishesNoAnswer,
+      redaction: knownGap,
     },
   },
   {
@@ -620,7 +594,7 @@ export const mutationRows: readonly MutationRow[] = [
       stalePlan: knownGap,
       retry: knownGap,
       partialFailure: oneJobCancelled,
-      redaction: cancelPublishesNoAnswer,
+      redaction: knownGap,
     },
   },
   {
@@ -632,7 +606,7 @@ export const mutationRows: readonly MutationRow[] = [
       stalePlan: knownGap,
       retry: knownGap,
       partialFailure: oneJobCancelled,
-      redaction: cancelPublishesNoAnswer,
+      redaction: knownGap,
     },
   },
   {
@@ -644,7 +618,7 @@ export const mutationRows: readonly MutationRow[] = [
       stalePlan: knownGap,
       retry: knownGap,
       partialFailure: oneJobCancelled,
-      redaction: cancelPublishesNoAnswer,
+      redaction: knownGap,
     },
   },
   {

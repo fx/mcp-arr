@@ -1,5 +1,9 @@
 import { expect } from "vitest";
-import type { MediaApplication } from "../../../src/applications.js";
+import {
+  describeApplication,
+  type MediaApplication,
+  mediaApplicationIds,
+} from "../../../src/applications.js";
 import { findToolDefinition, type ToolDefinition } from "../../../src/tools/definitions.js";
 import type { ToolContext } from "../../../src/tools/dispatch.js";
 import type { ToolResult } from "../../../src/tools/results.js";
@@ -11,12 +15,14 @@ import {
 } from "../instance-server.js";
 import { fixtureBody, jsonResponse } from "../library.js";
 import { createTestToolContext } from "../tool-context.js";
-import type { CaseFunction } from "./model.js";
+import type { CaseFunction, ServedPair } from "./model.js";
 
 /**
  * The mutation cases of the two activity changes, each one runnable on its own
  * against a stand-in it starts and closes, and the helpers they share with the
- * Lidarr activity suite. Every write is asserted on the stand-in.
+ * Lidarr activity suite. A row names only the recorded records a case acts on;
+ * the application and the intent come from the pair the matrix runs it for.
+ * Every write is asserted on the stand-in, or where a refusal answered it.
  */
 
 export const activity = findToolDefinition("arr_activity_query") as ToolDefinition;
@@ -75,23 +81,34 @@ export async function recordedHistory(): Promise<readonly Record<string, unknown
 }
 
 /** One change, on the recorded record it acts on. */
-export interface ActivityChange {
+interface ActivityChange {
   readonly application: MediaApplication;
   readonly intent: "mark_history_failed" | "remove_blocklist_record";
   readonly id: number;
 }
 
-/** A blocklist removal on an instance that recorded a second blocked release. */
-export interface PairedRemoval extends ActivityChange {
-  readonly intent: "remove_blocklist_record";
-  readonly other: number;
+/** The change a served pair makes to one record. */
+function changeOf({ operation, application }: ServedPair, id: number): ActivityChange {
+  const media = mediaApplicationIds.find((candidate) => candidate === application);
+  if (media !== undefined) {
+    if (operation === "activity.change.mark_history_failed") {
+      return { application: media, intent: "mark_history_failed", id };
+    }
+    if (operation === "activity.change.remove_blocklist_record") {
+      return { application: media, intent: "remove_blocklist_record", id };
+    }
+  }
+  throw new Error(`No activity change serves ${operation} on ${application}`);
 }
 
 const viewOf = (change: ActivityChange) =>
   change.intent === "mark_history_failed" ? "history" : "blocklist";
 
-const writeRouteOf = (change: ActivityChange) =>
-  change.intent === "mark_history_failed" ? "history/failed" : "blocklist";
+/** The one request a change sends, as its method and record route. */
+const writeOf = (change: ActivityChange) =>
+  change.intent === "mark_history_failed"
+    ? `POST history/failed/${change.id}`
+    : `DELETE blocklist/${change.id}`;
 
 interface CaseContext {
   readonly context: ToolContext;
@@ -100,6 +117,8 @@ interface CaseContext {
   readonly key: string;
   /** The writes of this intent the stand-in performed. */
   written(): readonly number[];
+  /** The writes a refusal quoting the key answered instead. */
+  readonly refused: readonly string[];
   /** Drops the grab from every later read of Lidarr's history. */
   lose(): void;
 }
@@ -108,8 +127,8 @@ interface CaseContext {
  * Runs one case against a stand-in of its own.
  *
  * Lidarr's recorded page is taken as its whole history, an unobserved state,
- * so that a download's reads answer complete. With `refuse`, the instance
- * refuses this intent's write, echoing its configured key.
+ * so that a download's reads answer complete. With `refuse`, every write is
+ * refused before it reaches the instance, echoing its configured key.
  */
 async function withChange(
   change: ActivityChange,
@@ -125,13 +144,19 @@ async function withChange(
       ? { historyRows: () => records.filter((record) => held || record.id !== grab) }
       : {},
   );
+  const refused: string[] = [];
+  const prefix = `${describeApplication(application).apiBasePath}/`;
   try {
     const context = createTestToolContext({
       environment: instanceEnvironment([instance]),
-      fetch: (input, init) =>
-        refuse && init.method !== "GET" && input.includes(`/${writeRouteOf(change)}/`)
-          ? Promise.resolve(jsonResponse({ message: `refused for ${instance.apiKey}` }, 400))
-          : fetch(input, init),
+      fetch: (input, init) => {
+        if (!refuse || init.method === "GET") {
+          return fetch(input, init);
+        }
+        const route = new URL(input).pathname.replace(prefix, "");
+        refused.push(`${init.method} ${route}`);
+        return Promise.resolve(jsonResponse({ message: `refused for ${instance.apiKey}` }, 400));
+      },
     });
     await run({
       context,
@@ -139,6 +164,7 @@ async function withChange(
       key: instance.apiKey,
       written: () =>
         intent === "mark_history_failed" ? instance.failedHistory : instance.removedBlocklist,
+      refused,
       lose: () => {
         held = false;
       },
@@ -148,9 +174,10 @@ async function withChange(
   }
 }
 
-export function directApply(change: ActivityChange): CaseFunction {
-  return () =>
-    withChange(change, async ({ context, reference, written }) => {
+export function directApply(id: number): CaseFunction {
+  return (pair) => {
+    const change = changeOf(pair, id);
+    return withChange(change, async ({ context, reference, written }) => {
       const applied = await call(activityChange, context, {
         intent: change.intent,
         mode: "apply",
@@ -159,12 +186,14 @@ export function directApply(change: ActivityChange): CaseFunction {
       expect(onlyOutcome(applied).status).toBe("ok");
       expect(written()).toEqual([change.id]);
     });
+  };
 }
 
 /** Applies a plan once, however often it is applied. */
-export function plannedApply(change: ActivityChange): CaseFunction {
-  return () =>
-    withChange(change, async ({ context, reference, written }) => {
+export function plannedApply(id: number): CaseFunction {
+  return (pair) => {
+    const change = changeOf(pair, id);
+    return withChange(change, async ({ context, reference, written }) => {
       const plan = { intent: change.intent, mode: "plan", records: [reference] };
       const planned = await call(activityChange, context, plan);
       expect(written()).toEqual([]);
@@ -178,19 +207,21 @@ export function plannedApply(change: ActivityChange): CaseFunction {
       }
       expect(written()).toEqual([change.id]);
     });
+  };
 }
 
 /** Refuses a plan once `depart` has taken its record away, sending nothing. */
 function refusesPlanAfter(
-  change: ActivityChange,
-  depart: (given: CaseContext) => Promise<void> | void,
+  id: number,
+  depart: (given: CaseContext, change: ActivityChange) => Promise<void> | void,
 ): CaseFunction {
-  return () =>
-    withChange(change, async (given) => {
+  return (pair) => {
+    const change = changeOf(pair, id);
+    return withChange(change, async (given) => {
       const { context, reference, written } = given;
       const plan = { intent: change.intent, mode: "plan", records: [reference] };
       const planned = await call(activityChange, context, plan);
-      await depart(given);
+      await depart(given, change);
       const before = written().length;
 
       const applied = await call(activityChange, context, {
@@ -200,26 +231,27 @@ function refusesPlanAfter(
       expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
       expect(written()).toHaveLength(before);
     });
+  };
 }
 
 /** The grab gone from Lidarr's history since the plan: an unobserved state. */
-export function staleLidarrGrabPlan(change: ActivityChange): CaseFunction {
-  return refusesPlanAfter(change, ({ lose }) => lose());
+export function staleLidarrGrabPlan(id: number): CaseFunction {
+  return refusesPlanAfter(id, ({ lose }) => lose());
 }
 
 /** The record removed since the plan by a call naming another beside it. */
-export function staleRemovalPlan(change: PairedRemoval): CaseFunction {
-  const { application, intent, other } = change;
-  return refusesPlanAfter(change, async ({ context, reference }) => {
+export function staleRemovalPlan(id: number, other: number): CaseFunction {
+  return refusesPlanAfter(id, async ({ context, reference }, { application, intent }) => {
     const beside = await referenceOf(context, "blocklist", other, application);
     await call(activityChange, context, { intent, mode: "apply", records: [reference, beside] });
   });
 }
 
 /** Answers a repeated apply from its receipt. */
-export function retry(change: ActivityChange): CaseFunction {
-  return () =>
-    withChange(change, async ({ context, reference, written }) => {
+export function retry(id: number): CaseFunction {
+  return (pair) => {
+    const change = changeOf(pair, id);
+    return withChange(change, async ({ context, reference, written }) => {
       const args = { intent: change.intent, mode: "apply", records: [reference] };
       const applied = await call(activityChange, context, args);
       const retried = await call(activityChange, context, args);
@@ -228,13 +260,15 @@ export function retry(change: ActivityChange): CaseFunction {
       expect(onlyOutcome(retried).warnings.join(" ")).toContain("already applied");
       expect(written()).toEqual([change.id]);
     });
+  };
 }
 
 /** Removes each record still held and fails the one that is not. */
-export function partialRemoval(change: PairedRemoval): CaseFunction {
-  const { application, intent, id, other } = change;
-  return () =>
-    withChange(change, async ({ context, reference, written }) => {
+export function partialRemoval(id: number, other: number): CaseFunction {
+  return (pair) => {
+    const change = changeOf(pair, id);
+    const { application, intent } = change;
+    return withChange(change, async ({ context, reference, written }) => {
       const gone = await referenceOf(context, "blocklist", other, application);
       await call(activityChange, context, { intent, mode: "apply", records: [gone] });
 
@@ -247,13 +281,18 @@ export function partialRemoval(change: PairedRemoval): CaseFunction {
       expect(onlyOutcome(result).items?.map((item) => item.status)).toEqual(["ok", "error"]);
       expect(written()).toEqual([other, id]);
     });
+  };
 }
 
 /**
  * Lidarr fails one download per call, so the partial failure of a grab marked
  * failed is a selection of two refused whole.
  */
-export async function refusesTwoLidarrGrabs(): Promise<void> {
+export async function refusesTwoLidarrGrabs(pair: ServedPair): Promise<void> {
+  const { application, intent } = changeOf(pair, grab);
+  if (application !== "lidarr" || intent !== "mark_history_failed") {
+    throw new Error("Only marking Lidarr grabs failed refuses two records whole");
+  }
   const records = await recordedHistory();
   const own = records.find((record) => record.id === grab) ?? {};
   // A grab of another download: an unobserved state.
@@ -265,7 +304,7 @@ export async function refusesTwoLidarrGrabs(): Promise<void> {
     const second = await referenceOf(context, "history", 9002);
 
     const result = await call(activityChange, context, {
-      intent: "mark_history_failed",
+      intent,
       mode: "apply",
       records: [first, second],
     });
@@ -277,21 +316,24 @@ export async function refusesTwoLidarrGrabs(): Promise<void> {
   }
 }
 
-/** Withholds the configured key an instance echoes in a refusal. */
-export function redaction(change: ActivityChange): CaseFunction {
-  return () =>
-    withChange(
+/** Withholds the configured key an instance echoes in refusing the write. */
+export function redaction(id: number): CaseFunction {
+  return (pair) => {
+    const change = changeOf(pair, id);
+    return withChange(
       change,
-      async ({ context, reference, key, written }) => {
-        const refused = await call(activityChange, context, {
+      async ({ context, reference, key, refused }) => {
+        const result = await call(activityChange, context, {
           intent: change.intent,
           mode: "apply",
           records: [reference],
         });
-        expect(onlyOutcome(refused).items?.[0]?.status).toBe("error");
-        expect(JSON.stringify(refused)).not.toContain(key);
-        expect(written()).toEqual([]);
+        // The refusal quoting the key really answered this write, once.
+        expect(refused).toEqual([writeOf(change)]);
+        expect(onlyOutcome(result).items?.[0]?.status).toBe("error");
+        expect(JSON.stringify(result)).not.toContain(key);
       },
       true,
     );
+  };
 }

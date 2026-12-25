@@ -46,7 +46,7 @@ describe("the mutation case matrix", () => {
       if (typeof cell === "function") {
         it(`${operation} on ${application}: ${name}`, async () => {
           expect.hasAssertions();
-          await cell();
+          await cell({ operation, application });
         });
       }
     }
@@ -102,6 +102,23 @@ describe("the matrix check", () => {
     expect(matrixFaults([pair], [row], {})).toEqual([
       "job.cancel sonarr retry: marked a known gap, but not listed as one",
     ]);
+  });
+
+  it("faults a cell that is not a test, a reason, or a known gap", () => {
+    const smuggled: readonly unknown[] = [
+      "a test title",
+      true,
+      null,
+      {},
+      { notApplicable: true },
+      Symbol("known gap"),
+    ];
+    for (const cell of smuggled) {
+      const cases = { ...row.cases, redaction: cell } as MutationRow["cases"];
+      expect(matrixFaults([pair], [{ ...row, cases }], gaps), String(cell)).toEqual([
+        "job.cancel sonarr redaction: neither a test, a reason, nor a known gap",
+      ]);
+    }
   });
 
   it("faults a reason or a note left empty", () => {

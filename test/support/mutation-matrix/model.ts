@@ -1,7 +1,13 @@
 import type { ApplicationId } from "../../../src/applications.js";
 import type { OperationId } from "../../../src/tools/operations.js";
 
-/** The six cases the Testing Contract requires of every `arr` toolset mutation. */
+/**
+ * The six cases the Testing Contract requires of every `arr` toolset mutation.
+ *
+ * `partialFailure` is one call that names several records, not all of which it
+ * can act on. Its test shows either that each outcome is reported apart, or
+ * that the whole call is refused with nothing sent.
+ */
 export const mutationCaseNames = [
   "directApply",
   "plannedApply",
@@ -13,8 +19,8 @@ export const mutationCaseNames = [
 
 export type MutationCaseName = (typeof mutationCaseNames)[number];
 
-/** One case as a test the matrix runs itself. */
-export type CaseFunction = () => Promise<void>;
+/** One case as a test the matrix runs itself, on the pair of the row it is in. */
+export type CaseFunction = (pair: ServedPair) => Promise<void>;
 
 /** Marks a case no test runs yet. Legal only while `knownGaps` lists it. */
 export const knownGap: unique symbol = Symbol("known gap");
@@ -60,10 +66,12 @@ export function matrixFaults(
     }
     for (const name of mutationCaseNames) {
       const key = `${pair} ${name}` as GapKey;
-      const cell: MutationCase | undefined = row.cases[name];
+      const cell: unknown = row.cases[name];
       const listed = unclaimed.delete(key);
       if (cell === undefined) {
         faults.push(`${key}: the row has no such case`);
+      } else if (!isCase(cell)) {
+        faults.push(`${key}: neither a test, a reason, nor a known gap`);
       } else if (cell === knownGap) {
         if (!listed) {
           faults.push(`${key}: marked a known gap, but not listed as one`);
@@ -71,7 +79,7 @@ export function matrixFaults(
       } else if (listed) {
         faults.push(`${key}: listed as a known gap, but the row has the case`);
       }
-      if (typeof cell === "object" && cell.notApplicable.trim() === "") {
+      if (hasReason(cell) && cell.notApplicable.trim() === "") {
         faults.push(`${key}: not applicable for no stated reason`);
       }
     }
@@ -91,6 +99,20 @@ export function matrixFaults(
     }
   }
   return faults;
+}
+
+/** Checked at runtime too, since an untyped value can stand in any cell. */
+function isCase(cell: unknown): cell is MutationCase {
+  return typeof cell === "function" || cell === knownGap || hasReason(cell);
+}
+
+function hasReason(cell: unknown): cell is { readonly notApplicable: string } {
+  return (
+    typeof cell === "object" &&
+    cell !== null &&
+    "notApplicable" in cell &&
+    typeof cell.notApplicable === "string"
+  );
 }
 
 function pairOf({ operation, application }: ServedPair): string {
