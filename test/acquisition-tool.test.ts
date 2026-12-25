@@ -624,6 +624,10 @@ describe("arr_release_grab", () => {
       [["accepted", "lost"]],
       [["lost", "accepted"]],
       [["accepted", "lost", "refused"]],
+      [["lost", "refused"]],
+      [["refused", "lost"]],
+      [["lost", "lost"]],
+      [["lost"]],
     ] as const)("keeps the outcome of %j unknown and sends nothing again", async (outcomes) => {
       const { result, repeated, posts } = await grabWith(...outcomes);
 
@@ -633,41 +637,26 @@ describe("arr_release_grab", () => {
       expect(items.map((item) => item.status)).toEqual(
         outcomes.map((answer) => (answer === "accepted" ? "ok" : "error")),
       );
-      const lost = items[outcomes.indexOf("lost")];
-      expect(lost?.warnings).toEqual([expect.stringContaining("may have been grabbed")]);
-      expect(lost?.error).toMatchObject({
+      for (const [index, answer] of outcomes.entries()) {
+        const item = items[index];
+        expect(item?.warnings).toEqual(
+          answer === "lost" ? [expect.stringContaining("may have been grabbed")] : [],
+        );
+        // Only a lost grab carries the advice to check before repeating it.
+        expect(item?.error?.remediation.includes("before grabbing it again") ?? false).toBe(
+          answer === "lost",
+        );
+      }
+      expect(outcome.error).toMatchObject({
         code: "unavailable_application",
         remediation: checkFirst,
       });
-      expect(outcome.error).toEqual(lost?.error);
+      expect(outcome.error).toEqual(items[outcomes.indexOf("lost")]?.error);
       // The published data can only say accepted or failed.
       expect(outcome.data).toBeUndefined();
 
       expect(outcomeFor(repeated, "sonarr").items).toEqual(items);
       expect(repeated.mutation?.receipt).toEqual(result.mutation?.receipt);
-      expect(posts).toBe(outcomes.length);
-    });
-
-    it.each([
-      [["lost", "refused"], "partial_failure"],
-      [["refused", "lost"], "partial_failure"],
-      [["lost", "lost"], "unavailable_application"],
-    ] as const)("does not advise retrying %j", async (outcomes, code) => {
-      const { result, posts } = await grabWith(...outcomes);
-
-      const outcome = outcomeFor(result, "sonarr");
-      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
-      expect(outcome.error).toMatchObject({ code, remediation: checkFirst });
-      if (code === "partial_failure") {
-        expect(outcome.error?.message).toContain("no release was confirmed as accepted");
-      }
-      const items = outcome.items ?? [];
-      for (const [index, answer] of outcomes.entries()) {
-        expect(items[index]?.warnings).toHaveLength(answer === "lost" ? 1 : 0);
-        expect(items[index]?.error?.remediation.includes("before grabbing it again")).toBe(
-          answer === "lost",
-        );
-      }
       expect(posts).toBe(outcomes.length);
     });
 

@@ -717,22 +717,11 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     };
   });
 
-  // Nothing was accepted, so the call itself failed: reporting it as a
-  // successful mutation would settle a receipt that then blocks the retry the
-  // caller is entitled to. The per-release errors still travel with it, so no
-  // failure is concealed by the collapse.
-  if (result.accepted === 0 && releases.length > 0) {
-    const failure = grabFailure(application, items, lost !== undefined);
-    return {
-      status: "error",
-      error: lost === undefined ? failure : { ...failure, remediation: lost.remediation },
-      items,
-    };
-  }
-
   const effects = releases.map((release) => grabEffect(application, release));
-  // The published data can only call a release accepted or failed, and nothing
-  // established either for a lost one, so the items alone report this call.
+  // Settled as unknown even where nothing was accepted, so that the receipt
+  // keeps the items and a repeated call reports them. The published data can
+  // only call a release accepted or failed, and nothing established either for a
+  // lost one, so the items alone report this call.
   if (lost !== undefined) {
     return { status: "ok", outcomeUnknown: lost, items, effects };
   }
@@ -747,6 +736,18 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     })),
   };
 
+  // Nothing was accepted, so the call itself failed: reporting it as a
+  // successful mutation would settle a receipt that then blocks the retry the
+  // caller is entitled to. The per-release errors still travel with it, so no
+  // failure is concealed by the collapse.
+  if (result.accepted === 0 && releases.length > 0) {
+    return {
+      status: "error",
+      error: grabFailure(application, items),
+      items,
+    };
+  }
+
   return { status: "ok", data, items, effects };
 };
 
@@ -756,15 +757,9 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
  * When every release failed the same way, that code and its remediation are the
  * answer and are kept. When they failed differently there is no single remedy,
  * so the shared partial-failure code points the caller at the per-release
- * outcomes, which carry each original code untouched. A release whose answer was
- * lost may have been accepted, so then the message says only that none was
- * confirmed.
+ * outcomes, which carry each original code untouched.
  */
-function grabFailure(
-  application: ApplicationId,
-  items: readonly ItemOutcome[],
-  answerLost: boolean,
-): ToolError {
+function grabFailure(application: ApplicationId, items: readonly ItemOutcome[]): ToolError {
   const codes = new Set(items.map((item) => item.error?.code));
   const first = items[0]?.error;
   if (codes.size === 1 && first !== undefined) {
@@ -772,7 +767,7 @@ function grabFailure(
   }
   return createToolError({
     code: "partial_failure",
-    message: `${application}: no release was ${answerLost ? "confirmed as accepted" : "accepted"}; each one reports its own outcome`,
+    message: `${application}: no release was accepted; each one reports its own outcome`,
     application,
   });
 }
