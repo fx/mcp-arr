@@ -7,7 +7,13 @@ import {
   withheldMarker,
 } from "../../http/secrets.js";
 import type { MessageRedaction } from "../../state/jobs.js";
-import { identifierPatterns, safeLabel, safeTaxonomyLabel, safeText } from "../activity/parse.js";
+import {
+  identifierPatterns,
+  linkScheme,
+  safeLabel,
+  safeTaxonomyLabel,
+  safeText,
+} from "../activity/parse.js";
 import {
   count,
   customFormatList,
@@ -172,7 +178,7 @@ const protectedPathPattern = new RegExp(
   "giu",
 );
 
-const linkPattern = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bmagnet:\?)\S+/giu;
+const linkPattern = new RegExp(String.raw`(?:${linkScheme}|\bmagnet:\?)\S+`, "giu");
 
 /** A credential's name and the sign after it, up to where its value begins. */
 const credentialName =

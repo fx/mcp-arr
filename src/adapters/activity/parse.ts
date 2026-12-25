@@ -67,6 +67,13 @@ export const identifierPatterns: readonly RegExp[] = [
 ];
 
 /**
+ * A link's scheme and the `://` after it. It is tried only from the first letter
+ * of a run that can begin one, because every later letter reaches the same end,
+ * and trying each would make a long run cost the square of its length.
+ */
+export const linkScheme = String.raw`\b(?=[a-z])(?<!\b[a-z][a-z0-9+.-]*?)[a-z][a-z0-9+.-]*:\/\/`;
+
+/**
  * Substrings that must never survive into a mapped message.
  *
  * Each pattern replaces with a fixed marker rather than deleting, so a reader
@@ -75,7 +82,7 @@ export const identifierPatterns: readonly RegExp[] = [
  * surrounding sentence intact instead of eating the space in front of it.
  */
 const redactions: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "[redacted url]"],
+  [new RegExp(String.raw`${linkScheme}\S+`, "giu"), "[redacted url]"],
   [/\\\\[^\s"']+/gu, "[redacted path]"],
   [/\b[a-z]:[\\/][^\s"']*/giu, "[redacted path]"],
   [/(?<=^|[\s"'([])~?\/[^\s"')\]]+/gu, "[redacted path]"],

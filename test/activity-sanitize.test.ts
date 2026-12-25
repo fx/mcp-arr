@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { safeReason, scrubReason } from "../src/adapters/acquisition/parse.js";
 import { queueStatuses, trackedDownloadStates } from "../src/adapters/activity/model.js";
 import {
   closedWord,
@@ -283,6 +284,36 @@ describe("upstream text sanitization", () => {
     const [long, short] = fastest(
       () => safeText(run),
       () => safeText(words),
+    );
+    expect(long).toBeLessThan(20 * short);
+  }, 60_000);
+
+  it("begins a link at the first letter of a run that can begin its scheme", () => {
+    for (const [value, before, after] of [
+      ["see a.b-c+d://example.com/x now", "see ", " now"],
+      ["1.a.b://example.com now", "1.", " now"],
+      ["1a.b://example.com now", "1a.", " now"],
+      ["_a.b://example.com now", "_a.", " now"],
+      ["a.b:c.d://example.com now", "a.b:", " now"],
+      ["a.b c.d://example.com now", "a.b ", " now"],
+      ["\u00e9a.b://example.com now", "\u00e9", " now"],
+    ] as const) {
+      expect(safeText(value), value).toBe(`${before}[redacted url]${after}`);
+      expect(safeReason(value), value).toBe(`${before}[redacted]${after}`);
+    }
+    const two = "http://example.com a.ftp://example.org";
+    expect(safeText(two)).toBe("[redacted url] [redacted url]");
+    expect(safeReason(two)).toBe("[redacted] [redacted]");
+  });
+
+  it("looks for a link in a long dotted run once", () => {
+    // Compared as above: trying a scheme again from each letter of the run takes
+    // hundreds of times as long as the same length in short runs.
+    const run = "a.".repeat(20_000);
+    const words = "a.a. ".repeat(8_000);
+    const [long, short] = fastest(
+      () => scrubReason(run, []),
+      () => scrubReason(words, []),
     );
     expect(long).toBeLessThan(20 * short);
   }, 60_000);
