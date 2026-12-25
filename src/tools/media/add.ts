@@ -27,7 +27,7 @@ import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaKindDefaults } from "../../config/environment.js";
 import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
-import { isUpstreamError } from "../../http/errors.js";
+import { isUpstreamError, UpstreamError } from "../../http/errors.js";
 import {
   type AddDestination,
   isUnheld,
@@ -890,15 +890,19 @@ export async function settledTitle(
  * The record of a child title the library holds, read under its id as the
  * source spells it, which the read asks for in its canonical form too, and
  * whether the kind counts it as held, which a record that does not say
- * refuses.
+ * refuses. So does one whose id no record has: it could be neither monitored
+ * nor searched for, and shows nothing of a create whose answer was lost.
  */
 async function readChild(
   adapter: ApplicationAdapter,
   request: AddRequest,
   candidate: LookupCandidate,
 ): Promise<{ readonly record: LibraryTitle; readonly held: boolean } | undefined> {
-  const { library } = profileForKind(request.kind);
+  const { application, library, record: operation } = profileForKind(request.kind);
   const record = await library.read(adapter.client, String(candidate.metadataId));
+  if (record !== undefined && !isUsableId(record.id)) {
+    throw new UpstreamError("unexpected-response", { application, operation });
+  }
   return record === undefined ? undefined : { record, held: library.held(record) };
 }
 
@@ -1078,7 +1082,7 @@ async function monitorChild(
   if (!checked) return skippedSearch(mediaError(kind, "conflict"));
   const current = checked.record;
   const filed = current.parent;
-  if (current.id <= 0 || filed?.externalId === undefined) {
+  if (filed?.externalId === undefined) {
     return skippedSearch(mediaError(kind, "unexpected_response"));
   }
   if (

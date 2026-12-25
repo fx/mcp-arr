@@ -6286,3 +6286,24 @@ describe("a Lidarr add over the id its lookup reports", () => {
     }
   });
 });
+
+/** Lidarr gives every artist it holds a positive id, so any other names no record. */
+describe("a Lidarr add under an artist whose library id is unusable", () => {
+  it.each([0, -1])("adds nothing where the library answers the artist under id %i", async (id) => {
+    await twoAlbumsOfOneNewArtist();
+    expect((await change(await addArgs(newAlbum, "album"))).status).toBe("ok");
+    const artist = heldBy(newAlbumArtist);
+    lidarr.settle(Number(artist.id));
+    artist.id = id;
+    const before = lidarr.requests.length;
+
+    const album = await change(await addArgs(otherNewAlbum, "album"));
+    expect(errorCode(album)).toBe("unexpected_response");
+
+    const { id: _id, ...unmarked } = artist;
+    lidarr.fail({ method: "GET", route: "artist/lookup", status: 200, body: [unmarked] });
+    const again = await change(await addArgs(newAlbumArtist, "artist"));
+    expect(errorCode(again)).toBe("unexpected_response");
+    expect(writesSince(before)).toEqual([]);
+  });
+});
