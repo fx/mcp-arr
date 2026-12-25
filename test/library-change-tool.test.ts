@@ -2662,6 +2662,7 @@ describe("arr_library_change edit_media over a record's current tags", () => {
     ["a list holding text", [7, "8"]],
     ["a list holding a fraction", [7, 1.5]],
     ["a list holding zero", [7, 0]],
+    ["a list holding a negative number", [7, -8]],
   ] as const;
   const cases = titles.flatMap((title) =>
     unknownTags.map(([state, tags]) => [title.noun, state, title, tags] as const),
@@ -2893,7 +2894,7 @@ describe("arr_library_change add_media over the id a lookup reports", () => {
       const planned = await change({ ...args, mode: "plan" });
       expect(planned.status).toBe("ok");
 
-      for (const id of [null, -1, "12"]) {
+      for (const id of [null, -1, "12", 1.5]) {
         answerId(subject, id);
         for (const attempt of [
           { ...args, mode: "plan" },

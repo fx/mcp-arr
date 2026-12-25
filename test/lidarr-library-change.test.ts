@@ -4170,6 +4170,39 @@ describe("adding an album under an artist the library holds", () => {
     expect(writesSince(before)).toEqual([]);
   });
 
+  it.each([
+    ["foreignAlbumId", "the album itself"],
+    ["artistId", "the artist's albums"],
+  ])("adds nothing where the library's answer by %s, for %s, cannot be read", async (filter) => {
+    const candidate = (await recordedAlbumCandidates()).find(
+      (record) => record.foreignAlbumId === heldArtistAlbum,
+    );
+    const args = await addArgs(heldArtistAlbum, "album");
+    // Any row naming the album shows it is not new, whatever else it says.
+    const answers: readonly (readonly [number, unknown])[] = [
+      ...[undefined, null, 0, -1, "7", 1.5].map((id) => [200, [{ ...candidate, id }]] as const),
+      ...[undefined, null, " ", 5].map(
+        (id) => [200, [{ ...candidate, id: 7, foreignAlbumId: id }]] as const,
+      ),
+      [200, [null]],
+      [200, null],
+      [200, { records: [] }],
+      [500, {}],
+    ];
+    for (const [status, body] of answers) {
+      let answered = false;
+      lidarr.onRequest(({ route, query }) => {
+        if (route !== "album" || query[filter] === undefined || answered) return;
+        answered = true;
+        lidarr.fail({ method: "GET", route, status, body, times: 1 });
+      });
+      const code = errorCode(await change(args));
+      expect(answered).toBe(true);
+      expect(["unexpected_response", "conflict"], JSON.stringify(body)).toContain(code);
+    }
+    expect(writesSince(0)).toEqual([]);
+  });
+
   it("neither reads nor needs a configuration it does not use", async () => {
     const before = lidarr.requests.length;
     const planned = await change(await addArgs(heldArtistAlbum, "album", { mode: "plan" }));
@@ -4196,27 +4229,40 @@ describe("adding an album under an artist the library holds", () => {
   it("refuses, sending nothing, when the held record names no artist id or another one", async () => {
     const args = await addArgs(heldArtistAlbum, "album");
     const held = heldBy(heldArtistId);
-    const cases = [
+    const cases: readonly {
+      readonly label: string;
+      readonly record: unknown;
+      readonly status?: number;
+      readonly code?: string;
+    }[] = [
       { label: "missing", record: (({ foreignArtistId: _id, ...rest }) => rest)(held) },
       { label: "blank", record: { ...held, foreignArtistId: "  " } },
       { label: "another artist", record: { ...held, foreignArtistId: newAlbumArtist } },
       { label: "different local id", record: { ...held, id: 9999 } },
+      ...[undefined, null, 0, -1, "7", 1.5].map((id) => ({
+        label: `id ${JSON.stringify(id)}`,
+        record: { ...held, id },
+        code: typeof id === "number" && id < 1 ? "conflict" : "unexpected_response",
+      })),
+      { label: "null artist id", record: { ...held, foreignArtistId: null } },
+      { label: "no record", record: null, code: "unexpected_response" },
+      { label: "failed read", record: {}, status: 500, code: "unexpected_response" },
     ];
-    for (const { label, record } of cases) {
+    for (const { label, record, status = 200, code = "conflict" } of cases) {
       const before = lidarr.requests.length;
       // The artist's own record, merged from another id or with its id taken
       // off: an unobserved state.
       lidarr.fail({
         method: "GET",
         route: `artist/${String(held.id)}`,
-        status: 200,
+        status,
         body: record,
         times: 1,
       });
 
       const result = await change(args);
 
-      expect(errorCode(result), label).toBe("conflict");
+      expect(errorCode(result), label).toBe(code);
       expect(writesSince(before), label).toEqual([]);
     }
     // The same id padded is the same artist.
@@ -6114,7 +6160,9 @@ describe("a tag edit over an artist's current tags", () => {
     ["not a list", "1"],
     ["a list holding null", [1, null]],
     ["a list holding text", [1, "2"]],
+    ["a list holding a fraction", [1, 1.5]],
     ["a list holding zero", [1, 0]],
+    ["a list holding a negative number", [1, -2]],
   ] as const;
 
   /** Two artists and two tags on the instance, which the recorded one held none of. */
@@ -6246,7 +6294,12 @@ describe("a tag edit over an artist's current tags", () => {
  */
 describe("a Lidarr add over the id its lookup reports", () => {
   /** Answers every lookup of one kind with a candidate, as recorded, carrying this id. */
-  async function answerId(kind: "artist" | "album", metadataId: string, id: unknown) {
+  async function answerId(
+    kind: "artist" | "album",
+    metadataId: string,
+    id: unknown,
+    failure: { readonly status?: number; readonly times?: number } = {},
+  ) {
     const field = kind === "artist" ? "foreignArtistId" : "foreignAlbumId";
     const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", `${kind}/lookup`)))
       .body as Record<string, unknown>[];
@@ -6256,14 +6309,31 @@ describe("a Lidarr add over the id its lookup reports", () => {
       route: `${kind}/lookup`,
       status: 200,
       body: [{ ...row, id }],
+      ...failure,
     });
   }
 
-  it.each([
+  const kinds = [
     ["artist", newArtist],
     ["album", newAlbum],
-  ] as const)("asks the library whether it holds an %s", async (kind, metadataId) => {
-    for (const id of [null, -1, 0]) {
+  ] as const;
+
+  it.each(kinds)("adds no %s when its lookup fails or answers no id", async (kind, metadataId) => {
+    const args = await addArgs(metadataId, kind);
+    for (const [id, status] of [
+      ["7", 200],
+      [1.5, 200],
+      [undefined, 500],
+    ] as const) {
+      // An album add reads its candidate twice: for its claim, and under it.
+      await answerId(kind, metadataId, id, { status, times: kind === "artist" ? 1 : 2 });
+      expect(errorCode(await change(args)), String(id)).toBe("unexpected_response");
+    }
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it.each(kinds)("asks the library whether it holds an %s", async (kind, metadataId) => {
+    for (const id of [undefined, null, -1, 0]) {
       await lidarr.close();
       lidarr = await startLidarrInstance();
       context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
@@ -6304,13 +6374,20 @@ describe("a Lidarr add under an artist whose library id is unusable", () => {
     const { id: _id, ...unmarked } = artist;
     lidarr.fail({ method: "GET", route: "artist/lookup", status: 200, body: [unmarked] });
     const adds = [await addArgs(otherNewAlbum, "album"), await addArgs(newAlbumArtist, "artist")];
-    lidarr.answerRead("artist", () => [{ ...artist, id }]);
     const before = lidarr.requests.length;
 
+    // Beside it, answers that are no artist at all, or more than one.
+    for (const body of [[{ ...artist, id }], null, {}, [null], [artist, artist]]) {
+      lidarr.answerRead("artist", () => body);
+      for (const args of adds) {
+        const from = lidarr.requests.length;
+        expect(errorCode(await change(args)), JSON.stringify(body)).toBe("unexpected_response");
+        expect(lidarr.requests.slice(from).map(({ route }) => route)).toContain("artist");
+      }
+    }
+    lidarr.fail({ method: "GET", route: "artist", status: 500, body: {} });
     for (const args of adds) {
-      const from = lidarr.requests.length;
       expect(errorCode(await change(args))).toBe("unexpected_response");
-      expect(lidarr.requests.slice(from).map(({ route }) => route)).toContain("artist");
     }
     expect(writesSince(before)).toEqual([]);
   });

@@ -971,6 +971,7 @@ describe("media_add over profiles and folders it cannot read whole", () => {
     ["a text id", { ...noId, id: "9" }],
     ["an id of zero", { ...noId, id: 0 }],
     ["a negative id", { ...noId, id: -9 }],
+    ["a fractional id", { ...noId, id: 9.5 }],
     ["nothing at all", null],
   ] as const;
 
@@ -1100,7 +1101,20 @@ describe("media_add over profiles and folders it cannot read whole", () => {
     });
 
     it("does not choose by resolution beside a row whose own cannot be told", async () => {
-      for (const row of [null, {}, { ...noId, cutoff: null }, { ...noId, items: null }]) {
+      const of = (resolution: unknown) => ({
+        ...noId,
+        cutoff: 1,
+        items: [{ quality: { id: 1, resolution }, items: [], allowed: true }],
+      });
+      for (const row of [
+        null,
+        {},
+        { ...noId, cutoff: null },
+        { ...noId, cutoff: "9" },
+        { ...noId, items: null },
+        { ...noId, items: "9" },
+        ...[undefined, null, "1080", 1080.5, 0, -1080].map(of),
+      ]) {
         instances.serve(application, "qualityprofile", [hd, uhd, row]);
         for (const name of [undefined, "Example HD"]) {
           const { content } = await add(
@@ -1169,8 +1183,11 @@ describe("media_add over profiles and folders it cannot read whole", () => {
     });
 
     it("adds nothing when the profiles cannot be read, or are not a list", async () => {
-      instances.serve(application, "qualityprofile", { records: [hd] });
-      expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
+      for (const body of [{ records: [hd] }, null, "none"]) {
+        instances.serve(application, "qualityprofile", body);
+        const { content } = await add({ kind, id }, configured(kind, folder));
+        expect(content.errors, JSON.stringify(body)).toEqual(notKnown);
+      }
       instances.failRoute(application, "qualityprofile", 500);
       expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
       expect(instances.writes()).toEqual([]);
@@ -1185,6 +1202,10 @@ describe("media_add over profiles and folders it cannot read whole", () => {
         [{ id: 1, path: 5 }],
         [{ path: folder }],
         [{ id: null, path: folder }],
+        [{ id: "1", path: folder }],
+        [{ id: 1.5, path: folder }],
+        { records: [{ id: 1, path: folder }] },
+        null,
         [null],
         [{ id: 1, path: folder }, null],
       ]) {
@@ -1195,7 +1216,19 @@ describe("media_add over profiles and folders it cannot read whole", () => {
       // A configured path is not called absent while a folder reports none.
       instances.serve(application, "rootfolder", [{ id: 1 }, { id: 2, path: "/media/example/a" }]);
       expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
+      instances.failRoute(application, "rootfolder", 500);
+      expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
       expect(instances.writes()).toEqual([]);
+    });
+
+    it("chooses a folder by its path alone, which is all an add sends of it", async () => {
+      for (const folderId of [0, -1]) {
+        instances = await createMediaInstances();
+        instances.serve(application, "qualityprofile", [hd]);
+        instances.serve(application, "rootfolder", [{ id: folderId, path: folder }]);
+        expect((await add({ kind, id })).content.outcome, String(folderId)).toBe("added");
+        expect(onlyCreate().rootFolderPath).toBe(folder);
+      }
     });
 
     it("reports an unreadable folder and profile once", async () => {
@@ -1317,13 +1350,15 @@ describe("media_add over the id a lookup reports", () => {
     "does not settle a lost create of a %s from a lookup that does not say it is held",
     async (kind, application, id, defaults) => {
       const route = application === "radarr" ? "movie/lookup" : "series/lookup";
-      const rereads = {
-        "no id": () => {
-          candidateOf(application, id).id = undefined;
-        },
-        "a null id": () => {
-          candidateOf(application, id).id = null;
-        },
+      const rereads: Record<string, () => void> = {
+        ...Object.fromEntries(
+          [undefined, null, 0, -1, "77", 1.5].map((held) => [
+            `an id of ${JSON.stringify(held)}`,
+            () => {
+              candidateOf(application, id).id = held;
+            },
+          ]),
+        ),
         "rows that disagree": () => {
           const row = candidateOf(application, id);
           instances.serve(application, route, [{ ...row, id: 77 }, row]);
