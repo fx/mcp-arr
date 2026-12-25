@@ -11,15 +11,23 @@ import {
   markHistoryFailed,
   maxRecordScanPages,
   readBlocklistRecord,
+  readDownloadFailures,
+  readDownloadHistory,
   readFailureHandlingPolicy,
   readHistoryRecord,
-  reconcileHistoryFailure,
+  reconcileBlocklistRemoval,
+  reconcileDownloadFailure,
   removeBlocklistRecord,
 } from "../src/adapters/activity/changes.js";
 import { profileFor } from "../src/adapters/activity/media.js";
 import type { BlocklistRecord, HistoryRecord } from "../src/adapters/activity/model.js";
 import { UpstreamError } from "../src/http/errors.js";
-import { activityFixture, servePagedRecords } from "./support/activity.js";
+import {
+  activityFixture,
+  type RecordedRow,
+  recordedPages,
+  servePagedRecords,
+} from "./support/activity.js";
 import { jsonResponse, libraryHarness, type UpstreamCall } from "./support/library.js";
 
 /**
@@ -221,89 +229,93 @@ describe("history record reads", () => {
   });
 });
 
-describe("history failure reconciliation", () => {
-  const grabbed = {
-    id: 9001,
-    seriesId: 12,
-    eventType: "grabbed",
-    date: "2026-08-27T09:39:00Z",
-    sourceTitle: "Example Series S01E01 Bluray-1080p",
-    downloadId: "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
-  };
-  const failedFor = (id: number) => ({
-    ...grabbed,
-    id,
-    eventType: "downloadFailed",
-    date: "2026-08-27T10:00:00Z",
-  });
-
-  it("refuses to confirm from a failure that predates the mutation", async () => {
-    // The instance already holds a download-failed event for this download when
-    // the mutation is validated, and holds exactly the same one afterwards.
-    const existing = [grabbed, failedFor(9500)];
-    const harness = harnessFor("sonarr", () => jsonResponse(existing));
-    const profile = profileFor("sonarr");
-
-    const lookup = await readHistoryRecord(harness.client, profile, {
-      historyRecordId: 9001,
-      mediaId: 12,
+describe.each(["sonarr", "radarr", "lidarr"] as const)(
+  "a %s download's failures",
+  async (application) => {
+    const { page, row } = await recordedPages(application, "history");
+    const profile = profileFor(application);
+    const download = "example-download";
+    const failure = (id: unknown, fields: RecordedRow = {}) => ({
+      ...row({ id, eventType: "downloadFailed", downloadId: download }),
+      ...fields,
     });
-    if (lookup.status !== "found") {
-      throw new Error("Expected the recorded grab");
-    }
-    expect(lookup.priorFailureIds).toEqual([9500]);
+    const answering = (body: unknown, status = 200) =>
+      libraryHarness(application, () => jsonResponse(body, status));
 
-    // Nothing new appeared, so nothing is established — reporting `confirmed`
-    // here would settle a receipt as succeeded on evidence that was already
-    // there before the write.
-    await expect(
-      reconcileHistoryFailure(harness.client, profile, lookup.record, lookup.priorFailureIds),
-    ).resolves.toEqual({ status: "unconfirmed" });
-  });
+    it("are read in one bounded request of its own failure events", async () => {
+      const harness = answering(page([failure(6), failure(5)]));
 
-  it("confirms from a failure that appeared after the mutation was validated", async () => {
-    const before = [grabbed];
-    const after = [grabbed, failedFor(9600)];
-    let reads = 0;
-    const harness = harnessFor("sonarr", () => {
-      reads += 1;
-      return jsonResponse(reads === 1 ? before : after);
+      await expect(readDownloadFailures(harness.client, profile, download)).resolves.toEqual([
+        6, 5,
+      ]);
+      expect(harness.calls).toHaveLength(1);
+      expect(harness.calls[0]?.url.pathname).toMatch(/\/api\/v\d\/history$/u);
+      expect(Object.fromEntries(harness.calls[0]?.url.searchParams ?? [])).toEqual({
+        downloadId: download,
+        eventType: "4",
+        page: "1",
+        pageSize: "5000",
+        sortKey: "date",
+        sortDirection: "descending",
+      });
     });
-    const profile = profileFor("sonarr");
 
-    const lookup = await readHistoryRecord(harness.client, profile, {
-      historyRecordId: 9001,
-      mediaId: 12,
+    it("are read whole only from a page that is not full", async () => {
+      const { client } = answering(page([failure(6), failure(5)]));
+      const read = (scanLimit: number) =>
+        readDownloadHistory(
+          client,
+          profile,
+          download,
+          { number: 4, name: "download_failed" },
+          scanLimit,
+        );
+
+      await expect(read(3)).resolves.toMatchObject({ status: "complete" });
+      await expect(read(2)).resolves.toEqual({ status: "incomplete" });
     });
-    if (lookup.status !== "found") {
-      throw new Error("Expected the recorded grab");
-    }
-    expect(lookup.priorFailureIds).toEqual([]);
 
-    await expect(
-      reconcileHistoryFailure(harness.client, profile, lookup.record, lookup.priorFailureIds),
-    ).resolves.toEqual({ status: "confirmed" });
-  });
+    it("confirm a lost write only where one was not there before it", async () => {
+      const settle = (prior: readonly number[], ...records: readonly RecordedRow[]) =>
+        reconcileDownloadFailure(answering(page(records)).client, profile, download, prior);
 
-  it("establishes nothing for a grab the instance recorded no download identity for", async () => {
-    const { downloadId: _dropped, ...anonymous } = grabbed;
-    const harness = harnessFor("sonarr", () => jsonResponse([anonymous, failedFor(9700)]));
-    const profile = profileFor("sonarr");
-
-    const lookup = await readHistoryRecord(harness.client, profile, {
-      historyRecordId: 9001,
-      mediaId: 12,
+      await expect(settle([5], failure(6), failure(5))).resolves.toEqual({ status: "confirmed" });
+      await expect(settle([5], failure(5))).resolves.toEqual({ status: "unconfirmed" });
+      await expect(settle([])).resolves.toEqual({ status: "unconfirmed" });
     });
-    if (lookup.status !== "found") {
-      throw new Error("Expected the recorded grab");
-    }
 
-    // With nothing to match on, there is no evidence either way.
-    await expect(
-      reconcileHistoryFailure(harness.client, profile, lookup.record, lookup.priorFailureIds),
-    ).resolves.toEqual({ status: "unconfirmed" });
-  });
-});
+    it.each([
+      ["the total is missing", page([failure(6)], { totalRecords: undefined })],
+      ["the total is null", page([failure(6)], { totalRecords: null })],
+      ["the total is larger than the rows held", page([failure(6)], { totalRecords: 2 })],
+      ["a row is listed twice", page([failure(6), failure(6)])],
+      ["a row is of another download", page([failure(6, { downloadId: "another-download" })])],
+      ["a row names no download", page([failure(6, { downloadId: null })])],
+      ["a row is of another event", page([failure(6, { eventType: "grabbed" })])],
+      ["a row names no event", page([failure(6, { eventType: null })])],
+    ])("are not read whole, and confirm nothing, when %s", async (_case, body) => {
+      const { client } = answering(body);
+
+      await expect(readDownloadFailures(client, profile, download)).resolves.toBeUndefined();
+      await expect(reconcileDownloadFailure(client, profile, download, [])).resolves.toEqual({
+        status: "unconfirmed",
+      });
+    });
+
+    it.each([
+      ["the read fails", { message: "busy" }, 500],
+      ["an id is missing", page([failure(undefined)]), 200],
+      ["an id is null", page([failure(null)]), 200],
+      ["an id is zero", page([failure(0)]), 200],
+    ])("answer a failure when %s", async (_case, body, status) => {
+      const { client } = answering(body, status);
+
+      await expect(readDownloadFailures(client, profile, download)).rejects.toBeInstanceOf(
+        UpstreamError,
+      );
+    });
+  },
+);
 
 describe("blocklist record reads", () => {
   it("re-reads one blocked release and everything re-allowing it would bring back", async () => {
@@ -330,6 +342,77 @@ describe("blocklist record reads", () => {
     });
   });
 });
+
+describe.each(["sonarr", "radarr", "lidarr"] as const)(
+  "%s blocklist removal reconciliation",
+  async (application) => {
+    const { page, row } = await recordedPages(application, "blocklist");
+    const six = row({ id: 6 });
+    const seven = row({ id: 7 });
+    const settle = (body: unknown, scanLimit?: number, status = 200) => {
+      const harness = libraryHarness(application, () => jsonResponse(body, status));
+      return {
+        harness,
+        settled: reconcileBlocklistRemoval(harness.client, profileFor(application), 5, scanLimit),
+      };
+    };
+
+    it("confirms from one whole read that does not list the record, reading only ids", async () => {
+      // Nothing but the id is read, so an unreadable title cannot fail it.
+      const { harness, settled } = settle(page([{ ...six, sourceTitle: 1, date: 2 }, seven]));
+
+      await expect(settled).resolves.toEqual({ status: "confirmed" });
+      expect(harness.calls).toHaveLength(1);
+      expect(harness.calls[0]?.url.pathname).toMatch(/\/api\/v\d\/blocklist$/u);
+      expect(Object.fromEntries(harness.calls[0]?.url.searchParams ?? [])).toEqual({
+        page: "1",
+        pageSize: "5000",
+        sortKey: "date",
+        sortDirection: "descending",
+      });
+    });
+
+    it("confirms from an empty blocklist", async () => {
+      await expect(settle(page([])).settled).resolves.toEqual({
+        status: "confirmed",
+      });
+    });
+
+    it.each([
+      ["the record is still listed", page([six, row({ id: 5 })])],
+      ["the total is missing", page([six], { totalRecords: undefined })],
+      ["the total is null", page([six], { totalRecords: null })],
+      ["the total is larger than the rows held", page([six], { totalRecords: 2 })],
+      ["the total is smaller than the rows held", page([six, seven], { totalRecords: 1 })],
+      ["a row is listed twice", page([six, six])],
+    ])("confirms nothing when %s", async (_case, body) => {
+      await expect(settle(body).settled).resolves.toEqual({ status: "unconfirmed" });
+    });
+
+    it("confirms only from a page that is not full, which cannot have been cut", async () => {
+      const body = page([six, seven]);
+
+      await expect(settle(body, 3).settled).resolves.toEqual({ status: "confirmed" });
+      await expect(settle(body, 2).settled).resolves.toEqual({ status: "unconfirmed" });
+      await expect(settle(body, 1).settled).resolves.toEqual({ status: "unconfirmed" });
+    });
+
+    it.each([
+      ["missing", undefined],
+      ["null", null],
+      ["zero", 0],
+      ["not a number", "six"],
+    ])("fails rather than confirms when an id is %s", async (_case, id) => {
+      await expect(settle(page([row({ id })])).settled).rejects.toBeInstanceOf(UpstreamError);
+    });
+
+    it("fails rather than confirms when the read fails", async () => {
+      await expect(settle({ message: "busy" }, undefined, 500).settled).rejects.toBeInstanceOf(
+        UpstreamError,
+      );
+    });
+  },
+);
 
 describe("history and blocklist writes", () => {
   it("marks exactly one history record failed", async () => {

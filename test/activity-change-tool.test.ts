@@ -459,36 +459,6 @@ describe("arr_activity_change reconciliation", () => {
     expect(mutation(result).receipt?.state).toBe("succeeded");
   });
 
-  it("reports a removal the instance did not apply as retryable, not unknown", async () => {
-    const context = await stubContext({ dropWrites: true });
-    const reference = await referenceFor(context, "sonarr", "blocklist", 7001);
-
-    const result = await call(changeTool, context, {
-      intent: "remove_blocklist_record",
-      mode: "apply",
-      records: [reference],
-    });
-
-    const outcome = outcomeFor(result, "sonarr");
-    const item = outcome.items?.[0];
-    expect(item?.status).toBe("error");
-    expect(item?.warnings.join(" ")).toContain("unchanged");
-    // The item reports what reconciliation established, not the transport
-    // symptom that made the answer unknown — that survives only as the reason a
-    // re-read was needed.
-    expect(item?.error?.code).toBe("conflict");
-    expect(item?.error?.message).toContain("did not apply");
-    expect(item?.error?.message).toContain("its answer was lost");
-
-    // Re-reading showed the record still there, so nothing is unknown: the
-    // receipt settles as failed and the caller may simply try again. The
-    // call-level error says which showing settled it rather than repeating one
-    // item's transport failure.
-    expect(mutation(result).receipt?.state).toBe("failed");
-    expect(outcome.error?.message).toContain("re-reading the instance established");
-    expect(outcome.error?.message).not.toContain("timed out");
-  });
-
   it("leaves a mark-failed whose answer was lost as outcome-unknown", async () => {
     const context = await stubContext({ dropWrites: true });
     const reference = await referenceFor(context, "sonarr", "history", 9001);

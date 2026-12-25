@@ -33,6 +33,41 @@ export async function activityFixture<TBody = unknown>(
   return fixture.body;
 }
 
+export type RecordedRow = Readonly<Record<string, unknown>>;
+
+/**
+ * One application's recorded page and rows, altered in memory for a case no
+ * recording shows: each keeps its recorded shape but for the fields given.
+ */
+export async function recordedPages(
+  application: FixtureApplication,
+  route: "blocklist" | "history",
+) {
+  const recorded = await activityFixture<{ readonly records: readonly RecordedRow[] }>(
+    application,
+    route,
+  );
+  return {
+    /** A recorded row of the event given, or the recorded grab where there is none. */
+    row(fields: RecordedRow): RecordedRow {
+      const like =
+        recorded.records.find((row) => row.eventType === fields.eventType) ??
+        recorded.records.find((row) => row.eventType === "grabbed");
+      if (like === undefined) {
+        throw new Error(`No recorded ${application} ${route} row to alter`);
+      }
+      return { ...like, ...fields };
+    },
+    /** The recorded page holding these rows, and counting them unless `fields` says otherwise. */
+    page: (records: readonly RecordedRow[], fields: RecordedRow = {}) => ({
+      ...recorded,
+      totalRecords: records.length,
+      records,
+      ...fields,
+    }),
+  };
+}
+
 export function paging(pageSize = 25, cursor?: string): ActivityPaging {
   return { pageSize, cursor };
 }

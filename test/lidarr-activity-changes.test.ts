@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { readDownloadHistory, reconcileDownloadFailure } from "../src/adapters/activity/changes.js";
+import { readDownloadHistory } from "../src/adapters/activity/changes.js";
 import { profileFor } from "../src/adapters/activity/media.js";
 import { withheldTextMarker } from "../src/http/secrets.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -101,17 +101,17 @@ describe("marking a Lidarr grab failed", () => {
       .slice(before)
       .filter((search) => search.route === "history" && search.query.has("downloadId"))
       .map((search) => Object.fromEntries(search.query));
-    // Its grabs, and its failures as the baseline a lost answer is reconciled against.
-    expect(grabsRead).toEqual(
-      ["1", "4"].map((eventType) => ({
+    // Its grabs alone: a plan sends no write, so it needs no failures to compare with.
+    expect(grabsRead).toEqual([
+      {
         downloadId: download,
-        eventType,
+        eventType: "1",
         page: "1",
         pageSize: "5000",
         sortKey: "date",
         sortDirection: "descending",
-      })),
-    );
+      },
+    ]);
     expect(planned.mutation?.readSet?.map((entry) => entry.key)).toContain(`grabs:${reference}`);
     expect(lidarr.failedHistory).toEqual([]);
 
@@ -394,7 +394,7 @@ describe("a Lidarr blocklist removal of a record quoting a configured key", () =
   });
 });
 
-describe("reading and reconciling a Lidarr download's history", () => {
+describe("reading a Lidarr download's history", () => {
   const read = (records: readonly Record<string, unknown>[], total = records.length) =>
     libraryHarness("lidarr", () =>
       jsonResponse({ page: 1, pageSize: 5000, totalRecords: total, records }),
@@ -416,28 +416,5 @@ describe("reading and reconciling a Lidarr download's history", () => {
     await expect(
       readDownloadHistory(read([own]).client, profile, download, grabbed),
     ).resolves.toMatchObject({ status: "complete", records: [{ eventType: "grabbed" }] });
-  });
-
-  it("confirms a lost failure only from a failure its download-scoped baseline did not hold", async () => {
-    const own = (await recordedHistory()).find((record) => record.id === grab) ?? {};
-    const profile = profileFor("lidarr");
-    const failure = (id: number) => ({ ...own, id, eventType: "downloadFailed" });
-    const reconcile = (harness: ReturnType<typeof read>, prior?: readonly number[]) =>
-      reconcileDownloadFailure(harness.client, profile, download, 4, prior);
-
-    const unchanged = read([failure(9003)]);
-    await expect(reconcile(unchanged, [9003])).resolves.toEqual({ status: "unconfirmed" });
-    expect(Object.fromEntries(unchanged.calls[0]?.url.searchParams ?? [])).toMatchObject({
-      downloadId: download,
-      eventType: "4",
-    });
-    await expect(reconcile(read([failure(9004), failure(9003)]), [9003])).resolves.toEqual({
-      status: "confirmed",
-    });
-    // A baseline or a read that is not whole establishes nothing.
-    await expect(reconcile(read([failure(9004)]))).resolves.toEqual({ status: "unconfirmed" });
-    await expect(reconcile(read([failure(9004)], 2), [])).resolves.toEqual({
-      status: "unconfirmed",
-    });
   });
 });

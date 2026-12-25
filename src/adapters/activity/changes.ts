@@ -8,6 +8,7 @@ import { defaultScanLimit } from "../library/paging.js";
 import {
   count,
   flag,
+  optionalUpstreamId,
   pagedEnvelope,
   upstreamFlag,
   upstreamId,
@@ -105,33 +106,8 @@ async function scanForRecord<TRecord extends PagedRecord>(
   route: string,
   schema: z.ZodType<TRecord>,
   recordId: number,
-): Promise<RecordLookup<TRecord>> {
-  const found = await scanForPage(client, application, route, schema, recordId);
-  return found.status === "found"
-    ? { status: "found", record: found.record }
-    : { status: found.status };
-}
-
-/**
- * The same walk, keeping the page the record was found on.
- *
- * A caller that has to reason about what else the instance recorded alongside
- * the record — the history reconciliation baseline — needs that page, and
- * re-reading it afterwards would be both an extra request and a second, later
- * view of state that may have moved.
- */
-async function scanForPage<TRecord extends PagedRecord>(
-  client: UpstreamClient,
-  application: MediaApplication,
-  route: string,
-  schema: z.ZodType<TRecord>,
-  recordId: number,
   filter: UpstreamQuery = {},
-): Promise<
-  | { readonly status: "found"; readonly record: TRecord; readonly page: readonly TRecord[] }
-  | { readonly status: "absent" }
-  | { readonly status: "beyond_scan" }
-> {
+): Promise<RecordLookup<TRecord>> {
   let seen = 0;
   for (let page = 1; page <= maxRecordScanPages; page += 1) {
     const body = await client.get(route, {
@@ -144,7 +120,7 @@ async function scanForPage<TRecord extends PagedRecord>(
     const envelope = parseActivity(pagedEnvelope(schema), body, application, route);
     const match = envelope.records.find((record) => record.id === recordId);
     if (match !== undefined) {
-      return { status: "found", record: match, page: envelope.records };
+      return { status: "found", record: match };
     }
 
     seen += envelope.records.length;
@@ -156,26 +132,15 @@ async function scanForPage<TRecord extends PagedRecord>(
   return { status: "beyond_scan" };
 }
 
-/**
- * What a history re-read establishes.
- *
- * The prior failures are the half that makes reconciliation sound. A successful
- * mark-failed records a *new* `download_failed` event against the same
- * download, so "an event exists" proves nothing on its own — the instance may
- * have recorded one before this call, or another actor may have failed the same
- * download meanwhile. What proves this call applied is an event that was not
- * there when the mutation was validated, which is why the baseline is captured
- * from the very read that validated it rather than looked up afterwards.
- */
+/** What a history re-read establishes. */
 export type HistoryRecordLookup =
   | {
       readonly status: "found";
       readonly record: HistoryRecord;
-      readonly priorFailureIds: readonly number[];
       /**
-       * The download-client identifier the record carries, for the one request
-       * that reads the download's grabs and for nothing else: it is never
-       * mapped, published, or kept beyond the read that uses it.
+       * The download-client identifier the record carries, for the requests
+       * that read the download's own history and to tell one download from
+       * another; it is never published.
        */
       readonly downloadId?: string | undefined;
     }
@@ -211,7 +176,7 @@ export async function readHistoryRecord(
   // An application whose history is read on the paged route alone is walked
   // there, narrowed to the record the reference retained.
   if (request.mediaId === undefined || history.paged) {
-    const found = await scanForPage(
+    const found = await scanForRecord(
       client,
       application,
       sharedRoutes.history,
@@ -222,7 +187,7 @@ export async function readHistoryRecord(
         : { [history.parameter]: request.mediaId },
     );
     return found.status === "found"
-      ? foundHistory(profile, found.record, found.page, client.carriesConfiguredKey)
+      ? foundHistory(profile, found.record, client.carriesConfiguredKey)
       : { status: found.status };
   }
 
@@ -232,7 +197,7 @@ export async function readHistoryRecord(
   const match = records.find((record) => record.id === request.historyRecordId);
   return match === undefined
     ? { status: "absent" }
-    : foundHistory(profile, match, records, client.carriesConfiguredKey);
+    : foundHistory(profile, match, client.carriesConfiguredKey);
 }
 
 /** What a history record says happened, and to which download. */
@@ -249,6 +214,11 @@ export interface DownloadEvent {
 const downloadEventSchema = historyRecordSchema
   .pick({ eventType: true, downloadId: true })
   .extend({ id: upstreamId.min(1) });
+
+/** The same for a grab, whose artist and album decide what failing it acts on. */
+const downloadGrabSchema = downloadEventSchema.extend(
+  historyRecordSchema.pick({ artistId: true, albumId: true }).shape,
+);
 
 /**
  * The event of every record in one series' or movie's own history, which both
@@ -270,25 +240,43 @@ export async function readWholeHistory(
   }));
 }
 
-/**
- * Pairs the record with the failures already recorded against its download.
- *
- * Both are taken from the same response, so the baseline costs no extra request
- * and cannot drift from the state the mutation was validated against.
- */
 function foundHistory(
   profile: MediaProfile,
   match: HistoryUpstream,
-  alongside: readonly HistoryUpstream[],
   withhold: ConfiguredKeyCheck,
 ): HistoryRecordLookup {
-  const record = mapMediaHistoryRecord(profile, match, "full", withhold);
   return {
     status: "found",
-    record,
-    priorFailureIds: failureIdsFor(profile, alongside, record.downloadIdentity, withhold),
+    record: mapMediaHistoryRecord(profile, match, "full", withhold),
     downloadId: verbatim(match.downloadId),
   };
+}
+
+/** A page read for {@link holdsWhole} alone, so no other member can fail the read. */
+const wholePage = <TRecord>(record: z.ZodType<TRecord>) =>
+  z.object({ totalRecords: optionalUpstreamId, records: z.array(record) });
+
+/**
+ * Whether one page the size of the scan bound holds its whole collection: it
+ * holds as many distinct records as its total, and fewer than it asked for. The
+ * applications query the records and the total apart, so a record deleted in
+ * between can make the total of a page that was cut equal to its records; only
+ * a page that is not full cannot have been cut.
+ */
+function holdsWhole(
+  page: {
+    readonly totalRecords?: number | null | undefined;
+    readonly records: readonly PagedRecord[];
+  },
+  scanLimit: number,
+): boolean {
+  const total = count(page.totalRecords);
+  return (
+    total !== undefined &&
+    total < scanLimit &&
+    page.records.length === total &&
+    new Set(page.records.map((record) => record.id)).size === total
+  );
 }
 
 /**
@@ -304,16 +292,16 @@ export type DownloadHistory =
 /**
  * Every record of one event type for one download, read in one request.
  *
- * Lidarr 3.1.6.5079's `FailedDownloadService.MarkAsFailed` fails every album
- * any grab of the record's download names, gathered by
- * `EntityHistoryRepository.FindByDownloadId`. The paged `history` route,
- * filtered by `downloadId` and an event type, answers from the same join;
- * read as one page the size of the scan bound, it is complete only when its
- * total is a count the page could hold and the page holds exactly that many.
- * Pages read one after another are not one history, and are never read. A
- * record naming another download, compared exactly as the instance wrote it,
- * or another event type, is not taken on the filter's word. The identifier is
- * the one the record just re-read carried, used for this request and dropped.
+ * All three applications filter the paged `history` route by `downloadId` and
+ * an event type. Lidarr 3.1.6.5079's `FailedDownloadService.MarkAsFailed` fails
+ * every album any grab of the record's download names, gathered by
+ * `EntityHistoryRepository.FindByDownloadId`, and the route answers from the
+ * same join. Read as one page the size of the scan bound, it is complete only
+ * when it {@link holdsWhole}. Pages read one after another are not one history,
+ * and are never read. A record naming another download, compared exactly as the
+ * instance wrote it, or another event type, is not taken on the filter's word.
+ * The identifier is the one the record just re-read carried. Only a grab's
+ * artist and album are read beside the event, so the records say nothing else.
  */
 export async function readDownloadHistory(
   client: UpstreamClient,
@@ -332,13 +320,14 @@ export async function readDownloadHistory(
     sortDirection: "descending",
   });
   const envelope = parseActivity(
-    pagedEnvelope(historyRecordSchema),
+    wholePage<HistoryUpstream>(
+      eventType.name === "grabbed" ? downloadGrabSchema : downloadEventSchema,
+    ),
     body,
     profile.application,
     route,
   );
-  const total = count(envelope.totalRecords);
-  if (total === undefined || total > scanLimit || envelope.records.length !== total) {
+  if (!holdsWhole(envelope, scanLimit)) {
     return { status: "incomplete" };
   }
   const records = envelope.records.map((record) => ({
@@ -353,48 +342,43 @@ export async function readDownloadHistory(
 }
 
 /**
- * Reconciles a whole-download mark-failed whose answer was lost, from the same
- * download-scoped read its baseline was taken from: a failure of the download
- * that read did not hold confirms it. A baseline that was not read whole, or a
- * read now that is not, establishes nothing.
+ * `DownloadFailed` is 4 in Sonarr's `EpisodeHistoryEventType`, Radarr's
+ * `MovieHistoryEventType`, and Lidarr's `EntityHistoryEventType` alike.
+ */
+const failedEvent = { number: 4, name: "download_failed" } as const;
+
+/** The ids of a download's failure events, or `undefined` where they were not read whole. */
+export async function readDownloadFailures(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  downloadId: string,
+): Promise<readonly number[] | undefined> {
+  const read = await readDownloadHistory(client, profile, downloadId, failedEvent);
+  return read.status === "complete"
+    ? read.records.map((record) => record.context.historyRecordId)
+    : undefined;
+}
+
+/**
+ * Reconciles a mark-failed whose answer was lost, from the same read its
+ * baseline was taken from.
+ *
+ * A successful mark-failed records a *new* failure event against the grab's
+ * download, so only one that was not there right before the write confirms it.
+ * Such an event does not name the request behind it, so the caller must also
+ * know that no other write could have left it.
  */
 export async function reconcileDownloadFailure(
   client: UpstreamClient,
   profile: MediaProfile,
   downloadId: string,
-  failedEventType: number,
-  priorFailureIds: readonly number[] | undefined,
+  priorFailureIds: readonly number[],
 ): Promise<Reconciliation> {
-  if (priorFailureIds === undefined) {
-    return { status: "unconfirmed" };
-  }
-  const read = await readDownloadHistory(client, profile, downloadId, {
-    number: failedEventType,
-    name: "download_failed",
-  });
-  if (read.status !== "complete") {
-    return { status: "unconfirmed" };
-  }
   const known = new Set(priorFailureIds);
-  return read.records.some((record) => !known.has(record.context.historyRecordId))
+  const failures = await readDownloadFailures(client, profile, downloadId);
+  return failures?.some((id) => !known.has(id))
     ? { status: "confirmed" }
     : { status: "unconfirmed" };
-}
-
-/** The `download_failed` events in a read that name the same download. */
-function failureIdsFor(
-  profile: MediaProfile,
-  records: readonly HistoryUpstream[],
-  identity: string | undefined,
-  withhold: ConfiguredKeyCheck,
-): readonly number[] {
-  if (identity === undefined) {
-    return [];
-  }
-  return records
-    .map((entry) => mapMediaHistoryRecord(profile, entry, "summary", withhold))
-    .filter((entry) => entry.eventType === "download_failed" && entry.downloadIdentity === identity)
-    .map((entry) => entry.context.historyRecordId);
 }
 
 /** Re-reads the blocked release a removal names, under the same scan bound. */
@@ -425,96 +409,41 @@ function mapLookup<TUpstream, TRecord>(
 /**
  * What re-reading upstream state after a lost answer established.
  *
- * Only `confirmed` and `not_applied` are conclusions. `unconfirmed` is the
- * honest third answer and the default: a read that did not find the evidence it
- * was looking for has not shown the mutation failed, because it may simply have
- * arrived before the instance finished. Rounding that to "it did not happen"
- * would licence a retry of a mutation that already applied, which is the
- * direction a receipt must never round in.
+ * Only `confirmed` is a conclusion. A read that did not find the evidence it
+ * was looking for has not shown the mutation failed, because the request may
+ * still be in flight. Rounding that to "it did not happen" would licence a
+ * retry of a mutation that already applied, which is the direction a receipt
+ * must never round in.
  */
-export type Reconciliation =
-  | { readonly status: "confirmed" }
-  | { readonly status: "not_applied" }
-  | { readonly status: "unconfirmed" };
+export type Reconciliation = { readonly status: "confirmed" } | { readonly status: "unconfirmed" };
 
-/**
- * Reconciles a mark-failed whose answer was lost.
- *
- * A successful mark-failed does not change the grabbed record it names — it
- * records a *new* `download_failed` event against the same download. So the
- * evidence is that event, matched on the download identity the grab carried,
- * which is a digest this process salts and can therefore compare without ever
- * handling the client's own identifier. Where the grab carried no identity
- * there is nothing to match on, and the answer stays unconfirmed rather than
- * being guessed from timing.
- */
-export async function reconcileHistoryFailure(
-  client: UpstreamClient,
-  profile: MediaProfile,
-  record: HistoryRecord,
-  priorFailureIds: readonly number[],
-): Promise<Reconciliation> {
-  const identity = record.downloadIdentity;
-  if (identity === undefined) {
-    return { status: "unconfirmed" };
-  }
-
-  const mediaId = record.context.mediaId;
-  const scoped = mediaId === undefined ? undefined : recordHistoryRoute(profile);
-  const body =
-    scoped === undefined
-      ? await client.get(sharedRoutes.history, {
-          page: 1,
-          pageSize: maxPageSize,
-          sortKey: "date",
-          sortDirection: "descending",
-        })
-      : await client.get(scoped.route, { [scoped.parameter]: mediaId });
-  const records =
-    scoped === undefined
-      ? parseActivity(
-          pagedEnvelope(historyRecordSchema),
-          body,
-          profile.application,
-          sharedRoutes.history,
-        ).records
-      : parseActivity(z.array(historyRecordSchema), body, profile.application, scoped.route);
-
-  // Only an event that was not there when this mutation was validated. An
-  // instance that had already recorded a failure for this download — or another
-  // actor that recorded one meanwhile — would otherwise make a write that never
-  // landed look like one that did, which is the direction a receipt must never
-  // round in.
-  const known = new Set(priorFailureIds);
-  const appeared = failureIdsFor(profile, records, identity, client.carriesConfiguredKey).some(
-    (id) => !known.has(id),
-  );
-  return appeared ? { status: "confirmed" } : { status: "unconfirmed" };
-}
+/** Only the id, so no other field of any record can fail the read. */
+const blocklistIdSchema = z.object({ id: upstreamId.min(1) });
 
 /**
  * Reconciles a blocklist removal whose answer was lost.
  *
- * This one is decidable both ways, which is why it is worth doing: the record
- * either is still there or it is not. A record that is gone confirms the
- * removal; one that is still present shows it did not apply, and that is the
- * rare case where a retry is provably safe rather than merely plausible. A scan
- * that ran past its bound establishes neither.
+ * Only a blocklist read whole that does not list the record confirms it. One
+ * still listed settles nothing: the removal may still be in flight.
  */
 export async function reconcileBlocklistRemoval(
   client: UpstreamClient,
   profile: MediaProfile,
   blocklistRecordId: number,
+  scanLimit = defaultScanLimit,
 ): Promise<Reconciliation> {
-  const lookup = await readBlocklistRecord(client, profile, blocklistRecordId);
-  switch (lookup.status) {
-    case "absent":
-      return { status: "confirmed" };
-    case "found":
-      return { status: "not_applied" };
-    default:
-      return { status: "unconfirmed" };
-  }
+  const route = activityChangeRoutes.blocklist;
+  const body = await client.get(route, {
+    page: 1,
+    pageSize: scanLimit,
+    sortKey: "date",
+    sortDirection: "descending",
+  });
+  const envelope = parseActivity(wholePage(blocklistIdSchema), body, profile.application, route);
+  return holdsWhole(envelope, scanLimit) &&
+    envelope.records.every((record) => record.id !== blocklistRecordId)
+    ? { status: "confirmed" }
+    : { status: "unconfirmed" };
 }
 
 /**

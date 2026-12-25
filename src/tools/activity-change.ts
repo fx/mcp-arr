@@ -13,12 +13,12 @@ import {
   type Reconciliation,
   type RecordLookup,
   readBlocklistRecord,
+  readDownloadFailures,
   readDownloadHistory,
   readFailureHandlingPolicy,
   readHistoryRecord,
   reconcileBlocklistRemoval,
   reconcileDownloadFailure,
-  reconcileHistoryFailure,
   removeBlocklistRecord,
 } from "../adapters/activity/changes.js";
 import { profileFor } from "../adapters/activity/media.js";
@@ -61,18 +61,17 @@ interface ValidatedHistoryItem {
   readonly reference: string;
   readonly record: HistoryRecord;
   /**
-   * The download-failure events already recorded against this download when the
-   * mutation was validated. It is the baseline reconciliation compares against,
-   * so a failure that predates this call cannot be read as evidence that this
-   * call applied.
+   * The download-client identifier the record carried, for the reads of its
+   * download's own history and to fingerprint which download a plan disclosed.
+   * It is never published.
    */
-  readonly priorFailureIds: readonly number[];
+  readonly downloadId?: string | undefined;
   /**
-   * The download this record belongs to, where the application fails a whole
+   * The one grab of the record's download, where the application fails a whole
    * download: what the plan discloses and fingerprints as the extent of the
-   * failure, and what a lost answer is reconciled from.
+   * failure.
    */
-  readonly download?: WholeDownload | undefined;
+  readonly downloadGrab?: DownloadGrab | undefined;
 }
 
 /** One grab a download's history names: the record, and the album and artist it is of. */
@@ -80,21 +79,6 @@ interface DownloadGrab {
   readonly historyRecordId: number;
   readonly mediaId?: number | undefined;
   readonly albumId?: number | undefined;
-}
-
-interface WholeDownload {
-  /** The download's one grab, as the read of its grabs returned it. */
-  readonly grab: DownloadGrab;
-  /**
-   * The download-client identifier, held only for reconciliation's request
-   * and never published or fingerprinted; absent where the record has none.
-   */
-  readonly downloadId?: string | undefined;
-  /**
-   * The download's failures, where they were read whole: the baseline a lost
-   * answer is reconciled against. Absent, a lost answer stays unconfirmed.
-   */
-  readonly priorFailureIds?: readonly number[] | undefined;
 }
 
 interface ValidatedBlocklistItem {
@@ -326,8 +310,9 @@ async function readHistoryPreconditions(
       items.push({ status: "error", reference, error: conflict(invocation, usable.reason) });
       continue;
     }
-    let download: WholeDownload | undefined;
-    if (scope.kind === "download" && lookup.status === "found") {
+    const downloadId = lookup.status === "found" ? lookup.downloadId : undefined;
+    let downloadGrab: DownloadGrab | undefined;
+    if (scope.kind === "download") {
       // Failing it acts on the album and artist it is filed under now, so a
       // grab re-filed since the reference was minted is refused before both
       // reads below could agree on the new one.
@@ -347,21 +332,21 @@ async function readHistoryPreconditions(
         invocation,
         profile,
         record.record,
-        lookup.downloadId,
-        scope,
+        downloadId,
+        scope.grabbedEventType,
       );
       if (!extent.ok) {
         items.push({ status: "error", reference, error: extent.error });
         continue;
       }
-      download = extent.download;
+      downloadGrab = extent.grab;
     }
     items.push({
       status: "ok",
       reference,
       record: record.record,
-      priorFailureIds: lookup.status === "found" ? lookup.priorFailureIds : [],
-      download,
+      downloadId,
+      downloadGrab,
     });
   }
 
@@ -400,21 +385,21 @@ async function readHistoryPreconditions(
     observations: [
       ...itemObservations(items, historyRecordState),
       ...items.flatMap((item) =>
-        item.status === "ok" && item.download !== undefined
+        item.status === "ok" && item.downloadGrab !== undefined
           ? [
               {
                 key: `grabs:${item.reference}`,
                 value: {
                   // The id as Lidarr wrote it, so a change only in its spacing is a change.
                   download:
-                    item.download.downloadId === undefined
+                    item.downloadId === undefined
                       ? null
-                      : verbatimDownloadIdentity(item.download.downloadId),
+                      : verbatimDownloadIdentity(item.downloadId),
                   grabs: [
                     [
-                      item.download.grab.historyRecordId,
-                      item.download.grab.albumId ?? null,
-                      item.download.grab.mediaId ?? null,
+                      item.downloadGrab.historyRecordId,
+                      item.downloadGrab.albumId ?? null,
+                      item.downloadGrab.mediaId ?? null,
                     ],
                   ],
                 },
@@ -443,24 +428,25 @@ async function readDownload(
   profile: ReturnType<typeof profileFor>,
   record: HistoryRecord,
   downloadId: string | undefined,
-  scope: { readonly grabbedEventType: number; readonly failedEventType: number },
+  grabbedEventType: number,
 ): Promise<
-  | { readonly ok: true; readonly download: WholeDownload }
+  | { readonly ok: true; readonly grab: DownloadGrab }
   | { readonly ok: false; readonly error: ToolError }
 > {
   const own = grabOf(record);
   if (downloadId === undefined) {
-    return { ok: true, download: { grab: own } };
+    return { ok: true, grab: own };
   }
   const refuse = (message: string) => ({
     ok: false as const,
     error: conflict(invocation, message),
   });
-  const read = (number: number, name: "grabbed" | "download_failed") =>
-    readDownloadHistory(invocation.adapter.client, profile, downloadId, { number, name });
   let grabs: DownloadHistory;
   try {
-    grabs = await read(scope.grabbedEventType, "grabbed");
+    grabs = await readDownloadHistory(invocation.adapter.client, profile, downloadId, {
+      number: grabbedEventType,
+      name: "grabbed",
+    });
   } catch (error) {
     return { ok: false, error: toolErrorForThrown(error, invocation.application) };
   }
@@ -485,20 +471,7 @@ async function readDownload(
       "this grab names another album or artist in the read of its download than it did when it was read, so what failing it acts on is not established; nothing was sent",
     );
   }
-  // The baseline only decides whether a lost answer can be confirmed, so a
-  // read that fails or is not whole leaves it unknown rather than refusing.
-  const failures = await read(scope.failedEventType, "download_failed").catch(() => undefined);
-  return {
-    ok: true,
-    download: {
-      grab: only,
-      downloadId,
-      priorFailureIds:
-        failures?.status === "complete"
-          ? failures.records.map((failure) => failure.context.historyRecordId)
-          : undefined,
-    },
-  };
+  return { ok: true, grab: only };
 }
 
 function grabOf(record: HistoryRecord): DownloadGrab {
@@ -522,10 +495,10 @@ function withDownloadEffects(
   const application = policy.application;
   const added = items.flatMap((item): Effect[] => {
     // A grab naming no download fails its own album alone.
-    if (item.status !== "ok" || item.download?.downloadId === undefined) {
+    if (item.status !== "ok" || item.downloadGrab === undefined || item.downloadId === undefined) {
       return [];
     }
-    const { albumId, mediaId } = item.download.grab;
+    const { albumId, mediaId } = item.downloadGrab;
     const artist = mediaId === undefined ? "no artist" : `artist ${mediaId}`;
     const album = albumId === undefined ? "no album" : `album ${albumId}`;
     const extent: Effect = {
@@ -717,11 +690,10 @@ interface AppliedItems {
    * Whether this server can show that the call as a whole had no effect.
    *
    * True only when nothing succeeded and every failure is one it can show did
-   * nothing — a selection that failed validation before a request went out, an
-   * upstream refusal that proves the instance did not act, or a lost answer a
-   * re-read established did not apply. One item succeeding is enough to make it
-   * false, because settling the receipt as retryable would then licence
-   * re-sending the write that did land.
+   * nothing — a selection that failed validation before a request went out, or
+   * an upstream refusal that proves the instance did not act. One item
+   * succeeding is enough to make it false, because settling the receipt as
+   * retryable would then licence re-sending the write that did land.
    */
   readonly provenNoEffect: boolean;
 }
@@ -733,9 +705,8 @@ interface AppliedItems {
  * against upstream state before it is reported, because a lost answer is not a
  * failure: the record is re-read, and only what that read establishes is
  * reported. Where it confirms the mutation, the item succeeds with a note
- * saying how that was established; where it shows the mutation did not apply,
- * the item fails and stays retryable; where it establishes neither, the call's
- * outcome is left unknown so the receipt stays reconcilable.
+ * saying how that was established; otherwise the call's outcome is left unknown
+ * so the receipt stays reconcilable.
  */
 async function applyItems(
   invocation: OperationInvocation,
@@ -752,48 +723,52 @@ async function applyItems(
   // use, and a cast is exactly how a history record would one day be handed to
   // the blocklist route.
   return context.intent === "mark_history_failed"
-    ? applyEach(
-        context.items,
-        application,
-        async (item) => {
-          const { context, downloadIdentity } = item.record;
-          const write = { application, mediaId: context.mediaId, downloadIdentity };
-          writes.record(write);
-          try {
-            await markHistoryFailed(client, context.historyRecordId);
-          } catch (error) {
-            if (toolErrorProvesNoEffect(toolErrorForThrown(error, application).code)) {
-              writes.takeBack(write);
+    ? applyEach(context.items, application, async (item) => {
+        const { context, downloadIdentity } = item.record;
+        const { downloadId } = item;
+        const write = { application, mediaId: context.mediaId, downloadIdentity };
+        // The write does not depend on this read: without it, a lost answer
+        // only stays unknown. It is not made where another write to the
+        // download already rules that out.
+        const prior =
+          downloadId !== undefined && writes.isOnly(write)
+            ? await readDownloadFailures(client, profile, downloadId).catch(() => undefined)
+            : undefined;
+        return {
+          send: async () => {
+            writes.record(write);
+            try {
+              await markHistoryFailed(client, context.historyRecordId);
+            } catch (error) {
+              if (toolErrorProvesNoEffect(toolErrorForThrown(error, application).code)) {
+                writes.takeBack(write);
+              }
+              throw error;
             }
-            throw error;
-          }
-        },
-        (item) => {
-          // A whole download is reconciled from the download-scoped read its
-          // baseline came from, never from a page of the record's history; one
-          // whose record named no download establishes nothing.
-          const scope = profile.downloadScope;
-          const downloadId = item.download?.downloadId;
-          if (scope.kind !== "download") {
-            return reconcileHistoryFailure(client, profile, item.record, item.priorFailureIds);
-          }
-          return downloadId === undefined
-            ? Promise.resolve({ status: "unconfirmed" })
-            : reconcileDownloadFailure(
-                client,
-                profile,
-                downloadId,
-                scope.failedEventType,
-                item.download?.priorFailureIds,
-              );
-        },
-      )
-    : applyEach(
-        context.items,
-        application,
-        (item) => removeBlocklistRecord(client, item.record.context.blocklistRecordId),
-        (item) => reconcileBlocklistRemoval(client, profile, item.record.context.blocklistRecordId),
-      );
+          },
+          reconcile: async () => {
+            if (downloadId === undefined || prior === undefined) {
+              return { status: "unconfirmed" };
+            }
+            const settled = await reconcileDownloadFailure(client, profile, downloadId, prior);
+            // Asked after the read, so a write that started meanwhile counts.
+            return writes.isOnly(write) ? settled : { status: "unconfirmed" };
+          },
+        };
+      })
+    : applyEach(context.items, application, async (item) => {
+        const { blocklistRecordId } = item.record.context;
+        return {
+          send: () => removeBlocklistRecord(client, blocklistRecordId),
+          reconcile: () => reconcileBlocklistRemoval(client, profile, blocklistRecordId),
+        };
+      });
+}
+
+/** One write, prepared right before it is sent, and how its lost answer is settled. */
+interface PreparedWrite {
+  readonly send: () => Promise<void>;
+  readonly reconcile: () => Promise<Reconciliation>;
 }
 
 /**
@@ -807,14 +782,12 @@ async function applyItems(
 async function applyEach<TItem extends { readonly reference: string }>(
   items: readonly ItemValidation<TItem>[],
   application: MediaApplication,
-  write: (item: TItem) => Promise<void>,
-  reconcile: (item: TItem) => Promise<Reconciliation>,
+  prepare: (item: TItem) => Promise<PreparedWrite>,
 ): Promise<AppliedItems> {
   const outcomes: ItemOutcome[] = [];
   let unresolved: ToolError | undefined;
   let succeeded = 0;
   let dispatched = 0;
-  let notApplied = 0;
   // Counted rather than inferred from the outcomes: a failure this server
   // cannot show had no effect is what keeps the whole call from being reported
   // as one that never happened.
@@ -828,9 +801,10 @@ async function applyEach<TItem extends { readonly reference: string }>(
       continue;
     }
 
+    const write = await prepare(item);
     dispatched += 1;
     try {
-      await write(item);
+      await write.send();
       succeeded += 1;
       outcomes.push(itemOutcome(item.reference, undefined));
     } catch (error) {
@@ -844,33 +818,13 @@ async function applyEach<TItem extends { readonly reference: string }>(
       // for the instance rather than for this process. A reconciliation that
       // itself fails answers nothing, which is `unconfirmed` — never a licence
       // to report the mutation as not having happened.
-      const settled = await reconcile(item).catch(() => ({ status: "unconfirmed" }) as const);
+      const settled = await write.reconcile().catch(() => ({ status: "unconfirmed" }) as const);
       if (settled.status === "confirmed") {
         succeeded += 1;
         outcomes.push(
           itemOutcome(item.reference, undefined, [
             "the answer to this write was lost, and re-reading the instance confirmed it applied",
           ]),
-        );
-        continue;
-      }
-      if (settled.status === "not_applied") {
-        notApplied += 1;
-        // The original failure is the symptom that made the answer unknown, and
-        // it stopped being the finding the moment the re-read settled the
-        // question. What the caller is owed is what reconciliation established;
-        // the transport failure survives only as the reason a re-read was
-        // needed at all.
-        outcomes.push(
-          itemOutcome(
-            item.reference,
-            createToolError({
-              code: "conflict",
-              message: `${application}: this write was sent, its answer was lost (${failure.code}), and re-reading the instance established that it did not apply`,
-              application,
-            }),
-            ["this record is unchanged, so this item may be retried"],
-          ),
         );
         continue;
       }
@@ -886,7 +840,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
-      ? { noEffect: describeNoEffect(application, dispatched, notApplied, outcomes.length) }
+      ? { noEffect: describeNoEffect(application, dispatched, outcomes.length) }
       : {}),
   };
 }
@@ -895,23 +849,20 @@ async function applyEach<TItem extends { readonly reference: string }>(
  * States which showing established that the call had no effect.
  *
  * The two are different facts and a caller acts on them differently: nothing
- * was sent, or everything was sent and re-reading the instance found none of it
- * applied. Both are safe to retry, which is why they settle the same way — but
- * saying which one happened is the difference between a receipt a caller can
- * reason about and one that merely asserts.
+ * was sent, or the instance refused every write that was. Both are safe to
+ * retry, which is why they settle the same way — but saying which one happened
+ * is the difference between a receipt a caller can reason about and one that
+ * merely asserts.
  */
 function describeNoEffect(
   application: MediaApplication,
   dispatched: number,
-  notApplied: number,
   total: number,
 ): ToolError {
   const detail =
     dispatched === 0
       ? `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`
-      : notApplied === dispatched
-        ? `all ${dispatched} write(s) were sent and re-reading the instance established that none of them applied`
-        : `nothing was applied: ${dispatched} write(s) were sent, of which ${notApplied} were shown by a re-read not to have applied, and the rest were refused`;
+      : `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`;
   return createToolError({
     code: "conflict",
     message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
@@ -974,11 +925,10 @@ export const activityChangeHandler: OperationHandler = async (invocation) => {
   // A mutation may be recorded as having had no effect only where this server
   // can show that of every selection: nothing succeeded, and each failure is
   // one it observed rather than inferred — a selection refused before a request
-  // went out, an upstream refusal that proves the instance did not act, or a
-  // lost answer a re-read established did not apply. "Every item errored" alone
-  // never qualifies, because that is equally true of a single write that timed
-  // out, and recording that would turn "we may have written and do not know"
-  // into "we definitely did not".
+  // went out, or an upstream refusal that proves the instance did not act.
+  // "Every item errored" alone never qualifies, because that is equally true of
+  // a single write that timed out, and recording that would turn "we may have
+  // written and do not know" into "we definitely did not".
   const unattempted = applied.noEffect;
 
   return {
