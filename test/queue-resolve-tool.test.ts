@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
@@ -74,6 +75,8 @@ interface Instance {
   /** The version this instance reports, so a plan can be aged by an upgrade. */
   version: string;
   unreachable: boolean;
+  /** Answers a scoped queue read made after a write, in place of the rows. */
+  detailsAfterWrite?: () => unknown;
 }
 
 /**
@@ -152,6 +155,12 @@ async function createInstance(): Promise<Instance> {
             records: instance.rows,
           });
         case "queue/details":
+          if (
+            instance.detailsAfterWrite !== undefined &&
+            instance.requests.some((request) => request.method !== "GET")
+          ) {
+            return jsonResponse(instance.detailsAfterWrite());
+          }
           return jsonResponse(instance.rows);
         case "blocklist":
           return jsonResponse({
@@ -591,6 +600,43 @@ describe("queue resolution apply mode", () => {
     expect(item?.status).toBe("ok");
     expect(item?.warnings.join(" ")).toContain("upstream state confirms it was applied");
     expect(result.mutation?.receipt?.state).toBe("succeeded");
+  });
+
+  it.each([
+    [
+      "holds the row past the scan bound",
+      (rows: readonly QueueRow[]) => [
+        ...Array.from({ length: defaultScanLimit }, (_unused, index) => ({ id: 10_000 + index })),
+        ...rows,
+      ],
+    ],
+    [
+      "does not say which row it is",
+      (rows: readonly QueueRow[]) => rows.map((row) => ({ ...row, id: undefined })),
+    ],
+    [
+      "gives the row a null id",
+      (rows: readonly QueueRow[]) => rows.map((row) => ({ ...row, id: null })),
+    ],
+    [
+      "fails",
+      () => {
+        throw new Error("connection refused");
+      },
+    ],
+  ])("leaves a lost answer unknown when the queue read after it %s", async (_case, answer) => {
+    const reference = await referenceFor(blockedImport);
+    instance.deleteBehavior = "lose";
+    instance.detailsAfterWrite = () => answer(instance.rows);
+
+    const result = await run(resolveTool, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference],
+    });
+
+    expect(outcomeOf(result).items?.[0]?.status).toBe("error");
+    expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
   });
 
   it("settles as outcome-unknown when the answer is lost", async () => {

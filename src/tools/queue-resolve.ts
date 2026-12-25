@@ -5,6 +5,7 @@ import {
   type QueueSnapshotRow,
   readMediaHistory,
   readQueueDetails,
+  readQueueRow,
   readQueueSnapshot,
 } from "../adapters/activity/media.js";
 import type {
@@ -1334,7 +1335,8 @@ const corroborationPageSize = 50;
  * transition that sends anything asks for the row to leave the queue. It is not
  * by itself proof that *this* request removed it — {@link reconcileTarget}
  * reasons about what absence does and does not establish, and this function
- * only reports what it read.
+ * only reports what it read. A row the scan bound stopped before was not
+ * looked at, so it is `unreadable` rather than absent.
  */
 async function readTargetRow(
   options: QueueReconciliationOptions,
@@ -1343,7 +1345,7 @@ async function readTargetRow(
   { status: "present"; item: QueueItem } | { status: "absent" } | { status: "unreadable" }
 > {
   try {
-    const item = await readQueueDetails(
+    const row = await readQueueRow(
       options.client,
       {
         view: "queue_details",
@@ -1354,7 +1356,14 @@ async function readTargetRow(
       },
       profileFor(options.application),
     );
-    return item === undefined ? { status: "absent" } : { status: "present", item };
+    switch (row.status) {
+      case "found":
+        return { status: "present", item: row.item };
+      case "absent":
+        return { status: "absent" };
+      case "beyond_scan":
+        return { status: "unreadable" };
+    }
   } catch {
     return { status: "unreadable" };
   }
