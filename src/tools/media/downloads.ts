@@ -236,12 +236,17 @@ const failedStates = new Set([
 /**
  * One row's state, from the download-state table.
  *
- * The order is the table's precedence: a pending release is waiting whatever
- * else it says; an unreachable downloader, a failure, and a blocked import are
- * stuck before anything reads as progress; a warning on a download that is
- * still downloading is the stalled case. Anything the table does not name is
- * stuck with no remedy, because a state nobody wrote a rule for is not one to
- * act on.
+ * The order is the table's precedence. A pending release is waiting whatever
+ * else it says, and nothing can be changed through an unreachable downloader.
+ * Then the tracked state decides before the client's status:
+ * `TrackedDownloadService` in all three applications keeps a state that has
+ * left `downloading` while the client's status goes on changing, so a client
+ * can report a failure for a download whose import is pending, blocked, under
+ * way or done, and replacing that one would blocklist a release that did
+ * download. A client's failure is therefore acted on only where the row rules
+ * such an import out. A warning on a download that is still downloading is the
+ * stalled case. Anything the table does not name is stuck with no remedy,
+ * because a state nobody wrote a rule for is not one to act on.
  *
  * A warning alone does not say what is wrong: a blocked import carries the
  * same one, and a download the client only holds back can. So it reads as
@@ -254,44 +259,25 @@ const failedStates = new Set([
 function rowVerdict(item: QueueItem): RowVerdict {
   const { status, trackedState, trackedStatus } = item.evidence;
   const troubled = trackedStatus === "warning" || trackedStatus === "error";
-  const stateUnread = trackedState === undefined || trackedState === "unknown";
   if (item.kind === "pending_release") {
     return { state: "waiting" };
   }
   if (status === "download_client_unavailable") {
     return { state: "stuck", cause: "unavailable" };
   }
-  const needsPerson: StuckCause | undefined =
-    trackedState === "import_failed"
-      ? "import_failed"
-      : trackedState === "import_blocked" || (trackedState === "import_pending" && troubled)
-        ? "import_blocked"
-        : undefined;
-  // Where acting on the row acts on its whole download, an import a person
-  // has to see to goes to them even where the download reads as failed too:
-  // replacing it would blocklist a release that downloaded. Elsewhere the
-  // table reads as it always has.
-  if (
-    isMediaApplication(item.application) &&
-    profileFor(item.application).downloadScope.kind === "download"
-  ) {
-    if (needsPerson !== undefined) {
-      return { state: "stuck", cause: needsPerson };
-    }
-    // Nor is a failure replaced where the row cannot rule such an import out.
-    const statusUnread = trackedStatus === undefined || trackedStatus === "unknown";
-    if (
-      status === "failed" &&
-      (stateUnread || (trackedState === "import_pending" && statusUnread))
-    ) {
-      return { state: "stuck", cause: "unrecognized" };
-    }
-  }
-  if (status === "failed" || (trackedState !== undefined && failedStates.has(trackedState))) {
-    return { state: "stuck", cause: "failed" };
+  if (trackedState === "import_failed") {
+    return { state: "stuck", cause: "import_failed" };
   }
   if (trackedState === "import_blocked" || (trackedState === "import_pending" && troubled)) {
     return { state: "stuck", cause: "import_blocked" };
+  }
+  if (
+    status === "failed" &&
+    (trackedState === undefined ||
+      trackedState === "unknown" ||
+      (trackedState === "import_pending" && trackedStatus !== "ok"))
+  ) {
+    return { state: "stuck", cause: "unrecognized" };
   }
   if (
     trackedState === "importing" ||
@@ -300,6 +286,9 @@ function rowVerdict(item: QueueItem): RowVerdict {
     (status === "completed" && trackedState === undefined)
   ) {
     return { state: "importing" };
+  }
+  if (status === "failed" || (trackedState !== undefined && failedStates.has(trackedState))) {
+    return { state: "stuck", cause: "failed" };
   }
   if (status === "queued" || status === "paused") {
     return { state: "queued" };

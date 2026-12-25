@@ -396,14 +396,14 @@ Kind selects the application: movies go to Radarr, series to Sonarr, and artists
 
 ### Download States
 
-The five states are this toolset's own vocabulary over the applications' queue evidence. The mapping is:
+The five states are this toolset's own vocabulary over the applications' queue evidence. The tracked state of an import holds whatever the client's status says, because the applications keep it while that status goes on changing. The mapping is:
 
 | Upstream evidence | State |
 |---|---|
 | Delayed or fallback pending release | `waiting` |
 | Queued or paused in the client | `queued` |
 | Downloading with no warning or error | `downloading` |
-| Downloaded and importing, or pending import with no warning | `importing` |
+| Importing, imported, or pending import with no warning, or downloaded with no tracked state | `importing` |
 | An import this process started for it is still queued or running | `importing` |
 | Failed, failed pending, import blocked, import failed, client unavailable, or a client warning such as a stalled download | `stuck` |
 | Evidence that is missing, unreadable, or not named above, where it leaves the state open | `stuck` |
@@ -412,9 +412,9 @@ And the remedy for a `stuck` download:
 
 | Stuck because | Remedy |
 |---|---|
-| The download failed, or the client reports a problem while the application still tracks it as downloading | `replace` |
+| The download failed and its tracked state does not say that its import is pending, blocked, failed, under way, or done, or the client reports a problem while the application still tracks it as downloading | `replace` |
 | The download failed or stalled, but the queue does not say which download it is | `none`, with the reason |
-| The queue does not say enough to tell what is wrong: a client warning with no readable tracked state, or, for an album, a failure that may be a blocked import | `none`, with the reason |
+| The queue does not say enough to tell what is wrong: a client warning or failure with no readable tracked state, or a client failure beside a pending import with no readable tracked status | `none`, with the reason |
 | Import blocked, a scan finds every file importable with no correction, and the library's records show no file for any movie, episode, or track the files map to — for an album, into its selected release and as its whole album group | `import` |
 | Import blocked or failed for any other reason, including that the library already has a file for a mapped movie, episode, or track or its records cannot say | `none`, with the reason |
 | The download client is unavailable | `none`, because no change can reach the client |
