@@ -459,10 +459,13 @@ for (const application of ["sonarr", "radarr"] as const) {
         ],
       ],
       [
-        "that repeats itself where a path took its beginning",
+        "that repeats itself",
         "/downloads/Example Download",
         "Example Example",
-        ["Not found in /mnt/Example Example Example today"],
+        [
+          "Not found in /mnt/Example Example Example today",
+          "No files in Example Example Example today",
+        ],
       ],
     ] as const) {
       it(`hides a name ${what} whole in rejections`, async () => {
@@ -476,7 +479,10 @@ for (const application of ["sonarr", "radarr"] as const) {
         };
         const candidate = await scanned(ordinary);
         expect(candidate.decision?.rejections.map(({ reason }) => reason)).toEqual(
-          reasons.map(() => "Not found in [redacted] today"),
+          reasons.map(
+            (reason) =>
+              `${reason.startsWith("No files") ? "No files" : "Not found"} in [redacted] today`,
+          ),
         );
       });
     }

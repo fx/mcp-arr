@@ -206,25 +206,35 @@ const minimumRedactableSecretLength = 8;
  * What to hide is decided by position before anything is replaced. A pattern
  * stops at a space, so it can take only the first part of a secret that has
  * one, and what is left of the secret no longer matches it. Each secret is
- * therefore looked for in the text as it was written too, and hidden whole.
+ * therefore looked for in the text as it was written, and hidden whole.
  */
 function redactProtected(value: string, secrets: readonly string[]): string {
   const hidden: boolean[] = new Array(value.length).fill(false);
-  // Hidden characters are overwritten one for one, which keeps every position,
-  // with one that ends a path as the marker's own bracket does.
-  const hide = (source: string, sought: string | RegExp): string =>
-    source.replaceAll(sought, (match: string, start: number) => {
-      hidden.fill(true, start, start + match.length);
-      return "]".repeat(match.length);
-    });
-  let rest = protectedPatterns.reduce(hide, value);
+  // Each pattern reads what the ones before it left. Hidden characters are
+  // overwritten one for one, which keeps every position, with one that ends a
+  // path as the marker's own bracket does.
+  protectedPatterns.reduce(
+    (rest, pattern) =>
+      rest.replaceAll(pattern, (match: string, start: number) => {
+        hidden.fill(true, start, start + match.length);
+        return "]".repeat(match.length);
+      }),
+    value,
+  );
   for (const secret of secrets) {
-    if (secret.length >= minimumRedactableSecretLength) {
-      // Literal search, so nothing a caller or an instance supplied is ever
-      // compiled as a pattern. What is left is searched as well: a secret that
-      // repeats itself, such as `Example Example`, can be found elsewhere there.
-      hide(value, secret);
-      rest = hide(rest, secret);
+    if (secret.length < minimumRedactableSecretLength) {
+      continue;
+    }
+    // Literal search, so nothing a caller or an instance supplied is ever
+    // compiled as a pattern. Occurrences that overlap count, as a name such as
+    // `Example Example` has them; each is filled from where the last one ended.
+    let filled = 0;
+    let start = value.indexOf(secret);
+    while (start >= 0) {
+      const end = start + secret.length;
+      hidden.fill(true, Math.max(start, filled), end);
+      filled = end;
+      start = value.indexOf(secret, start + 1);
     }
   }
   let shown = "";
