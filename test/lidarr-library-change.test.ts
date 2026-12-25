@@ -6105,3 +6105,137 @@ describe("Lidarr deletions resting on a read that fails or a row the server cann
     expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
   });
 });
+
+/** An artist is read on its own route, one record and never a page. */
+describe("a tag edit over an artist's current tags", () => {
+  const unknownTags = [
+    ["missing", undefined],
+    ["null", null],
+    ["not a list", "1"],
+    ["a list holding null", [1, null]],
+    ["a list holding text", [1, "2"]],
+    ["a list holding zero", [1, 0]],
+  ] as const;
+
+  /** Two artists and two tags on the instance, which the recorded one held none of. */
+  async function setUp() {
+    lidarr.replaceConfiguration("tag", [
+      { id: 1, label: "example-tag" },
+      { id: 2, label: "example-other" },
+    ]);
+    const observed = await call(observeTool, { domain: "tags", applications: ["lidarr"] });
+    const [own, added] =
+      (outcome(observed).data as { records?: { reference: string }[] }).records ?? [];
+    const subject = await artistRecord();
+    const other = await artistRecord("1");
+    artist("1").tags = [1];
+    return { own: own?.reference, added: added?.reference, subject, other };
+  }
+
+  function artist(id: string): Record<string, unknown> {
+    const found = lidarr.artists().find((record) => String(record.id) === id);
+    if (found === undefined) {
+      throw new Error(`The library holds no artist ${id}`);
+    }
+    return found;
+  }
+
+  const itemErrors = (result: ToolResult<unknown>) =>
+    outcome(result).items?.map((item) => item.error?.code);
+
+  it.each(unknownTags)(
+    "refuses an artist whose tags are %s and edits the one beside it",
+    async (_state, tags) => {
+      const { own, added, subject, other } = await setUp();
+      artist(recordedArtist).tags = tags;
+      const before = lidarr.requests.length;
+
+      const removal = await change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [subject.reference],
+        changes: { monitored: false, tags: { remove: [own] } },
+      });
+      expect(itemErrors(removal)).toEqual(["unexpected_response"]);
+      expect(writesSince(before)).toEqual([]);
+
+      const result = await change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [subject.reference, other.reference],
+        changes: { tags: { add: [added] } },
+      });
+
+      expect(result.status).toBe("partial");
+      expect(itemErrors(result)).toEqual(["unexpected_response", undefined]);
+      const [put, ...more] = writesSince(before);
+      expect(more).toEqual([]);
+      expect(put).toMatchObject({ method: "PUT", route: "artist/1", body: { tags: [1, 2] } });
+    },
+  );
+
+  it("refuses a plan whose artist no longer says which tags it has", async () => {
+    const { added, subject } = await setUp();
+    const planned = await change({
+      intent: "edit_media",
+      mode: "plan",
+      items: [subject.reference],
+      changes: { tags: { add: [added] } },
+    });
+    expect(planned.status).toBe("ok");
+    artist(recordedArtist).tags = null;
+    const before = lidarr.requests.length;
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+
+    expect(errorCode(applied)).toBe("stale_plan");
+    expect(writesSince(before)).toEqual([]);
+  });
+
+  it("reads an empty list as no tags, and lets an edit of another field through without one", async () => {
+    const { added, subject } = await setUp();
+    artist(recordedArtist).tags = [];
+    const tagged = await change({
+      intent: "edit_media",
+      mode: "apply",
+      items: [subject.reference],
+      changes: { tags: { add: [added] } },
+    });
+    expect(tagged.status).toBe("ok");
+    const [put] = sent("PUT", `artist/${recordedArtist}`);
+    expect(bodyOf(put).tags).toEqual([2]);
+
+    artist(recordedArtist).tags = null;
+    const edited = await change({
+      intent: "edit_media",
+      mode: "apply",
+      items: [subject.reference],
+      changes: { monitored: heldArtist().monitored !== true },
+    });
+    expect(edited.status).toBe("ok");
+    const [, second, ...more] = sent("PUT", `artist/${recordedArtist}`);
+    expect(more).toEqual([]);
+    expect(bodyOf(second).tags).toBeNull();
+  });
+
+  it("sends no tag edit of an artist that is gone or cannot be read", async () => {
+    const { added, subject } = await setUp();
+    const before = lidarr.requests.length;
+    for (const status of [404, 500]) {
+      lidarr.fail({
+        method: "GET",
+        route: `artist/${recordedArtist}`,
+        status,
+        body: {},
+      });
+      const result = await change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [subject.reference],
+        changes: { tags: { add: [added] } },
+      });
+      expect(result.status, String(status)).toBe("error");
+    }
+    expect(writesSince(before)).toEqual([]);
+  });
+});

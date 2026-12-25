@@ -115,6 +115,11 @@ const configurationSchema = z.looseObject({
 
 const seasonMemberSchema = z.looseObject({ seasonNumber: upstreamId });
 
+/** Whether a value is an identifier these applications give a record: a positive whole number. */
+function isUsableId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
 /** One configuration object a mutation depends on, reduced to its identity. */
 export interface ConfigurationRecord {
   readonly id: number;
@@ -805,10 +810,19 @@ export function recordState(
   };
 }
 
-/** The current tag list of a record, as the identifiers an edit works from. */
-export function currentTagIds(resource: UpstreamResource): readonly number[] {
+/**
+ * The current tag list of a record, as the identifiers an edit works from, or
+ * `undefined` where the record does not say which tags it has.
+ *
+ * Sonarr, Radarr, and Lidarr write `tags` on every series, movie, collection,
+ * and artist record, as an empty list where it has none, and their serializer
+ * leaves a member out only when it is null. So only a list is an answer: a
+ * missing or null one, or one holding an entry that is no tag identifier, is
+ * not known, and an edit written over it would erase the tags it did not say.
+ */
+export function currentTagIds(resource: UpstreamResource): readonly number[] | undefined {
   const tags = resource.tags;
-  return Array.isArray(tags) ? tags.filter((tag): tag is number => typeof tag === "number") : [];
+  return Array.isArray(tags) && tags.every(isUsableId) ? tags : undefined;
 }
 
 /**
