@@ -2669,7 +2669,7 @@ describe("arr_library_change edit_media over a record's current tags", () => {
 
   /** References to the subject and the record beside it, both reporting one tag. */
   async function selection({ application, route, view: name, subject, other, own }: Title) {
-    // The recorded collections show no tags, so each record is given its own.
+    // The recorded collections have no tags, so each record is given its own.
     instances.patch(application, route, subject, { tags: [own] });
     instances.patch(application, route, other, { tags: [own] });
     const data = await view({ view: name, applications: [application] });

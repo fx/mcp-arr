@@ -843,10 +843,11 @@ export function recordState(
  * `undefined` where the record does not say which tags it has.
  *
  * Sonarr, Radarr, and Lidarr write `tags` on every series, movie, collection,
- * and artist record, as an empty list where it has none, and their serializer
- * leaves a member out only when it is null. So only a list is an answer: a
- * missing or null one, or one holding an entry that is no tag identifier, is
- * not known, and an edit written over it would erase the tags it did not say.
+ * and artist record, as an empty list where it has none (a collection stored
+ * before Radarr gave them tags included), and their serializer leaves a member
+ * out only when it is null. So only a list is an answer: a missing or null one,
+ * or one holding an entry that is no tag identifier, is not known, and an edit
+ * written over it would erase the tags it did not say.
  */
 export function currentTagIds(resource: UpstreamResource): readonly number[] | undefined {
   const tags = resource.tags;
