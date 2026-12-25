@@ -372,14 +372,17 @@ interface Mount extends ReportedMount {
   readonly free: number;
 }
 
+/** A path from a root, a network share, or a drive letter. */
+const absolutePath = /^(?:[/\\]|[a-z]:)/iu;
+
 /**
  * The mounts the instance reports.
  *
  * Sonarr 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079 write the path
  * and the free bytes of every mount they list, a full one's zero included. So a
  * mount without a figure is kept, since leaving it out would let the mount
- * above it answer in its place; and a list holding one without a path answers
- * for no destination, since that one could be the mount itself.
+ * above it answer in its place; and a list holding one without an absolute path
+ * answers for no destination, since that one could be the mount itself.
  */
 async function readMounts(
   client: UpstreamClient,
@@ -392,9 +395,7 @@ async function readMounts(
     diskSpaceRoute,
   );
   const reported = mounts.flatMap(({ path, freeSpace }) =>
-    path === undefined || path === null || path.trim() === ""
-      ? []
-      : [{ path, free: freeBytes(freeSpace) }],
+    path && absolutePath.test(path) ? [{ path, free: freeBytes(freeSpace) }] : [],
   );
   return reported.length === mounts.length ? reported : [];
 }

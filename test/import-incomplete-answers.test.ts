@@ -145,14 +145,19 @@ async function referenceOf(
   return item.reference;
 }
 
-/** The candidate of the application's blocked download, as a caller inspects it. */
-async function inspected(application: ActivityApplication) {
+/** Inspects the application's blocked download, as a caller does. */
+async function inspect(application: ActivityApplication) {
   const { queueId } = setups[application];
   const queue = { view: "queue", detail: "summary" };
-  const { data } = await run(application, inspectTool, {
+  return run(application, inspectTool, {
     source: "queue_item",
     queue: await referenceOf(application, activityTool, queue, queueId),
   });
+}
+
+/** The candidate that inspecting the blocked download answers with. */
+async function inspected(application: ActivityApplication) {
+  const { data } = await inspect(application);
   const [candidate] = data?.candidates ?? [];
   if (candidate === undefined) {
     throw new Error("Expected a candidate");
@@ -248,17 +253,18 @@ describe.each(applications)("a %s row that does not state its rejections", (appl
   );
 
   it.each(["scan", "reprocess"])("fails the read when the %s's are not a list", async (from) => {
-    const candidate = await inspected(application);
     const garbled = (row: Row) => ({ ...row, rejections: "none" });
+    let read: Outcome;
     if (from === "scan") {
       scanned = garbled;
+      read = await inspect(application);
     } else {
+      const { reference } = await inspected(application);
       answered = garbled;
+      read = await execute(application, reference);
     }
 
-    expect((await execute(application, candidate.reference)).error?.code).toBe(
-      "unexpected_response",
-    );
+    expect(read.error?.code).toBe("unexpected_response");
     expect((await fix(application))?.[0]?.action).toBe("none");
     expect(imported()).toEqual([]);
   });
@@ -308,6 +314,7 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
     ["path is missing", { ...nested, path: undefined }],
     ["path is null", { ...nested, path: null }],
     ["path is blank", { ...nested, path: " " }],
+    ["path is relative", { path: "media/example" }],
   ])("sends nothing on the mount above it when its %s", async (_case, mount) => {
     const { explicit, fixed } = await importsWith([parent, mount]);
     expect(explicit.error?.message).toContain("did not report free space");
