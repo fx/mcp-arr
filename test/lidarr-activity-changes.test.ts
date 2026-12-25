@@ -2,17 +2,23 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readDownloadHistory, reconcileDownloadFailure } from "../src/adapters/activity/changes.js";
 import { profileFor } from "../src/adapters/activity/media.js";
 import { withheldTextMarker } from "../src/http/secrets.js";
-import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
-import type { ToolContext } from "../src/tools/dispatch.js";
 import type { ToolResult } from "../src/tools/results.js";
-import type { ActivityViewResult } from "../src/tools/schemas/activity-results.js";
 import {
   type FixtureInstance,
   type FixtureInstanceOptions,
   instanceEnvironment,
   startFixtureInstance,
 } from "./support/instance-server.js";
-import { fixtureBody, jsonResponse, libraryHarness } from "./support/library.js";
+import { jsonResponse, libraryHarness } from "./support/library.js";
+import {
+  activity,
+  activityChange,
+  call,
+  grab,
+  onlyOutcome,
+  recordedHistory,
+  referenceOf,
+} from "./support/mutation-matrix/activity-cases.js";
 import { createTestToolContext } from "./support/tool-context.js";
 
 /**
@@ -23,13 +29,10 @@ import { createTestToolContext } from "./support/tool-context.js";
  * page; a download whose grabs name several albums, and a read of them that is
  * not whole, run against inline records shaped like the recorded ones, and are
  * unobserved states. Every write is asserted on the stand-in that received it.
+ * The six cases every mutation owes run from the mutation case matrix.
  */
 
-const activity = findToolDefinition("arr_activity_query") as ToolDefinition;
-const activityChange = findToolDefinition("arr_activity_change") as ToolDefinition;
-
-/** The recorded grab, its album and artist, and the download it belongs to. */
-const grab = 569;
+/** The recorded grab's album and artist, and the download it belongs to. */
 const grabAlbum = 66;
 const artist = 17;
 const download = "example-download-2";
@@ -46,52 +49,8 @@ async function lidarrContext(options: FixtureInstanceOptions = {}) {
   return { lidarr, context: createTestToolContext({ environment: instanceEnvironment([lidarr]) }) };
 }
 
-async function call(
-  definition: ToolDefinition,
-  context: ToolContext,
-  args: Record<string, unknown>,
-): Promise<ToolResult<unknown>> {
-  const parsed = definition.inputSchema.safeParse(args);
-  if (!parsed.success) {
-    throw new Error(`Arguments rejected by the published schema: ${parsed.error.message}`);
-  }
-  const result = await definition.handle(context, parsed.data);
-  expect(definition.outputSchema.safeParse(result).success).toBe(true);
-  return result;
-}
-
-function onlyOutcome(result: ToolResult<unknown>) {
-  const [outcome, ...rest] = result.applications;
-  if (outcome === undefined || rest.length > 0) {
-    throw new Error("Expected exactly one outcome");
-  }
-  return outcome;
-}
-
-/** The reference an activity read mints for one record of a view. */
-async function referenceOf(
-  context: ToolContext,
-  view: "history" | "blocklist",
-  id: number,
-): Promise<string> {
-  const read = onlyOutcome(await call(activity, context, { view, applications: ["lidarr"] }))
-    .data as ActivityViewResult;
-  const items = "items" in read ? (read.items as readonly { id: string; reference: string }[]) : [];
-  const found = items.find((item) => item.id === String(id));
-  if (found === undefined) {
-    throw new Error(`Expected ${view} record ${String(id)}`);
-  }
-  return found.reference;
-}
-
 function summaries(result: ToolResult<unknown>): readonly string[] {
   return (result.mutation?.requestedEffects ?? []).map((effect) => effect.summary);
-}
-
-/** The recorded history records, and the recorded grab beside a grab of another album. */
-async function recordedHistory(): Promise<readonly Record<string, unknown>[]> {
-  const body = (await fixtureBody("lidarr", "history")) as { records: Record<string, unknown>[] };
-  return body.records;
 }
 
 /** A history record with `key` planted in every text its instance writes for it. */
@@ -383,150 +342,6 @@ describe("marking a Lidarr grab failed", () => {
     });
     expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
     expect(lidarr.failedHistory).toEqual([]);
-  });
-
-  it("refuses a selection of two grabs whole: one Lidarr download per call", async () => {
-    const records = await recordedHistory();
-    const own = records.find((record) => record.id === grab) ?? {};
-    // A grab of another download: an unobserved state.
-    const rows = [...records, { ...own, id: 9002, downloadId: "example-download-9" }];
-    const { lidarr, context } = await lidarrContext({ historyRows: () => rows });
-    const first = await referenceOf(context, "history", grab);
-    const second = await referenceOf(context, "history", 9002);
-
-    const result = await call(activityChange, context, {
-      intent: "mark_history_failed",
-      mode: "apply",
-      records: [first, second],
-    });
-    expect(onlyOutcome(result).error?.code).toBe("invalid_input");
-    expect(onlyOutcome(result).error?.message).toContain("one Lidarr history record per call");
-    expect(lidarr.failedHistory).toEqual([]);
-  });
-});
-
-/**
- * Both Lidarr activity changes through the mutation matrix: a direct apply, a
- * planned apply, a stale plan, a retry, a partial failure, and redaction. The
- * history mutation acts on one record per call, so its partial failure is the
- * whole-call refusal above; a blocklist removal acts on each record alone.
- */
-describe.each([
-  { intent: "mark_history_failed", view: "history", id: grab, route: "history/failed" },
-  { intent: "remove_blocklist_record", view: "blocklist", id: 85, route: "blocklist" },
-] as const)("the Lidarr $intent mutation matrix", ({ intent, view, id, route }) => {
-  /** The writes the stand-in performed for this intent. */
-  const written = (lidarr: FixtureInstance) =>
-    intent === "mark_history_failed" ? lidarr.failedHistory : lidarr.removedBlocklist;
-
-  /**
-   * A context whose history can lose the grab, behind every read of it, and
-   * whose instance can refuse this intent's write echoing its configured key.
-   */
-  async function matrixContext(refuse = false) {
-    const records = await recordedHistory();
-    let held = true;
-    const lidarr = await startFixtureInstance("lidarr", {
-      historyRows: () => records.filter((record) => held || record.id !== grab),
-    });
-    started.push(lidarr);
-    const context = createTestToolContext({
-      environment: instanceEnvironment([lidarr]),
-      fetch: (input, init) =>
-        refuse && init.method !== "GET" && input.includes(`/${route}/`)
-          ? Promise.resolve(jsonResponse({ message: `refused for ${lidarr.apiKey}` }, 400))
-          : fetch(input, init),
-    });
-    const reference = await referenceOf(context, view, id);
-    const lose = () => {
-      held = false;
-    };
-    return { lidarr, context, reference, lose };
-  }
-
-  it("applies directly, and answers a retry from its receipt", async () => {
-    const { lidarr, context, reference } = await matrixContext();
-    const args = { intent, mode: "apply", records: [reference] };
-
-    const applied = await call(activityChange, context, args);
-    const retried = await call(activityChange, context, args);
-    expect(onlyOutcome(applied).status).toBe("ok");
-    expect(retried.mutation?.receipt?.reference).toBe(applied.mutation?.receipt?.reference);
-    expect(onlyOutcome(retried).warnings.join(" ")).toContain("already applied");
-    expect(written(lidarr)).toEqual([id]);
-  });
-
-  it("applies a plan once, however often it is applied", async () => {
-    const { lidarr, context, reference } = await matrixContext();
-    const plan = { intent, mode: "plan", records: [reference] };
-    const planned = await call(activityChange, context, plan);
-    expect(written(lidarr)).toEqual([]);
-
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const applied = await call(activityChange, context, {
-        mode: "apply",
-        plan: planned.mutation?.plan,
-      });
-      expect(onlyOutcome(applied).status).toBe("ok");
-    }
-    expect(written(lidarr)).toEqual([id]);
-  });
-
-  it("refuses a plan whose record has gone since, sending nothing", async () => {
-    const { lidarr, context, reference, lose } = await matrixContext();
-    const plan = { intent, mode: "plan", records: [reference] };
-    const planned = await call(activityChange, context, plan);
-    // The grab gone from the history, an unobserved state; or the blocklist
-    // record removed by another call, which names another record beside it.
-    if (intent === "mark_history_failed") {
-      lose();
-    } else {
-      const other = await referenceOf(context, "blocklist", 84);
-      await call(activityChange, context, { intent, mode: "apply", records: [reference, other] });
-    }
-    const before = written(lidarr).length;
-
-    const applied = await call(activityChange, context, {
-      mode: "apply",
-      plan: planned.mutation?.plan,
-    });
-    expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
-    expect(written(lidarr)).toHaveLength(before);
-  });
-
-  it("withholds the configured key an instance echoes in a refusal", async () => {
-    const { lidarr, context, reference } = await matrixContext(true);
-
-    const refused = await call(activityChange, context, {
-      intent,
-      mode: "apply",
-      records: [reference],
-    });
-    expect(onlyOutcome(refused).items?.[0]?.status).toBe("error");
-    expect(JSON.stringify(refused)).not.toContain(lidarr.apiKey);
-    expect(written(lidarr)).toEqual([]);
-  });
-});
-
-describe("a Lidarr blocklist removal of several records", () => {
-  it("removes each that is still held and fails the one that is not", async () => {
-    const { lidarr, context } = await lidarrContext();
-    const kept = await referenceOf(context, "blocklist", 85);
-    const gone = await referenceOf(context, "blocklist", 84);
-    await call(activityChange, context, {
-      intent: "remove_blocklist_record",
-      mode: "apply",
-      records: [gone],
-    });
-
-    const result = await call(activityChange, context, {
-      intent: "remove_blocklist_record",
-      mode: "apply",
-      records: [kept, gone],
-    });
-    expect(result.status).toBe("partial");
-    expect(onlyOutcome(result).items?.map((item) => item.status)).toEqual(["ok", "error"]);
-    expect(lidarr.removedBlocklist).toEqual([84, 85]);
   });
 });
 
