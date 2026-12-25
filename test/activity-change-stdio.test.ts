@@ -16,7 +16,6 @@ import {
   type SpawnedStdioProcess,
   spawnBuiltServer,
 } from "./support/spawned-stdio.js";
-import { withoutReferences } from "./support/tool-context.js";
 
 /**
  * `arr_activity_change` over the transport, against running instances.
@@ -208,8 +207,14 @@ describe("arr_activity_change over stdio", () => {
       expect(applied.raw).not.toContain("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0");
       expect(applied.raw).not.toContain("/media/example");
       expect(applied.raw).not.toContain(sonarr.apiKey);
-      // Nor the upstream record identifier the reference stands in for.
-      expect(withoutReferences(applied.raw)).not.toContain("9001");
+      // Nor the upstream record identifier the reference stands in for. The two
+      // references the answer carries are taken out first, once each is known to
+      // be nothing but a token: their random body can spell a short number by
+      // coincidence.
+      const receipt = applied.structured.mutation?.receipt?.reference ?? "";
+      expect(receipt).toMatch(/^apl_[A-Za-z0-9_-]{30}$/u);
+      expect(grabbed).toMatch(/^his_[A-Za-z0-9_-]{30}$/u);
+      expect(applied.raw.replaceAll(receipt, "").replaceAll(grabbed, "")).not.toContain("9001");
       await child.terminateGracefully();
       assertCleanProtocolStdout(child.stdout);
       expect(child.stderr).toBe("");

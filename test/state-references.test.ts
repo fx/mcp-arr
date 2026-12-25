@@ -8,7 +8,6 @@ import {
   referenceLifetimes,
 } from "../src/state/references.js";
 import { referenceKinds, referencePrefixes } from "../src/tools/schemas/common.js";
-import { withoutReferences } from "./support/tool-context.js";
 
 const upstreamId = "4821";
 const secretDetail = {
@@ -274,26 +273,5 @@ describe("opaque reference store", () => {
     // behavior every reader of a job reference already handles.
     expect(store.resolve(minted[0]?.reference ?? "", "job").ok).toBe(false);
     expect(store.resolve(minted[2]?.reference ?? "", "job").ok).toBe(true);
-  });
-});
-
-describe("a text searched without its references", () => {
-  it("loses a minted token that stands on its own", () => {
-    const { store } = storeAt();
-    const { reference } = mintRelease(store);
-
-    expect(withoutReferences(JSON.stringify({ reference, id: "9001" }))).toBe(
-      '{"reference":"","id":"9001"}',
-    );
-  });
-
-  it.each([
-    ["with a body too short", "his_9001"],
-    ["with a body too long", `his_${"A".repeat(30)}9001`],
-    ["that only ends like a token", `his_old_rel_${"A".repeat(26)}9001`],
-  ])("keeps a malformed token %s", (_, malformed) => {
-    const text = JSON.stringify({ reference: malformed });
-
-    expect(withoutReferences(text)).toBe(text);
   });
 });
