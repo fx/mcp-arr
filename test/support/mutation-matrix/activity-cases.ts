@@ -595,7 +595,12 @@ export function redaction(id: number): CaseFunction {
       change,
       async (given) => {
         const { context, reference, written, attempts } = given;
-        const result = await call(activityChange, context, await planOf(given, change));
+        await planOf(given, change);
+        const result = await call(activityChange, context, {
+          intent: change.intent,
+          mode: "apply",
+          records: [reference],
+        });
         // The refusal quoting the key really answered this write, once.
         expect(attempts).toEqual([writeOf(change)]);
         expect(written()).toEqual([]);
