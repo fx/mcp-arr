@@ -37,7 +37,7 @@ interface Instance {
   readonly client: Parameters<typeof submitManualImport>[0];
 }
 
-function instance(options: { scan?: Record<string, unknown>[] } = {}): Instance {
+function instance(options: { scan?: Record<string, unknown>[]; message?: string } = {}): Instance {
   const commands: Record<string, unknown>[] = [];
   const harness = libraryHarness("sonarr", (call) => {
     const path = call.url.pathname;
@@ -56,7 +56,7 @@ function instance(options: { scan?: Record<string, unknown>[] } = {}): Instance 
         id: 7701,
         name: "ManualImportEchoedByTheInstance",
         status: "queued",
-        message: `importing from ${recordedFolder}`,
+        message: options.message ?? `importing from ${recordedFolder}`,
       });
     }
     return jsonResponse({ message: "unexpected route" }, 404);
@@ -210,6 +210,28 @@ describe("submitting a manual import", () => {
 
     expect(sonarr.commands).toHaveLength(1);
     expect(commandFiles(sonarr.commands[0] ?? {})).toHaveLength(2);
+  });
+
+  it("hides the folder name of every file, where one begins with another", async () => {
+    const sonarr = instance({
+      scan: candidates.map((row, index) => ({
+        ...row,
+        folderName: index === 0 ? "Example Folder" : "Example Folder Extras",
+      })),
+      message: "Importing Example Folder Extras, then Example Folder",
+    });
+
+    const submission = await submitManualImport(
+      sonarr.client,
+      "sonarr",
+      [fileRequest(cleanFile), fileRequest(secondFile)],
+      "auto",
+    );
+    if (submission.status !== "ok") {
+      throw new Error("Expected a submission");
+    }
+
+    expect(submission.command.message).toBe("Importing [redacted id], then [redacted id]");
   });
 
   it("submits nothing at all when one file can no longer be found", async () => {

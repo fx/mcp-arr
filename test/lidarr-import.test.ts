@@ -168,6 +168,8 @@ interface StubOptions {
   readonly albumIdentity?: () => Row;
   /** How the command is answered: accepted, refused, unreadable, or lost. */
   readonly command?: "accepted" | "failed" | "unreadable" | "lost" | "routeMissing";
+  /** The accepted command's message, where not one naming its folder's path. */
+  readonly commandMessage?: string;
   /** The queue the instance lists, where not the shared one. */
   readonly queue?: readonly Row[];
   readonly queueTotal?: () => number;
@@ -274,7 +276,7 @@ function stub(
               id,
               name: "ManualImport",
               status: "queued",
-              message: "importing /media/example/example-download-1",
+              message: options.commandMessage ?? "importing /media/example/example-download-1",
             },
             201,
           );
@@ -4007,6 +4009,46 @@ describe("Lidarr album import", () => {
       const text = JSON.stringify(result);
       expect(text).not.toMatch(/\/media\/example|example-download/u);
       expect(text).not.toContain(lidarrEnvironment.LIDARR_API_KEY);
+    }
+  });
+
+  it("hides every file's folder name and the download id in the answer and in later job reads", async () => {
+    const quoting = "Importing Example Folder Extras and Example Folder (example-download-1)";
+    const hidden = "Importing [redacted id] and [redacted id] ([redacted id])";
+    let ended = false;
+    const target = stub(
+      byDownload({
+        "example-download-1": [
+          { ...row(1), folderName: "Example Folder" },
+          { ...row(2), folderName: "Example Folder Extras" },
+        ],
+      }),
+      undefined,
+      {
+        commandMessage: quoting,
+        commandList: () => [
+          {
+            id: 77,
+            name: "ManualImport",
+            status: ended ? "failed" : "started",
+            message: quoting,
+          },
+        ],
+      },
+    );
+    const applied = await importAll(target, references(await inspectDownload(target, 501)));
+    expect(onlyOutcome(applied).warnings).toContain(hidden);
+
+    const job = applied.mutation?.job ?? "";
+    const read = () =>
+      call(findToolDefinition("arr_job_get") as ToolDefinition, target.context, { job });
+    const running = await read();
+    const held = target.context.state.jobs.resolve(job);
+    ended = true;
+    const failed = await read();
+    expect(JSON.stringify(failed)).toContain(hidden);
+    for (const given of [applied, running, held, failed, await read()]) {
+      expect(JSON.stringify(given)).not.toMatch(/Example Folder|example-download/u);
     }
   });
 

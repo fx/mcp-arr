@@ -26,6 +26,7 @@ import {
 const inspectTool = findToolDefinition("arr_import_inspect") as ToolDefinition;
 const executeTool = findToolDefinition("arr_import_execute") as ToolDefinition;
 const queryTool = findToolDefinition("arr_activity_query") as ToolDefinition;
+const jobTool = findToolDefinition("arr_job_get") as ToolDefinition;
 
 type Row = Record<string, unknown>;
 
@@ -62,25 +63,32 @@ for (const application of ["sonarr", "radarr"] as const) {
   describe(`the labels a ${application} import compares and sends`, () => {
     const { queueId, media, folderName } = recorded[application];
     let row: Row;
+    let details: readonly Row[];
     let qualities: readonly Row[];
     let languages: readonly Row[];
     /** What a reprocess answers over the element it was sent, where not that. */
     let decided: Row;
     let reprocessed: Row[];
     let commands: Row[];
+    /** What the instance adds to the command it accepted, and to that command read later. */
+    let accepted: Row;
+    let later: Row;
     /** Every result a caller was given, serialized. */
     let shown: string[];
     let context: ToolContext;
 
     beforeEach(async () => {
-      const [rows, queue, details, records, diskspace] = await Promise.all([
+      const [rows, queue, queued, records, diskspace] = await Promise.all([
         activityFixture<Row[]>(application, "manualimport"),
         activityFixture<unknown>(application, "queue"),
-        activityFixture<unknown>(application, "queue/details"),
+        activityFixture<Row[]>(application, "queue/details"),
         activityFixture<Row[]>(application, media),
         fixtureBody(application, "diskspace"),
       ]);
       row = rows[0] as Row;
+      details = queued;
+      accepted = {};
+      later = {};
       decided = {};
       reprocessed = [];
       commands = [];
@@ -100,7 +108,7 @@ for (const application of ["sonarr", "radarr"] as const) {
               );
             }
             commands.push(body as Row);
-            return jsonResponse({ id: 7701, name: "ManualImport", status: "queued" });
+            return jsonResponse({ id: 7701, name: "ManualImport", status: "queued", ...accepted });
           }
           const answers: Record<string, unknown> = {
             "system/status": {
@@ -110,6 +118,7 @@ for (const application of ["sonarr", "radarr"] as const) {
             manualimport: [row],
             queue,
             "queue/details": details,
+            "command/7701": { id: 7701, name: "ManualImport", ...later },
             diskspace,
             qualitydefinition: qualities,
             language: languages,
@@ -362,6 +371,45 @@ for (const application of ["sonarr", "radarr"] as const) {
         });
       }
     }
+
+    it("hides its scan's folder name and download id in the import's answer and in later job reads", async () => {
+      const [folder, download] = ["Example Folder", "exdl-2041-ab"];
+      const quoting = `Importing ${folder} (${download}) from the client`;
+      const hidden = "Importing [redacted id] ([redacted id]) from the client";
+      row = { ...row, folderName: folder };
+      details = details.map((item) =>
+        String(item.id) === queueId ? { ...item, downloadId: download } : item,
+      );
+      accepted = { message: quoting };
+      const planned = await plan(await scanned(ordinary));
+      const applied = await run(executeTool, { mode: "apply", plan: planned.mutation?.plan });
+      expect(commands).toEqual([
+        expect.objectContaining({ files: [expect.objectContaining({ downloadId: download })] }),
+      ]);
+      expect(outcomeOf(applied)).toMatchObject({ warnings: expect.arrayContaining([hidden]) });
+
+      const job = applied.mutation?.job ?? "";
+      const held = () => {
+        const resolution = context.state.jobs.resolve(job);
+        if (!resolution.ok) {
+          throw new Error("Expected a held job");
+        }
+        return resolution.record;
+      };
+      const kept = [JSON.stringify(held())];
+      expect(held().redactMessage).toBeTypeOf("function");
+
+      later = { status: "completed", result: "unsuccessful", message: quoting };
+      for (const read of [await run(jobTool, { job }), await run(jobTool, { job })]) {
+        expect(JSON.stringify(read)).toContain(hidden);
+      }
+      kept.push(JSON.stringify(held()));
+      expect(held().status).toBe("failed");
+      expect(held().redactMessage).toBeUndefined();
+      for (const literal of [folder, download]) {
+        expect([...shown, ...kept].join("\n")).not.toContain(literal);
+      }
+    });
 
     it("quotes an undefined name a caller wrote as written", async () => {
       const candidate = await scanned(ordinary);

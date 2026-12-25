@@ -620,7 +620,10 @@ function candidateQuality(
  * this started and where it would have stopped if the fix had been applied to
  * the field that was demonstrated instead of to the class.
  */
-function knownLiterals(context: ImportScanContext, record: UpstreamCandidate): readonly string[] {
+export function knownLiterals(
+  context: ImportScanContext,
+  record: UpstreamCandidate,
+): readonly string[] {
   return [
     context.downloadId,
     context.folder,

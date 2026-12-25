@@ -1,7 +1,13 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
-import { type ConfiguredKeyCheck, publishableText, withheldMarker } from "../../http/secrets.js";
-import { safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
+import {
+  type ConfiguredKeyCheck,
+  comparable,
+  publishableText,
+  withheldMarker,
+} from "../../http/secrets.js";
+import type { MessageRedaction } from "../../state/jobs.js";
+import { identifierPatterns, safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
 import {
   count,
   customFormatList,
@@ -164,11 +170,12 @@ const protectedPathPattern = new RegExp(
   "giu",
 );
 
-const protectedPatterns: readonly RegExp[] = [
-  /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bmagnet:\?)\S+/giu,
-  /(?<![\w-])(?:api[\s_-]?key|rss[\s_-]?key|passkey|auth(?:orization)?|token|secret|password|passwd|session|cookie)\s*[=:]\s*[^\s;]+(?:\s*;\s*[^\s;=]+\s*=\s*[^\s;]+)*/giu,
-  protectedPathPattern,
-];
+const linkPattern = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bmagnet:\?)\S+/giu;
+
+const credentialPattern =
+  /(?<![\w-])(?:api[\s_-]?key|rss[\s_-]?key|passkey|auth(?:orization)?|token|secret|password|passwd|session|cookie)\s*[=:]\s*[^\s;]+(?:\s*;\s*[^\s;=]+\s*=\s*[^\s;]+)*/giu;
+
+const protectedPatterns: readonly RegExp[] = [linkPattern, credentialPattern, protectedPathPattern];
 
 const maxRejectionReasonLength = 300;
 
@@ -212,6 +219,176 @@ export function safeReason(
   return scrubbed.length > maxRejectionReasonLength
     ? `${scrubbed.slice(0, maxRejectionReasonLength - 1)}…`
     : scrubbed;
+}
+
+/**
+ * The ordinary words download folders are commonly called and messages
+ * commonly use. They name nothing private, and hiding them would garble a
+ * message such as "Import is complete".
+ */
+const commonFolderNames: ReadonlySet<string> = new Set([
+  "complete",
+  "completed",
+  "incomplete",
+  "download",
+  "downloads",
+  "importing",
+  "imported",
+  "finished",
+]);
+
+/**
+ * What the shape rules stop a path at. A path is read from past an opening
+ * bracket, to keep the bracket.
+ */
+const unbrokenRun = /[^\s"'([][^\s"']*/gu;
+const separator = /[\\/]/u;
+/** The rest of a path's last part, without the punctuation that ends it. */
+const pathTail = /(?:[^\s"']*[\p{L}\p{M}\p{N}])?/uy;
+
+/**
+ * Whether the text goes on with the same word or number across a cut, told from
+ * the characters on either side of it.
+ *
+ * Only a letter with case, of any script, or an accent written apart from its
+ * letter continues a word. A script without case, such as Chinese or Japanese,
+ * writes its words without spaces between them, so a value beside another of
+ * its letters may well stand by itself and has to be hidden.
+ */
+function continues(before: string, after: string): boolean {
+  return (
+    (/[\p{Cased}\p{M}]$/u.test(before) && /^[\p{Cased}\p{M}]/u.test(after)) ||
+    (/\p{Nd}$/u.test(before) && /^\p{Nd}/u.test(after))
+  );
+}
+
+interface Span {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Where a literal stands in a text by itself, rather than inside a longer word
+ * or number. Occurrences that overlap or touch are one span, grown each time by
+ * the last one that begins within it, so a text that repeats a literal at every
+ * character is neither read nor remembered once for each.
+ */
+function occurrences(message: string, literal: string): readonly Span[] {
+  // Two units on each side of a cut hold the whole character there.
+  const head = literal.slice(0, 2);
+  const tail = literal.slice(-2);
+  const standsAlone = (start: number) => {
+    const end = start + literal.length;
+    const after = message.slice(end, end + 2);
+    // An accent of any script belongs to the literal's last character.
+    return (
+      !/^\p{M}/u.test(after) &&
+      !continues(message.slice(Math.max(0, start - 2), start), head) &&
+      !continues(tail, after)
+    );
+  };
+  const spans: Span[] = [];
+  let start = message.indexOf(literal);
+  while (start >= 0) {
+    if (!standsAlone(start)) {
+      start = message.indexOf(literal, start + 1);
+      continue;
+    }
+    let last = start;
+    let next = message.lastIndexOf(literal, last + literal.length);
+    while (next > last) {
+      if (standsAlone(next)) {
+        last = next;
+        next = message.lastIndexOf(literal, last + literal.length);
+      } else {
+        next = message.lastIndexOf(literal, next - 1);
+      }
+    }
+    const end = last + literal.length;
+    spans.push({ start, end });
+    start = message.indexOf(literal, end);
+  }
+  return spans;
+}
+
+/**
+ * A step that hides the literal values a scan knew in a message an application
+ * wrote, for the shape rules to run after.
+ *
+ * It has to run first, because those rules stop at a space:
+ * `/downloads/Example Series` would lose its first word to them and leave
+ * `Series`, which no longer matches anything. So that hiding a value never
+ * uncovers what they would have hidden, a value is hidden together with all of
+ * the link, credential, long identifier, or run holding a path separator it is
+ * in or touches, and a path also with the rest of its last part; an ordinary
+ * suffix, as in `Example Folder-based`, stays.
+ * Literals are matched as a scan matches them, case-sensitively and from
+ * {@link minimumRedactableSecretLength} characters on, counted as the
+ * application reported the value, but not inside a longer word or number. A
+ * message that repeats none is returned as it was.
+ */
+export function literalRedaction(literals: readonly string[]): MessageRedaction {
+  const known = [
+    ...new Set(
+      literals
+        .filter((literal) => literal.trim().length >= minimumRedactableSecretLength)
+        .map((literal) => comparable(literal).trim()),
+    ),
+  ].filter((literal) => literal !== "" && !commonFolderNames.has(literal.toLowerCase()));
+  return (message) => {
+    const read = comparable(message);
+    const found = known.flatMap((literal) => occurrences(read, literal));
+    if (found.length === 0) {
+      return message;
+    }
+    // The marker ends a word where the value did not, so a link or a credential
+    // may begin right after it that did not before: look for those as well.
+    const cut = read.split("");
+    for (const { start, end } of found) {
+      cut.fill("]", start, end);
+    }
+    const marked = cut.join("");
+    const protectedRuns = [
+      ...[linkPattern, credentialPattern, ...identifierPatterns].flatMap((pattern) => [
+        ...read.matchAll(pattern),
+      ]),
+      ...[linkPattern, credentialPattern].flatMap((pattern) => [...marked.matchAll(pattern)]),
+      ...[...read.matchAll(unbrokenRun)].filter(([run]) => separator.test(run)),
+    ].map((match) => [match.index, match.index + match[0].length] as const);
+
+    // Spans that overlap or touch are hidden as one, where a literal is among them.
+    const spans = [
+      ...found.map((span) => ({ ...span, hidden: true })),
+      ...protectedRuns.map(([start, end]) => ({ start, end, hidden: false })),
+    ]
+      .map((span) => ({ ...span, path: separator.test(read.slice(span.start, span.end)) }))
+      .sort((left, right) => left.start - right.start);
+    const merged: typeof spans = [];
+    for (const span of spans) {
+      let last = merged.at(-1);
+      if (last !== undefined && span.start <= last.end) {
+        last.end = Math.max(last.end, span.end);
+        last.hidden ||= span.hidden;
+        last.path ||= span.path;
+      } else {
+        last = span;
+        merged.push(last);
+      }
+      // Before the next span is compared, so one that begins in the rest joins.
+      if (last.hidden && last.path) {
+        pathTail.lastIndex = last.end;
+        last.end += pathTail.exec(read)?.[0].length ?? 0;
+      }
+    }
+
+    let result = "";
+    let shownTo = 0;
+    for (const { start, end, path } of merged.filter((span) => span.hidden)) {
+      result += `${read.slice(shownTo, start)}[redacted ${path ? "path" : "id"}]`;
+      shownTo = end;
+    }
+    return result + read.slice(shownTo);
+  };
 }
 
 /**

@@ -187,6 +187,13 @@ export type CancellationAcknowledgement =
   | { readonly kind: "already_finished"; readonly status: TerminalJobStatus }
   | { readonly kind: "unavailable"; readonly failure: UpstreamFailure };
 
+/**
+ * Hides, in a message an application writes about a command, the literal values
+ * the import that started it knew. A function rather than the values, so
+ * nothing that serializes or prints a job can carry them.
+ */
+export type MessageRedaction = (message: string) => string;
+
 export interface JobRecord {
   readonly reference: string;
   readonly application: ApplicationId;
@@ -197,6 +204,8 @@ export interface JobRecord {
   readonly warnings: readonly string[];
   readonly terminal?: JobTerminalSnapshot | undefined;
   readonly cancellation: JobCancellationSupport;
+  /** Kept only until the job ends: no message is read from upstream after that. */
+  readonly redactMessage?: MessageRedaction | undefined;
   /** When this projection last reflected an upstream observation. */
   readonly observedAt: number;
 }
@@ -219,6 +228,7 @@ export interface ProjectJobInput {
   readonly command: UpstreamCommandIdentity;
   readonly observation: UpstreamCommandObservation;
   readonly cancellation: JobCancellationSupport;
+  readonly redactMessage?: MessageRedaction | undefined;
 }
 
 export type JobResolution =
@@ -362,6 +372,7 @@ export function createJobStore(references: ReferenceStore, clock: Clock): JobSto
       // Nothing that has ended can be cancelled, and keeping the request around
       // would let a later call send a pointless upstream cancellation.
       cancellation: terminal === undefined ? record.cancellation : { supported: false },
+      redactMessage: terminal === undefined ? record.redactMessage : undefined,
       observedAt: now,
     };
   };
@@ -390,6 +401,7 @@ export function createJobStore(references: ReferenceStore, clock: Clock): JobSto
             warnings: mergeWarnings([], input.observation.warnings),
             terminal,
             cancellation: terminal === undefined ? input.cancellation : { supported: false },
+            redactMessage: terminal === undefined ? input.redactMessage : undefined,
             observedAt: now,
           },
         }),
@@ -474,6 +486,7 @@ function settleCancellation(
           status: "cancelled",
           terminal: { status: "cancelled", result: "cancelled", items: record.items, at: now },
           cancellation: { supported: false },
+          redactMessage: undefined,
           observedAt: now,
         }),
         warnings: [],
@@ -502,6 +515,7 @@ function settleCancellation(
           status,
           terminal: { status, result: jobResultFor(status), items: record.items, at: now },
           cancellation: { supported: false },
+          redactMessage: undefined,
           observedAt: now,
         }),
         warnings: [],

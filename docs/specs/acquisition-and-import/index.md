@@ -112,6 +112,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Matching, staleness checks, plan read sets, and requests MUST use the quality, language, and release-group values the application reported; a blank value names none and MAY compare equal to an absent one. Sanitization MUST apply only to text a result shows.
 - Execution MUST submit the allowlisted `ManualImport` workflow rather than expose arbitrary command names.
 - Every tracked-download import MUST be presented as potentially source-consuming unless the adapter can prove otherwise from current state.
+- A message the application writes about an import's command MUST NOT show the scan's folder path, folder name, or download identifier, neither in the import's answer nor in a later read of its job. Values shorter than eight characters are not hidden, exactly as in scan results, nor are words folders are commonly called, such as `complete` or `downloads`, which name nothing private; a message that repeats none of the values MUST be unchanged. The values MUST be kept in memory only, until the job ends, and MUST NOT be published or logged.
 - Import results MUST preserve per-file success, failure, and outcome-unknown state.
 - A request MUST NOT ask an application to replace every existing file of the record it imports into; where the application defaults to that, the server MUST send the non-destructive value explicitly on every scan, reprocessing, and import.
 - Where an application's import command does not re-validate the mapping it is given, execution MUST refuse unless the mapping a fresh reprocessing returned for the rows the command will carry is, element for element, the mapping the command will send; context rows the reprocessing returns are not part of that comparison.
@@ -128,6 +129,12 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - **GIVEN** a Lidarr album group was validated with one track mapping
 - **WHEN** the reprocessing run immediately before execution returns a different mapping for any row
 - **THEN** the server refuses the import without sending the command
+
+#### Scenario: Application repeats a folder name about its command
+
+- **GIVEN** an import was started from a download whose folder name has a space in it
+- **WHEN** the application's message about the command, read at once or when the job has failed, repeats that name
+- **THEN** the message is returned with a redaction marker in place of the name
 
 #### Scenario: Candidate becomes stale
 
@@ -189,4 +196,5 @@ None.
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-12-18 | Lidarr album and artist search, monitored-only search refusal, album-group import grouped by album across inspections with one source per group, the explicit non-destructive replace value, the mapping equality guard, and the import side-effect disclosures added | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
 | 2026-12-25 | A release that another grab is still sending, or whose earlier grab lost its answer, held back whichever selection names it; after a loss, a new search returns a reference that can grab it, with a warning | [Tasks](../../tasks.md) |
+| 2026-12-25 | The folder path, folder name, and download identifier of an import's scan hidden in the application's messages about its command, in the import's answer and in later job reads | [Tasks](../../tasks.md) |
 | 2026-12-25 | An import refused when a row does not state its rejections or identify an episode it names, or when its destination's mount states no free space | [Tasks](../../tasks.md) |

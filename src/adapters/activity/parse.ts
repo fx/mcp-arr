@@ -57,6 +57,16 @@ export function optionalClosedWord<TWord extends string>(
 }
 
 /**
+ * A long unbroken run of identifier characters is a torrent hash, a GUID, or a
+ * key — never a word. Twenty is below the shortest of those and above the
+ * longest plausible word, so ordinary prose is untouched.
+ */
+export const identifierPatterns: readonly RegExp[] = [
+  /\b[0-9a-f]{20,}\b/giu,
+  /\b[A-Za-z0-9_-]{32,}\b/gu,
+];
+
+/**
  * Substrings that must never survive into a mapped message.
  *
  * Each pattern replaces with a fixed marker rather than deleting, so a reader
@@ -69,11 +79,7 @@ const redactions: ReadonlyArray<readonly [RegExp, string]> = [
   [/\\\\[^\s"']+/gu, "[redacted path]"],
   [/\b[a-z]:[\\/][^\s"']*/giu, "[redacted path]"],
   [/(?<=^|[\s"'([])~?\/[^\s"')\]]+/gu, "[redacted path]"],
-  // A long unbroken run of identifier characters is a torrent hash, a GUID, or
-  // a key — never a word. Twenty is below the shortest of those and above the
-  // longest plausible word, so ordinary prose is untouched.
-  [/\b[0-9a-f]{20,}\b/giu, "[redacted id]"],
-  [/\b[A-Za-z0-9_-]{32,}\b/gu, "[redacted id]"],
+  ...identifierPatterns.map((pattern) => [pattern, "[redacted id]"] as const),
 ];
 
 /**
