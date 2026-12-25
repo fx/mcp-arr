@@ -214,13 +214,34 @@ export async function readHistoryRecord(
       : { status: found.status };
   }
 
-  const { route, parameter } = recordHistoryRoute(profile);
-  const body = await client.get(route, { [parameter]: request.mediaId });
-  const records = parseActivity(z.array(historyRecordSchema), body, application, route);
+  const records = await readScopedHistory(client, profile, request.mediaId);
   const match = records.find((record) => record.id === request.historyRecordId);
   return match === undefined
     ? { status: "absent" }
     : foundHistory(profile, match, records, client.carriesConfiguredKey);
+}
+
+/** One series' or movie's own history, which both applications answer in full and unpaged. */
+async function readScopedHistory(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  mediaId: number,
+): Promise<readonly HistoryUpstream[]> {
+  const { route, parameter } = recordHistoryRoute(profile);
+  const body = await client.get(route, { [parameter]: mediaId });
+  return parseActivity(z.array(historyRecordSchema), body, profile.application, route);
+}
+
+/** Every record of one series' or movie's own history, mapped. */
+export async function readWholeHistory(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  mediaId: number,
+): Promise<readonly HistoryRecord[]> {
+  const records = await readScopedHistory(client, profile, mediaId);
+  return records.map((record) =>
+    mapMediaHistoryRecord(profile, record, "summary", client.carriesConfiguredKey),
+  );
 }
 
 /**
