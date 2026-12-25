@@ -1032,14 +1032,12 @@ describe("media_add over profiles and folders it cannot read whole", () => {
     it.each(unreadable.filter(([, row]) => row !== null))(
       "takes the profile a resolution chooses whatever a row with %s says of another",
       async (_state, row) => {
-        // 480p beside the 1080p asked for, and 1080p allowing more than the one chosen.
+        // 480p beside the 1080p asked for: another resolution, which loses to it.
         const lower = { ...qualityProfileBody(9, "Example Low", 480), id: row?.id };
-        const wider = { ...qualityProfileBody(9, "Example Any", 1080, [720, 1080]), id: row?.id };
         const fullHd = qualityProfileBody(3, "Example Full HD", 1080);
         for (const [profiles, name] of [
           [[lower, uhd, fullHd], undefined],
           [[lower, uhd, fullHd], "Example UHD"],
-          [[wider, uhd, fullHd], undefined],
         ] as const) {
           instances = await createMediaInstances();
           instances.serve(application, "qualityprofile", profiles);
@@ -1052,6 +1050,54 @@ describe("media_add over profiles and folders it cannot read whole", () => {
         }
       },
     );
+
+    // Asked for exactly, and as the nearest one to it.
+    const asked = ["1080p", "2160p"] as const;
+    const fullHd = qualityProfileBody(3, "Example Full HD", 1080);
+    const { name: _name, ...nameless } = noId;
+    const wider = { ...qualityProfileBody(9, "Example Wide", 1080, [720, 1080]), id: undefined };
+
+    it.each([
+      ["reports no name", nameless],
+      ["has a later name and allows more", wider],
+      ["has an earlier name", { ...noId, name: "Example A" }],
+    ])(
+      "does not break a tie for a resolution with a row with no id that %s",
+      async (_state, row) => {
+        for (const resolution of asked) {
+          for (const profiles of [
+            [hd, fullHd, row],
+            [row, fullHd, hd],
+          ]) {
+            instances.serve(application, "qualityprofile", profiles);
+            // A configured profile that is not among the tied ones breaks no tie.
+            for (const name of [undefined, "Example HD"]) {
+              const { content } = await add(
+                { kind, id, resolution },
+                configured(kind, folder, name),
+              );
+              expect(content.errors, `${resolution} ${name}`).toEqual(notKnown);
+            }
+          }
+        }
+        expect(instances.writes()).toEqual([]);
+      },
+    );
+
+    it("gives a tie with a row with no id to the configured profile", async () => {
+      for (const resolution of asked) {
+        for (const row of [nameless, wider]) {
+          instances = await createMediaInstances();
+          instances.serve(application, "qualityprofile", [row, hd, fullHd]);
+          const { content } = await add(
+            { kind, id, resolution },
+            configured(kind, folder, "Example Full HD"),
+          );
+          expect(content).toMatchObject({ outcome: "added", resolution: "1080p" });
+          expect(onlyCreate().qualityProfileId).toBe(3);
+        }
+      }
+    });
 
     it("does not choose by resolution beside a row whose own cannot be told", async () => {
       for (const row of [null, {}, { ...noId, cutoff: null }, { ...noId, items: null }]) {

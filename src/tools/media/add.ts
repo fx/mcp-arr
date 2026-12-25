@@ -273,8 +273,9 @@ function chooseRootFolder({ configured, folders, problems }: SettingInput): stri
  * A choice that rests on what the instance's answer left out is not known: a
  * configured name while a profile reports none, or only one with no usable id
  * has it; an only profile beside one with no usable id; and a resolution such
- * a profile is the nearest to, or may be, as its own cannot be told. A
- * configured profile that has the resolution itself wins whatever they say.
+ * a profile is nearest to, ties for, or may be nearest to, as its own cannot be
+ * told. A configured profile wins a tie by itself, and one that has the
+ * resolution asked for wins whatever they say.
  */
 function chooseQualityProfile({
   configured,
@@ -299,7 +300,11 @@ function chooseQualityProfile({
     const chosen = chooseProfile(every, resolution, configured);
     if (
       named?.resolution !== resolution &&
-      unidentifiedProfiles.some((rated) => rated === chosen || rated.resolution === undefined)
+      unidentifiedProfiles.some(
+        (rated) =>
+          rated.resolution === undefined ||
+          (chosen !== named && rated.resolution === chosen?.resolution),
+      )
     ) {
       problems.push("not_known");
       return undefined;
