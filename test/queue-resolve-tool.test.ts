@@ -77,6 +77,10 @@ interface Instance {
   unreachable: boolean;
   /** Answers a scoped queue read made after a write, in place of the rows. */
   detailsAfterWrite?: () => unknown;
+  /** What else changes on the instance when a write is lost under `lose`. */
+  onLoss?: () => void;
+  /** Which history read, before or after a write, fails. */
+  historyFails?: "before_write" | "after_write";
 }
 
 /**
@@ -89,6 +93,7 @@ interface Instance {
  */
 async function createInstance(): Promise<Instance> {
   const fixture = await activityFixture<{ records: QueueRow[] }>("sonarr", "queue");
+  const written = () => instance.requests.some((request) => request.method !== "GET");
   const instance: Instance = {
     requests: [],
     rows: fixture.records.map((record) => ({
@@ -134,6 +139,7 @@ async function createInstance(): Promise<Instance> {
           throw new Error("socket hang up");
         }
         if (instance.deleteBehavior === "lose") {
+          instance.onLoss?.();
           throw new Error("socket hang up");
         }
         if (instance.deleteBehavior === "lose_after_applying") {
@@ -155,10 +161,7 @@ async function createInstance(): Promise<Instance> {
             records: instance.rows,
           });
         case "queue/details":
-          if (
-            instance.detailsAfterWrite !== undefined &&
-            instance.requests.some((request) => request.method !== "GET")
-          ) {
+          if (instance.detailsAfterWrite !== undefined && written()) {
             return jsonResponse(instance.detailsAfterWrite());
           }
           return jsonResponse(instance.rows);
@@ -170,6 +173,9 @@ async function createInstance(): Promise<Instance> {
             records: instance.blocklist,
           });
         case "history/series":
+          if (instance.historyFails === (written() ? "after_write" : "before_write")) {
+            return jsonResponse({ message: "busy" }, 500);
+          }
           return jsonResponse(instance.history);
         case "command":
           return jsonResponse(instance.commands);
@@ -727,6 +733,108 @@ describe("queue resolution apply mode", () => {
     expect(outcomeOf(result).status).toBe("unavailable");
     expect(outcomeOf(result).error?.code).toBe("unavailable_application");
     expect(deletes()).toHaveLength(0);
+  });
+});
+
+describe("a lost answer whose row is still queued in another state", () => {
+  const ignore = { intent: "ignore_tracking" };
+  const blocklist = { intent: "blocklist_and_remove", replacementSearch: "suppress" };
+  const remove = { intent: "remove_from_client_and_delete_data" };
+  const grab = { intent: "force_pending_grab" };
+  const event = (id: number, eventType: string, fields: Record<string, unknown> = {}) => ({
+    id,
+    eventType,
+    downloadId: canary,
+    ...fields,
+  });
+
+  /** Applies with the answer lost, the row moved on, and the history as given on either side. */
+  async function settle(
+    args: Record<string, unknown>,
+    before: Record<string, unknown>[],
+    after: Record<string, unknown>[],
+  ) {
+    const id = args === grab ? pendingRelease : blockedImport;
+    const reference = await referenceFor(id);
+    const { seriesId } = instance.rows.find((candidate) => candidate.id === id) as QueueRow;
+    const ofSeries = (record: Record<string, unknown>) => ({ ...record, seriesId });
+    instance.history = before.map(ofSeries);
+    instance.deleteBehavior = "lose";
+    instance.onLoss = () => {
+      const row = instance.rows.find((candidate) => candidate.id === id) as QueueRow;
+      Object.assign(row, { status: "warning", trackedDownloadState: "importing" });
+      instance.history = after.map(ofSeries);
+    };
+    const result = await run(resolveTool, { ...args, mode: "apply", items: [reference] });
+    // Whatever the history answers, the write itself is sent once.
+    expect(instance.requests.filter((request) => request.method !== "GET")).toHaveLength(1);
+    return result.mutation?.receipt?.state;
+  }
+
+  const confirming = [
+    [ignore, "downloadIgnored"],
+    [blocklist, "downloadFailed"],
+    [grab, "grabbed"],
+  ] as const;
+
+  it.each(confirming)("settles %j from its own new %s event", async (args, type) => {
+    const old = event(9000, type);
+
+    await expect(settle(args, [old], [event(9001, type), old])).resolves.toBe("succeeded");
+  });
+
+  it.each(confirming)("does not settle %j from an old %s event", async (args, type) => {
+    const old = event(9000, type);
+
+    await expect(settle(args, [old], [old])).resolves.toBe("outcome_unknown");
+  });
+
+  it("knows an old event however far down the history it was", async () => {
+    const newer = Array.from({ length: 60 }, (_unused, index) => ({ id: index + 1 }));
+    const old = event(9000, "downloadIgnored");
+
+    await expect(settle(ignore, [...newer, old], [old])).resolves.toBe("outcome_unknown");
+  });
+
+  it.each([
+    [remove, "downloadFailed"],
+    [remove, "downloadIgnored"],
+    [blocklist, "downloadIgnored"],
+  ])("does not settle %j from a new %s event", async (args, type) => {
+    await expect(settle(args, [], [event(9001, type)])).resolves.toBe("outcome_unknown");
+  });
+
+  it.each([
+    ["a missing download id", { downloadId: undefined }],
+    ["a null download id", { downloadId: null }],
+    ["a missing event type", { eventType: undefined }],
+    ["a null event type", { eventType: null }],
+  ])("does not settle from a new event with %s", async (_case, fields) => {
+    await expect(settle(ignore, [], [event(9001, "downloadIgnored", fields)])).resolves.toBe(
+      "outcome_unknown",
+    );
+  });
+
+  it.each(["before_write", "after_write"] as const)(
+    "sends the write and stays unknown when the history read %s fails",
+    async (failing) => {
+      instance.historyFails = failing;
+
+      await expect(settle(ignore, [], [event(9001, "downloadIgnored")])).resolves.toBe(
+        "outcome_unknown",
+      );
+    },
+  );
+
+  it("does not report a failed history read where the write is answered", async () => {
+    const reference = await referenceFor(blockedImport);
+    instance.historyFails = "before_write";
+
+    const result = await run(resolveTool, { ...ignore, mode: "apply", items: [reference] });
+
+    expect(outcomeOf(result).status).toBe("ok");
+    expect(result.errors).toEqual([]);
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
   });
 });
 

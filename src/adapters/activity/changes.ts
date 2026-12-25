@@ -238,13 +238,37 @@ export async function readHistoryRecord(
       : { status: found.status };
   }
 
-  const { route, parameter } = recordHistoryRoute(profile);
-  const body = await client.get(route, { [parameter]: request.mediaId });
-  const records = parseActivity(z.array(historyRecordSchema), body, application, route);
+  const records = await readScopedHistory(client, profile, request.mediaId);
   const match = records.find((record) => record.id === request.historyRecordId);
   return match === undefined
     ? { status: "absent" }
     : foundHistory(profile, match, records, request.mediaId, client.carriesConfiguredKey);
+}
+
+/** One series' or movie's own history, which both applications answer in full and unpaged. */
+async function readScopedHistory(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  mediaId: number,
+): Promise<readonly HistoryUpstream[]> {
+  const { route, parameter } = recordHistoryRoute(profile);
+  const body = await client.get(route, { [parameter]: mediaId });
+  return parseActivity(z.array(historyRecordSchema), body, profile.application, route);
+}
+
+/**
+ * The events of the given types that one series' or movie's own history holds
+ * for one download, by record id.
+ */
+export async function readDownloadEventIds(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  mediaId: number,
+  identity: string,
+  events: readonly HistoryEventType[],
+): Promise<readonly number[]> {
+  const records = await readScopedHistory(client, profile, mediaId);
+  return eventIdsFor(profile, records, identity, events, client.carriesConfiguredKey);
 }
 
 /**
@@ -264,7 +288,13 @@ function foundHistory(
   return {
     status: "found",
     record,
-    priorFailureIds: failureIdsFor(profile, alongside, record.downloadIdentity, withhold),
+    priorFailureIds: eventIdsFor(
+      profile,
+      alongside,
+      record.downloadIdentity,
+      ["download_failed"],
+      withhold,
+    ),
     scopedTo,
     downloadId: verbatim(match.downloadId),
   };
@@ -360,11 +390,12 @@ export async function reconcileDownloadFailure(
     : { status: "unconfirmed" };
 }
 
-/** The `download_failed` events in a read that name the same download. */
-function failureIdsFor(
+/** The events of the given types in a read that name the same download. */
+function eventIdsFor(
   profile: MediaProfile,
   records: readonly HistoryUpstream[],
   identity: string | undefined,
+  events: readonly HistoryEventType[],
   withhold: ConfiguredKeyCheck,
 ): readonly number[] {
   if (identity === undefined) {
@@ -372,7 +403,7 @@ function failureIdsFor(
   }
   return records
     .map((entry) => mapMediaHistoryRecord(profile, entry, "summary", withhold))
-    .filter((entry) => entry.eventType === "download_failed" && entry.downloadIdentity === identity)
+    .filter((entry) => events.includes(entry.eventType) && entry.downloadIdentity === identity)
     .map((entry) => entry.context.historyRecordId);
 }
 
@@ -442,29 +473,24 @@ export async function reconcileHistoryFailure(
     return { status: "unconfirmed" };
   }
 
-  const mediaId = baseline.scopedTo;
-  const scoped = mediaId === undefined ? undefined : recordHistoryRoute(profile);
-  const body =
-    scoped === undefined
-      ? await client.get(sharedRoutes.history, {
-          page: 1,
-          pageSize: maxPageSize,
-          sortKey: "date",
-          sortDirection: "descending",
-        })
-      : await client.get(scoped.route, { [scoped.parameter]: mediaId });
-  const records =
-    scoped === undefined
-      ? newerThan(
-          record.context.historyRecordId,
-          parseActivity(
-            pagedEnvelope(historyRecordSchema),
-            body,
-            profile.application,
-            sharedRoutes.history,
-          ).records,
-        )
-      : parseActivity(z.array(historyRecordSchema), body, profile.application, scoped.route);
+  let records: readonly HistoryUpstream[];
+  if (baseline.scopedTo === undefined) {
+    const body = await client.get(sharedRoutes.history, {
+      page: 1,
+      pageSize: maxPageSize,
+      sortKey: "date",
+      sortDirection: "descending",
+    });
+    const envelope = parseActivity(
+      pagedEnvelope(historyRecordSchema),
+      body,
+      profile.application,
+      sharedRoutes.history,
+    );
+    records = newerThan(record.context.historyRecordId, envelope.records);
+  } else {
+    records = await readScopedHistory(client, profile, baseline.scopedTo);
+  }
 
   // Only an event that was not there when this mutation was validated. An
   // instance that had already recorded a failure for this download — or another
@@ -472,9 +498,13 @@ export async function reconcileHistoryFailure(
   // landed look like one that did, which is the direction a receipt must never
   // round in.
   const known = new Set(baseline.priorFailureIds);
-  const appeared = failureIdsFor(profile, records, identity, client.carriesConfiguredKey).some(
-    (id) => !known.has(id),
-  );
+  const appeared = eventIdsFor(
+    profile,
+    records,
+    identity,
+    ["download_failed"],
+    client.carriesConfiguredKey,
+  ).some((id) => !known.has(id));
   return appeared ? { status: "confirmed" } : { status: "unconfirmed" };
 }
 

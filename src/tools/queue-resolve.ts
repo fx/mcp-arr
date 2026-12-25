@@ -1,9 +1,9 @@
+import { readDownloadEventIds } from "../adapters/activity/changes.js";
 import {
   type MediaProfile,
   profileFor,
   type QueueSnapshot,
   type QueueSnapshotRow,
-  readMediaHistory,
   readQueueDetails,
   readQueueRow,
   readQueueSnapshot,
@@ -113,6 +113,12 @@ interface QueueResolveContext {
   readonly effects: readonly Effect[];
   readonly warnings: readonly string[];
   readonly replacementSearch?: ReplacementSearch | undefined;
+  /**
+   * By item reference, the events that could confirm the item's request and
+   * were already recorded right before it was sent. Filled as each is sent; an
+   * item without an entry has no baseline, so no event can confirm it.
+   */
+  readonly priorEvents: Map<string, ReadonlySet<number>>;
 }
 
 function isQueueResolveContext(value: unknown): value is QueueResolveContext {
@@ -737,6 +743,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
       ...(compiled[0]?.transition.warnings ?? []),
     ],
     ...("replacementSearch" in intent ? { replacementSearch: intent.replacementSearch } : {}),
+    priorEvents: new Map(),
   };
 
   return {
@@ -933,6 +940,18 @@ async function applyItems(
       record = attempt.record.reference;
     }
 
+    // The write does not depend on this read: without it, a lost answer only
+    // has less to be settled from.
+    const prior = await readConfirmingEvents(
+      invocation.adapter.client,
+      context.application,
+      context.intent,
+      { mediaId: item.observed.mediaId, downloadIdentity: item.downloadIdentity },
+    );
+    if (prior !== undefined) {
+      context.priorEvents.set(item.reference, prior);
+    }
+
     const sent = await sendTransition(invocation, item);
     if (sent.dispatched) {
       dispatched += 1;
@@ -1018,14 +1037,7 @@ async function reconcileLostItem(
         ? {}
         : { replacementSearch: context.replacementSearch }),
     },
-    {
-      reference: item.reference,
-      queueItemId: item.observed.queueItemId,
-      mediaId: item.observed.mediaId,
-      observedStatus: item.observed.status,
-      observedTrackedState: item.observed.trackedState,
-      downloadIdentity: item.downloadIdentity,
-    },
+    reconciliationTarget(context, item),
     queueSnapshotReader(invocation.adapter.client, context.application),
   );
 
@@ -1306,6 +1318,11 @@ export interface QueueReconciliationTarget {
    * result, a plan, or a receipt.
    */
   readonly downloadIdentity?: string | undefined;
+  /**
+   * The events that could confirm this row's request and were recorded before
+   * it was sent. Absent where they were not read, and then no event can.
+   */
+  readonly priorEvents?: ReadonlySet<number> | undefined;
 }
 
 export interface QueueReconciliationOptions {
@@ -1318,15 +1335,6 @@ export interface QueueReconciliationOptions {
 
 /** What authoritative state says about one row of a lost apply. */
 type TargetVerdict = "succeeded" | "failed" | "indeterminate";
-
-/**
- * How many corroborating records one reconciliation reads.
- *
- * Small on purpose: corroboration only ever has to find a record about one media
- * association, and a reconciliation that paged through a long history would cost
- * more than the mutation it is explaining.
- */
-const corroborationPageSize = 50;
 
 /**
  * Reads the queue row a target names, or says the read itself failed.
@@ -1412,7 +1420,22 @@ async function readFromSnapshot(
 }
 
 /**
- * Whether the application recorded an event naming *this* download.
+ * The history events that confirm one intent, where it leaves one of its own.
+ *
+ * `remove_from_client_and_delete_data` asks for neither a blocklist entry nor
+ * an ignore, so a failure or ignore event for the download is not its own. A
+ * category change, a pending removal, and a pending blocklisting leave no
+ * record this server can attribute to the download either.
+ */
+const confirmingEvents: Partial<Record<QueueResolveIntent, readonly HistoryEventType[]>> = {
+  ignore_tracking: ["download_ignored"],
+  blocklist_and_remove: ["download_failed"],
+  force_pending_grab: ["grabbed", "release_grabbed"],
+};
+
+/**
+ * The events recorded for *this* download that could confirm one intent, by
+ * history record id, or `undefined` where none could or they were not read.
  *
  * Attribution is the whole difficulty, and the download identity is what
  * supplies it. A history event for the same series proves nothing: series have
@@ -1422,37 +1445,33 @@ async function readFromSnapshot(
  * diagnosis already joins on — so an event carrying it is an event about the
  * download this row stands for and no other.
  *
- * The read is still scoped to the media record, because that is what keeps it
- * bounded; the identity decides, and the scope only decides how much is read.
+ * The read is the media record's own whole history, before the request and
+ * after it alike, so an event the first read did not hold is a new one; the
+ * identity decides, and the scope only decides how much is read. An application
+ * that acts on whole downloads settles from its queue alone and is never asked.
  */
-async function hasDownloadEvent(
-  options: QueueReconciliationOptions,
-  target: QueueReconciliationTarget,
-  events: readonly HistoryEventType[],
-): Promise<boolean> {
-  const mediaId = target.mediaId;
-  const identity = target.downloadIdentity;
-  if (mediaId === undefined || identity === undefined) {
-    return false;
+async function readConfirmingEvents(
+  client: UpstreamClient,
+  application: MediaApplication,
+  intent: QueueResolveIntent,
+  row: Pick<QueueReconciliationTarget, "mediaId" | "downloadIdentity">,
+): Promise<ReadonlySet<number> | undefined> {
+  const profile = profileFor(application);
+  const events = confirmingEvents[intent];
+  const { mediaId, downloadIdentity: identity } = row;
+  if (
+    profile.downloadScope.kind === "download" ||
+    events === undefined ||
+    mediaId === undefined ||
+    identity === undefined
+  ) {
+    return undefined;
   }
 
   try {
-    const page = await readMediaHistory(
-      options.client,
-      { offset: 0, pageSize: corroborationPageSize },
-      {
-        view: "history",
-        detail: "summary",
-        paging: { pageSize: corroborationPageSize },
-        mediaIds: [mediaId],
-      },
-      profileFor(options.application),
-    );
-    return page.items.some(
-      (record) => record.downloadIdentity === identity && events.includes(record.eventType),
-    );
+    return new Set(await readDownloadEventIds(client, profile, mediaId, identity, events));
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -1462,6 +1481,9 @@ async function hasDownloadEvent(
  * Reached only when the row is still in the queue but no longer in the state the
  * mutation was compiled against — so something happened, and the question is
  * whether this mutation did it.
+ *
+ * Only an event that was not there before the request was sent counts: a
+ * download can carry an older one of the same type.
  *
  * Only history is consulted, and only by download identity. The other two
  * authoritative sources were considered and are deliberately not read here,
@@ -1484,26 +1506,19 @@ async function corroborate(
   options: QueueReconciliationOptions,
   target: QueueReconciliationTarget,
 ): Promise<TargetVerdict> {
-  switch (options.intent) {
-    case "ignore_tracking":
-      return (await hasDownloadEvent(options, target, ["download_ignored"]))
-        ? "succeeded"
-        : "indeterminate";
-    case "remove_from_client_and_delete_data":
-    case "blocklist_and_remove":
-      return (await hasDownloadEvent(options, target, ["download_failed", "download_ignored"]))
-        ? "succeeded"
-        : "indeterminate";
-    case "force_pending_grab":
-      return (await hasDownloadEvent(options, target, ["grabbed", "release_grabbed"]))
-        ? "succeeded"
-        : "indeterminate";
-    default:
-      // A category change, a pending removal, and a pending blocklisting leave
-      // no record this server can attribute to this download, so an ambiguous
-      // row stays unknown rather than being guessed into a verdict.
-      return "indeterminate";
+  const prior = target.priorEvents;
+  if (prior === undefined) {
+    return "indeterminate";
   }
+  const events = await readConfirmingEvents(
+    options.client,
+    options.application,
+    options.intent,
+    target,
+  );
+  return events !== undefined && [...events].some((id) => !prior.has(id))
+    ? "succeeded"
+    : "indeterminate";
 }
 
 /**
@@ -1689,14 +1704,22 @@ export function reconciliationTargetsFor(validated: unknown): readonly QueueReco
   return validated.items
     .filter((item): item is { status: "ok" } & ValidatedItem => item.status === "ok")
     .filter((item) => item.transition.action.kind === "upstream")
-    .map((item) => ({
-      reference: item.reference,
-      queueItemId: item.observed.queueItemId,
-      mediaId: item.observed.mediaId,
-      observedStatus: item.observed.status,
-      observedTrackedState: item.observed.trackedState,
-      downloadIdentity: item.downloadIdentity,
-    }));
+    .map((item) => reconciliationTarget(validated, item));
+}
+
+function reconciliationTarget(
+  context: QueueResolveContext,
+  item: ValidatedItem,
+): QueueReconciliationTarget {
+  return {
+    reference: item.reference,
+    queueItemId: item.observed.queueItemId,
+    mediaId: item.observed.mediaId,
+    observedStatus: item.observed.status,
+    observedTrackedState: item.observed.trackedState,
+    downloadIdentity: item.downloadIdentity,
+    priorEvents: context.priorEvents.get(item.reference),
+  };
 }
 
 /**
