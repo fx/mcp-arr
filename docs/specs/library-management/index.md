@@ -73,12 +73,19 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_library_change` MUST support setting monitoring for Sonarr series, seasons, or episodes, for Radarr movies or collections, and for Lidarr artists or albums.
 - Profile, root-folder, tag, series-type, minimum-availability, and other application-specific changes MUST be represented by typed fields.
 - Bulk changes MUST report an outcome for each selected item and MUST NOT claim transactional behavior.
+- When a library change of any intent had no effect, its receipt MUST settle as `failed`. A `failed` receipt MUST NOT answer a retry: an identical retry MUST be handled like any other apply, validated against current state and sending whatever writes the change still needs. A change had no effect when the application accepted none of its writes, at least one selected item failed, and no write's outcome is unknown; an item that already matched the requested state sends no write. A write whose outcome is unknown, such as one whose answer was lost, MUST leave the whole change's outcome unknown; otherwise a change with at least one accepted write MUST settle as succeeded with each item's own outcome. Repeating either MUST send nothing.
 
 #### Scenario: Partial bulk monitoring update
 
 - **GIVEN** a bulk request contains one valid and one stale media reference
 - **WHEN** the change is applied
 - **THEN** the valid item result and stale-item error are both returned
+
+#### Scenario: Retry a change the application refused
+
+- **GIVEN** the application refused every write of a monitoring change, and its receipt settled as `failed`
+- **WHEN** the caller applies the same change again
+- **THEN** the change is validated and applied like a first attempt rather than answered from the receipt
 
 ### Deletion Effects
 
@@ -104,7 +111,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - A Lidarr `delete_file` apply MUST claim the artist of the file's album. The claim read, plan, and apply MUST each select the file by id and accept only a single row with that id. An empty result or a 404 means the reference is stale.
 - A Lidarr track-file deletion plan MUST disclose deletion from disk and observe the file id, album id, and exact path, including trailing spaces. A change to any of them MUST invalidate the plan. The server MUST refuse deletion of a file whose path is missing, blank, or unreadable.
 - A Lidarr track-file deletion spanning albums MUST be refused in full, even when a file names its album but lacks a usable path.
-- A file deletion MUST count and send each distinct deletion once. Its result and receipt MUST report deletion from disk only for items whose requests succeeded. A 409 response MUST be a recoverable `conflict` proving no effect. If every item failed without effect the receipt MUST settle as `failed`, permitting retry. A lost answer MUST leave the outcome unknown.
+- A file deletion MUST count and send each distinct deletion once. Its result and receipt MUST report deletion from disk only for items whose requests succeeded. A 409 response MUST be a recoverable `conflict` proving no effect. The receipt settles as [Monitoring and Bulk Editing](#monitoring-and-bulk-editing) requires of every library change.
 
 #### Scenario: Preview rename
 
@@ -171,3 +178,4 @@ None.
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-12-18 | Lidarr library views, lookup by name and MusicBrainz id, bounded album and track reads, string metadata ids, and track-file metadata added | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
 | 2026-12-18 | Lidarr artist and album adds with a metadata profile, the album-stays-monitored rule, album adds under an existing artist that leave it unchanged, writes refused until an added artist's post-add actions have run, artist and album monitoring, album-refresh and queued-move disclosures, per-artist serialization including renames and track-file deletions, and single-album track-file deletion with exact path checks and per-file refusal reporting added | [0040-lidarr-library-mutations](../../changes/0040-lidarr-library-mutations.md) |
+| 2026-12-25 | A library change of any intent that had no effect settles its receipt as `failed`, so an identical retry is applied afresh rather than answered from the receipt, as file deletions already did | [Tasks](../../tasks.md) |

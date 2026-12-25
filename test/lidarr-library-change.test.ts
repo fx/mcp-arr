@@ -1754,6 +1754,81 @@ describe("Lidarr deletions", () => {
   });
 });
 
+describe("a Lidarr record change the instance refuses", () => {
+  it.each([
+    ["an artist's monitoring", `artist/${recordedArtist}`],
+    ["its albums' monitoring", "album/monitor"],
+    ["an artist edit", `artist/${recordedArtist}`],
+  ])("settles %s failed, and sends it again on retry", async (changed, route) => {
+    const artist = await artistRecord();
+    const args =
+      changed === "an artist edit"
+        ? {
+            intent: "edit_media",
+            mode: "apply",
+            items: [artist.reference],
+            changes: { monitorNewItems: heldArtist().monitorNewItems === "none" ? "all" : "none" },
+          }
+        : {
+            intent: "set_monitoring",
+            mode: "apply",
+            items:
+              route === "album/monitor"
+                ? [
+                    (await albumRecord(albumOne, artist.reference)).reference,
+                    (await albumRecord(albumTwo, artist.reference)).reference,
+                  ]
+                : [artist.reference],
+            monitored: false,
+          };
+    lidarr.fail({ method: "PUT", route, status: 400, body: {}, times: 1 });
+
+    const refused = await change(args);
+    expect(refused.status).toBe("error");
+    expect(outcome(refused).items?.map((item) => item.error?.code)).toEqual(
+      args.items.map(() => "upstream_rejection"),
+    );
+    expect(refused.mutation?.receipt?.state).toBe("failed");
+
+    const retried = await change(args);
+    expect(retried.status).toBe("ok");
+    expect(retried.mutation?.receipt?.state).toBe("succeeded");
+    expect(sent("PUT", route)).toHaveLength(2);
+  });
+
+  it("settles an artist add failed, and sends it again on retry", async () => {
+    const args = await addArgs(newArtist, "artist");
+    lidarr.fail({ method: "POST", route: "artist", status: 400, body: {}, times: 1 });
+
+    expect((await change(args)).mutation?.receipt?.state).toBe("failed");
+    expect((await change(args)).status).toBe("ok");
+    expect(sent("POST", "artist")).toHaveLength(2);
+  });
+
+  it("settles a rename failed, and sends it again on retry", async () => {
+    const artist = await artistRecord();
+    const file = lidarr.trackFiles().find((row) => String(row.artistId) === recordedArtist);
+    // A preview that proposes something, built from a recorded track file: an
+    // unobserved state.
+    lidarr.proposeRenames([
+      {
+        artistId: file?.artistId,
+        albumId: file?.albumId,
+        trackNumbers: [1],
+        trackFileId: file?.id,
+        existingPath: file?.path,
+        newPath: `${String(file?.path)}.renamed`,
+      },
+    ]);
+    const args = { intent: "rename", mode: "apply", media: artist.reference };
+    lidarr.fail({ method: "POST", route: "command", status: 400, body: {}, times: 1 });
+
+    expect((await change(args)).mutation?.receipt?.state).toBe("failed");
+    expect((await change(args)).status).toBe("ok");
+    expect(sent("POST", "command")).toHaveLength(2);
+  });
+});
+
 describe("a Lidarr deletion the instance refuses", () => {
   it("settles a deletion refused for every record failed, and sends it again on retry", async () => {
     for (const status of [429, 400]) {
