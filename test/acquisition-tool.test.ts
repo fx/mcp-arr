@@ -6,9 +6,11 @@ import { withheldTextMarker } from "../src/http/secrets.js";
 import { createManualClock } from "../src/state/clock.js";
 import { referenceLifetimes } from "../src/state/references.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
+import { releaseGrabHandler } from "../src/tools/acquisition.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
-import type { ToolResult } from "../src/tools/results.js";
+import type { OperationInvocation } from "../src/tools/operations.js";
+import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import type {
   ReleaseGrabResultData,
   ReleaseSearchResult,
@@ -712,11 +714,20 @@ describe("arr_release_grab", () => {
     });
 
     it("says no release was accepted when each was refused for its own reason", async () => {
-      const { result } = await grabWith("refused", "expired");
+      const { result, posts } = await grabWith("refused", "expired");
 
-      const { error } = outcomeFor(result, "sonarr");
+      const { status, error, items } = outcomeFor(result, "sonarr");
+      expect(status).toBe("error");
       expect(error?.code).toBe("partial_failure");
       expect(error?.message).toContain("no release was accepted");
+      expect(items?.map((item) => item.error?.code)).toEqual([
+        "upstream_rejection",
+        "stale_reference",
+      ]);
+      expect(result.mutation?.requestedEffects).toEqual([]);
+      // Neither had an effect, so the same call again sends both again.
+      expect(result.mutation?.receipt?.state).toBe("failed");
+      expect(posts).toBe(4);
     });
 
     it("still succeeds when the others were refused", async () => {
@@ -837,24 +848,24 @@ describe("a release whose earlier grab lost its answer", () => {
     };
   }
 
+  /** What every held-back release advises, whatever holds it. */
+  const remediation =
+    "Check the application's history and the download client for this release before grabbing it again. To grab it again on purpose, repeat the release search and use the new reference.";
   const lostEarlier = (application: ApplicationId) => ({
     code: "conflict",
     message: `${application}: the answer to an earlier grab of this release was lost, so it may already have been grabbed; nothing was sent for it`,
-    remediation:
-      "Check the application's history and the download client for this release before grabbing it again. To grab it again on purpose, repeat the release search and use the new reference.",
+    remediation,
   });
   const unfinished = {
     code: "conflict",
     message: "sonarr: another grab of this release has not finished; nothing was sent for it",
-    remediation:
-      "Read that grab's outcome first, and grab this release again only if it was refused.",
+    remediation,
   };
-
   const duplicate = {
     code: "conflict",
     message:
       "sonarr: this selection already names this release through another reference; nothing was sent for this one",
-    remediation: "Read the other reference's outcome, which is the outcome of this release.",
+    remediation,
   };
   /** Lets every answer already given be read. */
   const answersRead = () => new Promise((resolve) => setImmediate(resolve));
@@ -1056,7 +1067,7 @@ describe("a release whose earlier grab lost its answer", () => {
     expect(sent()).toEqual([guids[1]]);
   });
 
-  it("is sent by only one of two calls at once, and again once that one was refused", async () => {
+  it("is not sent by a second call while the first is sending it, and is once that was refused", async () => {
     const { answer, apply, grab, guidOf, pend, plan, search, sent } = acquisitionOf();
     const { a, b, c } = await search();
     const { arrived, finish } = pend(b);
@@ -1167,7 +1178,7 @@ describe("a release whose earlier grab lost its answer", () => {
     expect(outcome.items?.at(-1)?.error?.message).toContain("through another reference");
   });
 
-  it("is sent through the second reference once the first has run out", async () => {
+  it("is not sent through the second reference where the first runs out, but is on its own", async () => {
     const clock = createManualClock(Date.now());
     const { answer, grab, guidOf, search, sent } = acquisitionOf(
       "lidarr",
@@ -1185,11 +1196,104 @@ describe("a release whose earlier grab lost its answer", () => {
 
     const { outcome } = await grab(...batch, older.all[grabConcurrency] ?? "", next);
 
-    expect(sent().at(-1)).toBe(guidOf(next));
+    expect(sent()).toEqual(batch.map(guidOf));
     expect(outcome.items?.slice(-2)).toMatchObject([
       { status: "error", error: { code: "stale_reference" } },
-      { status: "ok" },
+      { status: "error", error: { code: "conflict" } },
     ]);
+    expect((await grab(next)).outcome.status).toBe("ok");
+    expect(sent()).toEqual([guidOf(next)]);
+  });
+
+  it.each(["directly", "by a plan"])(
+    "stays held for a whole call applied %s, even if the other grab ends first",
+    async (how) => {
+      const { apply, grab, guidOf, pend, plan, search, sent } = acquisitionOf("lidarr");
+      const { all } = await search();
+      const selection = all.slice(0, grabConcurrency + 1);
+      const [first = "", last = ""] = [selection[0], selection.at(-1)];
+      const other = pend(last);
+      const otherGrab = grab(last);
+      await other.arrived;
+      const planned = await plan(...selection);
+      expect(planned.result.mutation?.predictedEffects).toHaveLength(grabConcurrency);
+      sent();
+
+      // The last release waits for the first batch, and is free by its turn.
+      const { arrived, finish } = pend(first);
+      const running =
+        how === "directly" ? grab(...selection) : apply(planned.result.mutation?.plan);
+      await arrived;
+      other.finish(refused);
+      await otherGrab;
+      finish(accepted);
+
+      expect((await running).outcome.items?.at(-1)?.error?.message).toContain("has not finished");
+      expect(sent()).toEqual(selection.slice(0, -1).map(guidOf));
+    },
+  );
+
+  it("leaves the call open to a repeat where nothing was accepted", async () => {
+    const { answer, grab, guidOf, pend, search, sent } = acquisitionOf();
+    const { a, b } = await search();
+    const { arrived, finish } = pend(a);
+    const other = grab(a);
+    await arrived;
+    answer(b, refused);
+
+    const { result, outcome } = await grab(a, b);
+
+    expect(outcome.status).toBe("error");
+    expect(outcome.error?.code).toBe("partial_failure");
+    expect(outcome.items?.map((item) => item.error?.code)).toEqual([
+      "conflict",
+      "upstream_rejection",
+    ]);
+    expect(result.mutation?.requestedEffects).toEqual([]);
+    expect(result.mutation?.receipt?.state).toBe("failed");
+
+    finish(refused);
+    await other;
+    answer(a, accepted);
+    answer(b, accepted);
+    sent();
+    expect((await grab(a, b)).outcome.status).toBe("ok");
+    expect(sent()).toEqual([guidOf(a), guidOf(b)]);
+  });
+
+  it("has its advice in the summary of a call that holds another back too", async () => {
+    const { answer, grab, pend, search } = acquisitionOf();
+    const { a, b } = await search();
+    answer(b, lost);
+    await grab(b);
+    const { arrived, finish } = pend(a);
+    const other = grab(a);
+    await arrived;
+
+    const { result, outcome } = await grab(a, b);
+
+    expect(outcome.items).toMatchObject([{ error: unfinished }, { error: lostEarlier("sonarr") }]);
+    expect(summarizeToolResult("arr_release_grab", result)).toContain(remediation);
+    finish(accepted);
+    await other;
+  });
+
+  it.each(["plan", "apply"] as const)("needs the state its %s was checked in", async (mode) => {
+    const { search, sent, state } = acquisitionOf();
+    const { b } = await search();
+
+    const outcome = await releaseGrabHandler({
+      application: "sonarr",
+      mode,
+      input: { mode, releases: [b] },
+      state,
+    } as OperationInvocation);
+
+    expect(outcome).toMatchObject({
+      status: "error",
+      error: { code: "conflict", message: expect.stringContaining("was not validated") },
+    });
+    expect(sent()).toEqual([]);
   });
 
   it("stays claimed until its own answer when its call breaks off", async () => {

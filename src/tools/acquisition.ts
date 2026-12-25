@@ -595,52 +595,64 @@ function releaseBinding(release: SelectedRelease): string {
   );
 }
 
-/** The hints of the codes a lost answer carries say to retry, which could grab the release twice. */
+/**
+ * The advice for a lost answer, whose code's own hint says to retry, and for
+ * every release held back: one hint per code reaches a call's summary, so
+ * another hold beside a lost release must not replace what to check for it.
+ */
 const lostGrabRemediation =
   "Check the application's history and the download client for this release before grabbing it again. To grab it again on purpose, repeat the release search and use the new reference.";
 
 /** Why a selected release is not sent: another grab of it, or this selection's own. */
 type SelectionHold = ReleaseGrabHold | "duplicate";
 
-const holds: Readonly<
-  Record<SelectionHold, { readonly reason: string; readonly remediation: string }>
-> = {
-  lost: {
-    reason:
-      "the answer to an earlier grab of this release was lost, so it may already have been grabbed",
-    remediation: lostGrabRemediation,
-  },
-  in_flight: {
-    reason: "another grab of this release has not finished",
-    remediation:
-      "Read that grab's outcome first, and grab this release again only if it was refused.",
-  },
-  duplicate: {
-    reason: "this selection already names this release through another reference",
-    remediation: "Read the other reference's outcome, which is the outcome of this release.",
-  },
+const holdReasons: Readonly<Record<SelectionHold, string>> = {
+  lost: "the answer to an earlier grab of this release was lost, so it may already have been grabbed",
+  in_flight: "another grab of this release has not finished",
+  duplicate: "this selection already names this release through another reference",
 };
 
+const contextKind = "release-grab";
+
+/** What the precondition reader found, which the handler acts on for its whole call. */
+interface ReleaseGrabContext {
+  readonly kind: typeof contextKind;
+  /** The selected references that are held back, and why. */
+  readonly holds: ReadonlyMap<string, SelectionHold>;
+}
+
+function isReleaseGrabContext(value: unknown): value is ReleaseGrabContext {
+  return isRecord(value) && value.kind === contextKind;
+}
+
+function holdOf(
+  invocation: OperationInvocation,
+  { identity, detail }: SelectedRelease,
+): ReleaseGrabHold | undefined {
+  return invocation.state.releaseGrabs.heldBy(identity, detail.knownLosses);
+}
+
 /**
- * Answers, for each release of one selection in turn, what keeps it from being
- * sent. One it answers nothing for counts as sent, so a later reference to the
- * same release is a duplicate; one that is held back does not.
+ * What holds back each release of a selection. The first reference to a release
+ * that nothing holds back is the one that sends it, and a later one is a
+ * duplicate.
  */
 function selectionHolds(
   invocation: OperationInvocation,
-): (release: SelectedRelease) => SelectionHold | undefined {
-  const sent = new Set<string>();
-  return (release) => {
+  releases: readonly SelectedRelease[],
+): ReadonlyMap<string, SelectionHold> {
+  const holds = new Map<string, SelectionHold>();
+  const sending = new Set<string>();
+  for (const release of releases) {
     const key = releaseKey(release.identity);
-    if (sent.has(key)) {
-      return "duplicate";
-    }
-    const hold = invocation.state.releaseGrabs.heldBy(release.identity, release.detail.knownLosses);
+    const hold = sending.has(key) ? "duplicate" : holdOf(invocation, release);
     if (hold === undefined) {
-      sent.add(key);
+      sending.add(key);
+    } else {
+      holds.set(release.reference, hold);
     }
-    return hold;
-  };
+  }
+  return holds;
 }
 
 /**
@@ -664,9 +676,10 @@ export const releaseGrabPreconditions: PreconditionReader = (invocation) => {
     return Promise.resolve<PreconditionRead>({ status: "blocked", error: selected.error });
   }
 
-  const holdOn = selectionHolds(invocation);
+  const holds = selectionHolds(invocation, selected.value);
   return Promise.resolve<PreconditionRead>({
     status: "ok",
+    validated: { kind: contextKind, holds } satisfies ReleaseGrabContext,
     observations: [
       {
         key: "grab-releases",
@@ -676,12 +689,7 @@ export const releaseGrabPreconditions: PreconditionReader = (invocation) => {
       },
       {
         key: "releases-held-back",
-        value: selected.value
-          .flatMap((release) => {
-            const hold = holdOn(release);
-            return hold === undefined ? [] : [`${release.reference}|${hold}`];
-          })
-          .sort(),
+        value: [...holds].map(([reference, hold]) => `${reference}|${hold}`).sort(),
       },
     ],
   });
@@ -721,6 +729,9 @@ function isLost(error: ToolError | undefined): boolean {
  * single success or a single failure. One whose answer was lost keeps the whole
  * call's outcome unknown, whatever was accepted beside it, and is not sent again
  * by any other call until a new search returns it.
+ *
+ * What the precondition reader found held back stays so for the whole call, so
+ * an apply never sends a release its plan said it would not.
  */
 export const releaseGrabHandler: OperationHandler = async (invocation) => {
   const selected = readGrabInput(invocation);
@@ -729,14 +740,24 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
   }
   const releases = selected.value;
   const application = invocation.application;
+  const context = invocation.validated;
+  if (!isReleaseGrabContext(context)) {
+    return {
+      status: "error",
+      error: createToolError({
+        code: "conflict",
+        message: `${application}: the current state of this mutation was not validated`,
+        application,
+      }),
+    };
+  }
+  const { holds } = context;
 
   if (invocation.mode === "plan") {
     const data: ReleaseGrabResultData = {
       stage: "planned",
       releases: releases.map((release) => plannedRelease(application, release)),
     };
-    const holdOn = selectionHolds(invocation);
-    const checked = releases.map((release) => ({ release, hold: holdOn(release) }));
     return {
       status: "ok",
       data,
@@ -746,17 +767,14 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
         // lifetime, so each one apply would not hold back is predicted; whether
         // the instance's own cache still holds it is only knowable by asking,
         // which apply does.
-        predictedEffects: checked.flatMap(({ release, hold }) =>
-          hold === undefined ? [grabEffect(application, release)] : [],
-        ),
+        predictedEffects: releases
+          .filter((release) => !holds.has(release.reference))
+          .map((release) => grabEffect(application, release)),
         warnings: [
           "a release reference expires before the instance's own search cache does; apply this plan before it does or repeat the search",
-          ...checked.flatMap(({ release, hold }) =>
-            hold === undefined
-              ? []
-              : [
-                  `release ${release.reference} would not be sent: ${holds[hold].reason}. ${holds[hold].remediation}`,
-                ],
+          ...[...holds].map(
+            ([reference, hold]) =>
+              `release ${reference} would not be sent: ${holdReasons[hold]}. ${lostGrabRemediation}`,
           ),
         ],
       },
@@ -771,16 +789,16 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
   }
 
   const { releaseGrabs } = invocation.state;
-  const holdOn = selectionHolds(invocation);
   const requests: readonly ReleaseGrabRequest[] = releases.map((release) => ({
     reference: release.reference,
     identity: release.identity,
     // Checked again just before this release's own request goes out. The
     // batching below means a later request runs some time after the
     // preconditions were read, and a reference that ran out in between must be
-    // refused rather than acted on. The claim comes last, in the same step as the
-    // request, so no other call can send the release in between, and there is
-    // never a claim without a request to end it.
+    // refused rather than acted on, as must a release another call has claimed
+    // or lost since. The claim comes last, in the same step as the request, so
+    // no other call can send the release in between, and there is never a claim
+    // without a request to end it.
     recheck: () => {
       const current = resolveRelease(invocation, release.reference);
       if (!current.ok || releaseBinding(current.value) !== releaseBinding(release)) {
@@ -788,13 +806,13 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
           ? invalid(invocation, "a release no longer stands for the result it was selected from")
           : current.error;
       }
-      const hold = holdOn(release);
+      const hold = holds.get(release.reference) ?? holdOf(invocation, release);
       if (hold !== undefined) {
         return createToolError({
           code: "conflict",
-          message: `${application}: ${holds[hold].reason}; nothing was sent for ${hold === "duplicate" ? "this one" : "it"}`,
+          message: `${application}: ${holdReasons[hold]}; nothing was sent for ${hold === "duplicate" ? "this one" : "it"}`,
           application,
-          remediation: holds[hold].remediation,
+          remediation: lostGrabRemediation,
         });
       }
       releaseGrabs.claim(release.identity);
@@ -845,16 +863,13 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     })),
   };
 
-  // Nothing was accepted, so the call itself failed: reporting it as a
-  // successful mutation would settle a receipt that then blocks the retry the
-  // caller is entitled to. The per-release errors still travel with it, so no
-  // failure is concealed by the collapse.
+  // Nothing was accepted and, with no answer lost, every error proves that its
+  // release was not grabbed. So the call failed without effect, and its receipt
+  // leaves the retry the caller is entitled to open, however the reasons differ.
+  // The per-release errors still travel with it, so no failure is concealed by
+  // the collapse.
   if (result.accepted === 0 && releases.length > 0) {
-    return {
-      status: "error",
-      error: grabFailure(application, items),
-      items,
-    };
+    return { status: "ok", unattempted: grabFailure(application, items), items, effects: [] };
   }
 
   return { status: "ok", data, items, effects };

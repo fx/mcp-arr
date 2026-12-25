@@ -34,7 +34,7 @@ export interface WorkflowState {
   readonly downloadClaims: DownloadClaims;
   /** Written by both toolsets, and read to settle a lost queue write. */
   readonly downloadWrites: DownloadWrites;
-  /** Shared by every grab, so one selection knows what another sent. */
+  /** Shared by every grab, so one knows what another is sending or has lost. */
   readonly releaseGrabs: ReleaseGrabs;
   readonly titleLocks: TitleLocks;
 }
