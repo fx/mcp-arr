@@ -53,6 +53,9 @@ export function isRetainedLabel(value: string): boolean {
   return value.length > 0;
 }
 
+/** What a refusal shows for a retained name that sanitizes to nothing. */
+export const unshowableName = "[redacted]";
+
 /**
  * Where a scan started.
  *
@@ -182,8 +185,13 @@ export interface ImportCandidateContext {
    * instance echoes back rather than numbers it assigns, and the requirement is
    * that a fingerprint cover *every* selected mapping field — so a candidate
    * corrected to one quality must not be importable as another.
+   *
+   * Exactly as the application reported them, because they are compared and
+   * sent back; never shown.
    */
   readonly selected?: SelectedMapping | undefined;
+  /** What a refusal shows for the names in {@link selected}. */
+  readonly shownNames?: ShownNames | undefined;
   /**
    * The album, album release, and tracks the mapping names, where the
    * application imports by album. The tracks keep the order the instance gave
@@ -241,6 +249,13 @@ export interface SelectedMapping {
   readonly quality?: string | undefined;
   readonly languages?: readonly string[] | undefined;
   readonly releaseGroup?: string | undefined;
+}
+
+/** The sanitized names of a {@link SelectedMapping}; no message quotes its release group. */
+export interface ShownNames {
+  readonly quality?: string | undefined;
+  /** One per selected language, in the same order. */
+  readonly languages?: readonly string[] | undefined;
 }
 
 /**

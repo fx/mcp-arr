@@ -1,0 +1,342 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { createWorkflowState } from "../src/state/workflow.js";
+import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
+import type { ToolContext } from "../src/tools/dispatch.js";
+import type { ToolResult } from "../src/tools/results.js";
+import { activityFixture } from "./support/activity.js";
+import { fixtureBody } from "./support/library.js";
+import { reprocessAnswer } from "./support/manual-import.js";
+import {
+  allApplicationsEnvironment,
+  createTestToolContext,
+  jsonResponse,
+} from "./support/tool-context.js";
+
+/**
+ * Labels the sanitizer alters, imported as the application reported them.
+ *
+ * A quality, a language, and a release group are text the application matches
+ * and stores, so what is compared and sent has to be its own spelling, while
+ * what a result shows is the sanitized one. Each test runs the tools a caller
+ * holds, against both applications that import file by file.
+ */
+
+const inspectTool = findToolDefinition("arr_import_inspect") as ToolDefinition;
+const executeTool = findToolDefinition("arr_import_execute") as ToolDefinition;
+const queryTool = findToolDefinition("arr_activity_query") as ToolDefinition;
+
+type Row = Record<string, unknown>;
+
+/** The blocked download of each recorded queue, and the folder name its scan knows. */
+const recorded = {
+  sonarr: { queueId: "502", media: "series", folderName: "example-series" },
+  radarr: { queueId: "601", media: "movie", folderName: "Example Movie (2021)" },
+} as const;
+
+/** The mapping text one scan reports for its file. */
+interface Labels {
+  readonly quality: string;
+  readonly languages: readonly string[];
+  readonly releaseGroup: string;
+}
+
+const ordinary: Labels = {
+  quality: "Example Quality",
+  languages: ["English", "Portuguese (Brazil)"],
+  releaseGroup: "Example-Group [v2]",
+};
+
+const qualityNamed = (name: string) => ({ id: 6, name, source: "bluray", resolution: 1080 });
+const languageNamed = (name: string, index = 0) => ({ id: index + 1, name });
+
+interface Candidate {
+  readonly reference: string;
+  readonly quality?: { readonly name?: string };
+  readonly languages?: readonly string[];
+  readonly releaseGroup?: string;
+}
+
+for (const application of ["sonarr", "radarr"] as const) {
+  describe(`the labels a ${application} import compares and sends`, () => {
+    const { queueId, media, folderName } = recorded[application];
+    let row: Row;
+    let qualities: readonly Row[];
+    let languages: readonly Row[];
+    /** What a reprocess answers over the element it was sent, where not that. */
+    let decided: Row;
+    let reprocessed: Row[];
+    let commands: Row[];
+    /** Every result a caller was given, serialized. */
+    let shown: string[];
+    let context: ToolContext;
+
+    beforeEach(async () => {
+      const [rows, queue, details, records, diskspace] = await Promise.all([
+        activityFixture<Row[]>(application, "manualimport"),
+        activityFixture<unknown>(application, "queue"),
+        activityFixture<unknown>(application, "queue/details"),
+        activityFixture<Row[]>(application, media),
+        fixtureBody(application, "diskspace"),
+      ]);
+      row = rows[0] as Row;
+      decided = {};
+      reprocessed = [];
+      commands = [];
+      shown = [];
+      context = createTestToolContext({
+        environment: { ...allApplicationsEnvironment },
+        state: createWorkflowState(),
+        fetch: async (input, init) => {
+          const { pathname } = new URL(input);
+          const route = pathname.slice(pathname.indexOf("/api/v3/") + "/api/v3/".length);
+          if (init.method === "POST") {
+            const body: unknown = JSON.parse(String(init.body));
+            if (route === "manualimport") {
+              reprocessed.push(...(body as Row[]));
+              return jsonResponse(
+                (body as Row[]).map((element) => reprocessAnswer({ ...element, ...decided })),
+              );
+            }
+            commands.push(body as Row);
+            return jsonResponse({ id: 7701, name: "ManualImport", status: "queued" });
+          }
+          const answers: Record<string, unknown> = {
+            "system/status": {
+              appName: application === "sonarr" ? "Sonarr" : "Radarr",
+              version: application === "sonarr" ? "4.0.19.2979" : "6.3.0.10514",
+            },
+            manualimport: [row],
+            queue,
+            "queue/details": details,
+            diskspace,
+            qualitydefinition: qualities,
+            language: languages,
+          };
+          const record = records.find((item) => route === `${media}/${String(item.id)}`);
+          const answer = answers[route] ?? record;
+          return answer === undefined
+            ? jsonResponse({ message: "not found" }, 404)
+            : jsonResponse(answer);
+        },
+      });
+    });
+
+    /** Has the instance report its file under these labels, and define their names. */
+    function scanAs(labels: Labels): void {
+      row = {
+        ...row,
+        quality: {
+          quality: qualityNamed(labels.quality),
+          revision: { version: 1, real: 0, isRepack: false },
+        },
+        languages: labels.languages.map(languageNamed),
+        releaseGroup: labels.releaseGroup,
+      };
+      qualities = [{ id: 1, quality: qualityNamed(labels.quality) }];
+      languages = labels.languages.map(languageNamed);
+    }
+
+    async function run(definition: ToolDefinition, args: unknown): Promise<ToolResult<unknown>> {
+      const result = await definition.handle(context, definition.inputSchema.parse(args));
+      expect(definition.outputSchema.safeParse(result).success).toBe(true);
+      shown.push(JSON.stringify(result));
+      return result;
+    }
+
+    function outcomeOf(result: ToolResult<unknown>) {
+      const [outcome] = (
+        result as {
+          applications: readonly {
+            data?: { items?: { id?: string; reference: string }[]; candidates?: Candidate[] };
+            error?: { code: string; message: string };
+          }[];
+        }
+      ).applications;
+      return outcome;
+    }
+
+    function candidateOf(result: ToolResult<unknown>): Candidate {
+      const candidate = outcomeOf(result)?.data?.candidates?.[0];
+      if (candidate === undefined) {
+        throw new Error(`Expected a candidate, got ${JSON.stringify(result)}`);
+      }
+      return candidate;
+    }
+
+    async function scanned(labels: Labels): Promise<Candidate> {
+      scanAs(labels);
+      const queue = await run(queryTool, {
+        view: "queue",
+        detail: "summary",
+        applications: [application],
+      });
+      const item = outcomeOf(queue)?.data?.items?.find(({ id }) => id === queueId);
+      return candidateOf(
+        await run(inspectTool, {
+          source: "queue_item",
+          queue: item?.reference,
+          applications: [application],
+        }),
+      );
+    }
+
+    const reprocess = (candidate: Candidate, mapping: Row = {}) =>
+      run(inspectTool, {
+        source: "candidate_reprocess",
+        candidate: candidate.reference,
+        mapping,
+        applications: [application],
+      });
+
+    const plan = (candidate: Candidate) =>
+      run(executeTool, { mode: "plan", candidates: [candidate.reference], importMode: "auto" });
+
+    const digestOf = (planned: ToolResult<unknown>) =>
+      planned.mutation?.readSet?.find(({ key }) => key.startsWith("candidate:"))?.digest;
+
+    /** Reprocesses, plans, and applies one candidate, expecting its labels sent as reported. */
+    async function importsAs(labels: Labels): Promise<Candidate> {
+      const first = await scanned(labels);
+      const again = candidateOf(await reprocess(first));
+      const planned = await plan(again);
+      const applied = await run(executeTool, { mode: "apply", plan: planned.mutation?.plan });
+      expect(applied.mutation?.receipt?.state).toBe("succeeded");
+
+      const sent = {
+        quality: expect.objectContaining({ quality: qualityNamed(labels.quality) }),
+        languages: labels.languages.map(languageNamed),
+        releaseGroup: labels.releaseGroup,
+      };
+      expect(reprocessed.length).toBeGreaterThan(1);
+      for (const element of reprocessed) {
+        expect(element).toMatchObject(sent);
+      }
+      expect(commands).toEqual([
+        expect.objectContaining({ files: [expect.objectContaining(sent)] }),
+      ]);
+      // A reprocess shows what the scan showed.
+      for (const field of ["quality", "languages", "releaseGroup"] as const) {
+        expect(again[field], field).toEqual(first[field]);
+      }
+      return first;
+    }
+
+    for (const [name, releaseGroup, published] of [
+      ["with a separator", "Example/One", "[redacted path]"],
+      ["with a separator and spaces around it", "  Example/One ", "[redacted path]"],
+      ["with spaces around it", "  Example One ", "Example One"],
+      ["past the shown length", `Example ${"One ".repeat(40)}End`, undefined],
+    ] as const) {
+      it(`sends a release group ${name} as reported`, async () => {
+        const candidate = await importsAs({ ...ordinary, releaseGroup });
+        if (published === undefined) {
+          expect(candidate.releaseGroup).toHaveLength(120);
+        } else {
+          expect(candidate.releaseGroup).toBe(published);
+        }
+        expect(shown.join("\n")).not.toContain(releaseGroup);
+      });
+    }
+
+    it("imports a quality the sanitizer alters and the instance defines", async () => {
+      const candidate = await importsAs({ ...ordinary, quality: "Example/One" });
+      expect(candidate.quality?.name).toBe("[redacted path]");
+      expect(shown.join("\n")).not.toContain("Example/One");
+    });
+
+    it("sends every language, one the sanitizer removes included", async () => {
+      const candidate = await importsAs({ ...ordinary, languages: ["English", "Example/One"] });
+      expect(candidate.languages).toEqual(["English"]);
+      expect(shown.join("\n")).not.toContain("Example/One");
+    });
+
+    it("sends and shows ordinary labels unchanged", async () => {
+      expect(await importsAs(ordinary)).toMatchObject({
+        quality: { name: ordinary.quality },
+        languages: ordinary.languages,
+        releaseGroup: ordinary.releaseGroup,
+      });
+    });
+
+    for (const [name, labelled, answered] of [
+      [
+        "quality",
+        (text: string) => ({ ...ordinary, quality: text }),
+        (text: string) => ({ quality: { quality: qualityNamed(text) } }),
+      ],
+      [
+        "languages",
+        (text: string) => ({ ...ordinary, languages: ["English", text] }),
+        (text: string) => ({ languages: ["English", text].map(languageNamed) }),
+      ],
+      [
+        "release group",
+        (text: string) => ({ ...ordinary, releaseGroup: text }),
+        (text: string) => ({ releaseGroup: text }),
+      ],
+    ] as const) {
+      it(`refuses a plan once its ${name} changes to one shown alike`, async () => {
+        const other = await scanned(labelled("Example/Two"));
+        const otherDigest = digestOf(await plan(other));
+        const candidate = await scanned(labelled("Example/One"));
+        const planned = await plan(candidate);
+        expect({ ...other, reference: "" }).toEqual({ ...candidate, reference: "" });
+        expect(digestOf(planned)).toEqual(expect.any(String));
+        expect(digestOf(planned)).not.toBe(otherDigest);
+        expect(digestOf(await plan(candidate))).toBe(digestOf(planned));
+
+        decided = answered("Example/Two");
+        const refused = await run(executeTool, { mode: "apply", plan: planned.mutation?.plan });
+        expect(outcomeOf(refused)?.error).toMatchObject({
+          code: "stale_reference",
+          message: expect.stringContaining(`(${name})`),
+        });
+        expect(commands).toEqual([]);
+        expect(shown.join("\n")).not.toMatch(/Example\/(?:One|Two)/u);
+      });
+    }
+
+    for (const [name, original, published] of [
+      ["with a separator", "Example/One", "[redacted path]"],
+      ["naming the scanned folder", `Example of ${folderName}`, "Example of [redacted]"],
+    ] as const) {
+      for (const [field, labels, reason] of [
+        [
+          "quality",
+          { ...ordinary, quality: original },
+          `this instance defines no quality named “${published}”`,
+        ],
+        [
+          "language",
+          { ...ordinary, languages: ["English", original] },
+          `this instance knows no language named “${published}”`,
+        ],
+      ] as const) {
+        it(`names a ${field} ${name} sanitized once the instance no longer defines it`, async () => {
+          const candidate = await scanned(labels);
+          if (field === "quality") {
+            qualities = [];
+          }
+          languages = languages.filter((language) => language.name !== original);
+          for (const refused of [await reprocess(candidate), await plan(candidate)]) {
+            expect(outcomeOf(refused)?.error?.code).toBe("invalid_input");
+            expect(outcomeOf(refused)?.error?.message).toBe(`${application}: ${reason}`);
+          }
+          expect(reprocessed).toEqual([]);
+          expect(shown.join("\n")).not.toContain(original);
+        });
+      }
+    }
+
+    it("quotes an undefined name a caller wrote as written", async () => {
+      const candidate = await scanned(ordinary);
+      for (const [mapping, reason] of [
+        [{ quality: "Example/One" }, "defines no quality named “Example/One”"],
+        [{ languages: ["Example/One"] }, "knows no language named “Example/One”"],
+      ] as const) {
+        const refused = await reprocess(candidate, mapping);
+        expect(outcomeOf(refused)?.error?.message).toContain(reason);
+      }
+    });
+  });
+}

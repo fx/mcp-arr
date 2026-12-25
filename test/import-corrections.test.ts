@@ -1333,7 +1333,7 @@ describe("disclosure", () => {
   });
 });
 
-describe("two candidates whose mapping text is withheld alike", () => {
+describe("two candidates whose mapping text is shown alike", () => {
   const key = testApiKeys.sonarr;
   const { references } = createWorkflowState();
 
@@ -1364,19 +1364,24 @@ describe("two candidates whose mapping text is withheld alike", () => {
     ["languages", (text: string) => ({ languages: [{ name: text }] })],
     ["release group", (text: string) => ({ releaseGroup: text })],
   ] as const) {
-    it(`tells them apart by their ${name}`, () => {
-      const first = minted(fieldOf(`One ${key}`));
-      const same = minted(fieldOf(`One ${key}`));
-      const other = minted(fieldOf(`Two ${key}`));
+    for (const [how, one, two] of [
+      ["withheld", `One ${key}`, `Two ${key}`],
+      ["sanitized", "Example/One", "Example/Two"],
+    ] as const) {
+      it(`tells them apart by their ${name}, ${how}`, () => {
+        const first = minted(fieldOf(one));
+        const same = minted(fieldOf(one));
+        const other = minted(fieldOf(two));
 
-      expect(other.candidate.quality).toEqual(first.candidate.quality);
-      expect(other.candidate.languages).toEqual(first.candidate.languages);
-      expect(other.candidate.releaseGroup).toEqual(first.candidate.releaseGroup);
+        expect(other.candidate.quality).toEqual(first.candidate.quality);
+        expect(other.candidate.languages).toEqual(first.candidate.languages);
+        expect(other.candidate.releaseGroup).toEqual(first.candidate.releaseGroup);
 
-      expect(same.fingerprint).toBe(first.fingerprint);
-      expect(staleFacts(first.retained, same.candidate)).toEqual([]);
-      expect(other.fingerprint).not.toBe(first.fingerprint);
-      expect(staleFacts(first.retained, other.candidate)).toEqual([name]);
-    });
+        expect(same.fingerprint).toBe(first.fingerprint);
+        expect(staleFacts(first.retained, same.candidate)).toEqual([]);
+        expect(other.fingerprint).not.toBe(first.fingerprint);
+        expect(staleFacts(first.retained, other.candidate)).toEqual([name]);
+      });
+    }
   }
 });

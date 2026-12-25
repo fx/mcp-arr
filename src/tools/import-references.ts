@@ -127,13 +127,25 @@ const candidateDetailSchema = z
      * Retained because the requirement is that a fingerprint cover every
      * selected mapping field, and these three are the ones no number stands
      * for. A candidate corrected to one quality and imported as another would
-     * be exactly the mismatch the fingerprint exists to catch.
+     * be exactly the mismatch the fingerprint exists to catch. Each is the
+     * application's own text, so none is ever shown.
      */
     selected: z
       .strictObject({
         quality: labelSchema.optional(),
         languages: z.array(labelSchema).optional(),
         releaseGroup: labelSchema.optional(),
+      })
+      .optional(),
+    /**
+     * What a refusal shows for those names. Left out of the fingerprint, the
+     * staleness check, and the read set: it is derived from the originals they
+     * cover and from literals of the scan.
+     */
+    shownNames: z
+      .strictObject({
+        quality: labelSchema.optional(),
+        languages: z.array(labelSchema).optional(),
       })
       .optional(),
     /**
@@ -185,6 +197,12 @@ const candidateDetailSchema = z
       // is what the later tasks of this change do before importing anything.
       error: "an import candidate must carry the record its own scan is re-read through",
     },
+  )
+  .refine(
+    ({ selected, shownNames }) =>
+      shownNames?.languages === undefined ||
+      shownNames.languages.length === selected?.languages?.length,
+    { error: "the shown languages do not line up with the retained ones" },
   );
 
 /**
@@ -266,9 +284,11 @@ function detailFor(candidate: ImportCandidate): Record<string, unknown> | undefi
     episodeIds: candidate.episodes === undefined ? undefined : episodeIds,
     fileIdentity: candidate.fileIdentity,
     // Read off the context rather than off the candidate, unlike the mapping
-    // identifiers above: a text the candidate shows may be withheld, and what
-    // is stored is compared later and named back to the instance.
+    // identifiers above: a text the candidate shows is sanitized and may be
+    // withheld, and what is stored is compared later and named back to the
+    // instance.
     selected: retainedSelection(candidate),
+    shownNames: context.shownNames,
     sizeBytes: candidate.sizeBytes,
     // The boolean the caller saw decides whether the identifier is stored at
     // all, so a candidate presented as a new import cannot be bound to a
@@ -329,11 +349,12 @@ function mappedId(
  * could never be recomputed, and the field would be decoration.
  *
  * The parts are listed in a fixed, code-authored order, and each is either a
- * value this server derived or an identifier the instance assigned — never
- * upstream free text, whose sanitization would otherwise decide whether two
- * scans of the same file fingerprint alike. The file identity is already a
- * digest of the path, so including it makes a file swapped underneath a
- * validated candidate detectable without either digest disclosing the path.
+ * value this server derived, an identifier the instance assigned, or a label
+ * of the selected mapping exactly as the instance reported it — never sanitized
+ * text, which would let two different labels fingerprint alike. The file
+ * identity is already a digest of the path, so including it makes a file
+ * swapped underneath a validated candidate detectable without either digest
+ * disclosing the path.
  *
  * The application is not among the parts because it is not the detail's to
  * carry: a reference is bound to exactly one application by the store, and that
@@ -569,6 +590,7 @@ function contextFrom(
     importable: detail.importable,
     queueMediaId: detail.queueMediaId,
     selected: detail.selected,
+    shownNames: detail.shownNames,
     albumId: detail.albumId,
     releaseId: detail.releaseId,
     trackIds: detail.trackIds,
