@@ -59,6 +59,7 @@ Related behavior:
 - The `arr` toolset MUST expose `arr_capabilities`, `arr_library_query`, `arr_activity_query`, `arr_release_search`, `arr_import_inspect`, `arr_config_observe`, `arr_job_get`, `arr_search_start`, `arr_release_grab`, `arr_queue_resolve`, `arr_activity_change`, `arr_import_execute`, `arr_library_change`, and `arr_job_cancel`.
 - Each tool MUST publish a closed input schema and a declared output schema.
 - Tool inputs MUST reject unknown properties.
+- The refusal of a top-level argument that only another form of the same tool takes MUST say so, MUST name the discriminator values that take it where those identify the form, MUST say to leave the argument out otherwise, and MUST NOT repeat any argument's value.
 - Domain variants MUST use typed discriminated unions rather than arbitrary operation names or argument objects.
 - A published input schema MUST be an object schema that describes every argument the tool accepts, and a tool that accepts arguments MUST NOT publish a schema declaring none.
 - Domain variants MUST be discoverable from the published input schema without invoking the tool: the discriminator MUST publish the complete set of accepted values, every variant's arguments MUST appear as properties of that object schema, and each variant's required and optional arguments — including any value set narrower than the published property allows — MUST be described in documentation generated from the same union that validates the input, so the description cannot drift from what is accepted. A published schema MUST NOT rely on a root-level `anyOf`, `oneOf`, or `allOf`, which hosts drop.
@@ -74,6 +75,12 @@ This parity is about the argument schema only. Cross-property correlations discl
 - **GIVEN** a caller supplies an input variant not declared by a tool schema
 - **WHEN** the tool is invoked
 - **THEN** validation fails before any upstream request is sent
+
+#### Scenario: Supply an argument that belongs to another intent
+
+- **GIVEN** a caller asks `arr_library_change` for `edit_media` and also supplies `application`, which only `add_media` takes
+- **WHEN** the tool is invoked
+- **THEN** the call is refused before any upstream request is sent, and the message says that only `intent=add_media` takes `application` and to leave it out otherwise, without repeating the value supplied
 
 #### Scenario: Discover a tool's variants without calling it
 

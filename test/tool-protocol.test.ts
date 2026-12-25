@@ -16,6 +16,7 @@ import {
   createTestToolContext,
   jsonResponse,
   loadStatusFixtures,
+  sampleReferences,
   sampleToolInputs,
   testApiKeys,
 } from "./support/tool-context.js";
@@ -227,6 +228,40 @@ describe("tool protocol surface", () => {
     })) as CallToolResult;
     expect(undeclaredVariant.isError).toBe(true);
 
+    expect(requested).toEqual([]);
+  });
+
+  it("rejects an argument only another intent takes, says which, and sends nothing", async () => {
+    const requested: string[] = [];
+    const client = await connect(
+      createTestToolContext({
+        environment: allApplicationsEnvironment,
+        fetch: async (url) => {
+          requested.push(url);
+          return jsonResponse(fixtureBody(applicationForUrl(url)));
+        },
+      }),
+    );
+
+    const { tools } = await client.listTools();
+    expect(tools.find((tool) => tool.name === "arr_library_change")?.description).toContain(
+      "Only add_media takes application; the other intents take it from the references they are given.",
+    );
+
+    const result = (await client.callTool({
+      name: "arr_library_change",
+      arguments: {
+        intent: "edit_media",
+        mode: "apply",
+        items: [sampleReferences.media],
+        changes: { monitored: true },
+        application: "radarr",
+      },
+    })) as CallToolResult;
+    expect(result.isError).toBe(true);
+    expect(result.content?.map((part) => (part.type === "text" ? part.text : "")).join()).toContain(
+      'Only intent=add_media takes "application" at the top level; leave it out there otherwise.',
+    );
     expect(requested).toEqual([]);
   });
 

@@ -687,6 +687,25 @@ describe("published kinds", () => {
     }
   });
 
+  it("say which form takes a misplaced option, after the id message if there is one", () => {
+    const messages = (schema: z.ZodType, input: unknown) =>
+      schema.safeParse(input).error?.issues.map((issue) => issue.message);
+
+    // Both series forms name the same kind, so the kind does not tell them apart.
+    expect(messages(searchAgainInputSchema, { kind: "series", id: 1, episode: 3 })).toEqual([
+      'Unrecognized key: "episode". Only another form takes "episode" at the top level; leave it out there otherwise.',
+    ]);
+
+    const episodes =
+      'Unrecognized key: "episodes". Only kind=series takes "episodes" at the top level; leave it out there otherwise.';
+    const request = { kind: "movie", id: 1, episodes: "future" };
+    expect(messages(addInputSchema, request)).toEqual([episodes]);
+    expect(messages(addInputSchema, { ...request, id: "bad" })).toEqual([
+      "kind=movie needs id (digits, no leading zero)",
+      episodes,
+    ]);
+  });
+
   it("use an example id that fits its kind's strict form", () => {
     for (const kind of titleKinds) {
       const { schema, input } = kindProfiles[kind].identity;
