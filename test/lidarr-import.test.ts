@@ -1372,6 +1372,7 @@ function mediaContext(target: Stub) {
     clock: state.clock,
     titleLocks: state.titleLocks,
     claims: state.downloadClaims,
+    downloadWrites: state.downloadWrites,
   };
 }
 

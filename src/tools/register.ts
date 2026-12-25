@@ -195,6 +195,7 @@ export function registerTools(
       registry: context.registry,
       defaults: toolsets.media ?? noMediaDefaults,
       claims: context.state.downloadClaims,
+      downloadWrites: context.state.downloadWrites,
       titleLocks: context.state.titleLocks,
       clock: context.state.clock,
     };

@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { downloadIdentity } from "../src/adapters/activity/parse.js";
+import { defaultScanLimit } from "../src/adapters/library/paging.js";
+import type { FetchLike } from "../src/http/client.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
@@ -11,6 +14,9 @@ import {
 } from "../src/tools/queue-resolve.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { activityFixture } from "./support/activity.js";
+import { instanceEnvironment, startFixtureInstance } from "./support/instance-server.js";
+import { callMediaTool, createMediaContext } from "./support/media.js";
+import { createActivityInstances } from "./support/media-activity.js";
 import {
   allApplicationsEnvironment,
   createTestToolContext,
@@ -53,7 +59,14 @@ interface QueueRow extends Record<string, unknown> {
   status: string;
 }
 
+/** Where each application keeps one title's history, and the version its fixtures record. */
+const applicationFacts = {
+  sonarr: { appName: "Sonarr", version: "4.0.19.2979", historyRoute: "history/series" },
+  radarr: { appName: "Radarr", version: "6.3.0.10514", historyRoute: "history/movie" },
+} as const;
+
 interface Instance {
+  readonly application: keyof typeof applicationFacts;
   readonly fetch: (input: string, init: RequestInit) => Promise<Response>;
   readonly requests: { method: string; route: string; query: URLSearchParams }[];
   rows: QueueRow[];
@@ -69,39 +82,54 @@ interface Instance {
   deleteBehavior: "accept" | "lose" | "lose_after_applying" | "refuse";
   /** Ids whose delete applies and then loses its answer, whatever the mode. */
   loseFor: Set<number>;
+  /** Ids whose delete is accepted even under `lose`. */
+  acceptFor: Set<number>;
   /** Ids whose delete is refused, whatever the mode. */
   refuseFor: Set<number>;
   /** The version this instance reports, so a plan can be aged by an upgrade. */
   version: string;
   unreachable: boolean;
+  /** Answers a scoped queue read made after a write, from the recorded answer's rows still queued. */
+  detailsAfterWrite?: (recorded: readonly QueueRow[]) => unknown;
+  /** What else changes on the instance when a write is lost under `lose`. */
+  onLoss?: () => void;
+  /** Which history read, before or after a write, fails. */
+  historyFails?: "before_write" | "after_write";
 }
 
 /**
- * A Sonarr whose queue this test can change.
+ * A Sonarr, or a Radarr, whose queue this test can change.
  *
  * The rows start as the recorded, version-labelled queue fixture, so what the
  * readers parse is a real payload rather than a hand-written one; only the
  * mutations below alter it. Writes are applied to its own copy, so a test can
  * assert both what was sent and what a later read would see.
  */
-async function createInstance(): Promise<Instance> {
-  const fixture = await activityFixture<{ records: QueueRow[] }>("sonarr", "queue");
+async function createInstance(application: Instance["application"] = "sonarr"): Promise<Instance> {
+  const { appName, version, historyRoute } = applicationFacts[application];
+  const fixture = await activityFixture<{ records: QueueRow[] }>(application, "queue");
+  const details = await activityFixture<QueueRow[]>(application, "queue/details");
+  const marked = (record: QueueRow): QueueRow => ({
+    ...record,
+    title: `${String(record.title)} ${canary}`,
+    // A pending release is recorded without a download id, and keeps none.
+    ...(record.downloadId === undefined ? {} : { downloadId: canary }),
+    outputPath: `/downloads/${canary}/payload`,
+    errorMessage: `stalled at /downloads/${canary}`,
+  });
+  const written = () => instance.requests.some((request) => request.method !== "GET");
   const instance: Instance = {
+    application,
     requests: [],
-    rows: fixture.records.map((record) => ({
-      ...record,
-      title: `${String(record.title)} ${canary}`,
-      downloadId: canary,
-      outputPath: `/downloads/${canary}/payload`,
-      errorMessage: `stalled at /downloads/${canary}`,
-    })),
+    rows: fixture.records.map(marked),
     blocklist: [],
     history: [],
     commands: [],
     deleteBehavior: "accept",
     loseFor: new Set<number>(),
+    acceptFor: new Set<number>(),
     refuseFor: new Set<number>(),
-    version: "4.0.19.2979",
+    version,
     unreachable: false,
     fetch: async (input, init) => {
       const url = new URL(input);
@@ -114,7 +142,7 @@ async function createInstance(): Promise<Instance> {
       if (instance.unreachable) {
         throw new Error("connection refused");
       }
-      if ((init.headers as Record<string, string>)["X-Api-Key"] !== testApiKeys.sonarr) {
+      if ((init.headers as Record<string, string>)["X-Api-Key"] !== testApiKeys[application]) {
         return jsonResponse({ message: "unauthorized" }, 401);
       }
 
@@ -130,7 +158,8 @@ async function createInstance(): Promise<Instance> {
           instance.rows = instance.rows.filter((row) => row.id !== id);
           throw new Error("socket hang up");
         }
-        if (instance.deleteBehavior === "lose") {
+        if (instance.deleteBehavior === "lose" && !instance.acceptFor.has(id)) {
+          instance.onLoss?.();
           throw new Error("socket hang up");
         }
         if (instance.deleteBehavior === "lose_after_applying") {
@@ -143,7 +172,7 @@ async function createInstance(): Promise<Instance> {
 
       switch (route) {
         case "system/status":
-          return jsonResponse({ appName: "Sonarr", version: instance.version });
+          return jsonResponse({ appName, version: instance.version });
         case "queue":
           return jsonResponse({
             page: 1,
@@ -152,6 +181,10 @@ async function createInstance(): Promise<Instance> {
             records: instance.rows,
           });
         case "queue/details":
+          if (instance.detailsAfterWrite !== undefined && written()) {
+            const queued = details.filter(({ id }) => instance.rows.some((row) => row.id === id));
+            return jsonResponse(instance.detailsAfterWrite(queued.map(marked)));
+          }
           return jsonResponse(instance.rows);
         case "blocklist":
           return jsonResponse({
@@ -160,7 +193,10 @@ async function createInstance(): Promise<Instance> {
             totalRecords: instance.blocklist.length,
             records: instance.blocklist,
           });
-        case "history/series":
+        case historyRoute:
+          if (instance.historyFails === (written() ? "after_write" : "before_write")) {
+            return jsonResponse({ message: "busy" }, 500);
+          }
           return jsonResponse(instance.history);
         case "command":
           return jsonResponse(instance.commands);
@@ -176,8 +212,8 @@ let instance: Instance;
 let state: WorkflowState;
 let context: ToolContext;
 
-beforeEach(async () => {
-  instance = await createInstance();
+async function start(application?: Instance["application"]): Promise<void> {
+  instance = await createInstance(application);
   state = createWorkflowState();
   context = createTestToolContext({
     environment: { ...allApplicationsEnvironment },
@@ -185,7 +221,9 @@ beforeEach(async () => {
     state,
     operations,
   });
-});
+}
+
+beforeEach(() => start());
 
 async function run(definition: ToolDefinition, args: unknown): Promise<ToolResult<unknown>> {
   const parsed = definition.inputSchema.safeParse(args);
@@ -202,7 +240,7 @@ async function queueReferences(): Promise<readonly string[]> {
   const result = await run(queryTool, {
     view: "queue",
     detail: "summary",
-    applications: ["sonarr"],
+    applications: [instance.application],
   });
   const outcome = result.applications[0];
   if (outcome?.status !== "ok" || outcome.data === undefined) {
@@ -235,7 +273,15 @@ function deletes(): { route: string; query: URLSearchParams }[] {
   return instance.requests.filter((request) => request.method === "DELETE");
 }
 
-// 502 is the blocked import in the recorded fixture, and 503 the pending release.
+/** Has a scoped queue read after a write find one recorded row changed. */
+function changeRowAfterWrite(id: number, fields: Record<string, unknown>): void {
+  instance.detailsAfterWrite = (recorded) =>
+    recorded.map((row) => (row.id === id ? { ...row, ...fields } : row));
+}
+
+// 501 is still downloading in the recorded fixture, 502 is the blocked import, and 503 the pending
+// release.
+const downloading = 501;
 const blockedImport = 502;
 const pendingRelease = 503;
 /** The fixture's other tracked row: warning status, import pending. */
@@ -593,6 +639,48 @@ describe("queue resolution apply mode", () => {
     expect(result.mutation?.receipt?.state).toBe("succeeded");
   });
 
+  const changed = (fields: Record<string, unknown>) => () =>
+    changeRowAfterWrite(blockedImport, fields);
+
+  it.each([
+    [
+      "holds the row past the scan bound",
+      () => {
+        instance.detailsAfterWrite = (recorded) => [
+          ...Array.from({ length: defaultScanLimit }, (_unused, index) => ({
+            ...recorded[0],
+            id: 10_000 + index,
+          })),
+          ...recorded,
+        ];
+      },
+    ],
+    ["does not say which row it is", changed({ id: undefined })],
+    ["gives the row a null id", changed({ id: null })],
+    ["gives the row a zero id", changed({ id: 0 })],
+    [
+      "fails",
+      () => {
+        instance.detailsAfterWrite = () => {
+          throw new Error("connection refused");
+        };
+      },
+    ],
+  ])("leaves a lost answer unknown when the queue read after it %s", async (_case, prepare) => {
+    const reference = await referenceFor(blockedImport);
+    instance.deleteBehavior = "lose";
+    prepare();
+
+    const result = await run(resolveTool, {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [reference],
+    });
+
+    expect(outcomeOf(result).items?.[0]?.status).toBe("error");
+    expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+  });
+
   it("settles as outcome-unknown when the answer is lost", async () => {
     const reference = await referenceFor(blockedImport);
     instance.deleteBehavior = "lose";
@@ -668,6 +756,20 @@ describe("queue resolution apply mode", () => {
     expect(posted[0]?.route).toBe(`queue/grab/${String(pendingRelease)}`);
   });
 
+  it("settles a forced grab whose answer was lost once its row has left the queue", async () => {
+    const reference = await referenceFor(pendingRelease);
+    instance.deleteBehavior = "lose_after_applying";
+
+    const result = await run(resolveTool, {
+      intent: "force_pending_grab",
+      mode: "apply",
+      items: [reference],
+    });
+
+    expect(outcomeOf(result).items?.[0]?.status).toBe("ok");
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
+  });
+
   it("reports an unavailable application without sending anything", async () => {
     const reference = await referenceFor(blockedImport);
     instance.unreachable = true;
@@ -681,6 +783,423 @@ describe("queue resolution apply mode", () => {
     expect(outcomeOf(result).status).toBe("unavailable");
     expect(outcomeOf(result).error?.code).toBe("unavailable_application");
     expect(deletes()).toHaveLength(0);
+  });
+});
+
+describe("a lost answer whose row is still queued in another state", async () => {
+  const [recordedEvent] = await activityFixture<Record<string, unknown>[]>(
+    "sonarr",
+    applicationFacts.sonarr.historyRoute,
+  );
+  const ignore = { intent: "ignore_tracking" };
+  const blocklist = { intent: "blocklist_and_remove", replacementSearch: "suppress" };
+  const remove = { intent: "remove_from_client_and_delete_data" };
+  const grab = { intent: "force_pending_grab" };
+  /** The recorded history event, as another one of the queued download. */
+  const event = (id: number, eventType: string, fields: Record<string, unknown> = {}) => ({
+    ...recordedEvent,
+    id,
+    eventType,
+    downloadId: canary,
+    ...fields,
+  });
+
+  /** Applies with the answer lost, the row moved on, and the history as given on either side. */
+  async function settle(
+    args: Record<string, unknown>,
+    before: Record<string, unknown>[],
+    after: Record<string, unknown>[],
+  ) {
+    const id = args === grab ? pendingRelease : blockedImport;
+    const reference = await referenceFor(id);
+    const row = instance.rows.find((candidate) => candidate.id === id) as QueueRow;
+    const { seriesId, downloadId } = row;
+    const ofSeries = (record: Record<string, unknown>) => ({ ...record, seriesId });
+    instance.history = before.map(ofSeries);
+    instance.deleteBehavior = "lose";
+    instance.onLoss = () => {
+      changeRowAfterWrite(id, {
+        status: "warning",
+        trackedDownloadState: "importing",
+        downloadId,
+      });
+      instance.history = after.map(ofSeries);
+    };
+    const result = await run(resolveTool, { ...args, mode: "apply", items: [reference] });
+    // Whatever the history answers, the write itself is sent once.
+    expect(instance.requests.filter((request) => request.method !== "GET")).toHaveLength(1);
+    return result.mutation?.receipt?.state;
+  }
+
+  const confirming = [
+    [ignore, "downloadIgnored"],
+    [blocklist, "downloadFailed"],
+  ] as const;
+
+  it.each(confirming)("settles %j from its own new %s event", async (args, type) => {
+    const old = event(9000, type);
+
+    await expect(settle(args, [old], [event(9001, type), old])).resolves.toBe("succeeded");
+  });
+
+  it.each(confirming)("does not settle %j from an old %s event", async (args, type) => {
+    const old = event(9000, type);
+
+    await expect(settle(args, [old], [old])).resolves.toBe("outcome_unknown");
+  });
+
+  it.each([
+    ["no download", undefined],
+    ["a download", canary],
+  ])(
+    "does not settle a forced grab whose row names %s from a new grabbed event",
+    async (_case, downloadId) => {
+      const row = instance.rows.find((candidate) => candidate.id === pendingRelease) as QueueRow;
+      expect(row.downloadId).toBeUndefined();
+      row.downloadId = downloadId;
+
+      await expect(settle(grab, [], [event(9001, "grabbed")])).resolves.toBe("outcome_unknown");
+      // No event could confirm it, so the history is not asked for one.
+      expect(instance.requests.some(({ route }) => route.startsWith("history"))).toBe(false);
+    },
+  );
+
+  it.each([
+    ["a missing event type", { eventType: undefined }],
+    ["a null event type", { eventType: null }],
+    ["a missing download id", { downloadId: undefined }],
+    ["a null download id", { downloadId: null }],
+  ])("does not settle from an old event that had %s", async (_case, fields) => {
+    const old = event(9000, "downloadIgnored");
+
+    await expect(settle(ignore, [{ ...old, ...fields }], [old])).resolves.toBe("outcome_unknown");
+  });
+
+  describe.each([
+    ["quality", { quality: "WEB-1080p" }],
+    ["data", { data: "none" }],
+    ["date", { date: 0 }],
+    ["episode id", { episodeId: 1.5 }],
+  ])("beside an unrelated record whose %s is malformed", (_case, fields) => {
+    const unrelated = event(8000, "grabbed", { downloadId: "another-download", ...fields });
+    const own = event(9001, "downloadIgnored");
+
+    it.each([
+      ["before the write", [unrelated], [own]],
+      ["after the write", [], [own, unrelated]],
+      ["on both sides", [unrelated], [own, unrelated]],
+    ])("settles from a new event, %s", async (_when, before, after) => {
+      await expect(settle(ignore, before, after)).resolves.toBe("succeeded");
+    });
+  });
+
+  describe.each([
+    ["sonarr", 501, { seriesId: "12" }],
+    ["radarr", 601, { movieId: "8" }],
+  ] as const)("over the recorded history of %s", (application, rowId, query) => {
+    const { historyRoute } = applicationFacts[application];
+
+    it.each([
+      ["settles from a new event", [], [{ id: 9999 }], "succeeded"],
+      ["stays unknown with an old event only", [{ id: 9999 }], [{ id: 9999 }], "outcome_unknown"],
+      [
+        "stays unknown with a new event of another download only",
+        [],
+        [{ id: 9999, downloadId: "another-download" }],
+        "outcome_unknown",
+      ],
+    ])("%s", async (_case, before, after, expected) => {
+      await start(application);
+      const recorded = await activityFixture<Record<string, unknown>[]>(application, historyRoute);
+      const withEvents = (events: readonly Record<string, unknown>[]) => [
+        ...events.map((fields) => ({
+          ...recorded[0],
+          eventType: "downloadIgnored",
+          downloadId: canary,
+          ...fields,
+        })),
+        ...recorded,
+      ];
+      const reference = await referenceFor(rowId);
+      instance.history = withEvents(before);
+      instance.deleteBehavior = "lose";
+      instance.onLoss = () => {
+        changeRowAfterWrite(rowId, { trackedDownloadState: "importing" });
+        instance.history = withEvents(after);
+      };
+
+      const result = await run(resolveTool, { ...ignore, mode: "apply", items: [reference] });
+
+      expect(result.mutation?.receipt?.state).toBe(expected);
+      expect(outcomeOf(result).items?.[0]?.status).toBe(expected === "succeeded" ? "ok" : "error");
+      // Read once before the write and once after it.
+      expect(
+        instance.requests
+          .filter((request) => request.route.startsWith("history"))
+          .map((request) => [request.route, Object.fromEntries(request.query)]),
+      ).toEqual([
+        [historyRoute, query],
+        [historyRoute, query],
+      ]);
+    });
+  });
+
+  it("knows an old event however far down the history it was", async () => {
+    const newer = Array.from({ length: 60 }, (_unused, index) =>
+      event(index + 1, "grabbed", { downloadId: "another-download" }),
+    );
+    const old = event(9000, "downloadIgnored");
+
+    await expect(settle(ignore, [...newer, old], [old])).resolves.toBe("outcome_unknown");
+  });
+
+  it.each([
+    [remove, "downloadFailed"],
+    [remove, "downloadIgnored"],
+    [blocklist, "downloadIgnored"],
+  ])("does not settle %j from a new %s event", async (args, type) => {
+    await expect(settle(args, [], [event(9001, type)])).resolves.toBe("outcome_unknown");
+  });
+
+  it.each([
+    ["a missing download id", { downloadId: undefined }],
+    ["a null download id", { downloadId: null }],
+    ["a missing event type", { eventType: undefined }],
+    ["a null event type", { eventType: null }],
+  ])("does not settle from a new event with %s", async (_case, fields) => {
+    await expect(settle(ignore, [], [event(9001, "downloadIgnored", fields)])).resolves.toBe(
+      "outcome_unknown",
+    );
+  });
+
+  it.each([
+    ["before", undefined],
+    ["before", null],
+    ["before", 0],
+    ["after", undefined],
+    ["after", null],
+    ["after", 0],
+  ])("does not settle from an event whose id %s the write was %s", async (when, id) => {
+    const readable = event(9001, "downloadIgnored");
+    const unreadable = { ...readable, id };
+
+    await expect(
+      when === "before"
+        ? settle(ignore, [unreadable], [readable])
+        : settle(ignore, [], [unreadable]),
+    ).resolves.toBe("outcome_unknown");
+  });
+
+  it.each(["before_write", "after_write"] as const)(
+    "sends the write and stays unknown when the history read %s fails",
+    async (failing) => {
+      instance.historyFails = failing;
+
+      await expect(settle(ignore, [], [event(9001, "downloadIgnored")])).resolves.toBe(
+        "outcome_unknown",
+      );
+    },
+  );
+
+  it.each([
+    ["the same download", canary, "outcome_unknown"],
+    ["a download it does not name", undefined, "outcome_unknown"],
+    ["a download it names as null", null, "outcome_unknown"],
+    ["another download", "another-download", "succeeded"],
+  ])("settles a row after one of %s in the same call", async (_case, downloadId, expected) => {
+    const first = instance.rows.find((row) => row.id === blockedImport) as QueueRow;
+    first.downloadId = downloadId;
+    const items = [await referenceFor(blockedImport), await referenceFor(downloading)];
+    instance.acceptFor.add(blockedImport);
+    instance.deleteBehavior = "lose";
+    instance.onLoss = () => {
+      changeRowAfterWrite(downloading, { trackedDownloadState: "importing" });
+      // Where both rows can be of one download, this can be the first request's event.
+      instance.history = [event(9001, "downloadIgnored")];
+    };
+
+    const result = await run(resolveTool, { ...ignore, mode: "apply", items });
+
+    expect(outcomeOf(result).items?.[0]?.status).toBe("ok");
+    expect(outcomeOf(result).items?.[1]?.status).toBe(expected === "succeeded" ? "ok" : "error");
+    expect(result.mutation?.receipt?.state).toBe(expected);
+  });
+
+  it.each([
+    ["the same download", canary, "error"],
+    ["another download", "another-download", "ok"],
+  ])("settles a row after a repeated receipt for %s", async (_case, downloadId, expected) => {
+    const first = instance.rows.find((row) => row.id === blockedImport) as QueueRow;
+    first.downloadId = downloadId;
+    const items = [await referenceFor(blockedImport), await referenceFor(downloading)];
+    instance.deleteBehavior = "lose";
+    await run(resolveTool, { ...ignore, mode: "apply", items: items.slice(0, 1) });
+    instance.onLoss = () => {
+      changeRowAfterWrite(downloading, { trackedDownloadState: "importing" });
+      // Where both rows are of one download, this can be the earlier request's event.
+      instance.history = [event(9001, "downloadIgnored")];
+    };
+
+    const result = await run(resolveTool, { ...ignore, mode: "apply", items });
+
+    expect(outcomeOf(result).items?.map((item) => item.status)).toEqual(["error", expected]);
+    // One request each: the repeated row is not sent again.
+    expect(instance.requests.filter((request) => request.method !== "GET")).toHaveLength(2);
+
+    const alone = await run(resolveTool, { ...ignore, mode: "apply", items: items.slice(1) });
+    expect(alone.mutation?.receipt?.state).toBe(
+      expected === "ok" ? "succeeded" : "outcome_unknown",
+    );
+  });
+
+  /** Applies rows in one call, the last request's answer lost and its row moved on. */
+  async function loseLast(items: readonly string[]) {
+    instance.deleteBehavior = "lose";
+    instance.onLoss = () => {
+      changeRowAfterWrite(downloading, { trackedDownloadState: "importing" });
+      instance.history = [event(9001, "downloadIgnored")];
+    };
+    return await run(resolveTool, { ...ignore, mode: "apply", items });
+  }
+
+  it.each([
+    ["the same download", canary, "outcome_unknown"],
+    ["another download", "another-download", "succeeded"],
+  ])("settles a row after an earlier call's lost write to %s", async (_case, id, expected) => {
+    (instance.rows.find((row) => row.id === blockedImport) as QueueRow).downloadId = id;
+    const [first, second] = [await referenceFor(blockedImport), await referenceFor(downloading)];
+    instance.deleteBehavior = "lose";
+    await run(resolveTool, { ...ignore, mode: "apply", items: [first] });
+
+    const result = await loseLast([second]);
+
+    expect(result.mutation?.receipt?.state).toBe(expected);
+  });
+
+  it("does not settle a row before a repeated receipt for the same download", async () => {
+    const [first, second] = [await referenceFor(blockedImport), await referenceFor(downloading)];
+    instance.deleteBehavior = "lose";
+    await run(resolveTool, { ...ignore, mode: "apply", items: [first] });
+
+    const result = await loseLast([second, first]);
+
+    expect(outcomeOf(result).items?.map((item) => item.status)).toEqual(["error", "error"]);
+    expect(deletes()).toHaveLength(2);
+  });
+
+  it("settles a row after one of the same download the instance refused", async () => {
+    const items = [await referenceFor(blockedImport), await referenceFor(downloading)];
+    instance.refuseFor.add(blockedImport);
+
+    const result = await loseLast(items);
+
+    expect(outcomeOf(result).items?.map((item) => item.status)).toEqual(["error", "ok"]);
+  });
+
+  it("does not settle a row whose download is sent another write before it is settled", async () => {
+    const reference = await referenceFor(blockedImport);
+    instance.deleteBehavior = "lose";
+    instance.onLoss = () => {
+      changeRowAfterWrite(blockedImport, { trackedDownloadState: "importing" });
+      instance.history = [event(9001, "downloadIgnored")];
+      state.downloadWrites.record({
+        application: "sonarr",
+        downloadIdentity: downloadIdentity(canary),
+      });
+    };
+
+    const result = await run(resolveTool, { ...ignore, mode: "apply", items: [reference] });
+
+    expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+  });
+
+  /** The given instance, or one that refuses every write. */
+  const writable =
+    (fetchFrom: FetchLike, refuses: boolean): FetchLike =>
+    async (input, init) =>
+      refuses && (init?.method ?? "GET") !== "GET"
+        ? jsonResponse({ message: "rejected" }, 400)
+        : await fetchFrom(input, init);
+
+  /** Marks the recorded grab of one download failed, and answers that download's id. */
+  async function markFailed(refused: boolean): Promise<string> {
+    const sonarr = await startFixtureInstance("sonarr");
+    try {
+      const other = createTestToolContext({
+        environment: instanceEnvironment([sonarr]),
+        fetch: writable(fetch, refused),
+        state,
+      });
+      const query = queryTool.inputSchema.parse({ view: "history", applications: ["sonarr"] });
+      const { data } = outcomeOf(await queryTool.handle(other, query));
+      const [grab] = (data as { items: readonly { reference: string }[] }).items;
+      const changeTool = findToolDefinition("arr_activity_change") as ToolDefinition;
+      const args = changeTool.inputSchema.parse({
+        intent: "mark_history_failed",
+        mode: "apply",
+        records: [grab?.reference],
+      });
+      await changeTool.handle(other, args);
+      expect(sonarr.failedHistory).toEqual(refused ? [] : [9001]);
+    } finally {
+      await sonarr.close();
+    }
+    const { records } = await activityFixture<{ records: Record<string, unknown>[] }>(
+      "sonarr",
+      "history",
+    );
+    return records.find((record) => record.id === 9001)?.downloadId as string;
+  }
+
+  /** Replaces one recorded download through the other toolset, and answers its id. */
+  async function replaceByMediaFix(refused: boolean): Promise<string> {
+    const instances = await createActivityInstances();
+    const sonarr = instances.state("sonarr");
+    sonarr.queue = sonarr.queue
+      .filter((row) => row.id === blockedImport)
+      .map((row) => ({ ...row, status: "failed", trackedDownloadState: "failed" }));
+    const media = createMediaContext(
+      { fetch: writable(instances.fetch, refused) },
+      undefined,
+      undefined,
+      {
+        claims: state.downloadClaims,
+        downloadWrites: state.downloadWrites,
+        clock: state.clock,
+      },
+    );
+    const id = sonarr.queue[0]?.downloadId as string;
+    await callMediaTool("media_fix", media, { kind: "series", id: 100_001 });
+    expect(instances.mutations().map(({ method, route }) => `${method} ${route}`)).toEqual(
+      refused ? [] : [`DELETE queue/${String(blockedImport)}`],
+    );
+    return id;
+  }
+
+  it.each([
+    ["a mark-failed", markFailed, false, "outcome_unknown"],
+    ["a refused mark-failed", markFailed, true, "succeeded"],
+    ["a media fix", replaceByMediaFix, false, "outcome_unknown"],
+    ["a refused media fix", replaceByMediaFix, true, "succeeded"],
+  ])("settles a row after %s of its download", async (_case, sendElsewhere, refused, expected) => {
+    const downloadId = await sendElsewhere(refused);
+    const row = instance.rows.find((candidate) => candidate.id === blockedImport) as QueueRow;
+    row.downloadId = downloadId;
+
+    await expect(
+      settle(blocklist, [], [event(9500, "downloadFailed", { downloadId })]),
+    ).resolves.toBe(expected);
+  });
+
+  it("does not report a failed history read where the write is answered", async () => {
+    const reference = await referenceFor(blockedImport);
+    instance.historyFails = "before_write";
+
+    const result = await run(resolveTool, { ...ignore, mode: "apply", items: [reference] });
+
+    expect(outcomeOf(result).status).toBe("ok");
+    expect(result.errors).toEqual([]);
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
   });
 });
 
@@ -842,6 +1361,31 @@ describe("queue resolution reconciliation", () => {
 
     expect(reconciled.status).toBe("reconciled");
     expect(reconciled.status === "reconciled" && reconciled.record.state).toBe("succeeded");
+  });
+
+  it("stays indeterminate when the download was sent another write since", async () => {
+    const [recorded] = await activityFixture<Record<string, unknown>[]>("sonarr", "history/series");
+    const lost = await lostApply();
+    changeRowAfterWrite(blockedImport, { trackedDownloadState: "importing" });
+    instance.history = [
+      { ...recorded, id: 9500, eventType: "downloadIgnored", downloadId: canary },
+    ];
+    state.downloadWrites.record({
+      application: "sonarr",
+      downloadIdentity: downloadIdentity(canary),
+    });
+
+    const reconciled = await state.applies.reconcile(
+      lost.receipt,
+      createQueueReconciliationReader({
+        client: context.registry.adapter("sonarr")?.client as never,
+        application: "sonarr",
+        intent: "ignore_tracking",
+        targets: reconciliationTargetsFor(lost.validated),
+      }),
+    );
+
+    expect(reconciled.status).toBe("indeterminate");
   });
 
   it("answers a repeat of a reconciled receipt as the success it established", async () => {

@@ -159,6 +159,63 @@ describe("media_remove", () => {
     expect(content).toMatchObject({ outcome: "removed", files_deleted: false });
   });
 
+  it.each(
+    (
+      [
+        ["movie", 200_001, "radarr", 8, "tmdbId"],
+        ["series", 100_001, "sonarr", 12, "tvdbId"],
+      ] as const
+    ).flatMap(([kind, id, application, recordId, metadataField]) =>
+      (
+        [
+          { [metadataField]: undefined },
+          { [metadataField]: null },
+          { [metadataField]: 0 },
+          { id: undefined },
+          { id: null },
+          { id: 0 },
+          { id: 0, [metadataField]: undefined },
+          { id: 0, [metadataField]: null },
+          { id: 0, [metadataField]: 0 },
+          { id: 0, [metadataField]: 299_999 },
+        ] as const
+      ).map((fields) => [kind, id, application, recordId, fields] as const),
+    ),
+  )(
+    "does not confirm a lost removal of a %s still listed (%i, %s record %i, %o)",
+    async (kind, id, application, recordId, fields) => {
+      instances.intercept((request) => {
+        if (request.method === "DELETE") {
+          const record = instances.state(application).titles.find((title) => title.id === recordId);
+          Object.assign(record as object, fields);
+          throw new TypeError("fetch failed");
+        }
+        return undefined;
+      });
+
+      const { content } = await remove({ kind, id });
+
+      expect(content.outcome).toBeUndefined();
+      expect(content.errors.map((error) => error.code)).toEqual(["unavailable_application"]);
+    },
+  );
+
+  it("does not confirm a lost removal when reading the library again fails", async () => {
+    let lost = false;
+    instances.intercept((request) => {
+      if (request.method === "DELETE") {
+        lost = true;
+        throw new TypeError("fetch failed");
+      }
+      return lost ? new Response("{}", { status: 500 }) : undefined;
+    });
+
+    const { content } = await remove({ kind: "movie", id: 200_001 });
+
+    expect(content.outcome).toBeUndefined();
+    expect(content.errors.map((error) => error.code)).toEqual(["unavailable_application"]);
+  });
+
   it("fails a delete the instance refused, or whose effect it cannot confirm", async () => {
     instances.intercept((request) =>
       request.method === "DELETE" ? new Response(JSON.stringify([]), { status: 400 }) : undefined,

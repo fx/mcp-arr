@@ -32,7 +32,12 @@ import { queryDigest } from "../adapters/library/paging.js";
 import type { ApplicationId } from "../applications.js";
 import type { PreconditionRead } from "../state/plans.js";
 import { type ReferenceEntry, referenceLifetimes } from "../state/references.js";
-import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
+import {
+  createToolError,
+  type ToolError,
+  toolErrorForReferenceFailure,
+  toolErrorProvesNoEffect,
+} from "./errors.js";
 import { projectJob } from "./jobs.js";
 import { type Resolved, resolveUpstreamId, resolveUpstreamIds } from "./library.js";
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
@@ -621,6 +626,10 @@ function plannedRelease(application: ApplicationId, release: SelectedRelease) {
   };
 }
 
+/** The hints of the codes a lost answer carries say to retry, which could grab the release twice. */
+const lostGrabRemediation =
+  "Check the application's history and the download client for this release before grabbing it again.";
+
 /**
  * Grabs releases a previous search returned.
  *
@@ -629,7 +638,8 @@ function plannedRelease(application: ApplicationId, release: SelectedRelease) {
  * produce, since a mode is required — is refused rather than quietly treated as
  * one of the two. Each selected release is then grabbed on its own and reports
  * its own outcome, so a mixed result stays mixed instead of collapsing into a
- * single success or a single failure.
+ * single success or a single failure. One whose answer was lost keeps the whole
+ * call's outcome unknown, whatever was accepted beside it.
  */
 export const releaseGrabHandler: OperationHandler = async (invocation) => {
   const selected = readGrabInput(invocation);
@@ -688,15 +698,33 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
   const result = await runReleaseGrab(application, invocation.adapter.client, requests);
 
   const byReference = new Map(result.outcomes.map((outcome) => [outcome.reference, outcome]));
+  let lost: ToolError | undefined;
   const items: ItemOutcome[] = releases.map((release) => {
     const outcome = byReference.get(release.reference);
+    let error = outcome?.error;
+    const unknown = error !== undefined && !toolErrorProvesNoEffect(error.code);
+    if (error !== undefined && unknown) {
+      error = { ...error, remediation: lostGrabRemediation };
+      lost ??= error;
+    }
     return {
       reference: release.reference,
       status: outcome?.state === "accepted" ? "ok" : "error",
-      warnings: [],
-      ...(outcome?.error === undefined ? {} : { error: outcome.error }),
+      warnings: unknown
+        ? ["the answer to this grab was lost, so the release may have been grabbed"]
+        : [],
+      ...(error === undefined ? {} : { error }),
     };
   });
+
+  const effects = releases.map((release) => grabEffect(application, release));
+  // Settled as unknown even where nothing was accepted, so that the receipt
+  // keeps the items and a repeated call reports them. The published data can
+  // only call a release accepted or failed, and nothing established either for a
+  // lost one, so the items alone report this call.
+  if (lost !== undefined) {
+    return { status: "ok", outcomeUnknown: lost, items, effects };
+  }
 
   const data: ReleaseGrabResultData = {
     stage: "applied",
@@ -720,12 +748,7 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     };
   }
 
-  return {
-    status: "ok",
-    data,
-    items,
-    effects: releases.map((release) => grabEffect(application, release)),
-  };
+  return { status: "ok", data, items, effects };
 };
 
 /**

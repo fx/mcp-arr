@@ -210,16 +210,31 @@ export function readLibraryTitles(
  * which of them honours it has not been established against a live instance,
  * and the unfiltered list is the answer a recorded fixture covers; whether the
  * filtered route is ever adopted waits on that capture.
+ *
+ * `previousId` is the library id a caller already knows the title by. A record
+ * still listed under it is returned even where it no longer names a readable
+ * metadata identifier, since that does not show the title is gone. For the
+ * same reason a record with a library id below 1 fails the read where nothing
+ * matched: whatever it names, it could be that title.
  */
 export async function readRecordTitleByExternalId(
   client: UpstreamClient,
   kind: TitleRecordKind,
   externalId: number | string,
+  previousId?: number,
 ): Promise<LibraryTitle | undefined> {
   const wanted = metadataIdOf(externalId);
-  return (await readRecordTitles(client, kind)).find(
-    (title) => wanted !== undefined && title.externalId === wanted,
-  );
+  const titles = await readRecordTitles(client, kind);
+  const match =
+    titles.find((title) => wanted !== undefined && title.externalId === wanted) ??
+    titles.find((title) => title.id === previousId);
+  if (match === undefined && previousId !== undefined && titles.some((title) => title.id < 1)) {
+    throw new UpstreamError("unexpected-response", {
+      application: recordApplications[kind],
+      operation: recordRoutes[kind],
+    });
+  }
+  return match;
 }
 
 /** The same, among the application's own top-level records. */

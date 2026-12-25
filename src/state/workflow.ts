@@ -1,6 +1,7 @@
 import { type ApplyRecordStore, createApplyRecordStore } from "./apply-records.js";
 import { type Clock, systemClock } from "./clock.js";
 import { createDownloadClaims, type DownloadClaims } from "./download-claims.js";
+import { createDownloadWrites, type DownloadWrites } from "./download-writes.js";
 import { createJobStore, type JobStore } from "./jobs.js";
 import { createPlanStore, type PlanStore } from "./plans.js";
 import { createReferenceStore, type ReferenceStore } from "./references.js";
@@ -30,6 +31,8 @@ export interface WorkflowState {
   readonly applies: ApplyRecordStore;
   readonly jobs: JobStore;
   readonly downloadClaims: DownloadClaims;
+  /** Written by both toolsets, and read to settle a lost queue write. */
+  readonly downloadWrites: DownloadWrites;
   readonly titleLocks: TitleLocks;
 }
 
@@ -59,6 +62,7 @@ export function createWorkflowState(options: WorkflowStateOptions = {}): Workflo
     applies: createApplyRecordStore(references, clock),
     jobs: createJobStore(references, clock),
     downloadClaims: createDownloadClaims(),
+    downloadWrites: createDownloadWrites(),
     titleLocks: createTitleLocks(),
   };
 }

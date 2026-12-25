@@ -1,4 +1,5 @@
 import { profileFor, readQueueForMedia, readQueueSnapshot } from "../../adapters/activity/media.js";
+import type { QueueItem } from "../../adapters/activity/model.js";
 import { compileQueueTransition } from "../../adapters/activity/transitions.js";
 import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/albums.js";
 import { submitManualImport } from "../../adapters/import/execute.js";
@@ -222,20 +223,27 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
 async function replace(
   scope: FixScope,
   key: string,
-  queueItemId: number | undefined,
+  row: QueueItem | undefined,
   target: DownloadTarget,
   action: { readonly path: string; readonly query: UpstreamQuery },
 ): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
+  const { application } = kindProfiles[kind];
   const attemptedAt = context.clock.now();
+  const write = {
+    application,
+    mediaId: row?.context.mediaId,
+    downloadIdentity: row?.origin?.downloadIdentity,
+  };
+  context.downloadWrites.record(write);
   try {
     await adapter.client.delete(action.path, action.query);
   } catch (error) {
     const failure = mediaErrorFor(kind, error);
     if (toolErrorProvesNoEffect(failure.code)) {
+      context.downloadWrites.takeBack(write);
       throw error;
     }
-    const { application } = kindProfiles[kind];
     const whole = profileFor(application).downloadScope.kind === "download";
     const replied = hasReplacementReply(error);
     context.claims.markPending(
@@ -245,7 +253,7 @@ async function replace(
         application,
         albumReplyAt: whole && replied ? context.clock.elapsedMs() : undefined,
         kind,
-        queueItemId,
+        queueItemId: row?.context.queueItemId,
         attemptedAt,
         mediaId,
         unitIds: [],
@@ -385,13 +393,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
         }
         return none(fixReasons.notReplaceable);
       }
-      return await replace(
-        scope,
-        key,
-        first?.context.queueItemId,
-        target,
-        compiled.transition.action,
-      );
+      return await replace(scope, key, first, target, compiled.transition.action);
     }
 
     if (judgement.remedy === "import") {

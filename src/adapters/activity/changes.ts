@@ -5,7 +5,14 @@ import type { Effect } from "../../tools/results.js";
 import { maxPageSize } from "../../tools/schemas/common.js";
 import type { MediaApplication } from "../library/model.js";
 import { defaultScanLimit } from "../library/paging.js";
-import { count, flag, pagedEnvelope, upstreamFlag, verbatim } from "../library/parse.js";
+import {
+  count,
+  flag,
+  pagedEnvelope,
+  upstreamFlag,
+  upstreamId,
+  verbatim,
+} from "../library/parse.js";
 import { recordHistoryRoute } from "../media-application.js";
 import {
   type BlocklistUpstream,
@@ -16,8 +23,13 @@ import {
   mediaRoutes,
 } from "./media.js";
 import type { BlocklistRecord, HistoryEventType, HistoryRecord } from "./model.js";
-import { parseActivity } from "./parse.js";
-import { type HistoryUpstream, historyRecordSchema, sharedRoutes } from "./shared.js";
+import { downloadIdentity, parseActivity } from "./parse.js";
+import {
+  type HistoryUpstream,
+  historyEventType,
+  historyRecordSchema,
+  sharedRoutes,
+} from "./shared.js";
 
 /**
  * The Sonarr, Radarr, and Lidarr history and blocklist write adapters.
@@ -221,6 +233,41 @@ export async function readHistoryRecord(
   return match === undefined
     ? { status: "absent" }
     : foundHistory(profile, match, records, client.carriesConfiguredKey);
+}
+
+/** What a history record says happened, and to which download. */
+export interface DownloadEvent {
+  readonly historyRecordId: number;
+  readonly eventType: HistoryEventType;
+  readonly downloadIdentity: string | undefined;
+}
+
+/**
+ * Only what a {@link DownloadEvent} is read from, so no other field of any
+ * record can fail the read. An id below 1 names no record, and does fail it.
+ */
+const downloadEventSchema = historyRecordSchema
+  .pick({ eventType: true, downloadId: true })
+  .extend({ id: upstreamId.min(1) });
+
+/**
+ * The event of every record in one series' or movie's own history, which both
+ * applications answer in full and unpaged. Two of these reads are compared by
+ * record id to settle a lost write.
+ */
+export async function readWholeHistory(
+  client: UpstreamClient,
+  profile: MediaProfile,
+  mediaId: number,
+): Promise<readonly DownloadEvent[]> {
+  const { route, parameter } = recordHistoryRoute(profile);
+  const body = await client.get(route, { [parameter]: mediaId });
+  const records = parseActivity(z.array(downloadEventSchema), body, profile.application, route);
+  return records.map((record) => ({
+    historyRecordId: record.id,
+    eventType: historyEventType(record.eventType),
+    downloadIdentity: downloadIdentity(record.downloadId),
+  }));
 }
 
 /**

@@ -744,6 +744,7 @@ async function applyItems(
   const application = context.application;
   const profile = profileFor(application);
   const client = invocation.adapter.client;
+  const writes = invocation.state.downloadWrites;
 
   // Narrowed once, here, rather than per item. The context is discriminated by
   // its intent, so branching at the top gives each loop below correctly typed
@@ -754,7 +755,19 @@ async function applyItems(
     ? applyEach(
         context.items,
         application,
-        (item) => markHistoryFailed(client, item.record.context.historyRecordId),
+        async (item) => {
+          const { context, downloadIdentity } = item.record;
+          const write = { application, mediaId: context.mediaId, downloadIdentity };
+          writes.record(write);
+          try {
+            await markHistoryFailed(client, context.historyRecordId);
+          } catch (error) {
+            if (toolErrorProvesNoEffect(toolErrorForThrown(error, application).code)) {
+              writes.takeBack(write);
+            }
+            throw error;
+          }
+        },
         (item) => {
           // A whole download is reconciled from the download-scoped read its
           // baseline came from, never from a page of the record's history; one

@@ -587,6 +587,120 @@ describe("arr_release_grab", () => {
     expect(result.mutation?.receipt?.state).toBe("failed");
   });
 
+  describe("when an answer is lost", () => {
+    const answers = {
+      accepted: () => jsonResponse({}),
+      refused: () => jsonResponse({ message: "no" }, 400),
+      expired: () => jsonResponse({ message: "gone" }, 404),
+      lost: () => {
+        throw new Error("socket hang up");
+      },
+    } as const;
+
+    /** Grabs one release per answer, in order, then repeats the same call. */
+    async function grabWith(...outcomes: readonly (keyof typeof answers)[]) {
+      const fixture = searchBodies.get("sonarr/release") as readonly { guid: string }[];
+      const { context, instance, releases } = await searched({
+        grab: (request) => {
+          const { guid } = request.body as { guid: string };
+          const index = fixture.findIndex((release) => release.guid === guid);
+          return answers[outcomes[index] ?? "refused"]();
+        },
+      });
+      const args = {
+        mode: "apply",
+        releases: releases.slice(0, outcomes.length).map((release) => release.reference),
+      };
+      const result = await call(grabTool, context, args);
+      const posts = () => instance.requests.filter((request) => request.method === "POST").length;
+      expect(posts()).toBe(outcomes.length);
+      const repeated = await call(grabTool, context, args);
+      return { result, repeated, posts: posts() };
+    }
+
+    const checkFirst = expect.stringContaining("before grabbing it again");
+
+    it.each([
+      [["accepted", "lost"]],
+      [["lost", "accepted"]],
+      [["accepted", "lost", "refused"]],
+      [["lost", "refused"]],
+      [["refused", "lost"]],
+      [["lost", "lost"]],
+      [["lost"]],
+    ] as const)("keeps the outcome of %j unknown and sends nothing again", async (outcomes) => {
+      const { result, repeated, posts } = await grabWith(...outcomes);
+
+      const outcome = outcomeFor(result, "sonarr");
+      const items = outcome.items ?? [];
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(items.map((item) => item.status)).toEqual(
+        outcomes.map((answer) => (answer === "accepted" ? "ok" : "error")),
+      );
+      for (const [index, answer] of outcomes.entries()) {
+        const item = items[index];
+        expect(item?.warnings).toEqual(
+          answer === "lost" ? [expect.stringContaining("may have been grabbed")] : [],
+        );
+        // Only a lost grab carries the advice to check before repeating it.
+        expect(item?.error?.remediation.includes("before grabbing it again") ?? false).toBe(
+          answer === "lost",
+        );
+      }
+      expect(outcome.error).toMatchObject({
+        code: "unavailable_application",
+        remediation: checkFirst,
+      });
+      expect(outcome.error).toEqual(items[outcomes.indexOf("lost")]?.error);
+      // The published data can only say accepted or failed.
+      expect(outcome.data).toBeUndefined();
+
+      expect(outcomeFor(repeated, "sonarr").items).toEqual(items);
+      expect(repeated.mutation?.receipt).toEqual(result.mutation?.receipt);
+      expect(posts).toBe(outcomes.length);
+    });
+
+    it("names only places every application has to check, Prowlarr included", async () => {
+      const context = contextFor(upstream({ grab: answers.lost }));
+      const search = await call(searchTool, context, {
+        target: "prowlarr_aggregate",
+        term: "example series",
+      });
+      const [release] = searchDataFor(search, "prowlarr").releases;
+
+      const result = await call(grabTool, context, {
+        mode: "apply",
+        releases: [release?.reference],
+      });
+
+      const { error } = outcomeFor(result, "prowlarr");
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(error).toMatchObject({ code: "unavailable_application", remediation: checkFirst });
+      expect(error?.remediation).toContain("history and the download client");
+      // Prowlarr has no queue.
+      expect(error?.remediation).not.toContain("queue");
+    });
+
+    it("says no release was accepted when each was refused for its own reason", async () => {
+      const { result } = await grabWith("refused", "expired");
+
+      const { error } = outcomeFor(result, "sonarr");
+      expect(error?.code).toBe("partial_failure");
+      expect(error?.message).toContain("no release was accepted");
+    });
+
+    it("still succeeds when the others were refused", async () => {
+      const { result } = await grabWith("accepted", "refused");
+
+      expect(result.mutation?.receipt?.state).toBe("succeeded");
+      expect(grabDataFor(result, "sonarr")).toMatchObject({
+        accepted: 1,
+        releases: [{ outcome: "accepted" }, { outcome: "failed" }],
+      });
+      expect(outcomeFor(result, "sonarr").items?.[1]?.warnings).toEqual([]);
+    });
+  });
+
   it("reports an unreachable application rather than a grab it cannot have sent", async () => {
     const { context, releases } = await searched();
     const offline = contextFor(upstream({ unreachable: true }), context.state);

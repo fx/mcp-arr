@@ -145,7 +145,7 @@ export interface KindIdentity<TId extends TitleId = TitleId> {
 
 /** How a kind's titles are read from the library, and which of them it holds. */
 export interface KindLibrary<TId extends TitleId = TitleId> {
-  /** On recheck, an artist's previous local id must not survive under a different metadata id. */
+  /** On recheck, a record still listed under its previous local id is not gone, whatever metadata id it names. */
   read(client: UpstreamClient, id: TId, previousId: number): Promise<LibraryTitle | undefined>;
   /** The record a title of this kind is filed as, held or not, by its metadata identifier. */
   read(client: UpstreamClient, id: TId): Promise<LibraryTitle | undefined>;
@@ -412,7 +412,8 @@ export type VideoKindProfile = KindProfile<number> & {
  */
 function titleRecordLibrary<TId extends TitleId>(record: TitleRecordKind): KindLibrary<TId> {
   return {
-    read: (client, id) => readRecordTitleByExternalId(client, record, id),
+    read: (client: UpstreamClient, id: TId, previousId?: number) =>
+      readRecordTitleByExternalId(client, record, id, previousId),
     activityId: (row) => row.context.mediaId,
     readByIds: (client) => readRecordTitles(client, record),
     held: () => true,
