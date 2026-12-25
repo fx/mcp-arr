@@ -21,8 +21,8 @@ import {
   maxTitleLength,
   parseActivity,
   safeLabel,
-  safeText,
   safeUpstreamLabel,
+  safeUpstreamText,
 } from "./parse.js";
 import type { ActivityRequestFor } from "./requests.js";
 import {
@@ -164,7 +164,7 @@ export async function readProwlarrHistory(
     context: { application, historyRecordId: record.id },
     eventType: historyEventType(record.eventType),
     date: safeLabel(record.date),
-    title: safeText(record.sourceTitle, maxTitleLength),
+    title: safeUpstreamText(record.sourceTitle, client.carriesConfiguredKey, maxTitleLength),
     indexer: count(record.indexerId) === undefined ? undefined : indexerRef(record.indexerId),
     downloadIdentity: downloadIdentity(record.downloadId),
     successful: record.successful ?? undefined,

@@ -156,6 +156,7 @@ export function safeText(
  * {@link safeText} for a message an instance writes for itself, which may quote
  * a configured API key no credential shape would match: withheld whole where it
  * does, as `publishableText` does, and otherwise exactly as {@link safeText}.
+ * A release title follows the same rule.
  */
 export function safeUpstreamText(
   value: string | null | undefined,

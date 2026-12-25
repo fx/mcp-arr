@@ -9,11 +9,13 @@ import {
 } from "../src/adapters/activity/diagnosis.js";
 import { queueResolveIntents } from "../src/adapters/activity/transitions.js";
 import type { ApplicationId } from "../src/applications.js";
+import { withheldTextMarker } from "../src/http/secrets.js";
 import {
   activityChangeInputSchema,
   queueResolveInputSchema,
 } from "../src/tools/schemas/activity.js";
 import { jsonResponse, libraryHarness, type UpstreamCall } from "./support/library.js";
+import { testApiKeys } from "./support/tool-context.js";
 
 /**
  * A fake instance that answers each activity route from a small table.
@@ -397,6 +399,27 @@ describe("activity diagnosis separates evidence from suggestions", () => {
     });
     const report = await runActivityDiagnosis([sonarr.target], { detail: "full", pageSize: 25 });
 
+    expect(report.candidates.filter((candidate) => candidate.target.kind === "blocklist")).toEqual(
+      [],
+    );
+  });
+
+  it("does not match two releases of one series whose titles are both withheld", async () => {
+    const sonarr = target("sonarr", {
+      ...sonarrBodies,
+      queue: paged([{ ...failedQueueRecord, title: `Example Release 1 ${testApiKeys.sonarr}` }]),
+      blocklist: paged([
+        { ...blocklistBlockingRecord, sourceTitle: `Example Release 2 ${testApiKeys.sonarr}` },
+      ]),
+    });
+    const report = await runActivityDiagnosis([sonarr.target], { detail: "full", pageSize: 25 });
+
+    // Both rows read the same and name the same series, and neither says which
+    // release it is.
+    const evidence = evidenceFor(report, "sonarr");
+    expect(evidence.queue.map((item) => item.title)).toEqual([withheldTextMarker]);
+    expect(evidence.blocklist.map((record) => record.title)).toEqual([withheldTextMarker]);
+    expect(evidence.queue[0]?.media?.id).toBe(evidence.blocklist[0]?.media?.id);
     expect(report.candidates.filter((candidate) => candidate.target.kind === "blocklist")).toEqual(
       [],
     );

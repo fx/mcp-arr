@@ -4,6 +4,7 @@ import {
   type MediaApplication,
   mediaApplicationIds,
 } from "../../../src/applications.js";
+import { withheldTextMarker } from "../../../src/http/secrets.js";
 import { findToolDefinition, type ToolDefinition } from "../../../src/tools/definitions.js";
 import type { ToolContext } from "../../../src/tools/dispatch.js";
 import type { ToolErrorCode } from "../../../src/tools/errors.js";
@@ -90,8 +91,8 @@ export async function recordedHistory(): Promise<readonly Record<string, unknown
   return body.records;
 }
 
-/** A made-up key of the shape the applications generate, which each instance here is configured with. */
-const configuredKey = "0a1b2c3d".repeat(4);
+/** A made-up key, which each instance here is configured with. */
+const configuredKey = "made-up-key-7";
 
 /** One change, on the recorded record it acts on. */
 interface ActivityChange {
@@ -586,13 +587,13 @@ export async function refusesTwoLidarrGrabs(pair: ServedPair): Promise<void> {
 }
 
 /**
- * Withholds a configured key of the generated shape that an instance quotes in
- * the title of the record, from the plan's effects and the apply's, and in
- * refusing the write.
+ * Withholds whole a record's title that quotes the configured key, from the
+ * plan's effects and the apply's, and keeps the key out of the refusal of the
+ * write.
  */
 export function redaction(id: number): CaseFunction {
   return (pair) => {
-    const change = { ...changeOf(pair, id), release: "Example Release [redacted id]" };
+    const change = { ...changeOf(pair, id), release: withheldTextMarker };
     return withChange(
       change,
       async (given) => {

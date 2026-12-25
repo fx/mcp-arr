@@ -1,5 +1,6 @@
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamClient } from "../../http/client.js";
+import { isWithheldMarker } from "../../http/secrets.js";
 import { type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { isMediaApplication, type MediaApplication } from "../library/model.js";
 import type { DetailLevel } from "../library/requests.js";
@@ -428,14 +429,16 @@ function grabFor(item: QueueItem, history: readonly HistoryRecord[]): HistoryRec
  * suggest re-allowing every blocked release for a show because one episode
  * failed; and comparing two absent associations would make a row upstream could
  * not associate match a blocklist record that names nothing either — a pair
- * with no evidence of being related at all.
+ * with no evidence of being related at all. A withheld title is absent in the
+ * same sense: every one of them reads as the same marker, whatever release it
+ * stands for, so a row whose title is withheld matches nothing.
  */
 function blocksFor(
   item: QueueItem,
   blocklist: readonly BlocklistRecord[],
 ): readonly BlocklistRecord[] {
   const media = item.media;
-  if (media === undefined || item.title === "") {
+  if (media === undefined || item.title === "" || isWithheldMarker(item.title)) {
     return [];
   }
   return blocklist.filter((record) => record.title === item.title && record.media?.id === media.id);

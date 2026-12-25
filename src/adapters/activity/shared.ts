@@ -158,7 +158,7 @@ export function mediaHistoryData(
   return present({
     reason: dataLabel(data, "reason", withhold),
     indexer: dataLabel(data, "indexer", withhold),
-    releaseGroup: dataText(data, "releaseGroup"),
+    releaseGroup: dataLabel(data, "releaseGroup", withhold),
     sizeBytes: dataNumber(data, "size"),
     publishedDate: dataText(data, "publishedDate"),
     protocol: dataText(data, "protocol"),
