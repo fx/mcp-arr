@@ -22,7 +22,12 @@ import {
 import { profileFor } from "../src/adapters/activity/media.js";
 import type { BlocklistRecord, HistoryRecord } from "../src/adapters/activity/model.js";
 import { UpstreamError } from "../src/http/errors.js";
-import { activityFixture, servePagedRecords } from "./support/activity.js";
+import {
+  activityFixture,
+  type RecordedRow,
+  recordedPages,
+  servePagedRecords,
+} from "./support/activity.js";
 import { jsonResponse, libraryHarness, type UpstreamCall } from "./support/library.js";
 
 /**
@@ -226,21 +231,19 @@ describe("history record reads", () => {
 
 describe.each(["sonarr", "radarr", "lidarr"] as const)(
   "a %s download's failures",
-  (application) => {
+  async (application) => {
+    const { page, row } = await recordedPages(application, "history");
     const profile = profileFor(application);
     const download = "example-download";
-    const failure = (id: unknown, fields: Record<string, unknown> = {}) => ({
-      id,
-      eventType: "downloadFailed",
-      downloadId: download,
+    const failure = (id: unknown, fields: RecordedRow = {}) => ({
+      ...row({ id, eventType: "downloadFailed", downloadId: download }),
       ...fields,
     });
-    const page = (...records: readonly unknown[]) => ({ totalRecords: records.length, records });
     const answering = (body: unknown, status = 200) =>
       libraryHarness(application, () => jsonResponse(body, status));
 
     it("are read in one bounded request of its own failure events", async () => {
-      const harness = answering(page(failure(6), failure(5)));
+      const harness = answering(page([failure(6), failure(5)]));
 
       await expect(readDownloadFailures(harness.client, profile, download)).resolves.toEqual([
         6, 5,
@@ -258,7 +261,7 @@ describe.each(["sonarr", "radarr", "lidarr"] as const)(
     });
 
     it("are read whole only from a page that is not full", async () => {
-      const { client } = answering(page(failure(6), failure(5)));
+      const { client } = answering(page([failure(6), failure(5)]));
       const read = (scanLimit: number) =>
         readDownloadHistory(
           client,
@@ -273,8 +276,8 @@ describe.each(["sonarr", "radarr", "lidarr"] as const)(
     });
 
     it("confirm a lost write only where one was not there before it", async () => {
-      const settle = (prior: readonly number[], ...records: readonly unknown[]) =>
-        reconcileDownloadFailure(answering(page(...records)).client, profile, download, prior);
+      const settle = (prior: readonly number[], ...records: readonly RecordedRow[]) =>
+        reconcileDownloadFailure(answering(page(records)).client, profile, download, prior);
 
       await expect(settle([5], failure(6), failure(5))).resolves.toEqual({ status: "confirmed" });
       await expect(settle([5], failure(5))).resolves.toEqual({ status: "unconfirmed" });
@@ -282,14 +285,14 @@ describe.each(["sonarr", "radarr", "lidarr"] as const)(
     });
 
     it.each([
-      ["the total is missing", { records: [failure(6)] }],
-      ["the total is null", { totalRecords: null, records: [failure(6)] }],
-      ["the total is larger than the rows held", { totalRecords: 2, records: [failure(6)] }],
-      ["a row is listed twice", page(failure(6), failure(6))],
-      ["a row is of another download", page(failure(6, { downloadId: "another-download" }))],
-      ["a row names no download", page(failure(6, { downloadId: null }))],
-      ["a row is of another event", page(failure(6, { eventType: "grabbed" }))],
-      ["a row names no event", page(failure(6, { eventType: null }))],
+      ["the total is missing", page([failure(6)], { totalRecords: undefined })],
+      ["the total is null", page([failure(6)], { totalRecords: null })],
+      ["the total is larger than the rows held", page([failure(6)], { totalRecords: 2 })],
+      ["a row is listed twice", page([failure(6), failure(6)])],
+      ["a row is of another download", page([failure(6, { downloadId: "another-download" })])],
+      ["a row names no download", page([failure(6, { downloadId: null })])],
+      ["a row is of another event", page([failure(6, { eventType: "grabbed" })])],
+      ["a row names no event", page([failure(6, { eventType: null })])],
     ])("are not read whole, and confirm nothing, when %s", async (_case, body) => {
       const { client } = answering(body);
 
@@ -301,9 +304,9 @@ describe.each(["sonarr", "radarr", "lidarr"] as const)(
 
     it.each([
       ["the read fails", { message: "busy" }, 500],
-      ["an id is missing", page(failure(undefined)), 200],
-      ["an id is null", page(failure(null)), 200],
-      ["an id is zero", page(failure(0)), 200],
+      ["an id is missing", page([failure(undefined)]), 200],
+      ["an id is null", page([failure(null)]), 200],
+      ["an id is zero", page([failure(0)]), 200],
     ])("answer a failure when %s", async (_case, body, status) => {
       const { client } = answering(body, status);
 
@@ -340,78 +343,76 @@ describe("blocklist record reads", () => {
   });
 });
 
-describe("blocklist removal reconciliation", () => {
-  const settle = (body: unknown, scanLimit?: number, status = 200) => {
-    const harness = harnessFor("sonarr", () => jsonResponse(body, status));
-    return {
-      harness,
-      settled: reconcileBlocklistRemoval(harness.client, profileFor("sonarr"), 5, scanLimit),
+describe.each(["sonarr", "radarr", "lidarr"] as const)(
+  "%s blocklist removal reconciliation",
+  async (application) => {
+    const { page, row } = await recordedPages(application, "blocklist");
+    const six = row({ id: 6 });
+    const seven = row({ id: 7 });
+    const settle = (body: unknown, scanLimit?: number, status = 200) => {
+      const harness = libraryHarness(application, () => jsonResponse(body, status));
+      return {
+        harness,
+        settled: reconcileBlocklistRemoval(harness.client, profileFor(application), 5, scanLimit),
+      };
     };
-  };
 
-  it("confirms from one whole read that does not list the record, reading only ids", async () => {
-    // Nothing but the id is read, so an unreadable title cannot fail it.
-    const { harness, settled } = settle({
-      totalRecords: 2,
-      records: [{ id: 6, sourceTitle: 1, date: 2 }, { id: 7 }],
+    it("confirms from one whole read that does not list the record, reading only ids", async () => {
+      // Nothing but the id is read, so an unreadable title cannot fail it.
+      const { harness, settled } = settle(page([{ ...six, sourceTitle: 1, date: 2 }, seven]));
+
+      await expect(settled).resolves.toEqual({ status: "confirmed" });
+      expect(harness.calls).toHaveLength(1);
+      expect(harness.calls[0]?.url.pathname).toMatch(/\/api\/v\d\/blocklist$/u);
+      expect(Object.fromEntries(harness.calls[0]?.url.searchParams ?? [])).toEqual({
+        page: "1",
+        pageSize: "5000",
+        sortKey: "date",
+        sortDirection: "descending",
+      });
     });
 
-    await expect(settled).resolves.toEqual({ status: "confirmed" });
-    expect(harness.calls).toHaveLength(1);
-    expect(harness.calls[0]?.url.pathname).toBe("/api/v3/blocklist");
-    expect(Object.fromEntries(harness.calls[0]?.url.searchParams ?? [])).toEqual({
-      page: "1",
-      pageSize: "5000",
-      sortKey: "date",
-      sortDirection: "descending",
+    it("confirms from an empty blocklist", async () => {
+      await expect(settle(page([])).settled).resolves.toEqual({
+        status: "confirmed",
+      });
     });
-  });
 
-  it("confirms from an empty blocklist", async () => {
-    await expect(settle({ totalRecords: 0, records: [] }).settled).resolves.toEqual({
-      status: "confirmed",
+    it.each([
+      ["the record is still listed", page([six, row({ id: 5 })])],
+      ["the total is missing", page([six], { totalRecords: undefined })],
+      ["the total is null", page([six], { totalRecords: null })],
+      ["the total is larger than the rows held", page([six], { totalRecords: 2 })],
+      ["the total is smaller than the rows held", page([six, seven], { totalRecords: 1 })],
+      ["a row is listed twice", page([six, six])],
+    ])("confirms nothing when %s", async (_case, body) => {
+      await expect(settle(body).settled).resolves.toEqual({ status: "unconfirmed" });
     });
-  });
 
-  it.each([
-    ["the record is still listed", { totalRecords: 2, records: [{ id: 6 }, { id: 5 }] }],
-    ["the total is missing", { records: [{ id: 6 }] }],
-    ["the total is null", { totalRecords: null, records: [{ id: 6 }] }],
-    ["the total is larger than the rows held", { totalRecords: 2, records: [{ id: 6 }] }],
-    [
-      "the total is smaller than the rows held",
-      { totalRecords: 1, records: [{ id: 6 }, { id: 7 }] },
-    ],
-    ["a row is listed twice", { totalRecords: 2, records: [{ id: 6 }, { id: 6 }] }],
-  ])("confirms nothing when %s", async (_case, body) => {
-    await expect(settle(body).settled).resolves.toEqual({ status: "unconfirmed" });
-  });
+    it("confirms only from a page that is not full, which cannot have been cut", async () => {
+      const body = page([six, seven]);
 
-  it("confirms only from a page that is not full, which cannot have been cut", async () => {
-    const body = { totalRecords: 2, records: [{ id: 6 }, { id: 7 }] };
+      await expect(settle(body, 3).settled).resolves.toEqual({ status: "confirmed" });
+      await expect(settle(body, 2).settled).resolves.toEqual({ status: "unconfirmed" });
+      await expect(settle(body, 1).settled).resolves.toEqual({ status: "unconfirmed" });
+    });
 
-    await expect(settle(body, 3).settled).resolves.toEqual({ status: "confirmed" });
-    await expect(settle(body, 2).settled).resolves.toEqual({ status: "unconfirmed" });
-    await expect(settle(body, 1).settled).resolves.toEqual({ status: "unconfirmed" });
-  });
+    it.each([
+      ["missing", undefined],
+      ["null", null],
+      ["zero", 0],
+      ["not a number", "six"],
+    ])("fails rather than confirms when an id is %s", async (_case, id) => {
+      await expect(settle(page([row({ id })])).settled).rejects.toBeInstanceOf(UpstreamError);
+    });
 
-  it.each([
-    ["missing", {}],
-    ["null", { id: null }],
-    ["zero", { id: 0 }],
-    ["not a number", { id: "six" }],
-  ])("fails rather than confirms when an id is %s", async (_case, record) => {
-    await expect(settle({ totalRecords: 1, records: [record] }).settled).rejects.toBeInstanceOf(
-      UpstreamError,
-    );
-  });
-
-  it("fails rather than confirms when the read fails", async () => {
-    await expect(settle({ message: "busy" }, undefined, 500).settled).rejects.toBeInstanceOf(
-      UpstreamError,
-    );
-  });
-});
+    it("fails rather than confirms when the read fails", async () => {
+      await expect(settle({ message: "busy" }, undefined, 500).settled).rejects.toBeInstanceOf(
+        UpstreamError,
+      );
+    });
+  },
+);
 
 describe("history and blocklist writes", () => {
   it("marks exactly one history record failed", async () => {

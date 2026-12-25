@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { describeApplication, type MediaApplication } from "../src/applications.js";
+import { type RecordedRow, recordedPages } from "./support/activity.js";
 import {
   type FixtureInstance,
   type FixtureInstanceOptions,
@@ -25,16 +26,28 @@ const applications = ["sonarr", "radarr", "lidarr"] as const;
 /** One more record than a read asks for, so a page that is full is still cut short. */
 const cutTotal = 5001;
 
-/** The distinct ids of a full page, none of them a record these tests act on. */
-const fullPage = Array.from({ length: cutTotal - 1 }, (_unused, index) => ({ id: 10_000 + index }));
+/** One row over the distinct ids of a full page, none of them a record these tests act on. */
+const fullPage = (row: RecordedRow) =>
+  Array.from({ length: cutTotal - 1 }, (_unused, index) => ({ ...row, id: 10_000 + index }));
 
-/** An answer whose every member that decides nothing has a shape no application sends. */
-const oddlyTyped = (records: readonly Record<string, unknown>[]) => ({
+/** A page whose every member that decides nothing has a shape no application sends. */
+const oddlyTyped = (page: { readonly records: readonly RecordedRow[] }) => ({
+  ...page,
   page: "one",
   pageSize: {},
-  totalRecords: records.length,
-  records: records.map((record) => ({ ...record, sourceTitle: 7, date: [], quality: "high" })),
+  records: page.records.map((row) => ({ ...row, sourceTitle: 7, date: [], quality: "high" })),
 });
+
+const blocklist = {
+  sonarr: await recordedPages("sonarr", "blocklist"),
+  radarr: await recordedPages("radarr", "blocklist"),
+  lidarr: await recordedPages("lidarr", "blocklist"),
+};
+const history = {
+  sonarr: await recordedPages("sonarr", "history"),
+  radarr: await recordedPages("radarr", "history"),
+  lidarr: await recordedPages("lidarr", "history"),
+};
 
 const started: FixtureInstance[] = [];
 
@@ -129,22 +142,23 @@ describe("a blocklist removal whose answer was lost", () => {
   );
 
   it.each(
-    applications.flatMap((application) =>
-      (
+    applications.flatMap((application) => {
+      const { page, row } = blocklist[application];
+      return (
         [
-          ["reports no total", { records: [] }],
-          ["reports a null total", { records: [], totalRecords: null }],
-          ["reports more records than it holds", { records: [], totalRecords: 1 }],
-          ["is cut at the scan bound", { records: fullPage, totalRecords: cutTotal }],
-          ["is full, whatever its total", { records: fullPage, totalRecords: fullPage.length }],
-          ["names a record with no id", { records: [{}], totalRecords: 1 }],
-          ["names a record with a zero id", { records: [{ id: 0 }], totalRecords: 1 }],
+          ["reports no total", () => page([], { totalRecords: undefined })],
+          ["reports a null total", () => page([], { totalRecords: null })],
+          ["reports more records than it holds", () => page([], { totalRecords: 1 })],
+          ["is cut at the scan bound", () => page(fullPage(row({})), { totalRecords: cutTotal })],
+          ["is full, whatever its total", () => page(fullPage(row({})))],
+          ["names a record with no id", () => page([row({ id: undefined })])],
+          ["names a record with a zero id", () => page([row({ id: 0 })])],
         ] as const
-      ).map(([name, body]) => [application, name, body] as const),
-    ),
-  )("stays unknown on %s where the read %s", async (application, _case, body) => {
+      ).map(([name, answer]) => [application, name, answer] as const);
+    }),
+  )("stays unknown on %s where the read %s", async (application, _case, answer) => {
     const { context, requests } = await upstream(application, {
-      read: (route, _query, sent) => (route === "blocklist" && sent > 0 ? body : undefined),
+      read: (route, _query, sent) => (route === "blocklist" && sent > 0 ? answer() : undefined),
     });
     const reference = await referenceOf(context, "blocklist", blocked[application], application);
 
@@ -158,9 +172,10 @@ describe("a blocklist removal whose answer was lost", () => {
   it.each(applications)(
     "succeeds on %s whatever the shape of what the read does not use",
     async (application) => {
+      const { page, row } = blocklist[application];
       const { context } = await upstream(application, {
         read: (route, _query, sent) =>
-          route === "blocklist" && sent > 0 ? oddlyTyped([{ id: 6 }]) : undefined,
+          route === "blocklist" && sent > 0 ? oddlyTyped(page([row({ id: 6 })])) : undefined,
       });
       const reference = await referenceOf(context, "blocklist", blocked[application], application);
 
@@ -216,26 +231,13 @@ describe("a blocklist removal whose answer was lost", () => {
 
 describe("a mark-failed whose answer was lost", () => {
   const download = "example-download";
-  const media = {
-    sonarr: { seriesId: 12 },
-    radarr: { movieId: 8 },
-    lidarr: { artistId: 17, albumId: 66 },
-  } as const;
   const noMedia = {
     sonarr: { seriesId: null },
     radarr: { movieId: null },
     lidarr: { artistId: null, albumId: null },
   } as const;
-  type Row = Record<string, unknown>;
-  const event = (application: MediaApplication, id: number, eventType: string): Row => ({
-    ...media[application],
-    id,
-    eventType,
-    downloadId: download,
-    sourceTitle: "Example Release",
-    date: "2026-08-27T09:39:00Z",
-  });
-  const page = (...records: readonly unknown[]) => ({ totalRecords: records.length, records });
+  const event = (application: MediaApplication, id: number, eventType: string) =>
+    history[application].row({ id, eventType, downloadId: download });
 
   const failuresOf = (downloadId: string) =>
     `GET history?downloadId=${downloadId}&eventType=4&page=1&pageSize=5000&sortDirection=descending&sortKey=date`;
@@ -248,15 +250,18 @@ describe("a mark-failed whose answer was lost", () => {
    * An instance holding `rows`, which records a new failure of the download,
    * ahead of them, for each grab it marks failed.
    */
-  async function holding(application: MediaApplication, first: readonly Row[], options: Upstream) {
+  async function holding(
+    application: MediaApplication,
+    first: readonly RecordedRow[],
+    options: Upstream,
+  ) {
     const held = { rows: first };
     const given = await upstream(application, {
       ...options,
-      historyRows: (): readonly Row[] => [
+      historyRows: (): readonly RecordedRow[] => [
         ...given.instance.failedHistory.map((id, index) => ({
-          ...held.rows.find((row) => row.id === id),
-          id: 900 + index,
-          eventType: "downloadFailed",
+          ...event(application, 900 + index, "downloadFailed"),
+          downloadId: held.rows.find((row) => row.id === id)?.downloadId,
         })),
         ...held.rows,
       ],
@@ -306,27 +311,19 @@ describe("a mark-failed whose answer was lost", () => {
   );
 
   describe.each(applications)("on %s", (application) => {
+    const { page } = history[application];
     const failure = event(application, 5, "downloadFailed");
     const unreadable = [
       ["fails", jsonResponse.bind(undefined, { message: "busy" }, 500)],
-      ["reports no total", () => ({ records: [failure] })],
-      ["reports a null total", () => ({ totalRecords: null, records: [failure] })],
-      ["holds fewer records than its total", () => ({ totalRecords: 2, records: [failure] })],
-      [
-        "is cut at the scan bound",
-        () => ({
-          totalRecords: cutTotal,
-          records: fullPage.map((row) => ({ ...failure, ...row })),
-        }),
-      ],
-      [
-        "is full, whatever its total",
-        () => page(...fullPage.map((row) => ({ ...failure, ...row }))),
-      ],
-      ["names a record with no id", () => page({ ...failure, id: undefined })],
-      ["names a record with a zero id", () => page({ ...failure, id: 0 })],
-      ["names another download", () => page({ ...failure, downloadId: "another-download" })],
-      ["names another event", () => page({ ...failure, eventType: "grabbed" })],
+      ["reports no total", () => page([failure], { totalRecords: undefined })],
+      ["reports a null total", () => page([failure], { totalRecords: null })],
+      ["holds fewer records than its total", () => page([failure], { totalRecords: 2 })],
+      ["is cut at the scan bound", () => page(fullPage(failure), { totalRecords: cutTotal })],
+      ["is full, whatever its total", () => page(fullPage(failure))],
+      ["names a record with no id", () => page([{ ...failure, id: undefined }])],
+      ["names a record with a zero id", () => page([{ ...failure, id: 0 }])],
+      ["names another download", () => page([{ ...failure, downloadId: "another-download" }])],
+      ["names another event", () => page([{ ...failure, eventType: "grabbed" }])],
     ] as const;
 
     it.each(
@@ -373,8 +370,8 @@ describe("a mark-failed whose answer was lost", () => {
             return undefined;
           }
           return query.get("eventType") === "4"
-            ? oddlyTyped(sent === 0 ? [older] : [{ ...older, id: 6 }, older])
-            : oddlyTyped([event(application, 1, "grabbed")]);
+            ? oddlyTyped(page(sent === 0 ? [older] : [{ ...older, id: 6 }, older]))
+            : oddlyTyped(page([event(application, 1, "grabbed")]));
         },
       });
 
