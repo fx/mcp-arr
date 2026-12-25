@@ -789,6 +789,17 @@ describe("a lost answer whose row is still queued in another state", () => {
     await expect(settle(args, [old], [old])).resolves.toBe("outcome_unknown");
   });
 
+  it.each([
+    ["a missing event type", { eventType: undefined }],
+    ["a null event type", { eventType: null }],
+    ["a missing download id", { downloadId: undefined }],
+    ["a null download id", { downloadId: null }],
+  ])("does not settle from an old event that had %s", async (_case, fields) => {
+    const old = event(9000, "downloadIgnored");
+
+    await expect(settle(ignore, [{ ...old, ...fields }], [old])).resolves.toBe("outcome_unknown");
+  });
+
   it("knows an old event however far down the history it was", async () => {
     const newer = Array.from({ length: 60 }, (_unused, index) => ({ id: index + 1 }));
     const old = event(9000, "downloadIgnored");

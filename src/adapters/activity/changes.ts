@@ -158,20 +158,21 @@ async function scanForPage<TRecord extends PagedRecord>(
 }
 
 /**
- * The failures a history re-read found already recorded, and where it looked.
+ * The history records a re-read held before the write, and where it looked.
  *
- * They are the half that makes reconciliation sound. A successful
- * mark-failed records a *new* `download_failed` event against the same
- * download, so "an event exists" proves nothing on its own — the instance may
- * have recorded one before this call, or another actor may have failed the same
- * download meanwhile. What proves this call applied is an event that was not
+ * They are the half that makes reconciliation sound. A successful mark-failed
+ * records a *new* `download_failed` event against the same download, so "an
+ * event exists" proves nothing on its own — the instance may have recorded one
+ * before this call. What proves this call applied is an event that was not
  * there when the mutation was validated, which is why the baseline is captured
- * from the very read that validated it rather than looked up afterwards.
+ * from the very read that validated it rather than looked up afterwards. Every
+ * record counts, whatever it said: one whose event type or download could not
+ * be read then, and can be now, is still not new.
  */
-export interface FailureBaseline {
-  readonly priorFailureIds: readonly number[];
+export interface HistoryBaseline {
+  readonly priorRecordIds: readonly number[];
   /**
-   * The series or movie whose own history the failures were read from, or
+   * The series or movie whose own history the records were read from, or
    * `undefined` where they came from the paged route. The two views hold
    * different records, so only a later read of the same one can be compared.
    */
@@ -189,7 +190,7 @@ export type HistoryRecordLookup =
        * mapped, published, or kept beyond the read that uses it.
        */
       readonly downloadId?: string | undefined;
-    } & FailureBaseline)
+    } & HistoryBaseline)
   | { readonly status: "absent" }
   | { readonly status: "incomplete" }
   | { readonly status: "beyond_scan" };
@@ -256,23 +257,20 @@ async function readScopedHistory(
   return parseActivity(z.array(historyRecordSchema), body, profile.application, route);
 }
 
-/**
- * The events of the given types that one series' or movie's own history holds
- * for one download, by record id.
- */
-export async function readDownloadEventIds(
+/** Every record of one series' or movie's own history, mapped. */
+export async function readWholeHistory(
   client: UpstreamClient,
   profile: MediaProfile,
   mediaId: number,
-  identity: string,
-  events: readonly HistoryEventType[],
-): Promise<readonly number[]> {
+): Promise<readonly HistoryRecord[]> {
   const records = await readScopedHistory(client, profile, mediaId);
-  return eventIdsFor(profile, records, identity, events, client.carriesConfiguredKey);
+  return records.map((record) =>
+    mapMediaHistoryRecord(profile, record, "summary", client.carriesConfiguredKey),
+  );
 }
 
 /**
- * Pairs the record with the failures already recorded against its download.
+ * Pairs the record with every record the same read held.
  *
  * Both are taken from the same read, so the baseline costs no extra request
  * and cannot drift from the state the mutation was validated against.
@@ -288,13 +286,7 @@ function foundHistory(
   return {
     status: "found",
     record,
-    priorFailureIds: eventIdsFor(
-      profile,
-      alongside,
-      record.downloadIdentity,
-      ["download_failed"],
-      withhold,
-    ),
+    priorRecordIds: alongside.map((entry) => entry.id),
     scopedTo,
     downloadId: verbatim(match.downloadId),
   };
@@ -390,23 +382,6 @@ export async function reconcileDownloadFailure(
     : { status: "unconfirmed" };
 }
 
-/** The events of the given types in a read that name the same download. */
-function eventIdsFor(
-  profile: MediaProfile,
-  records: readonly HistoryUpstream[],
-  identity: string | undefined,
-  events: readonly HistoryEventType[],
-  withhold: ConfiguredKeyCheck,
-): readonly number[] {
-  if (identity === undefined) {
-    return [];
-  }
-  return records
-    .map((entry) => mapMediaHistoryRecord(profile, entry, "summary", withhold))
-    .filter((entry) => events.includes(entry.eventType) && entry.downloadIdentity === identity)
-    .map((entry) => entry.context.historyRecordId);
-}
-
 /** Re-reads the blocked release a removal names, under the same scan bound. */
 export async function readBlocklistRecord(
   client: UpstreamClient,
@@ -458,22 +433,25 @@ export type Reconciliation =
  * there is nothing to match on, and the answer stays unconfirmed rather than
  * being guessed from timing.
  *
- * The read is the view the baseline came from. The paged one is asked for
- * newest first, so a failure listed below the grab is older than it, and is
- * not counted: it can be one that moved up from a page the baseline never read.
+ * The read is the view the baseline came from, and only an event the baseline
+ * did not hold counts. The paged view is asked for newest first and its
+ * baseline began at the first page, so what is new is listed above every record
+ * the baseline held: an event below one can have moved up from a page the
+ * baseline never read, and a page holding none of them establishes nothing.
  */
 export async function reconcileHistoryFailure(
   client: UpstreamClient,
   profile: MediaProfile,
   record: HistoryRecord,
-  baseline: FailureBaseline,
+  baseline: HistoryBaseline,
 ): Promise<Reconciliation> {
   const identity = record.downloadIdentity;
   if (identity === undefined) {
     return { status: "unconfirmed" };
   }
 
-  let records: readonly HistoryUpstream[];
+  const known = new Set(baseline.priorRecordIds);
+  let added: readonly HistoryUpstream[];
   if (baseline.scopedTo === undefined) {
     const body = await client.get(sharedRoutes.history, {
       page: 1,
@@ -487,34 +465,17 @@ export async function reconcileHistoryFailure(
       profile.application,
       sharedRoutes.history,
     );
-    records = newerThan(record.context.historyRecordId, envelope.records);
+    const firstKnown = envelope.records.findIndex((entry) => known.has(entry.id));
+    added = envelope.records.slice(0, Math.max(firstKnown, 0));
   } else {
-    records = await readScopedHistory(client, profile, baseline.scopedTo);
+    const records = await readScopedHistory(client, profile, baseline.scopedTo);
+    added = records.filter((entry) => !known.has(entry.id));
   }
 
-  // Only an event that was not there when this mutation was validated. An
-  // instance that had already recorded a failure for this download — or another
-  // actor that recorded one meanwhile — would otherwise make a write that never
-  // landed look like one that did, which is the direction a receipt must never
-  // round in.
-  const known = new Set(baseline.priorFailureIds);
-  const appeared = eventIdsFor(
-    profile,
-    records,
-    identity,
-    ["download_failed"],
-    client.carriesConfiguredKey,
-  ).some((id) => !known.has(id));
+  const appeared = added
+    .map((entry) => mapMediaHistoryRecord(profile, entry, "summary", client.carriesConfiguredKey))
+    .some((entry) => entry.eventType === "download_failed" && entry.downloadIdentity === identity);
   return appeared ? { status: "confirmed" } : { status: "unconfirmed" };
-}
-
-/** The records a newest-first page lists before one, or all of them where it does not list it. */
-function newerThan(
-  historyRecordId: number,
-  records: readonly HistoryUpstream[],
-): readonly HistoryUpstream[] {
-  const index = records.findIndex((record) => record.id === historyRecordId);
-  return index === -1 ? records : records.slice(0, index);
 }
 
 /**

@@ -3,9 +3,9 @@ import {
   blocklistRemovalEffects,
   checkHistoryFailure,
   type DownloadHistory,
-  type FailureBaseline,
   type FailureHandlingPolicy,
   failurePolicyState,
+  type HistoryBaseline,
   type HistoryRecordLookup,
   historyFailureEffects,
   historyRecordState,
@@ -62,12 +62,11 @@ interface ValidatedHistoryItem {
   readonly reference: string;
   readonly record: HistoryRecord;
   /**
-   * The download-failure events already recorded against this download when the
-   * mutation was validated. It is the baseline reconciliation compares against,
-   * so a failure that predates this call cannot be read as evidence that this
-   * call applied.
+   * The history records already there when the mutation was validated. It is
+   * the baseline reconciliation compares against, so a failure that predates
+   * this call cannot be read as evidence that this call applied.
    */
-  readonly baseline: FailureBaseline;
+  readonly baseline: HistoryBaseline;
   /**
    * The download this record belongs to, where the application fails a whole
    * download: what the plan discloses and fingerprints as the extent of the
@@ -373,8 +372,8 @@ async function readHistoryPreconditions(
       record: record.record,
       baseline:
         lookup.status === "found"
-          ? { priorFailureIds: lookup.priorFailureIds, scopedTo: lookup.scopedTo }
-          : { priorFailureIds: [] },
+          ? { priorRecordIds: lookup.priorRecordIds, scopedTo: lookup.scopedTo }
+          : { priorRecordIds: [] },
       download,
     });
   }

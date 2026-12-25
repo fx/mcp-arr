@@ -252,7 +252,7 @@ describe("history failure reconciliation", () => {
     if (lookup.status !== "found") {
       throw new Error("Expected the recorded grab");
     }
-    expect(lookup.priorFailureIds).toEqual([9500]);
+    expect(lookup.priorRecordIds).toEqual([9001, 9500]);
 
     // Nothing new appeared, so nothing is established — reporting `confirmed`
     // here would settle a receipt as succeeded on evidence that was already
@@ -279,7 +279,7 @@ describe("history failure reconciliation", () => {
     if (lookup.status !== "found") {
       throw new Error("Expected the recorded grab");
     }
-    expect(lookup.priorFailureIds).toEqual([]);
+    expect(lookup.priorRecordIds).toEqual([9001]);
 
     await expect(
       reconcileHistoryFailure(harness.client, profile, lookup.record, lookup),
@@ -374,6 +374,40 @@ describe("history failure reconciliation on the view its baseline came from", ()
 
     await expect(settle(before, after)).resolves.toEqual({ status: "unconfirmed" });
   });
+
+  it.each([
+    ["with the grab gone", (newer: readonly unknown[]) => [...newer, failure(9500)]],
+    ["beside no record the baseline held", () => [...filler(99, 2000), failure(9500)]],
+  ])("does not confirm from an old failure moved up %s", async (_case, after) => {
+    const newer = filler(99, 1);
+    const before = { pages: paged([...newer, unnamed], [failure(9500)]) };
+
+    await expect(settle(before, { pages: paged(after(newer)) })).resolves.toEqual({
+      status: "unconfirmed",
+    });
+  });
+
+  it.each(
+    (
+      [
+        ["a missing event type", { eventType: undefined }],
+        ["a null event type", { eventType: null }],
+        ["a missing download id", { downloadId: undefined }],
+        ["a null download id", { downloadId: null }],
+      ] as const
+    ).flatMap(([name, fields]) =>
+      ([undefined, 12] as const).map((mediaId) => [name, mediaId, fields] as const),
+    ),
+  )(
+    "does not confirm from an old failure that had %s (series %s)",
+    async (_case, mediaId, fields) => {
+      const history = (old: unknown) => ({ pages: paged([old, unnamed]), scoped: [unnamed, old] });
+
+      await expect(
+        settle(history(failure(9500, fields)), history(failure(9500)), mediaId),
+      ).resolves.toEqual({ status: "unconfirmed" });
+    },
+  );
 
   it("compares a series' own history with itself where the grab names no series", async () => {
     const before = { pages: paged([failure(9500), unnamed]), scoped: [unnamed] };

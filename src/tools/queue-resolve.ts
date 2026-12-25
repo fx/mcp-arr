@@ -1,4 +1,4 @@
-import { readDownloadEventIds } from "../adapters/activity/changes.js";
+import { readWholeHistory } from "../adapters/activity/changes.js";
 import {
   type MediaProfile,
   profileFor,
@@ -10,6 +10,7 @@ import {
 } from "../adapters/activity/media.js";
 import type {
   HistoryEventType,
+  HistoryRecord,
   QueueItem,
   QueueStatus,
   TrackedDownloadState,
@@ -114,11 +115,11 @@ interface QueueResolveContext {
   readonly warnings: readonly string[];
   readonly replacementSearch?: ReplacementSearch | undefined;
   /**
-   * By item reference, the events that could confirm the item's request and
-   * were already recorded right before it was sent. Filled as each is sent; an
-   * item without an entry has no baseline, so no event can confirm it.
+   * By item reference, every history record that was already there right before
+   * the item's request was sent. Filled as each is sent; an item without an
+   * entry has no baseline, so no event can confirm it.
    */
-  readonly priorEvents: Map<string, ReadonlySet<number>>;
+  readonly priorRecordIds: Map<string, ReadonlySet<number>>;
 }
 
 function isQueueResolveContext(value: unknown): value is QueueResolveContext {
@@ -743,7 +744,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
       ...(compiled[0]?.transition.warnings ?? []),
     ],
     ...("replacementSearch" in intent ? { replacementSearch: intent.replacementSearch } : {}),
-    priorEvents: new Map(),
+    priorRecordIds: new Map(),
   };
 
   return {
@@ -942,14 +943,17 @@ async function applyItems(
 
     // The write does not depend on this read: without it, a lost answer only
     // has less to be settled from.
-    const prior = await readConfirmingEvents(
+    const prior = await readConfirmingHistory(
       invocation.adapter.client,
       context.application,
       context.intent,
       { mediaId: item.observed.mediaId, downloadIdentity: item.downloadIdentity },
     );
     if (prior !== undefined) {
-      context.priorEvents.set(item.reference, prior);
+      context.priorRecordIds.set(
+        item.reference,
+        new Set(prior.map((record) => record.context.historyRecordId)),
+      );
     }
 
     const sent = await sendTransition(invocation, item);
@@ -1319,10 +1323,11 @@ export interface QueueReconciliationTarget {
    */
   readonly downloadIdentity?: string | undefined;
   /**
-   * The events that could confirm this row's request and were recorded before
-   * it was sent. Absent where they were not read, and then no event can.
+   * Every history record that was there before this row's request was sent,
+   * whatever it said: one unreadable then and readable now is still not new.
+   * Absent where they were not read, and then no event confirms the request.
    */
-  readonly priorEvents?: ReadonlySet<number> | undefined;
+  readonly priorRecordIds?: ReadonlySet<number> | undefined;
 }
 
 export interface QueueReconciliationOptions {
@@ -1434,8 +1439,8 @@ const confirmingEvents: Partial<Record<QueueResolveIntent, readonly HistoryEvent
 };
 
 /**
- * The events recorded for *this* download that could confirm one intent, by
- * history record id, or `undefined` where none could or they were not read.
+ * The history an event confirming one row's request would be recorded in, or
+ * `undefined` where no event could confirm it or the read failed.
  *
  * Attribution is the whole difficulty, and the download identity is what
  * supplies it. A history event for the same series proves nothing: series have
@@ -1450,26 +1455,25 @@ const confirmingEvents: Partial<Record<QueueResolveIntent, readonly HistoryEvent
  * identity decides, and the scope only decides how much is read. An application
  * that acts on whole downloads settles from its queue alone and is never asked.
  */
-async function readConfirmingEvents(
+async function readConfirmingHistory(
   client: UpstreamClient,
   application: MediaApplication,
   intent: QueueResolveIntent,
   row: Pick<QueueReconciliationTarget, "mediaId" | "downloadIdentity">,
-): Promise<ReadonlySet<number> | undefined> {
+): Promise<readonly HistoryRecord[] | undefined> {
   const profile = profileFor(application);
-  const events = confirmingEvents[intent];
-  const { mediaId, downloadIdentity: identity } = row;
+  const { mediaId, downloadIdentity } = row;
   if (
     profile.downloadScope.kind === "download" ||
-    events === undefined ||
+    confirmingEvents[intent] === undefined ||
     mediaId === undefined ||
-    identity === undefined
+    downloadIdentity === undefined
   ) {
     return undefined;
   }
 
   try {
-    return new Set(await readDownloadEventIds(client, profile, mediaId, identity, events));
+    return await readWholeHistory(client, profile, mediaId);
   } catch {
     return undefined;
   }
@@ -1506,17 +1510,23 @@ async function corroborate(
   options: QueueReconciliationOptions,
   target: QueueReconciliationTarget,
 ): Promise<TargetVerdict> {
-  const prior = target.priorEvents;
-  if (prior === undefined) {
+  const prior = target.priorRecordIds;
+  const events = confirmingEvents[options.intent];
+  if (prior === undefined || events === undefined) {
     return "indeterminate";
   }
-  const events = await readConfirmingEvents(
+  const history = await readConfirmingHistory(
     options.client,
     options.application,
     options.intent,
     target,
   );
-  return events !== undefined && [...events].some((id) => !prior.has(id))
+  return history?.some(
+    (record) =>
+      !prior.has(record.context.historyRecordId) &&
+      record.downloadIdentity === target.downloadIdentity &&
+      events.includes(record.eventType),
+  )
     ? "succeeded"
     : "indeterminate";
 }
@@ -1718,7 +1728,7 @@ function reconciliationTarget(
     observedStatus: item.observed.status,
     observedTrackedState: item.observed.trackedState,
     downloadIdentity: item.downloadIdentity,
-    priorEvents: context.priorEvents.get(item.reference),
+    priorRecordIds: context.priorRecordIds.get(item.reference),
   };
 }
 
