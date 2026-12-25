@@ -6,6 +6,7 @@ import {
   wantedSearchOf,
 } from "../adapters/acquisition/commands.js";
 import {
+  type ReleaseGrabOutcome,
   type ReleaseGrabRequest,
   runReleaseGrab,
   upstreamSearchCacheMs,
@@ -32,6 +33,7 @@ import { queryDigest } from "../adapters/library/paging.js";
 import type { ApplicationId } from "../applications.js";
 import type { PreconditionRead } from "../state/plans.js";
 import { type ReferenceEntry, referenceLifetimes } from "../state/references.js";
+import { type ReleaseGrabHold, releaseKey } from "../state/release-grabs.js";
 import {
   createToolError,
   type ToolError,
@@ -120,6 +122,8 @@ interface ReleaseSnapshotDetail {
   readonly protocol: ReleaseProtocol;
   readonly indexerId?: number | undefined;
   readonly indexerName?: string | undefined;
+  /** How many grabs of the release had lost their answer when this was minted. */
+  readonly knownLosses: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -163,7 +167,8 @@ function readReleaseDetail(entry: ReferenceEntry): ReleaseSnapshotDetail | undef
     protocol === undefined ||
     typeof detail.search !== "string" ||
     typeof detail.media !== "string" ||
-    typeof detail.title !== "string"
+    typeof detail.title !== "string" ||
+    typeof detail.knownLosses !== "number"
   ) {
     return undefined;
   }
@@ -177,6 +182,7 @@ function readReleaseDetail(entry: ReferenceEntry): ReleaseSnapshotDetail | undef
     protocol,
     indexerId: typeof detail.indexerId === "number" ? detail.indexerId : undefined,
     indexerName: typeof detail.indexerName === "string" ? detail.indexerName : undefined,
+    knownLosses: detail.knownLosses,
   };
 }
 
@@ -318,16 +324,21 @@ function publishRelease(release: ReleaseCandidate, reference: string): Published
  * into the store, keyed by a random token, and the caller receives the token.
  * The identity itself — the release GUID and its indexer — never appears in the
  * published payload, which is why the grab tool can accept only a reference.
+ *
+ * A reference minted after a grab of its release lost its answer can grab the
+ * release again, so a warning says what to check before it does.
  */
 function publishSearch(
   invocation: OperationInvocation,
   request: ReleaseSearchRequest,
   data: ReleaseSearchData,
-): ReleaseSearchResult {
+): { readonly data: ReleaseSearchResult; readonly warnings: readonly string[] } {
   const search = queryDigest(digestPartsFor(invocation.application, request));
   const media = mediaContextKey(request);
+  const warnings: string[] = [];
 
   const releases = data.items.map((item) => {
+    const knownLosses = invocation.state.releaseGrabs.losses(item.identity);
     const entry = invocation.state.references.mint({
       kind: "release",
       applications: [item.identity.application],
@@ -345,14 +356,20 @@ function publishSearch(
             protocol: item.release.protocol,
             indexerId: item.identity.indexerId,
             indexerName: item.release.indexer.name,
+            knownLosses,
           } satisfies ReleaseSnapshotDetail,
         },
       }),
     });
+    if (knownLosses > 0) {
+      warnings.push(
+        `the answer to an earlier grab of release ${entry.reference} was lost, so it may already have been grabbed; check the application's history and the download client before grabbing it`,
+      );
+    }
     return publishRelease(item.release, entry.reference);
   });
 
-  return {
+  const published: ReleaseSearchResult = {
     target: data.target,
     releases,
     completeness:
@@ -370,6 +387,7 @@ function publishSearch(
             })),
           },
   };
+  return { data: published, warnings };
 }
 
 /**
@@ -460,11 +478,12 @@ export const releaseSearchHandler: OperationHandler = async (invocation) => {
     return { status: "error", error: outcome.error };
   }
 
+  const { data, warnings } = publishSearch(invocation, request.value, outcome.data);
   return {
     status: "ok",
-    data: publishSearch(invocation, request.value, outcome.data),
+    data,
     continuation: outcome.continuation,
-    warnings: outcome.warnings,
+    warnings: [...(outcome.warnings ?? []), ...warnings],
   };
 };
 
@@ -578,8 +597,80 @@ function releaseBinding(release: SelectedRelease): string {
 }
 
 /**
- * The read set a grab plan depends on: which releases were selected, and what
- * each reference was minted to stand for.
+ * The advice for a lost answer, whose code's own hint says to retry, and for
+ * every release held back: one hint per code reaches a call's summary, so
+ * another hold beside a lost release must not replace what to check for it.
+ */
+const lostGrabRemediation =
+  "Check the application's history and the download client for this release before grabbing it again. To grab it again on purpose, repeat the release search and use the new reference.";
+
+/** Why a selected release is not sent: another grab of it, or this selection's own. */
+type SelectionHold = ReleaseGrabHold | "duplicate";
+
+const holdReasons: Readonly<Record<SelectionHold, string>> = {
+  lost: "the answer to an earlier grab of this release was lost, so it may already have been grabbed",
+  in_flight: "another grab of this release was still being sent",
+  duplicate: "this selection already names this release through another reference",
+};
+
+function heldError(application: ApplicationId, hold: SelectionHold): ToolError {
+  return createToolError({
+    code: "conflict",
+    message: `${application}: ${holdReasons[hold]}; nothing was sent for ${hold === "duplicate" ? "this one" : "it"}`,
+    application,
+    remediation: lostGrabRemediation,
+  });
+}
+
+const contextKind = "release-grab";
+
+/** What the precondition reader found, which the handler acts on for its whole call. */
+interface ReleaseGrabContext {
+  readonly kind: typeof contextKind;
+  readonly releases: readonly SelectedRelease[];
+  /** The selected references that are held back, and why. */
+  readonly holds: ReadonlyMap<string, SelectionHold>;
+}
+
+function isReleaseGrabContext(value: unknown): value is ReleaseGrabContext {
+  return isRecord(value) && value.kind === contextKind;
+}
+
+function holdOf(
+  invocation: OperationInvocation,
+  { identity, detail }: SelectedRelease,
+): ReleaseGrabHold | undefined {
+  return invocation.state.releaseGrabs.heldBy(identity, detail.knownLosses);
+}
+
+/**
+ * What holds back each release of a selection. The first reference to a release
+ * that nothing holds back is the one that sends it, and a later one is a
+ * duplicate.
+ */
+function selectionHolds(
+  invocation: OperationInvocation,
+  releases: readonly SelectedRelease[],
+): ReadonlyMap<string, SelectionHold> {
+  const holds = new Map<string, SelectionHold>();
+  const sending = new Set<string>();
+  for (const release of releases) {
+    const key = releaseKey(release.identity);
+    const hold = sending.has(key) ? "duplicate" : holdOf(invocation, release);
+    if (hold === undefined) {
+      sending.add(key);
+    } else {
+      holds.set(release.reference, hold);
+    }
+  }
+  return holds;
+}
+
+/**
+ * The read set a grab plan depends on: which releases were selected, what each
+ * reference was minted to stand for, and which of them are held back. The plan
+ * predicts only the others, so one that is held back since, or no longer is,
+ * makes it stale.
  *
  * Re-running it immediately before apply is what rechecks reference expiry at
  * the moment of the grab — an expired reference no longer resolves, so the read
@@ -596,14 +687,20 @@ export const releaseGrabPreconditions: PreconditionReader = (invocation) => {
     return Promise.resolve<PreconditionRead>({ status: "blocked", error: selected.error });
   }
 
+  const holds = selectionHolds(invocation, selected.value);
   return Promise.resolve<PreconditionRead>({
     status: "ok",
+    validated: { kind: contextKind, releases: selected.value, holds } satisfies ReleaseGrabContext,
     observations: [
       {
         key: "grab-releases",
         // Sorted so naming the same releases in another order is the same read
         // set, matching how the apply receipt already identifies a mutation.
         value: selected.value.map(releaseBinding).sort(),
+      },
+      {
+        key: "releases-held-back",
+        value: [...holds].map(([reference, hold]) => `${reference}|${hold}`).sort(),
       },
     ],
   });
@@ -627,9 +724,10 @@ function plannedRelease(application: ApplicationId, release: SelectedRelease) {
   };
 }
 
-/** The hints of the codes a lost answer carries say to retry, which could grab the release twice. */
-const lostGrabRemediation =
-  "Check the application's history and the download client for this release before grabbing it again.";
+/** Whether a grab failed without proof that the application did nothing. */
+function isLost(error: ToolError | undefined): boolean {
+  return error !== undefined && !toolErrorProvesNoEffect(error.code);
+}
 
 /**
  * Grabs releases a previous search returned.
@@ -640,33 +738,50 @@ const lostGrabRemediation =
  * one of the two. Each selected release is then grabbed on its own and reports
  * its own outcome, so a mixed result stays mixed instead of collapsing into a
  * single success or a single failure. One whose answer was lost keeps the whole
- * call's outcome unknown, whatever was accepted beside it.
+ * call's outcome unknown, whatever was accepted beside it, and is not sent again
+ * by any other call until a new search returns it.
+ *
+ * What the precondition reader found held back stays so for the whole call, so
+ * an apply never sends a release its plan said it would not.
  */
 export const releaseGrabHandler: OperationHandler = async (invocation) => {
-  const selected = readGrabInput(invocation);
-  if (!selected.ok) {
-    return { status: "error", error: selected.error };
-  }
-  const releases = selected.value;
   const application = invocation.application;
+  const context = invocation.validated;
+  if (!isReleaseGrabContext(context)) {
+    return {
+      status: "error",
+      error: createToolError({
+        code: "conflict",
+        message: `${application}: the current state of this mutation was not validated`,
+        application,
+      }),
+    };
+  }
+  const { releases, holds } = context;
 
   if (invocation.mode === "plan") {
     const data: ReleaseGrabResultData = {
       stage: "planned",
       releases: releases.map((release) => plannedRelease(application, release)),
     };
-    const effects = releases.map((release) => grabEffect(application, release));
     return {
       status: "ok",
       data,
       plan: {
-        requestedEffects: effects,
+        requestedEffects: releases.map((release) => grabEffect(application, release)),
         // Every selected release is still resolvable and still within its
-        // lifetime, so each one is predicted; whether the instance's own cache
-        // still holds it is only knowable by asking, which apply does.
-        predictedEffects: effects,
+        // lifetime, so each one apply would not hold back is predicted; whether
+        // the instance's own cache still holds it is only knowable by asking,
+        // which apply does.
+        predictedEffects: releases
+          .filter((release) => !holds.has(release.reference))
+          .map((release) => grabEffect(application, release)),
         warnings: [
           "a release reference expires before the instance's own search cache does; apply this plan before it does or repeat the search",
+          ...[...holds].map(
+            ([reference, hold]) =>
+              `release ${reference} would not be sent: ${holdReasons[hold]}. ${lostGrabRemediation}`,
+          ),
         ],
       },
     };
@@ -679,31 +794,54 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     };
   }
 
-  const requests: readonly ReleaseGrabRequest[] = releases.map((release) => ({
+  const { releaseGrabs } = invocation.state;
+  const sendable = releases.filter((release) => !holds.has(release.reference));
+  const requests: readonly ReleaseGrabRequest[] = sendable.map((release) => ({
     reference: release.reference,
     identity: release.identity,
     // Checked again just before this release's own request goes out. The
     // batching below means a later request runs some time after the
     // preconditions were read, and a reference that ran out in between must be
-    // refused rather than acted on.
+    // refused rather than acted on, as must a release another call has claimed
+    // or lost since. The claim comes last, in the same step as the request, so
+    // no other call can send the release in between, and there is never a claim
+    // without a request to end it.
     recheck: () => {
       const current = resolveRelease(invocation, release.reference);
-      if (current.ok && releaseBinding(current.value) === releaseBinding(release)) {
-        return undefined;
+      if (!current.ok || releaseBinding(current.value) !== releaseBinding(release)) {
+        return current.ok
+          ? invalid(invocation, "a release no longer stands for the result it was selected from")
+          : current.error;
       }
-      return current.ok
-        ? invalid(invocation, "a release no longer stands for the result it was selected from")
-        : current.error;
+      const hold = holdOf(invocation, release);
+      if (hold !== undefined) {
+        return heldError(application, hold);
+      }
+      releaseGrabs.claim(release.identity);
+      return undefined;
     },
+    // Settled by its own answer, so neither a release still being sent nor a
+    // failure of the call can keep, end, or miscount this one's claim.
+    onAnswer: (error) => releaseGrabs.settle(release.identity, isLost(error)),
   }));
   const result = await runReleaseGrab(application, invocation.adapter.client, requests);
 
-  const byReference = new Map(result.outcomes.map((outcome) => [outcome.reference, outcome]));
+  const byReference = new Map<string, ReleaseGrabOutcome>();
+  for (const [reference, hold] of holds) {
+    byReference.set(reference, {
+      reference,
+      state: "failed",
+      error: heldError(application, hold),
+    });
+  }
+  for (const outcome of result.outcomes) {
+    byReference.set(outcome.reference, outcome);
+  }
   let lost: ToolError | undefined;
   const items: ItemOutcome[] = releases.map((release) => {
     const outcome = byReference.get(release.reference);
     let error = outcome?.error;
-    const unknown = error !== undefined && !toolErrorProvesNoEffect(error.code);
+    const unknown = isLost(error);
     if (error !== undefined && unknown) {
       error = { ...error, remediation: lostGrabRemediation };
       lost ??= error;
@@ -718,7 +856,7 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     };
   });
 
-  const effects = releases.map((release) => grabEffect(application, release));
+  const effects = sendable.map((release) => grabEffect(application, release));
   // Settled as unknown even where nothing was accepted, so that the receipt
   // keeps the items and a repeated call reports them. The published data can
   // only call a release accepted or failed, and nothing established either for a
@@ -737,16 +875,13 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     })),
   };
 
-  // Nothing was accepted, so the call itself failed: reporting it as a
-  // successful mutation would settle a receipt that then blocks the retry the
-  // caller is entitled to. The per-release errors still travel with it, so no
-  // failure is concealed by the collapse.
+  // Nothing was accepted and, with no answer lost, every error proves that its
+  // release was not grabbed. So the call failed without effect, and its receipt
+  // leaves the retry the caller is entitled to open, however the reasons differ.
+  // The per-release errors still travel with it, so no failure is concealed by
+  // the collapse.
   if (result.accepted === 0 && releases.length > 0) {
-    return {
-      status: "error",
-      error: grabFailure(application, items),
-      items,
-    };
+    return { status: "ok", unattempted: grabFailure(application, items), items, effects: [] };
   }
 
   return { status: "ok", data, items, effects };

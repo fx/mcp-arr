@@ -66,6 +66,12 @@ export interface ReleaseGrabRequest {
    * first one, so the check travels with the request it guards.
    */
   readonly recheck?: (() => ToolError | undefined) | undefined;
+  /**
+   * Told how this release's own request ended, with its error if it failed, as
+   * soon as it did and whatever the requests beside it do. Not called for a
+   * release {@link recheck} canceled, whose request was never sent.
+   */
+  readonly onAnswer?: ((error: ToolError | undefined) => void) | undefined;
 }
 
 export const releaseGrabStates = ["accepted", "failed"] as const;
@@ -143,12 +149,16 @@ async function grabOne(
     return { reference: request.reference, state: "failed", error: stale };
   }
 
+  let error: ToolError | undefined;
   try {
     await client.post(releaseGrabRoutes[application], grabBody(request.identity));
-  } catch (error) {
-    return { reference: request.reference, state: "failed", error: grabError(error, application) };
+  } catch (thrown) {
+    error = grabError(thrown, application);
   }
-  return { reference: request.reference, state: "accepted" };
+  request.onAnswer?.(error);
+  return error === undefined
+    ? { reference: request.reference, state: "accepted" }
+    : { reference: request.reference, state: "failed", error };
 }
 
 /**
