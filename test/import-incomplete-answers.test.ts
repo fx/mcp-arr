@@ -277,6 +277,8 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
   it.each([
     ["free space is missing", { ...nested, freeSpace: undefined }],
     ["free space is null", { ...nested, freeSpace: null }],
+    ["free space is fractional", { ...nested, freeSpace: 1e12 + 0.5 }],
+    ["free space is negative", { ...nested, freeSpace: -1 }],
     ["path is missing", { ...nested, path: undefined }],
     ["path is null", { ...nested, path: null }],
     ["path is blank", { ...nested, path: " " }],
@@ -420,6 +422,25 @@ describe("an episode a row names without identifying it", () => {
     expect(corrected?.decision).toEqual({ importable: true, rejections: [] });
 
     expect((await execute("sonarr", corrected?.reference ?? "")).error).toBeUndefined();
+    expect(imported()).toEqual([[expect.objectContaining({ episodeIds: [1003] })]]);
+  });
+
+  it("leaves the mapping a caller selected as it is when only a later scan names it", async () => {
+    const { reference } = await inspected("sonarr");
+    let last = 0;
+    scanned = (row, scan) => {
+      last = scan;
+      return beside({})(row);
+    };
+    const reprocessed: unknown[] = [];
+    answered = (row) => {
+      reprocessed.push(row.episodes);
+      return row;
+    };
+
+    expect((await execute("sonarr", reference)).error).toBeUndefined();
+    expect(last).toBeGreaterThan(1);
+    expect(reprocessed).toEqual([[expect.objectContaining({ id: 1003 })]]);
     expect(imported()).toEqual([[expect.objectContaining({ episodeIds: [1003] })]]);
   });
 

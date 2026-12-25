@@ -1020,6 +1020,18 @@ describe("free space", () => {
     expect(await together("/media/other", "/media/another")).toEqual({ status: "sufficient" });
   });
 
+  it("still reads a figure too large to be counted exactly", async () => {
+    const freeSpace = 2 ** 54;
+    const running = instance({
+      diskspace: [{ path: "/media", freeSpace, totalSpace: 2 ** 55 }],
+    });
+    expect(await checkFreeSpace(running.client, "sonarr", "/media/example", 1_000)).toEqual({
+      status: "sufficient",
+      freeBytes: freeSpace,
+      requiredBytes: 1_000,
+    });
+  });
+
   it("sums what several destinations receive onto the one mount they share", async () => {
     const running = instance({
       diskspace: [

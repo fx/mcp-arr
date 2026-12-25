@@ -173,8 +173,9 @@ export async function submitManualImport(
       return { status: found.status, identity: file.identity, error: found.error };
     }
     const { context, row, path } = found.recovered;
-    // The caller named no episodes, so the row's own are what would be sent,
-    // and a row that leaves one unidentified does not say what they all are.
+    // No episodes were selected for this file, so the row's own are what would
+    // be sent, and a row that leaves one unidentified does not say what they
+    // all are. A selected mapping is sent as it is, whatever this row says.
     if (file.patch.episodeIds === undefined && rowEpisodeIds(application, row) === "unidentified") {
       return {
         status: "moved",

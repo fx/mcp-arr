@@ -394,9 +394,19 @@ async function readMounts(
   const reported = mounts.flatMap(({ path, freeSpace }) =>
     path === undefined || path === null || path.trim() === ""
       ? []
-      : [{ path, free: count(freeSpace) }],
+      : [{ path, free: freeBytes(freeSpace) }],
   );
   return reported.length === mounts.length ? reported : [];
+}
+
+/**
+ * The free bytes a mount states, or nothing where what it states is no byte
+ * count. A count past 2^53 is one, though not read to the byte: a very large
+ * volume may report it, so this does not ask for a safe integer.
+ */
+function freeBytes(value: number | null | undefined): number | undefined {
+  const free = count(value);
+  return free !== undefined && Number.isInteger(free) && free >= 0 ? free : undefined;
 }
 
 /**
