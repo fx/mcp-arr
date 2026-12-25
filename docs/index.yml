@@ -343,3 +343,11 @@ changes:
     spec: media-toolset
     status: complete
     depends_on: ["0017", "0042"]
+
+  - id: "0044"
+    name: unknown-is-not-no
+    path: changes/0044-unknown-is-not-no.md
+    description: Require a read that decides a write to tell no from not known, refuse the write when the answer is not known, and keep a lost write unknown until a read settles it
+    spec: architecture
+    status: complete
+    depends_on: []
