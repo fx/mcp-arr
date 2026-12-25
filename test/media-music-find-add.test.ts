@@ -1199,3 +1199,56 @@ describe("a music add over a library record whose id is unusable", () => {
     },
   );
 });
+
+/** Lidarr answers one album or none for a MusicBrainz id: an unobserved state. */
+describe("a music add over several library records of one album", () => {
+  const orders = [
+    ["one of no id after it", 0, false],
+    ["one of no id before it", 0, true],
+    ["another record after it", 99, false],
+    ["another record before it", 99, true],
+  ] as const;
+
+  /** Answers the album read with `row` and a copy of it under another id. */
+  function answerBoth(row: Row, otherId: number, otherFirst: boolean): void {
+    const other = { ...row, id: otherId };
+    lidarr.answerRead("album", () => (otherFirst ? [other, row] : [row, other]));
+  }
+
+  it.each(orders)("monitors neither, with %s", async (_, otherId, otherFirst) => {
+    lidarr.patchAlbum(heldAlbumId, { monitored: false });
+    const album = lidarr.albums().find((record) => record.id === heldAlbumId);
+    const artist = lidarr.artists().find((record) => record.id === heldArtistId);
+    answerBoth({ ...album, artist }, otherId, otherFirst);
+    const result = await add("album", heldAlbum);
+    expect(result.outcome).toBeUndefined();
+    expect(codes(result)).toEqual(["unexpected_response"]);
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it.each(orders)("starts no search once monitored, with %s", async (_, otherId, otherFirst) => {
+    lidarr.patchAlbum(heldAlbumId, { monitored: false });
+    lidarr.onRequest(({ method }) => {
+      if (method !== "PUT") return;
+      const album = lidarr.albums().find((record) => record.id === heldAlbumId);
+      const artist = lidarr.artists().find((record) => record.id === heldArtistId);
+      answerBoth({ ...album, artist, monitored: true }, otherId, otherFirst);
+    });
+    const result = await add("album", heldAlbum);
+    expect(codes(result)).toEqual(["unexpected_response"]);
+    expect(result.warnings).toEqual([expect.stringMatching(/no search was started/u)]);
+    expect(writesSince(0).map(({ route }) => route)).toEqual(["album/monitor"]);
+  });
+
+  it.each(orders)("does not settle a lost create, with %s", async (_, otherId, otherFirst) => {
+    lidarr.onRequest(({ method, body }) => {
+      if (method !== "POST") return;
+      lidarr.loseWriteAnswers(true);
+      answerBoth({ ...(body as Row), id: 98, artistId: heldArtistId }, otherId, otherFirst);
+    });
+    const result = await add("album", newAlbum);
+    expect(result.outcome).toBeUndefined();
+    expect(codes(result)).toEqual(["unavailable_application"]);
+    expect(sent("POST", "album")).toHaveLength(1);
+  });
+});

@@ -658,8 +658,14 @@ export const ownRows = (title: LibraryTitle): QueueScope => ({
  */
 function albumLibrary(): KindLibrary<string> {
   const held = (title: LibraryTitle) => musicMonitoring(title, "album", title.monitored);
-  const read = async (client: UpstreamClient, id: string) =>
-    (await readAlbumTitles(client, { foreignAlbumId: id }))[0];
+  // Lidarr answers one album or none for an id, so several name no one record.
+  const read = async (client: UpstreamClient, id: string) => {
+    const [match, ...others] = await readAlbumTitles(client, { foreignAlbumId: id });
+    if (others.length > 0) {
+      throw new UpstreamError("unexpected-response", { application: "lidarr", operation: "album" });
+    }
+    return match;
+  };
   return {
     read,
     activityId: (row) => albumOf(row.album),
