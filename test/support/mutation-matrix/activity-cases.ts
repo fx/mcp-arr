@@ -6,7 +6,8 @@ import {
 } from "../../../src/applications.js";
 import { findToolDefinition, type ToolDefinition } from "../../../src/tools/definitions.js";
 import type { ToolContext } from "../../../src/tools/dispatch.js";
-import type { ToolResult } from "../../../src/tools/results.js";
+import type { ToolErrorCode } from "../../../src/tools/errors.js";
+import type { ApplyRecordState, ToolResult } from "../../../src/tools/results.js";
 import type { ActivityViewResult } from "../../../src/tools/schemas/activity-results.js";
 import { referencePattern } from "../../../src/tools/schemas/common.js";
 import {
@@ -113,14 +114,29 @@ const viewOf = (change: ActivityChange) =>
 const writeOf = ({ intent, id }: Pick<ActivityChange, "intent" | "id">) =>
   intent === "mark_history_failed" ? `POST history/failed/${id}` : `DELETE blocklist/${id}`;
 
-/** Asserts how a call ended, and each record it answers for by its reference, in order. */
+/**
+ * Asserts how a call ended, its application's own status, the state of its
+ * receipt, and each record it answers for by its reference, in order. An
+ * application that did part of its work still answers `ok`.
+ */
 function expectEnded(
   result: ToolResult<unknown>,
   status: ToolResult<unknown>["status"],
+  receipt: ApplyRecordState | undefined,
   items: readonly (readonly [reference: string, status: string])[],
 ): void {
   expect(result.status).toBe(status);
+  expect(onlyOutcome(result).status).toBe(status === "error" ? "error" : "ok");
+  expect(result.mutation?.receipt?.state).toBe(receipt);
   expect(onlyOutcome(result).items?.map((item) => [item.reference, item.status])).toEqual(items);
+}
+
+/** Asserts a call refused whole before it claimed a receipt. */
+function expectRefused(result: ToolResult<unknown>, code: ToolErrorCode): void {
+  expect(result.status).toBe("error");
+  expect(onlyOutcome(result).status).toBe("error");
+  expect(onlyOutcome(result).error?.code).toBe(code);
+  expect(result.mutation?.receipt).toBeUndefined();
 }
 
 /** The receipt an apply answered with, which has to be there. */
@@ -218,7 +234,7 @@ async function planOf({ context, reference, attempts }: CaseContext, { intent }:
     mode: "plan",
     records: [reference],
   });
-  expectEnded(planned, "ok", [[reference, "ok"]]);
+  expectEnded(planned, "ok", undefined, [[reference, "ok"]]);
   expect(attempts).toEqual([]);
   const plan = planned.mutation?.plan;
   expect(plan).toMatch(new RegExp(referencePattern("plan"), "u"));
@@ -232,13 +248,13 @@ async function appliesOnce(
   args: Record<string, unknown>,
 ): Promise<void> {
   const applied = await call(activityChange, context, args);
-  expectEnded(applied, "ok", [[reference, "ok"]]);
+  expectEnded(applied, "ok", "succeeded", [[reference, "ok"]]);
   expect(attempts).toEqual([writeOf(change)]);
   expect(written()).toEqual([change.id]);
   const receipt = receiptOf(applied);
 
   const repeated = await call(activityChange, context, args);
-  expectEnded(repeated, "ok", [[reference, "ok"]]);
+  expectEnded(repeated, "ok", "succeeded", [[reference, "ok"]]);
   expect(receiptOf(repeated)).toBe(receipt);
   expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already applied");
   expect(attempts).toEqual([writeOf(change)]);
@@ -254,7 +270,7 @@ export function directApply(id: number): CaseFunction {
         mode: "apply",
         records: [reference],
       });
-      expectEnded(applied, "ok", [[reference, "ok"]]);
+      expectEnded(applied, "ok", "succeeded", [[reference, "ok"]]);
       expect(attempts).toEqual([writeOf(change)]);
       expect(written()).toEqual([change.id]);
     });
@@ -293,8 +309,7 @@ function refusesPlanAfter(
       expectSent();
 
       const applied = await call(activityChange, context, args);
-      expect(applied.status).toBe("error");
-      expect(onlyOutcome(applied).error?.code).toBe("stale_plan");
+      expectRefused(applied, "stale_plan");
       expectSent();
     });
   };
@@ -316,7 +331,7 @@ export function staleRemovalPlan(id: number, other: number): CaseFunction {
     const beside = await readReference(given, change, other);
     const records = [reference, beside];
     const removed = await call(activityChange, context, { intent, mode: "apply", records });
-    expectEnded(removed, "ok", [
+    expectEnded(removed, "ok", "succeeded", [
       [reference, "ok"],
       [beside, "ok"],
     ]);
@@ -351,7 +366,7 @@ export function partialRemoval(id: number, other: number): CaseFunction {
         mode: "apply",
         records: [gone],
       });
-      expectEnded(removed, "ok", [[gone, "ok"]]);
+      expectEnded(removed, "ok", "succeeded", [[gone, "ok"]]);
       expect(attempts).toEqual([writeOf({ intent, id: other })]);
       expect(written()).toEqual([other]);
 
@@ -360,7 +375,7 @@ export function partialRemoval(id: number, other: number): CaseFunction {
         mode: "apply",
         records: [reference, gone],
       });
-      expectEnded(result, "partial", [
+      expectEnded(result, "partial", "succeeded", [
         [reference, "ok"],
         [gone, "error"],
       ]);
@@ -393,8 +408,7 @@ export async function refusesTwoLidarrGrabs(pair: ServedPair): Promise<void> {
         mode: "apply",
         records: [reference, second],
       });
-      expect(result.status).toBe("error");
-      expect(onlyOutcome(result).error?.code).toBe("invalid_input");
+      expectRefused(result, "invalid_input");
       expect(onlyOutcome(result).error?.message).toContain("one Lidarr history record per call");
       expect(attempts).toEqual([]);
       expect(written()).toEqual([]);
@@ -418,7 +432,7 @@ export function redaction(id: number): CaseFunction {
         // The refusal quoting the key really answered this write, once.
         expect(attempts).toEqual([writeOf(change)]);
         expect(written()).toEqual([]);
-        expectEnded(result, "error", [[reference, "error"]]);
+        expectEnded(result, "error", "failed", [[reference, "error"]]);
         expect(onlyOutcome(result).items?.[0]?.error?.code).toBe("upstream_rejection");
         expect(JSON.stringify(result)).not.toContain(key);
       },
