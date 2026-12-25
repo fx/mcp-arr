@@ -937,15 +937,18 @@ async function applyItems(
           unresolved = replayed.unresolved;
         }
         outcomes.push(replayed.outcome);
+        // Nor does it say the earlier request's event has landed yet.
+        sentDownloads.add(item.downloadIdentity);
         continue;
       }
       record = attempt.record.reference;
     }
 
     // The write does not depend on this read: without it, a lost answer only
-    // has less to be settled from. A download this call already sent a request
-    // for gets none, nor does any after a request whose download is unknown:
-    // that request's event can land after the read and pass for this one's.
+    // has less to be settled from. A download already sent a request, by this
+    // call or by the one a repeated receipt stands for, gets none, nor does any
+    // after a request whose download is unknown: that request's event can land
+    // after the read and pass for this one's.
     const identity = item.downloadIdentity;
     const prior =
       sentDownloads.has(identity) || sentDownloads.has(undefined)

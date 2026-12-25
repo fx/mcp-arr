@@ -882,6 +882,35 @@ describe("a lost answer whose row is still queued in another state", () => {
     expect(result.mutation?.receipt?.state).toBe(expected);
   });
 
+  it.each([
+    ["the same download", canary, "error"],
+    ["another download", "another-download", "ok"],
+  ])("settles a row after a repeated receipt for %s", async (_case, downloadId, expected) => {
+    const first = instance.rows.find((row) => row.id === blockedImport) as QueueRow;
+    const second = instance.rows.find((row) => row.id === importPending) as QueueRow;
+    first.downloadId = downloadId;
+    second.seriesId = first.seriesId;
+    const items = [await referenceFor(blockedImport), await referenceFor(importPending)];
+    instance.deleteBehavior = "lose";
+    await run(resolveTool, { ...ignore, mode: "apply", items: items.slice(0, 1) });
+    instance.onLoss = () => {
+      second.trackedDownloadState = "importing";
+      // Where both rows are of one download, this can be the earlier request's event.
+      instance.history = [event(9001, "downloadIgnored", { seriesId: second.seriesId })];
+    };
+
+    const result = await run(resolveTool, { ...ignore, mode: "apply", items });
+
+    expect(outcomeOf(result).items?.map((item) => item.status)).toEqual(["error", expected]);
+    // One request each: the repeated row is not sent again.
+    expect(instance.requests.filter((request) => request.method !== "GET")).toHaveLength(2);
+
+    const alone = await run(resolveTool, { ...ignore, mode: "apply", items: items.slice(1) });
+    expect(alone.mutation?.receipt?.state).toBe(
+      expected === "ok" ? "succeeded" : "outcome_unknown",
+    );
+  });
+
   it("does not report a failed history read where the write is answered", async () => {
     const reference = await referenceFor(blockedImport);
     instance.historyFails = "before_write";
