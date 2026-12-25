@@ -587,6 +587,98 @@ describe("arr_release_grab", () => {
     expect(result.mutation?.receipt?.state).toBe("failed");
   });
 
+  describe("when an answer is lost", () => {
+    const answers = {
+      accepted: () => jsonResponse({}),
+      refused: () => jsonResponse({ message: "no" }, 400),
+      lost: () => {
+        throw new Error("socket hang up");
+      },
+    } as const;
+
+    /** Grabs one release per answer, in order, then repeats the same call. */
+    async function grabWith(...outcomes: readonly (keyof typeof answers)[]) {
+      const fixture = searchBodies.get("sonarr/release") as readonly { guid: string }[];
+      const { context, instance, releases } = await searched({
+        grab: (request) => {
+          const { guid } = request.body as { guid: string };
+          const index = fixture.findIndex((release) => release.guid === guid);
+          return answers[outcomes[index] ?? "refused"]();
+        },
+      });
+      const args = {
+        mode: "apply",
+        releases: releases.slice(0, outcomes.length).map((release) => release.reference),
+      };
+      const result = await call(grabTool, context, args);
+      const posts = () => instance.requests.filter((request) => request.method === "POST").length;
+      expect(posts()).toBe(outcomes.length);
+      const repeated = await call(grabTool, context, args);
+      return { result, repeated, posts: posts() };
+    }
+
+    const checkFirst = expect.stringContaining("before grabbing it again");
+
+    it.each([
+      [["accepted", "lost"]],
+      [["lost", "accepted"]],
+      [["accepted", "lost", "refused"]],
+    ] as const)("keeps the outcome of %j unknown and sends nothing again", async (outcomes) => {
+      const { result, repeated, posts } = await grabWith(...outcomes);
+
+      const outcome = outcomeFor(result, "sonarr");
+      const items = outcome.items ?? [];
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(items.map((item) => item.status)).toEqual(
+        outcomes.map((answer) => (answer === "accepted" ? "ok" : "error")),
+      );
+      const lost = items[outcomes.indexOf("lost")];
+      expect(lost?.warnings).toEqual([expect.stringContaining("may have been grabbed")]);
+      expect(lost?.error).toMatchObject({
+        code: "unavailable_application",
+        remediation: checkFirst,
+      });
+      expect(outcome.error).toEqual(lost?.error);
+      // The published data can only say accepted or failed.
+      expect(outcome.data).toBeUndefined();
+
+      expect(outcomeFor(repeated, "sonarr").items).toEqual(items);
+      expect(repeated.mutation?.receipt).toEqual(result.mutation?.receipt);
+      expect(posts).toBe(outcomes.length);
+    });
+
+    it.each([
+      [["lost", "refused"], "partial_failure"],
+      [["refused", "lost"], "partial_failure"],
+      [["lost", "lost"], "unavailable_application"],
+    ] as const)("does not advise retrying %j", async (outcomes, code) => {
+      const { result, posts } = await grabWith(...outcomes);
+
+      const outcome = outcomeFor(result, "sonarr");
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(outcome.error).toMatchObject({ code, remediation: checkFirst });
+      const items = outcome.items ?? [];
+      for (const [index, answer] of outcomes.entries()) {
+        expect(items[index]?.warnings).toHaveLength(answer === "lost" ? 1 : 0);
+        expect(items[index]?.error?.remediation.includes("before grabbing it again")).toBe(
+          answer === "lost",
+        );
+      }
+      expect(posts).toBe(outcomes.length);
+    });
+
+    it("still succeeds when the others were refused", async () => {
+      const { result } = await grabWith("accepted", "refused");
+
+      expect(result.mutation?.receipt?.state).toBe("succeeded");
+      expect(grabDataFor(result, "sonarr")).toMatchObject({
+        accepted: 1,
+        releases: [{ outcome: "accepted" }, { outcome: "failed" }],
+      });
+      expect(outcomeFor(result, "sonarr").items?.[1]?.warnings).toEqual([]);
+    });
+  });
+
   it("reports an unreachable application rather than a grab it cannot have sent", async () => {
     const { context, releases } = await searched();
     const offline = contextFor(upstream({ unreachable: true }), context.state);
