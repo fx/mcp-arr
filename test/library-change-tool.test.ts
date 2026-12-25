@@ -2529,18 +2529,23 @@ describe("arr_library_change writes the instance refuses", () => {
 
   it.each(
     Object.keys(pairs).flatMap((name) => [
-      { name, lost: 0 },
-      { name, lost: 1 },
+      { name, lost: 0, other: "refused" },
+      { name, lost: 0, other: "accepted" },
+      { name, lost: 1, other: "refused" },
+      { name, lost: 1, other: "accepted" },
     ]),
   )(
-    "keeps $name unknown when the answer to write $lost was lost and the other was refused",
-    async ({ name, lost }) => {
+    "keeps $name unknown when the answer to write $lost was lost and the other was $other",
+    async ({ name, lost, other }) => {
       const { apply, routes } = await pairOf(name);
       instances.dropWrites("sonarr", routes[lost]);
-      instances.failRoute("sonarr", routes[1 - lost] ?? "", 400, "PUT");
+      if (other === "refused") {
+        instances.failRoute("sonarr", routes[1 - lost] ?? "", 400, "PUT");
+      }
 
       const first = await change(apply);
-      expect(statuses(first)).toEqual(["error", "error"]);
+      const otherStatus = other === "refused" ? "error" : "ok";
+      expect(statuses(first)).toEqual(lost === 0 ? ["error", otherStatus] : [otherStatus, "error"]);
       expect(first.mutation?.receipt).toMatchObject({ state: "outcome_unknown" });
 
       instances.healRoute("sonarr", routes[1 - lost] ?? "");
