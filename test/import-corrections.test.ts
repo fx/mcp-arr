@@ -1067,6 +1067,9 @@ describe("free space", () => {
     ["a trailing separator first", "/media/example/", "/media/example", "/media/example"],
     ["a trailing separator last", "/media/example", "/media/example/", "/media/example"],
     ["either separator after a drive", "C:\\", "C:/", "C:\\Example"],
+    ["either separator inside a path", "C:\\Example\\TV", "C:/Example/TV", "C:\\Example\\TV"],
+    ["either case on a drive", "C:\\Example", "c:\\example", "C:\\Example"],
+    ["either spelling of a share", "\\\\example\\share", "\\\\EXAMPLE/Share", "\\\\example\\share"],
   ])("where two rows name one mount by %s", (_case, first, second, folder) => {
     const spaceFor = (figures: readonly (number | null)[]) => {
       const running = instance({
@@ -1114,6 +1117,96 @@ describe("free space", () => {
         });
       },
     );
+  });
+
+  // A drive or a share reads the same in either separator and either case, so
+  // the mount above must not answer for a nested one that is spelled otherwise.
+  describe.each([
+    ["separators", "C:\\", "C:/Example", ["C:\\Example\\Series", "C:/Example/Series"]],
+    ["mixed separators", "C:/", "C:\\Example/TV", ["C:\\Example\\TV\\One", "C:/Example/TV/One"]],
+    ["folder case", "C:\\", "C:\\Library\\", ["C:\\library\\Show", "C:/LIBRARY/Show"]],
+    ["drive case", "C:\\", "c:\\Library", ["C:\\Library\\Show", "c:/Library/Show"]],
+    [
+      "share case and separators",
+      "\\\\example\\share",
+      "\\\\EXAMPLE/Share/Nested",
+      ["\\\\example\\share\\nested\\Show", "\\\\Example\\Share/Nested/Show"],
+    ],
+  ])("where a nested Windows mount differs in %s", (_case, parent, nested, destinations) => {
+    const cases = destinations.flatMap((destination) => [
+      { destination, order: "parent first" },
+      { destination, order: "nested first" },
+    ]);
+    const spaceFor = (order: string, destination: string, free: number | null) => {
+      const rows = [
+        { path: parent, freeSpace: 5_000, totalSpace: 9_000 },
+        { path: nested, freeSpace: free, totalSpace: 9_000 },
+      ];
+      const running = instance({ diskspace: order === "parent first" ? rows : rows.reverse() });
+      return {
+        one: () => checkFreeSpace(running.client, "sonarr", destination, 1_000),
+        together: () =>
+          checkFreeSpaceTogether(running.client, "sonarr", [{ destination, bytes: 1_000 }]),
+      };
+    };
+
+    it.each(cases)(
+      "answers unknown for $destination without its figure, $order",
+      async ({ destination, order }) => {
+        const space = spaceFor(order, destination, null);
+        const unknown = { status: "unknown", requiredBytes: 1_000 };
+        expect(await space.one()).toEqual(unknown);
+        expect(await space.together()).toEqual(unknown);
+      },
+    );
+
+    it.each(cases)(
+      "reads the smaller figure for $destination, $order",
+      async ({ destination, order }) => {
+        const space = spaceFor(order, destination, 500);
+        const insufficient = { status: "insufficient", freeBytes: 500, requiredBytes: 1_000 };
+        expect(await space.one()).toEqual(insufficient);
+        expect(await space.together()).toEqual(insufficient);
+      },
+    );
+  });
+
+  it.each([
+    ["a longer folder name on a drive", "C:\\Library", "C:\\Library2\\Show"],
+    ["a longer share name", "\\\\example\\share", "\\\\example\\share2\\Show"],
+    ["another case", "/media/Example", "/media/example/one"],
+    ["a name that goes on with a backslash", "/mnt/volume", "/mnt/volume\\one"],
+    ["a name that ends in a backslash", "/mnt/volume", "/mnt/volume\\/one"],
+    ["a name without the final backslash", "/mnt/volume\\", "/mnt/volume/one"],
+  ])("does not take a mount for %s", async (_case, path, destination) => {
+    const running = instance({ diskspace: [{ path, freeSpace: 5_000, totalSpace: 9_000 }] });
+    const unknown = { status: "unknown", requiredBytes: 1_000 };
+    expect(await checkFreeSpace(running.client, "sonarr", destination, 1_000)).toEqual(unknown);
+    expect(
+      await checkFreeSpaceTogether(running.client, "sonarr", [{ destination, bytes: 1_000 }]),
+    ).toEqual(unknown);
+  });
+
+  it.each([
+    ["case", "/media/example", "/media/Example"],
+    ["a trailing backslash", "/mnt/volume", "/mnt/volume\\"],
+  ])("keeps two POSIX mounts that differ by %s apart", async (_case, known, silent) => {
+    const rows = [
+      { path: known, freeSpace: 5_000, totalSpace: 9_000 },
+      { path: silent, freeSpace: null, totalSpace: 9_000 },
+    ];
+    for (const diskspace of [rows, [...rows].reverse()]) {
+      const running = instance({ diskspace });
+      const one = (root: string) => checkFreeSpace(running.client, "sonarr", `${root}/one`, 1_000);
+      const together = (root: string) =>
+        checkFreeSpaceTogether(running.client, "sonarr", [
+          { destination: `${root}/one`, bytes: 1_000 },
+        ]);
+      expect(await one(known)).toMatchObject({ status: "sufficient", freeBytes: 5_000 });
+      expect(await together(known)).toEqual({ status: "sufficient" });
+      expect(await one(silent)).toMatchObject({ status: "unknown" });
+      expect(await together(silent)).toMatchObject({ status: "unknown" });
+    }
   });
 
   it("still reads a figure too large to be counted exactly", async () => {

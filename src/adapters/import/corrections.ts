@@ -278,10 +278,8 @@ export function staleFacts(
  *
  * A raw prefix makes `/media` look like the mount for `/media2/show`, which is
  * a different disk entirely — so an import could be approved against the free
- * space of somewhere it will never be written, or refused because of it. The
- * separator is checked in both forms because these instances run on both kinds
- * of platform, and the mount path is the instance's own rather than a caller's.
- * That path arrives without its trailing separators, as `readMounts` keeps it.
+ * space of somewhere it will never be written, or refused because of it. Both
+ * paths arrive in their comparable form, so `/` is the only separator here.
  */
 function isUnderMount(destination: string, root: string): boolean {
   if (root === "") {
@@ -290,8 +288,21 @@ function isUnderMount(destination: string, root: string): boolean {
   if (destination === root) {
     return true;
   }
-  const next = destination.slice(root.length, root.length + 1);
-  return destination.startsWith(root) && (next === "/" || next === "\\");
+  return destination.startsWith(`${root}/`);
+}
+
+/**
+ * A path as it is compared, and never as it is shown: without its trailing
+ * separators, so two spellings of one place are equal.
+ *
+ * These instances run on both kinds of platform. A path from a drive or a
+ * network share reads the same in either separator and either case, so it is
+ * given one of each. On any other path a backslash is part of a name and case
+ * tells two names apart, so both stay.
+ */
+function comparablePath(path: string): string {
+  const unified = /^(?:[a-z]:|\\\\)/iu.test(path) ? path.replaceAll("\\", "/").toLowerCase() : path;
+  return unified.replace(/\/+$/u, "");
 }
 
 /**
@@ -362,8 +373,8 @@ export async function checkFreeSpace(
 }
 
 /**
- * One mount as the instance reports it: its path without trailing separators,
- * so two spellings of one mount are equal, and its free bytes where it says.
+ * One mount as the instance reports it: its path in comparable form, so two
+ * spellings of one mount are equal, and its free bytes where it says.
  */
 interface ReportedMount {
   readonly root: string;
@@ -403,7 +414,7 @@ async function readMounts(
   );
   const reported = mounts.flatMap(({ path, freeSpace }) =>
     path && absolutePath.test(path)
-      ? [{ root: path.replace(/[\\/]+$/u, ""), free: freeBytes(freeSpace) }]
+      ? [{ root: comparablePath(path), free: freeBytes(freeSpace) }]
       : [],
   );
   return reported.length === mounts.length ? reported : [];
@@ -429,9 +440,10 @@ function freeBytes(value: number | null | undefined): number | undefined {
  * the rows decides nothing, and every destination on the mount gets one object.
  */
 function mountOf(mounts: readonly ReportedMount[], destination: string): Mount | undefined {
+  const path = comparablePath(destination);
   let best: ReportedMount | undefined;
   for (const mount of mounts) {
-    if (!isUnderMount(destination, mount.root)) {
+    if (!isUnderMount(path, mount.root)) {
       continue;
     }
     if (
