@@ -104,6 +104,14 @@ describe("the matrix check", () => {
     ]);
   });
 
+  it("faults a row missing one case", () => {
+    const { redaction: _dropped, ...rest } = row.cases;
+    const cases = rest as MutationRow["cases"];
+    expect(matrixFaults([pair], [{ ...row, cases }], gaps)).toEqual([
+      "job.cancel sonarr redaction: the row has no such case",
+    ]);
+  });
+
   it("faults a cell that is not a test, a reason, or a known gap", () => {
     const smuggled: readonly unknown[] = [
       "a test title",

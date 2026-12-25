@@ -8,7 +8,8 @@ import type { KnownGaps } from "./model.js";
  * its file uses more than once is given after its describe's.
  *
  * This list only shrinks: give the row the case and delete its line here. A
- * change that adds a mutation, or an application to one, adds no entry.
+ * change that adds a mutation, or an application to one, adds no entry. The
+ * test compares only the current rows and list, so review enforces this.
  */
 export const knownGaps: KnownGaps = {
   "search.start.sonarr_episode sonarr directApply":
