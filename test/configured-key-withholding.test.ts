@@ -10,6 +10,7 @@ import type { ApplicationId } from "../src/applications.js";
 import { createUpstreamClient } from "../src/http/client.js";
 import {
   carriesSecret,
+  isWithheldMarker,
   maxCheckedTextLength,
   normalizeHidden,
   publishableText,
@@ -357,6 +358,11 @@ describe("withholding a message that carries a configured key", () => {
       );
     expect(withheld(["configured credential"])).toBe("[withheld]");
     expect(withheld(["configured credential", "withheld"])).toBe("");
+    expect([withheldTextMarker, "[withheld]", "Example"].map(isWithheldMarker)).toEqual([
+      true,
+      true,
+      false,
+    ]);
 
     // A rejection whose reason is withheld keeps its type, though nothing is left to read.
     const mapped = mapReleaseBase(
@@ -556,6 +562,96 @@ describe("display-only labels", () => {
     );
     for (const record of some(blocklistRecords(data))) {
       expect(record.indexer).toBe(marker);
+    }
+  });
+
+  it("withholds a queue row's title", async () => {
+    const data = await activityOf(
+      "sonarr",
+      { view: "queue", detail: "full", paging: page },
+      ["queue"],
+      (_, body) => eachRecord(body, (record) => ({ ...record, title: `Release ${sonarrKey}` })),
+    );
+    for (const item of some(queueItems(data))) {
+      expect(item.title).toBe(marker);
+    }
+  });
+
+  it("withholds a history record's title and release group", async () => {
+    const data = await activityOf(
+      "sonarr",
+      { view: "history", detail: "full", paging: page },
+      ["history"],
+      (_, body) =>
+        eachRecord(body, (record) => ({
+          ...record,
+          sourceTitle: `Release ${sonarrKey}`,
+          data: {
+            ...(record.data as Record<string, unknown>),
+            releaseGroup: `Group ${sonarrKey}`,
+          },
+        })),
+    );
+    for (const record of some(historyRecords(data))) {
+      expect(record.title).toBe(marker);
+      expect(record.data?.releaseGroup).toBe(marker);
+    }
+  });
+
+  it("withholds a blocklist record's title", async () => {
+    const data = await activityOf(
+      "sonarr",
+      { view: "blocklist", detail: "full", paging: page },
+      ["blocklist"],
+      (_, body) =>
+        eachRecord(body, (record) => ({ ...record, sourceTitle: `Release ${sonarrKey}` })),
+    );
+    for (const record of some(blocklistRecords(data))) {
+      expect(record.title).toBe(marker);
+    }
+  });
+
+  it("withholds a Prowlarr history record's title", async () => {
+    const data = await activityOf(
+      "prowlarr",
+      { view: "history", detail: "full", paging: page },
+      ["history"],
+      (_, body) =>
+        eachRecord(body, (record) => ({
+          ...record,
+          sourceTitle: `Release ${testApiKeys.prowlarr}`,
+        })),
+    );
+    for (const record of some(historyRecords(data))) {
+      expect(record.title).toBe(marker);
+    }
+  });
+
+  it("publishes an ordinary title and release group exactly as they are written", async () => {
+    const title = "Example Series (2021) S01E01 [WEBDL-1080p] - ExampleGroup";
+    const releaseGroup = "Example-Group [v2]";
+    const titled = (_: string, body: unknown) =>
+      eachRecord(body, (record) => ({
+        ...record,
+        title,
+        sourceTitle: title,
+        data: { ...(record.data as Record<string, unknown>), releaseGroup },
+      }));
+    const read = (application: ApplicationId, view: "queue" | "history" | "blocklist") =>
+      activityOf(application, { view, detail: "full", paging: page }, [view], titled);
+
+    for (const item of some(queueItems(await read("sonarr", "queue")))) {
+      expect(item.title).toBe(title);
+    }
+    for (const record of some(historyRecords(await read("sonarr", "history")))) {
+      expect(record.title).toBe(title);
+      expect(record.data?.releaseGroup).toBe(releaseGroup);
+    }
+    for (const record of some(blocklistRecords(await read("sonarr", "blocklist")))) {
+      expect(record.title).toBe(title);
+    }
+    for (const record of some(historyRecords(await read("prowlarr", "history")))) {
+      expect(record.title).toBe(title);
     }
   });
 

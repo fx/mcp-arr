@@ -3,8 +3,8 @@
  *
  * Every client is handed every configured key, not only its own, so that any
  * text read through it — a sentence an instance wrote about a command, a
- * health message, a rejection — can be checked against all of them before it
- * is published, through {@link publishableText}.
+ * health message, a rejection, a release title — can be checked against all of
+ * them before it is published, through {@link publishableText}.
  */
 
 /**
@@ -32,6 +32,15 @@ export function withheldMarker(carriesKey: ConfiguredKeyCheck): string {
     return withheldTextMarker;
   }
   return carriesKey(fallbackMarker) ? "" : fallbackMarker;
+}
+
+/**
+ * Whether a published text is one of the markers {@link withheldMarker} gives,
+ * and so says nothing of the text it stands in for: two withheld texts read the
+ * same whatever each of them held, and must never be taken for equal.
+ */
+export function isWithheldMarker(text: string): boolean {
+  return text === withheldTextMarker || text === fallbackMarker;
 }
 
 /** Whether a piece of text carries any configured API key. */
