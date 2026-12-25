@@ -316,61 +316,12 @@ export const knownGaps: KnownGaps = {
   "queue.resolve.blocklist_pending lidarr retry": "no test",
   "queue.resolve.blocklist_pending lidarr partialFailure": "no test",
   "queue.resolve.blocklist_pending lidarr redaction": "no test",
-  "activity.change.mark_history_failed sonarr directApply":
-    'nearest test: test/activity-change-tool.test.ts, "marks exactly the named history record failed and receipts it"',
-  "activity.change.mark_history_failed sonarr plannedApply": "no test",
   "activity.change.mark_history_failed sonarr stalePlan": "no test",
-  "activity.change.mark_history_failed sonarr retry":
-    'nearest test: test/activity-change-tool.test.ts, "answers a repeat from the receipt rather than sending the write again"',
   "activity.change.mark_history_failed sonarr partialFailure": "no test",
-  "activity.change.mark_history_failed sonarr redaction":
-    'nearest test, below the tool: test/activity-changes.test.ts, "keeps a planted secret out of the record, its effects, and its read set"',
-  "activity.change.mark_history_failed radarr directApply": "no test",
-  "activity.change.mark_history_failed radarr plannedApply": "no test",
   "activity.change.mark_history_failed radarr stalePlan": "no test",
-  "activity.change.mark_history_failed radarr retry": "no test",
   "activity.change.mark_history_failed radarr partialFailure": "no test",
-  "activity.change.mark_history_failed radarr redaction": "no test",
-  "activity.change.mark_history_failed lidarr directApply":
-    'nearest test: test/lidarr-activity-changes.test.ts, "applies directly, and answers a retry from its receipt"',
-  "activity.change.mark_history_failed lidarr plannedApply":
-    'nearest test: test/lidarr-activity-changes.test.ts, "applies a plan once, however often it is applied"',
-  "activity.change.mark_history_failed lidarr stalePlan":
-    'nearest test: test/lidarr-activity-changes.test.ts, "refuses a plan whose record has gone since, sending nothing"',
-  "activity.change.mark_history_failed lidarr retry":
-    'nearest test: test/lidarr-activity-changes.test.ts, "applies directly, and answers a retry from its receipt"',
-  "activity.change.mark_history_failed lidarr partialFailure":
-    'nearest test: test/lidarr-activity-changes.test.ts, "refuses a selection of two grabs whole: one Lidarr download per call"',
-  "activity.change.mark_history_failed lidarr redaction":
-    'nearest test: test/lidarr-activity-changes.test.ts, "withholds the configured key an instance echoes in a refusal"',
-  "activity.change.remove_blocklist_record sonarr directApply":
-    'nearest test: test/activity-change-tool.test.ts, "removes exactly the named blocklist record, and a later read no longer lists it"',
-  "activity.change.remove_blocklist_record sonarr plannedApply": "no test",
-  "activity.change.remove_blocklist_record sonarr stalePlan": "no test",
-  "activity.change.remove_blocklist_record sonarr retry":
-    'nearest test: test/activity-change-tool.test.ts, "confirms a removal whose answer was lost by re-reading the blocklist"',
-  "activity.change.remove_blocklist_record sonarr partialFailure": "no test",
-  "activity.change.remove_blocklist_record sonarr redaction": "no test",
-  "activity.change.remove_blocklist_record radarr directApply":
-    'nearest test, below the tool: test/activity-changes.test.ts, "removes exactly one blocklist record and sends no body"',
-  "activity.change.remove_blocklist_record radarr plannedApply": "no test",
   "activity.change.remove_blocklist_record radarr stalePlan": "no test",
-  "activity.change.remove_blocklist_record radarr retry": "no test",
   "activity.change.remove_blocklist_record radarr partialFailure": "no test",
-  "activity.change.remove_blocklist_record radarr redaction":
-    'nearest test, below the tool: test/activity-changes.test.ts, "keeps a planted secret out of a blocked release and its effects"',
-  "activity.change.remove_blocklist_record lidarr directApply":
-    'nearest test: test/lidarr-activity-changes.test.ts, "applies directly, and answers a retry from its receipt"',
-  "activity.change.remove_blocklist_record lidarr plannedApply":
-    'nearest test: test/lidarr-activity-changes.test.ts, "applies a plan once, however often it is applied"',
-  "activity.change.remove_blocklist_record lidarr stalePlan":
-    'nearest test: test/lidarr-activity-changes.test.ts, "refuses a plan whose record has gone since, sending nothing"',
-  "activity.change.remove_blocklist_record lidarr retry":
-    'nearest test: test/lidarr-activity-changes.test.ts, "applies directly, and answers a retry from its receipt"',
-  "activity.change.remove_blocklist_record lidarr partialFailure":
-    'nearest test: test/lidarr-activity-changes.test.ts, "removes each that is still held and fails the one that is not"',
-  "activity.change.remove_blocklist_record lidarr redaction":
-    'nearest test: test/lidarr-activity-changes.test.ts, "withholds the configured key an instance echoes in a refusal"',
   "job.cancel sonarr directApply":
     'nearest test: test/tool-jobs.test.ts, "returns the existing receipt rather than requesting cancellation twice"',
   "job.cancel sonarr plannedApply": "no test",

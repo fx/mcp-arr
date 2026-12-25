@@ -1,4 +1,13 @@
+import * as activity from "./activity-cases.js";
 import { knownGap, type MutationRow } from "./model.js";
+
+/** The recorded records the activity changes act on, and a second to pair one with. */
+const sonarrGrab = 9001;
+const radarrGrab = 9101;
+const lidarrGrab = activity.grab;
+const sonarrBlocked = [7001, 7002] as const;
+const radarrBlocked = 7101;
+const lidarrBlocked = [85, 84] as const;
 
 /** Why a call has no partial failure: it never names several records. */
 const oneRecordSearched = { notApplicable: "one call names one record to search" };
@@ -496,72 +505,72 @@ export const mutationRows: readonly MutationRow[] = [
     operation: "activity.change.mark_history_failed",
     application: "sonarr",
     cases: {
-      directApply: knownGap,
-      plannedApply: knownGap,
+      directApply: activity.directApply(sonarrGrab),
+      plannedApply: activity.plannedApply(sonarrGrab),
       stalePlan: knownGap,
-      retry: knownGap,
+      retry: activity.retry(sonarrGrab),
       partialFailure: knownGap,
-      redaction: knownGap,
+      redaction: activity.redaction(sonarrGrab),
     },
   },
   {
     operation: "activity.change.mark_history_failed",
     application: "radarr",
     cases: {
-      directApply: knownGap,
-      plannedApply: knownGap,
+      directApply: activity.directApply(radarrGrab),
+      plannedApply: activity.plannedApply(radarrGrab),
       stalePlan: knownGap,
-      retry: knownGap,
+      retry: activity.retry(radarrGrab),
       partialFailure: knownGap,
-      redaction: knownGap,
+      redaction: activity.redaction(radarrGrab),
     },
   },
   {
     operation: "activity.change.mark_history_failed",
     application: "lidarr",
     cases: {
-      directApply: knownGap,
-      plannedApply: knownGap,
-      stalePlan: knownGap,
-      retry: knownGap,
-      partialFailure: knownGap,
-      redaction: knownGap,
+      directApply: activity.directApply(lidarrGrab),
+      plannedApply: activity.plannedApply(lidarrGrab),
+      stalePlan: activity.staleLidarrGrabPlan(lidarrGrab),
+      retry: activity.retry(lidarrGrab),
+      partialFailure: activity.refusesTwoLidarrGrabs,
+      redaction: activity.redaction(lidarrGrab),
     },
   },
   {
     operation: "activity.change.remove_blocklist_record",
     application: "sonarr",
     cases: {
-      directApply: knownGap,
-      plannedApply: knownGap,
-      stalePlan: knownGap,
-      retry: knownGap,
-      partialFailure: knownGap,
-      redaction: knownGap,
+      directApply: activity.directApply(sonarrBlocked[0]),
+      plannedApply: activity.plannedApply(sonarrBlocked[0]),
+      stalePlan: activity.staleRemovalPlan(...sonarrBlocked),
+      retry: activity.retry(sonarrBlocked[0]),
+      partialFailure: activity.partialRemoval(...sonarrBlocked),
+      redaction: activity.redaction(sonarrBlocked[0]),
     },
   },
   {
     operation: "activity.change.remove_blocklist_record",
     application: "radarr",
     cases: {
-      directApply: knownGap,
-      plannedApply: knownGap,
+      directApply: activity.directApply(radarrBlocked),
+      plannedApply: activity.plannedApply(radarrBlocked),
       stalePlan: knownGap,
-      retry: knownGap,
+      retry: activity.retry(radarrBlocked),
       partialFailure: knownGap,
-      redaction: knownGap,
+      redaction: activity.redaction(radarrBlocked),
     },
   },
   {
     operation: "activity.change.remove_blocklist_record",
     application: "lidarr",
     cases: {
-      directApply: knownGap,
-      plannedApply: knownGap,
-      stalePlan: knownGap,
-      retry: knownGap,
-      partialFailure: knownGap,
-      redaction: knownGap,
+      directApply: activity.directApply(lidarrBlocked[0]),
+      plannedApply: activity.plannedApply(lidarrBlocked[0]),
+      stalePlan: activity.staleRemovalPlan(...lidarrBlocked),
+      retry: activity.retry(lidarrBlocked[0]),
+      partialFailure: activity.partialRemoval(...lidarrBlocked),
+      redaction: activity.redaction(lidarrBlocked[0]),
     },
   },
   {
