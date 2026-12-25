@@ -989,6 +989,13 @@ describe("a music add over profiles it cannot read whole", () => {
     ["artist", "one with a blank name", [{ id: 1, name: " " }]],
     ["artist", "one with no name beside the reserved one", [{ id: 1, name: null }, reserved]],
     ["artist", "one whose name is no text", [{ id: 1, name: 5 }, reserved]],
+    // The one with no name may be the reserved one.
+    ["artist", "a named one and one with no name", [standard, { id: 2 }]],
+    [
+      "artist",
+      "a named one, the reserved one, and one with no name",
+      [standard, reserved, { id: 3 }],
+    ],
     ["artist", "one with no id", [{ name: "Standard" }, reserved]],
     ["artist", "one with a null id", [{ id: null, name: "Standard" }, reserved]],
     ["artist", "one with an id of zero", [{ id: 0, name: "Standard" }, reserved]],
@@ -1028,9 +1035,27 @@ describe("a music add over profiles it cannot read whole", () => {
     },
   );
 
+  it.each(kinds)(
+    "does not say an %s's configured quality profile is gone while one has no name",
+    async (kind, id) => {
+      const gone = mediaContext({ ...defaults, [kind]: { qualityProfile: "Gone" } });
+      for (const name of [undefined, null, " "]) {
+        lidarr.replaceConfiguration("qualityprofile", [
+          { id: 1, name: "Any" },
+          { id: 2, name },
+        ]);
+        expect(codes(await add(kind, id, gone)), String(name)).toEqual(["unexpected_response"]);
+      }
+      lidarr.replaceConfiguration("qualityprofile", [{ id: 1, name: "Any" }]);
+      expect(codes(await add(kind, id, gone))).toEqual(["deployment_configuration"]);
+      expect(writesSince(0)).toEqual([]);
+    },
+  );
+
   it("keeps the answers that do not rest on the profile with no name", async () => {
-    // Two that could be the artist's are refused whatever the second is called.
-    lidarr.replaceConfiguration("metadataprofile", [standard, reserved, { id: 3 }]);
+    // Two named ones could be the artist's, whatever the third is called.
+    const example = { id: 4, name: "Example" };
+    lidarr.replaceConfiguration("metadataprofile", [standard, reserved, { id: 3 }, example]);
     expect(codes(await add("artist", newArtist))).toEqual(["deployment_configuration"]);
     expect(writesSince(0)).toEqual([]);
     // The reserved one was found, and an album's artist takes no other.

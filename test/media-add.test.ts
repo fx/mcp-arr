@@ -1009,13 +1009,13 @@ describe("media_add over profiles and folders it cannot read whole", () => {
     );
 
     it.each(unreadable)(
-      "does not choose by resolution, nor call a name unknown, beside a row with %s",
+      "does not choose the resolution, nor call the name unknown, of a row with %s",
       async (_state, row) => {
+        // The row is 1080p, the nearest to 1080p, and the one named, or says nothing.
         instances.serve(application, "qualityprofile", [hd, uhd, row]);
         for (const [resolution, name] of [
           ["1080p", undefined],
-          ["2160p", undefined],
-          ["2160p", "Example HD"],
+          ["1080p", "Example HD"],
           ["2160p", "Example Lost"],
           [undefined, "Example Lost"],
         ] as const) {
@@ -1028,6 +1028,66 @@ describe("media_add over profiles and folders it cannot read whole", () => {
         expect(instances.writes()).toEqual([]);
       },
     );
+
+    it.each(unreadable.filter(([, row]) => row !== null))(
+      "takes the profile a resolution chooses whatever a row with %s says of another",
+      async (_state, row) => {
+        // 480p beside the 1080p asked for, and 1080p allowing more than the one chosen.
+        const lower = { ...qualityProfileBody(9, "Example Low", 480), id: row?.id };
+        const wider = { ...qualityProfileBody(9, "Example Any", 1080, [720, 1080]), id: row?.id };
+        const fullHd = qualityProfileBody(3, "Example Full HD", 1080);
+        for (const [profiles, name] of [
+          [[lower, uhd, fullHd], undefined],
+          [[lower, uhd, fullHd], "Example UHD"],
+          [[wider, uhd, fullHd], undefined],
+        ] as const) {
+          instances = await createMediaInstances();
+          instances.serve(application, "qualityprofile", profiles);
+          const { content } = await add(
+            { kind, id, resolution: "1080p" },
+            configured(kind, folder, name),
+          );
+          expect(content).toMatchObject({ outcome: "added", resolution: "1080p" });
+          expect(onlyCreate().qualityProfileId).toBe(3);
+        }
+      },
+    );
+
+    it("does not choose by resolution beside a row whose own cannot be told", async () => {
+      for (const row of [null, {}, { ...noId, cutoff: null }, { ...noId, items: null }]) {
+        instances.serve(application, "qualityprofile", [hd, uhd, row]);
+        for (const name of [undefined, "Example HD"]) {
+          const { content } = await add(
+            { kind, id, resolution: "2160p" },
+            configured(kind, folder, name),
+          );
+          expect(content.errors, `${JSON.stringify(row)} ${name}`).toEqual(notKnown);
+        }
+      }
+      expect(instances.writes()).toEqual([]);
+    });
+
+    it("calls a configured name unknown only while every profile reports its own", async () => {
+      for (const name of [undefined, null, " ", 5]) {
+        instances.serve(application, "qualityprofile", [hd, { ...uhd, name }]);
+        for (const resolution of [undefined, "720p"]) {
+          const { content } = await add(
+            { kind, id, ...(resolution === undefined ? {} : { resolution }) },
+            configured(kind, folder, "Example Gone"),
+          );
+          expect(content.errors, `${name} ${resolution}`).toEqual(notKnown);
+        }
+      }
+      for (const profiles of [
+        [hd, uhd],
+        [hd, noId],
+      ]) {
+        instances.serve(application, "qualityprofile", profiles);
+        const { content } = await add({ kind, id }, configured(kind, folder, "Example Gone"));
+        expect(content.errors.map((error) => error.code)).toEqual(["deployment_configuration"]);
+      }
+      expect(instances.writes()).toEqual([]);
+    });
 
     it("uses a readable configured profile whatever the row beside it says", async () => {
       for (const resolution of [undefined, "2160p"] as const) {

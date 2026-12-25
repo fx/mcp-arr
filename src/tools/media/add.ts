@@ -205,8 +205,8 @@ interface SettingInput {
   readonly folders: readonly ConfigurationRecord[];
   /** The kind's quality profiles, rated on its own axis. */
   readonly profiles: readonly RatedProfile[];
-  /** Whether those are every one the instance has, none of them unreadable. */
-  readonly profilesComplete: boolean;
+  /** The ones it answered with no usable id, which a choice may rest on but never take. */
+  readonly unidentifiedProfiles: readonly RatedProfile[];
   /** The instance's metadata profiles, and of them those the kind defaults to. */
   readonly metadataProfiles: readonly ConfigurationRecord[];
   readonly metadataDefaults: readonly ConfigurationRecord[];
@@ -270,35 +270,40 @@ function chooseRootFolder({ configured, folders, problems }: SettingInput): stri
  * whether or not the call asked for a resolution, so a stale setting is never
  * silently bypassed.
  *
- * Where the instance answered with a profile that could not be read, a choice
- * that rests on it is not known: a configured name among the readable ones is
- * still found, and still wins a resolution it has itself, but an absent name,
- * an only profile, or the nearest resolution might be the unread one's.
+ * A choice that rests on what the instance's answer left out is not known: a
+ * configured name while a profile reports none, or only one with no usable id
+ * has it; an only profile beside one with no usable id; and a resolution such
+ * a profile is the nearest to, or may be, as its own cannot be told. A
+ * configured profile that has the resolution itself wins whatever they say.
  */
 function chooseQualityProfile({
   configured,
   resolution,
   profiles,
-  profilesComplete,
+  unidentifiedProfiles,
   problems,
 }: SettingInput): RatedProfile | undefined {
+  const every = [...profiles, ...unidentifiedProfiles];
   const named =
     configured === undefined
       ? undefined
       : profiles.find((profile) => profile.profile.name === configured);
   if (configured !== undefined && named === undefined) {
-    if (!profilesComplete) {
+    if (every.some(({ profile }) => profile.name === undefined || profile.name === configured)) {
       problems.push("not_known");
       return undefined;
     }
     problems.push({ setting: "qualityProfile", reason: "unknown" });
   }
   if (resolution !== undefined) {
-    if (!profilesComplete && named?.resolution !== resolution) {
+    const chosen = chooseProfile(every, resolution, configured);
+    if (
+      named?.resolution !== resolution &&
+      unidentifiedProfiles.some((rated) => rated === chosen || rated.resolution === undefined)
+    ) {
       problems.push("not_known");
       return undefined;
     }
-    const chosen = chooseProfile(profiles, resolution, configured);
     if (chosen === undefined) {
       problems.push({ setting: "resolution" });
     }
@@ -307,7 +312,7 @@ function chooseQualityProfile({
   if (configured !== undefined) {
     return named;
   }
-  if (!profilesComplete && profiles.length <= 1) {
+  if (unidentifiedProfiles.length > 0 && profiles.length <= 1) {
     problems.push("not_known");
     return undefined;
   }
@@ -328,8 +333,8 @@ function chooseQualityProfile({
  *
  * Every choice here is by name, the default one included, since the reserved
  * empty profile is told by its name. So where a profile reports no name, a
- * name that was not found, or a default of one or none, is not known, and
- * neither is a chosen profile whose identifier no profile can have.
+ * name that was not found, or a default other than several named ones, is not
+ * known, and neither is a chosen profile whose identifier no profile can have.
  */
 function chooseMetadataProfile({
   configured,
@@ -347,7 +352,9 @@ function chooseMetadataProfile({
   if (chosen?.name !== undefined && isUsableId(chosen.id)) {
     return chosen;
   }
-  const several = configured === undefined && metadataDefaults.length > 1;
+  const several =
+    configured === undefined &&
+    metadataDefaults.filter((profile) => profile.name !== undefined).length > 1;
   if (chosen !== undefined || (!allNamed && !several)) {
     problems.push("not_known");
     return undefined;
@@ -427,13 +434,15 @@ export async function chooseDefaults(
   const known = profiles.ok ? profiles.value.profiles : undefined;
   const problems: SettingProblem[] = [];
   // A kind with no quality axis rates every profile as having no resolution.
-  const rated = (known ?? []).map(ratedOn(qualityAxis ?? (() => undefined)));
+  const rate = ratedOn(qualityAxis ?? (() => undefined));
+  const rated = (known ?? []).map(rate);
+  const unidentified = profiles.ok ? profiles.value.unidentified.map(rate) : [];
   const input = (setting: MediaDefaultSetting): SettingInput => ({
     configured: configured[setting],
     resolution,
     folders: folders.value,
     profiles: rated,
-    profilesComplete: profiles.ok && profiles.value.complete,
+    unidentifiedProfiles: unidentified,
     metadataProfiles: metadataProfiles.value,
     metadataDefaults: declared.metadataProfiles?.(metadataProfiles.value) ?? [],
     problems,

@@ -307,11 +307,15 @@ export interface QualityProfileRecord {
   readonly items: readonly ProfileQualityItem[];
 }
 
-/** The quality profiles an instance answered with, and whether that is all of them. */
+/** The quality profiles an instance answered with. */
 export interface QualityProfileList {
   readonly profiles: readonly QualityProfileRecord[];
-  /** False where the answer held a profile with no usable identifier. */
-  readonly complete: boolean;
+  /**
+   * Those with no usable identifier, each under an id of zero, which no profile
+   * has: nothing can be added with one, but a choice may rest on it. A row that
+   * is no profile at all is one that says nothing.
+   */
+  readonly unidentified: readonly QualityProfileRecord[];
 }
 
 const profileQualitySchema = z.looseObject({
@@ -326,7 +330,7 @@ const profileGroupSchema = z.looseObject({
 });
 
 const qualityProfileSchema = z.looseObject({
-  id: upstreamId,
+  id: z.unknown().optional(),
   name: z.unknown().optional(),
   cutoff: z.unknown().optional(),
   items: z.unknown().optional(),
@@ -369,9 +373,9 @@ function profileQualityItem(value: unknown): ProfileQualityItem | undefined {
  * Every quality profile, with its cutoff and nested quality list.
  *
  * Read tolerantly, member by member. A profile with no usable identifier is
- * left out, because nothing could ever be added with it, and the answer says
- * the list is not whole, because a choice of the only profile, or of the one
- * nearest a resolution, rests on all of them. A profile whose name,
+ * told apart, because nothing could ever be added with it, and kept, because a
+ * choice of the only profile, or of the one nearest a resolution, rests on all
+ * of them. A profile whose name,
  * cutoff, or quality entries arrive in a shape this server does not model keeps
  * what it could read and loses the rest. What that costs is decided where a
  * resolution is derived — a cutoff that names nothing readable gives its
@@ -379,7 +383,7 @@ function profileQualityItem(value: unknown): ProfileQualityItem | undefined {
  * resolution and nothing else fails because of it. Only a body that is not a
  * list at all is an unexpected response.
  *
- * The answer is a plain list, never a page, so nothing else is left out of it.
+ * The answer is a plain list, never a page, so nothing is left out of it.
  */
 export async function readQualityProfiles(
   client: UpstreamClient,
@@ -388,14 +392,12 @@ export async function readQualityProfiles(
   const route = configurationRoutes.quality_profile;
   const records = parseUpstream(z.array(z.unknown()), await client.get(route), application, route);
   const profiles: QualityProfileRecord[] = [];
+  const unidentified: QualityProfileRecord[] = [];
   for (const record of records) {
-    const parsed = qualityProfileSchema.safeParse(record);
-    if (!parsed.success || !isUsableId(parsed.data.id)) {
-      continue;
-    }
-    const { id, name, cutoff, items } = parsed.data;
-    profiles.push({
-      id,
+    const { id, name, cutoff, items } = qualityProfileSchema.safeParse(record).data ?? {};
+    const identified = isUsableId(id);
+    (identified ? profiles : unidentified).push({
+      id: identified ? id : 0,
       name: typeof name === "string" ? text(name) : undefined,
       cutoff: typeof cutoff === "number" && Number.isInteger(cutoff) ? cutoff : undefined,
       items: (Array.isArray(items) ? items : [])
@@ -403,7 +405,7 @@ export async function readQualityProfiles(
         .filter((item): item is ProfileQualityItem => item !== undefined),
     });
   }
-  return { profiles, complete: profiles.length === records.length };
+  return { profiles, unidentified };
 }
 
 /**

@@ -91,8 +91,8 @@ describe("readQualityProfiles", () => {
         "qualityprofile",
       );
       const client = readOnlyClient(application, async () => body);
-      const { profiles, complete } = await readQualityProfiles(client, application);
-      expect(complete, application).toBe(true);
+      const { profiles, unidentified } = await readQualityProfiles(client, application);
+      expect(unidentified, application).toEqual([]);
 
       expect(profiles.map((profile) => profile.id)).toEqual(body.map((profile) => profile.id));
       for (const profile of profiles) {
@@ -162,20 +162,25 @@ describe("readQualityProfiles", () => {
     }
   });
 
-  it("says the list is not whole when a profile has no usable id", async () => {
+  it("tells a profile with no usable id apart, keeping what else it says", async () => {
     const readable = profileBody(5, "Example", 4, [quality(4, 720)]);
-    for (const row of [
-      { name: "Example" },
-      { id: null },
-      { id: "6" },
-      { id: 0 },
-      { id: -6 },
-      null,
-    ]) {
+    const { id: _id, ...noId } = profileBody(6, "Example Lost", 3, [quality(3, 1080)]);
+    for (const [row, name, resolution] of [
+      [noId, "Example Lost", "1080p"],
+      [{ ...noId, id: null }, "Example Lost", "1080p"],
+      [{ ...noId, id: "6" }, "Example Lost", "1080p"],
+      [{ ...noId, id: 0 }, "Example Lost", "1080p"],
+      [{ ...noId, id: -6 }, "Example Lost", "1080p"],
+      [{ name: "Example" }, "Example", undefined],
+      [null, undefined, undefined],
+    ] as const) {
       const client = readOnlyClient("radarr", async () => [readable, row]);
-      const { profiles, complete } = await readQualityProfiles(client, "radarr");
+      const { profiles, unidentified } = await readQualityProfiles(client, "radarr");
       expect(profiles.map((profile) => profile.id)).toEqual([5]);
-      expect(complete, JSON.stringify(row)).toBe(false);
+      expect(
+        unidentified.map((profile) => [profile.id, profile.name, profileResolution(profile)]),
+        JSON.stringify(row),
+      ).toEqual([[0, name, resolution]]);
     }
   });
 
