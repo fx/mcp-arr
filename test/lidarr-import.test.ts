@@ -543,9 +543,9 @@ describe("Lidarr import inspection", () => {
 
   it("hides its scan's folder path, folder name, and download id in rejections", async () => {
     const reasons = [
-      ["Not found in /downloads/Example Album today", "Not found in [redacted path] today"],
-      ["No files in Example Album today", "No files in [redacted id] today"],
-      ["Unknown download exdl-204 today", "Unknown download [redacted id] today"],
+      ["Not found in /downloads/Example Album today", "Not found in [redacted] today"],
+      ["No files in Example Album today", "No files in [redacted] today"],
+      ["Unknown download exdl-204 today", "Unknown download [redacted] today"],
     ] as const;
     const rejected = {
       ...row(1, { download: "exdl-204" }),

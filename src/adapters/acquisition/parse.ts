@@ -164,7 +164,7 @@ export type UpstreamRelease = z.infer<typeof releaseSchema>;
  */
 const pathBoundary = `"'()\\[\\],;`;
 
-export const protectedPathPattern = new RegExp(
+const protectedPathPattern = new RegExp(
   `(?<!\\w)(?:~|[a-z]:)?[\\\\/]{1,2}` +
     `[^\\s\\\\/${pathBoundary}]+` +
     `(?:[\\\\/][^\\s\\\\/${pathBoundary}][^\\\\/${pathBoundary}]*?(?=[\\\\/]))*` +
@@ -200,6 +200,49 @@ const maxRejectionReasonLength = 300;
  */
 const minimumRedactableSecretLength = 8;
 
+/**
+ * A text with every run of it that is protected written as one `[redacted]`.
+ *
+ * What to hide is decided by position before anything is replaced. A pattern
+ * stops at a space, so it can take only the first part of a secret that has
+ * one, and what is left of the secret no longer matches it. Each secret is
+ * therefore looked for in the text as it was written too, and hidden whole.
+ */
+function redactProtected(value: string, secrets: readonly string[]): string {
+  const hidden: boolean[] = new Array(value.length).fill(false);
+  // Hidden characters are overwritten one for one, which keeps every position,
+  // with one that ends a path as the marker's own bracket does.
+  const hide = (source: string, sought: string | RegExp): string =>
+    source.replaceAll(sought, (match: string, start: number) => {
+      hidden.fill(true, start, start + match.length);
+      return "]".repeat(match.length);
+    });
+  let rest = protectedPatterns.reduce(hide, value);
+  for (const secret of secrets) {
+    if (secret.length >= minimumRedactableSecretLength) {
+      // Literal search, so nothing a caller or an instance supplied is ever
+      // compiled as a pattern. What is left is searched as well: a secret that
+      // repeats itself, such as `Example Example`, can be found elsewhere there.
+      hide(value, secret);
+      rest = hide(rest, secret);
+    }
+  }
+  let shown = "";
+  for (let index = 0; index < value.length; index += 1) {
+    if (!hidden[index]) {
+      shown += value.charAt(index);
+    } else if (!hidden[index - 1]) {
+      shown += "[redacted]";
+    }
+  }
+  return shown;
+}
+
+/**
+ * An upstream sentence without what {@link protectedPatterns} describe and
+ * without the `secrets` this server holds, each hidden whole from
+ * {@link minimumRedactableSecretLength} characters on, bounded in length.
+ */
 export function safeReason(
   value: string | null | undefined,
   secrets: readonly string[] = [],
@@ -208,21 +251,7 @@ export function safeReason(
   if (trimmed === undefined) {
     return undefined;
   }
-  const patterned = protectedPatterns.reduce(
-    (reason, pattern) => reason.replaceAll(pattern, "[redacted]"),
-    trimmed,
-  );
-  // Literal replacement, so nothing a caller or an instance supplied is ever
-  // compiled as a pattern.
-  const scrubbed = text(
-    secrets.reduce(
-      (reason, secret) =>
-        secret.length < minimumRedactableSecretLength
-          ? reason
-          : reason.replaceAll(secret, "[redacted]"),
-      patterned,
-    ),
-  );
+  const scrubbed = text(redactProtected(trimmed, secrets));
   if (scrubbed === undefined) {
     return undefined;
   }
@@ -324,9 +353,8 @@ function occurrences(message: string, literal: string): readonly Span[] {
 }
 
 /**
- * A step that hides the literal values a scan knew in a text an application
- * wrote, a command's message or a scan's rejection, for the shape rules to run
- * after.
+ * A step that hides the literal values a scan knew in a message an application
+ * wrote, for the shape rules to run after.
  *
  * It has to run first, because those rules stop at a space:
  * `/downloads/Example Series` would lose its first word to them and leave
@@ -339,15 +367,8 @@ function occurrences(message: string, literal: string): readonly Span[] {
  * {@link minimumRedactableSecretLength} characters on, counted as the
  * application reported the value, but not inside a longer word or number. A
  * message that repeats none is returned as it was.
- *
- * `protectedToo` names further patterns whose matches a value is hidden with.
- * It is for a text whose later rules hide more than those of a command's
- * message do, and find less once a value inside a match is gone.
  */
-export function literalRedaction(
-  literals: readonly string[],
-  protectedToo: readonly RegExp[] = [],
-): MessageRedaction {
+export function literalRedaction(literals: readonly string[]): MessageRedaction {
   const known = [
     ...new Set(
       literals
@@ -369,9 +390,9 @@ export function literalRedaction(
     }
     const marked = cut.join("");
     const protectedRuns = [
-      ...[linkPattern, credentialPattern, ...identifierPatterns, ...protectedToo].flatMap(
-        (pattern) => [...read.matchAll(pattern)],
-      ),
+      ...[linkPattern, credentialPattern, ...identifierPatterns].flatMap((pattern) => [
+        ...read.matchAll(pattern),
+      ]),
       ...[linkPattern, credentialPattern].flatMap((pattern) => [...marked.matchAll(pattern)]),
       ...[...read.matchAll(unbrokenRun)].filter(([run]) => separator.test(run)),
     ].map((match) => [match.index, match.index + match[0].length] as const);

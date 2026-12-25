@@ -72,7 +72,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - The default tool surface MUST NOT accept arbitrary filesystem paths.
 - Candidate results MUST include proposed media mapping, episode mapping where applicable, file size/fingerprint, quality, languages, release group/type, custom formats, indexer flags, and structured rejections.
 - Canonical server filesystem paths and raw download IDs MUST remain internal.
-- A rejection a scan or a reprocessing answer states MUST NOT show the scan's folder path, folder name, or download identifier, whole or in part, where the application repeats one as it reported it, a name with a space in it included. Values shorter than eight characters are not hidden by themselves. A rejection that repeats none of them, and holds nothing the general rules hide, MUST be unchanged.
+- A rejection a scan or a reprocessing answer states MUST NOT show the scan's folder path, folder name, or download identifier, whole or in part, where the application repeats one of at least eight characters as it reported it, a name with a space in it included. A shorter value is hidden only where the general rules hide it.
 
 #### Scenario: Scan a tracked download
 
@@ -84,7 +84,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 - **GIVEN** a download's folder is `/downloads/Example Series`
 - **WHEN** its scan rejects a file with `Not found in /downloads/Example Series today`
-- **THEN** the rejection reads `Not found in [redacted path] today`
+- **THEN** the rejection reads `Not found in [redacted] today`
 
 ### Candidate Reprocessing
 
