@@ -7,7 +7,7 @@ import {
   withheldMarker,
 } from "../../http/secrets.js";
 import type { MessageRedaction } from "../../state/jobs.js";
-import { safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
+import { identifierPatterns, safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
 import {
   count,
   customFormatList,
@@ -238,26 +238,72 @@ const commonFolderNames: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The runs the shape rules read as one: an identifier, and what they stop a
- * path at. A path is read from past an opening bracket, to keep the bracket.
+ * What the shape rules stop a path at. A path is read from past an opening
+ * bracket, to keep the bracket.
  */
-const identifierRun = /[\w-]+/gu;
 const unbrokenRun = /[^\s"'([][^\s"']*/gu;
 const separator = /[\\/]/u;
 
-/** Whether two neighbouring characters belong to one ASCII word or one number. */
-function continues(left: string | undefined, right: string | undefined): boolean {
-  return /^(?:[a-z]{2}|\d{2})$/iu.test(`${left ?? ""}${right ?? ""}`);
+/**
+ * Whether the text goes on with the same word or number across a cut, told from
+ * the characters on either side of it.
+ *
+ * Only a letter with case, of any script, continues a word. A script without
+ * case, such as Chinese or Japanese, writes its words without spaces between
+ * them, so a value beside another of its letters may well stand by itself and
+ * has to be hidden.
+ */
+function continues(before: string, after: string): boolean {
+  return (
+    (/[\p{Lu}\p{Ll}]$/u.test(before) && /^[\p{Lu}\p{Ll}]/u.test(after)) ||
+    (/\p{Nd}$/u.test(before) && /^\p{Nd}/u.test(after))
+  );
 }
 
-/** Where a literal stands in a text by itself, rather than inside a longer word or number. */
-function* occurrences(message: string, literal: string): Generator<readonly [number, number]> {
-  for (let at = message.indexOf(literal); at >= 0; at = message.indexOf(literal, at + 1)) {
-    const end = at + literal.length;
-    if (!continues(message[at - 1], literal[0]) && !continues(literal.at(-1), message[end])) {
-      yield [at, end];
+interface Span {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Where a literal stands in a text by itself, rather than inside a longer word
+ * or number. Occurrences that overlap or touch are one span, grown each time by
+ * the last one that begins within it, so a text that repeats a literal at every
+ * character is neither read nor remembered once for each.
+ */
+function occurrences(message: string, literal: string): readonly Span[] {
+  // Two units on each side of a cut hold the whole character there.
+  const head = literal.slice(0, 2);
+  const tail = literal.slice(-2);
+  const standsAlone = (start: number) => {
+    const end = start + literal.length;
+    return (
+      !continues(message.slice(Math.max(0, start - 2), start), head) &&
+      !continues(tail, message.slice(end, end + 2))
+    );
+  };
+  const spans: Span[] = [];
+  let start = message.indexOf(literal);
+  while (start >= 0) {
+    if (!standsAlone(start)) {
+      start = message.indexOf(literal, start + 1);
+      continue;
     }
+    let last = start;
+    let next = message.lastIndexOf(literal, last + literal.length);
+    while (next > last) {
+      if (standsAlone(next)) {
+        last = next;
+        next = message.lastIndexOf(literal, last + literal.length);
+      } else {
+        next = message.lastIndexOf(literal, next - 1);
+      }
+    }
+    const end = last + literal.length;
+    spans.push({ start, end });
+    start = message.indexOf(literal, end);
   }
+  return spans;
 }
 
 /**
@@ -268,33 +314,45 @@ function* occurrences(message: string, literal: string): Generator<readonly [num
  * `/downloads/Example Series` would lose its first word to them and leave
  * `Series`, which no longer matches anything. So that hiding a value never
  * uncovers what they would have hidden, a value is hidden together with all of
- * the link, credential, identifier, or run holding a path separator it is in or
- * touches. Literals are matched as a scan matches them, case-sensitively and
- * from {@link minimumRedactableSecretLength} characters on, but not inside a
- * longer word or number. A message that repeats none is returned as it was.
+ * the link, credential, long identifier, or run holding a path separator it is
+ * in or touches; an ordinary suffix, as in `Example Folder-based`, stays.
+ * Literals are matched as a scan matches them, case-sensitively and from
+ * {@link minimumRedactableSecretLength} characters on, counted as the
+ * application reported the value, but not inside a longer word or number. A
+ * message that repeats none is returned as it was.
  */
 export function literalRedaction(literals: readonly string[]): MessageRedaction {
-  const known = [...new Set(literals.map((literal) => comparable(literal).trim()))].filter(
-    (literal) =>
-      literal.length >= minimumRedactableSecretLength &&
-      !commonFolderNames.has(literal.toLowerCase()),
-  );
+  const known = [
+    ...new Set(
+      literals
+        .filter((literal) => literal.trim().length >= minimumRedactableSecretLength)
+        .map((literal) => comparable(literal).trim()),
+    ),
+  ].filter((literal) => literal !== "" && !commonFolderNames.has(literal.toLowerCase()));
   return (message) => {
     const read = comparable(message);
-    const found = known.flatMap((literal) => [...occurrences(read, literal)]);
+    const found = known.flatMap((literal) => occurrences(read, literal));
     if (found.length === 0) {
       return message;
     }
+    // The marker ends a word where the value did not, so a link or a credential
+    // may begin right after it that did not before: look for those as well.
+    const cut = read.split("");
+    for (const { start, end } of found) {
+      cut.fill("]", start, end);
+    }
+    const marked = cut.join("");
     const protectedRuns = [
-      ...[linkPattern, credentialPattern, identifierRun].flatMap((pattern) => [
+      ...[linkPattern, credentialPattern, ...identifierPatterns].flatMap((pattern) => [
         ...read.matchAll(pattern),
       ]),
+      ...[linkPattern, credentialPattern].flatMap((pattern) => [...marked.matchAll(pattern)]),
       ...[...read.matchAll(unbrokenRun)].filter(([run]) => separator.test(run)),
     ].map((match) => [match.index, match.index + match[0].length] as const);
 
     // Spans that overlap or touch are hidden as one, where a literal is among them.
     const spans = [
-      ...found.map(([start, end]) => ({ start, end, hidden: true })),
+      ...found.map((span) => ({ ...span, hidden: true })),
       ...protectedRuns.map(([start, end]) => ({ start, end, hidden: false })),
     ].sort((left, right) => left.start - right.start);
     const merged: typeof spans = [];
