@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { safeReason, scrubReason } from "../src/adapters/acquisition/parse.js";
 import { queueStatuses, trackedDownloadStates } from "../src/adapters/activity/model.js";
 import {
   closedWord,
@@ -20,6 +21,7 @@ import {
   outcomesOf,
   payloadOutcomes,
 } from "./support/projection.js";
+import { fastest } from "./support/timing.js";
 import { createTestToolContext } from "./support/tool-context.js";
 
 /**
@@ -254,6 +256,67 @@ describe("upstream text sanitization", () => {
     expect(safeTaxonomyLabel("Genre TV/HD")).toBe("Genre [redacted path]");
     expect(safeTaxonomyLabel("TV/HD TV/SD")).toBe("[redacted path] [redacted path]");
   });
+
+  it("takes a whole run around a separator, wherever in it the separator is", () => {
+    const path = "[redacted path]";
+    for (const [value, expected] of [
+      ["a/b", path],
+      ["a/ b", `${path} b`],
+      ["a.b\\c/d..e f", `${path} f`],
+      ["a\\", path],
+      ["\\a", path],
+      ["a \\ b / c", "a \\ b / c"],
+      ['"a/b"c/d\'e', `"${path}"${path}'e`],
+      ["'a/'/'b", `'${path}'/'b`],
+      ["a b.c d/e f.g", `a b.c ${path} f.g`],
+    ] as const) {
+      expect(safeText(value), value).toBe(expected);
+    }
+  });
+
+  it("reads a long run without a separator once", () => {
+    // Against the same length in short runs, timed in turn and the fastest of
+    // several runs of each. Looking for a separator again from each character of
+    // the run takes hundreds of times as long, where reading it once takes about
+    // as long: the limit sits far from both, so a busy machine does not decide it.
+    const run = ".".repeat(20_000);
+    const words = "... ".repeat(5_000);
+    const [long, short] = fastest(
+      () => safeText(run),
+      () => safeText(words),
+    );
+    expect(long).toBeLessThan(20 * short);
+  }, 60_000);
+
+  it("begins a link at the first letter of a run that can begin its scheme", () => {
+    for (const [value, before, after] of [
+      ["see a.b-c+d://example.com/x now", "see ", " now"],
+      ["1.a.b://example.com now", "1.", " now"],
+      ["1a.b://example.com now", "1a.", " now"],
+      ["_a.b://example.com now", "_a.", " now"],
+      ["a.b:c.d://example.com now", "a.b:", " now"],
+      ["a.b c.d://example.com now", "a.b ", " now"],
+      ["\u00e9a.b://example.com now", "\u00e9", " now"],
+    ] as const) {
+      expect(safeText(value), value).toBe(`${before}[redacted url]${after}`);
+      expect(safeReason(value), value).toBe(`${before}[redacted]${after}`);
+    }
+    const two = "http://example.com a.ftp://example.org";
+    expect(safeText(two)).toBe("[redacted url] [redacted url]");
+    expect(safeReason(two)).toBe("[redacted] [redacted]");
+  });
+
+  it("looks for a link in a long dotted run once", () => {
+    // Compared as above: trying a scheme again from each letter of the run takes
+    // hundreds of times as long as the same length in short runs.
+    const run = "a.".repeat(20_000);
+    const words = "a.a. ".repeat(8_000);
+    const [long, short] = fastest(
+      () => scrubReason(run, []),
+      () => scrubReason(words, []),
+    );
+    expect(long).toBeLessThan(20 * short);
+  }, 60_000);
 
   it("deletes hidden characters and collapses real whitespace to a space", () => {
     // A control or format character is removed outright; a tab and a line break

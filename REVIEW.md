@@ -86,3 +86,9 @@ Reporting such a leftover, where the same message without the redaction shows it
 ## Texts Longer Than `maxCheckedTextLength` Never Reach `safeReason` or `literalRedaction`
 
 Every text an application writes that is cleaned by `safeReason` or `literalRedaction` in `src/adapters/acquisition/parse.ts` is first handed to `publishableText`. Its key check, `carriesSecret` in `src/http/secrets.ts`, counts a text of more than `maxCheckedTextLength` characters (1024 × 1024) as carrying a key, whatever keys are configured, so the text is withheld whole before any redaction pattern reads it. The one other text `safeReason` reads is an `UpstreamError` message, which this server composes itself. `shownAsWritten` makes the same check and runs no pattern. So a cost, memory use, or pattern stack overflow in those two functions that needs a longer text cannot happen, and reporting one is a false positive. One that a text within the limit causes, or a new caller that hands them an application's text without the check, is a real finding.
+
+## The Length Limit Is Not a Redaction Rule
+
+`scrubReason`, `scrubLabel`, and `scrubTaxonomyLabel` in `src/adapters/acquisition/parse.ts` apply every rule to the whole text and shorten it last. A rule applied to a text already shortened can hide a piece that it leaves readable in the whole text: the first 20 characters of `0123456789abcdef0123wxyzwxyz` look like an identifier, while the whole word does not, and is shown wherever it stands before the limit.
+
+Reporting that such a word, which no rule hides in the whole text, is now also readable at the limit is a false positive. A value the rules hide in the whole text, and that is partly shown at the limit, is a real finding.

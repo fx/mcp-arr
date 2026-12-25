@@ -58,6 +58,7 @@ interface Candidate {
   readonly quality?: { readonly name?: string };
   readonly languages?: readonly string[];
   readonly releaseGroup?: string;
+  readonly customFormats?: readonly string[];
 }
 
 for (const application of ["sonarr", "radarr"] as const) {
@@ -503,6 +504,49 @@ for (const application of ["sonarr", "radarr"] as const) {
         "Not found in Example [redacted] today",
         "Not found in [redacted] today",
       ]);
+    });
+
+    it("hides an identifier that crosses the length limit whole in rejections", async () => {
+      const identifier = "a1b2c3d4".repeat(5);
+      const before = "Example ".repeat(36);
+      const reasons = [
+        [`${before}${identifier}`, `${before}[redacted i…`],
+        [`${before}${identifier} and more`, `${before}[redacted i…`],
+      ] as const;
+      row = { ...row, rejections: reasons.map(([reason]) => ({ reason, type: "permanent" })) };
+      const candidate = await scanned(ordinary);
+      expect(candidate.decision?.rejections.map(({ reason }) => reason)).toEqual(
+        reasons.map(([, published]) => published),
+      );
+    });
+
+    it("cuts an ordinary rejection to exactly 300 characters, and not one of that length", async () => {
+      const reasons = [
+        // The space before the ellipsis stays.
+        ["Example text ".repeat(30), `${"Example text ".repeat(23)}…`],
+        ["Example, ok.".repeat(25), "Example, ok.".repeat(25)],
+      ] as const;
+      row = { ...row, rejections: reasons.map(([reason]) => ({ reason, type: "permanent" })) };
+      const candidate = await scanned(ordinary);
+      const published = candidate.decision?.rejections.map(({ reason }) => reason);
+      expect(published).toEqual(reasons.map(([, expected]) => expected));
+      expect(published?.map(({ length }) => length)).toEqual([300, 300]);
+    });
+
+    it("hides an identifier far into a label whole", async () => {
+      const identifier = "a1b2c3d4".repeat(5);
+      row = {
+        ...row,
+        customFormats: [{ id: 9, name: `Example${" ".repeat(280)}${identifier}` }],
+      };
+      for (const [releaseGroup, published] of [
+        [`Example${" ".repeat(280)}${identifier}`, "Example [redacted id]"],
+        [Array(8).fill(identifier).join(" "), Array(8).fill("[redacted id]").join(" ")],
+      ] as const) {
+        const candidate = await scanned({ ...ordinary, releaseGroup });
+        expect.soft(candidate.releaseGroup).toBe(published);
+        expect.soft(candidate.customFormats).toEqual(["Example [redacted id]"]);
+      }
     });
 
     it("quotes an undefined name a caller wrote as written", async () => {

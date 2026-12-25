@@ -7,7 +7,13 @@ import {
   withheldMarker,
 } from "../../http/secrets.js";
 import type { MessageRedaction } from "../../state/jobs.js";
-import { identifierPatterns, safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
+import {
+  identifierPatterns,
+  linkScheme,
+  safeLabel,
+  safeTaxonomyLabel,
+  safeText,
+} from "../activity/parse.js";
 import {
   count,
   customFormatList,
@@ -172,7 +178,7 @@ const protectedPathPattern = new RegExp(
   "giu",
 );
 
-const linkPattern = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bmagnet:\?)\S+/giu;
+const linkPattern = new RegExp(String.raw`(?:${linkScheme}|\bmagnet:\?)\S+`, "giu");
 
 /** A credential's name and the sign after it, up to where its value begins. */
 const credentialName =
@@ -276,25 +282,49 @@ function redactProtected(value: string, secrets: readonly string[]): string {
 /**
  * An upstream sentence without what {@link protectedPatterns} describe and
  * without the `secrets` this server holds, each hidden whole from
- * {@link minimumRedactableSecretLength} characters on, bounded in length.
+ * {@link minimumRedactableSecretLength} characters on. It is not bounded in
+ * length: a rule that runs after it has to read each value whole, because the
+ * start of an identifier cut short no longer has an identifier's shape.
  */
-export function safeReason(
+function cleanedReason(
   value: string | null | undefined,
-  secrets: readonly string[] = [],
+  secrets: readonly string[],
 ): string | undefined {
   if (!value?.trim()) {
     return undefined;
   }
   // Trimmed only afterwards, because a secret may begin or end with a space.
-  const scrubbed = text(redactProtected(value, secrets));
-  if (scrubbed === undefined) {
+  return text(redactProtected(value, secrets));
+}
+
+function boundedReason(reason: string | undefined): string | undefined {
+  if (reason === undefined) {
     return undefined;
   }
   // The ellipsis replaces a character rather than being appended, so the bound
   // holds for what the caller actually receives.
-  return scrubbed.length > maxRejectionReasonLength
-    ? `${scrubbed.slice(0, maxRejectionReasonLength - 1)}…`
-    : scrubbed;
+  return reason.length > maxRejectionReasonLength
+    ? `${reason.slice(0, maxRejectionReasonLength - 1)}…`
+    : reason;
+}
+
+/** {@link cleanedReason}, bounded in length. */
+export function safeReason(
+  value: string | null | undefined,
+  secrets: readonly string[] = [],
+): string | undefined {
+  return boundedReason(cleanedReason(value, secrets));
+}
+
+/**
+ * {@link safeReason} with every rule of the activity sanitizer as well, which
+ * also hides long identifiers. The length bound comes after both.
+ */
+export function scrubReason(
+  value: string | null | undefined,
+  known: readonly string[],
+): string | undefined {
+  return boundedReason(safeText(cleanedReason(value, known), Number.POSITIVE_INFINITY));
 }
 
 /**
@@ -471,7 +501,7 @@ export function literalRedaction(literals: readonly string[]): MessageRedaction 
  * One upstream label, with the caller's own literals removed before the rest.
  *
  * Defined here, beside {@link safeReason}, because it is that sanitizer plus a
- * label's length bound, and because both the acquisition and the import adapter
+ * label's rules and bound, and because both the acquisition and the import adapter
  * need it: each of them publishes lists of names an operator or an indexer
  * chose, and the two must not disagree about whether such a name is scrubbed.
  */
@@ -479,7 +509,7 @@ export function scrubLabel(
   value: string | null | undefined,
   known: readonly string[],
 ): string | undefined {
-  return safeLabel(safeReason(value, known));
+  return safeLabel(cleanedReason(value, known));
 }
 
 /**
@@ -524,7 +554,7 @@ export function scrubTaxonomyLabel(
   value: string | null | undefined,
   known: readonly string[],
 ): string | undefined {
-  return safeTaxonomyLabel(safeReason(value, known));
+  return safeTaxonomyLabel(cleanedReason(value, known));
 }
 
 /**

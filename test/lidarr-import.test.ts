@@ -566,6 +566,21 @@ describe("Lidarr import inspection", () => {
     );
   });
 
+  it("hides an identifier that crosses the length limit whole in rejections", async () => {
+    const before = "Example ".repeat(36);
+    const rejected = {
+      ...row(1),
+      rejections: [{ reason: `${before}${"a1b2c3d4".repeat(5)}`, type: "permanent" }],
+    };
+    const [candidate] = (
+      await inspectDownload(
+        stub(() => [rejected]),
+        501,
+      )
+    ).candidates;
+    expect(candidate?.decision.rejections).toMatchObject([{ reason: `${before}[redacted i…` }]);
+  });
+
   it("inspects a download as one album group, never asking for the destructive replace default", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2), row(3)] }));
     const result = await inspectDownload(target, 501);

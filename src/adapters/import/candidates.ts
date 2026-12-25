@@ -5,9 +5,9 @@ import { isUpstreamError } from "../../http/errors.js";
 import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import {
-  safeReason,
   safeTaxonomyList,
   scrubLabel,
+  scrubReason,
   scrubShownLabel,
   shownLabelList,
 } from "../acquisition/parse.js";
@@ -16,7 +16,7 @@ import {
   type JudgedDownload,
   matchesJudgedDownload,
 } from "../activity/media.js";
-import { downloadIdentity, safeText } from "../activity/parse.js";
+import { downloadIdentity } from "../activity/parse.js";
 import { type MediaApplication, mediaRef } from "../library/model.js";
 import {
   type AdapterPage,
@@ -501,13 +501,13 @@ function rejectionType(value: string | null | undefined): ImportRejectionType {
  *
  * A rejection is the field most likely to quote the very thing this module
  * refuses to disclose — "file already exists at …" names a path, and an
- * existing-file rejection names it every time — so each reason goes through the
- * activity sanitizer, which redacts anything carrying a path separator.
- * `safeReason` runs before it with the values this scan knows, and hides each
- * whole, also where a path rule would stop at a space inside a folder name. A
- * rejection whose reason is entirely redacted is kept with a stated placeholder
- * rather than dropped: that a file was rejected is itself the evidence, and a
- * silently shorter list would understate why a candidate cannot be imported.
+ * existing-file rejection names it every time — so each reason goes through
+ * `scrubReason`, which redacts anything carrying a path separator and hides the
+ * values this scan knows whole, also where a path rule would stop at a space
+ * inside a folder name. A rejection whose reason is entirely redacted is kept
+ * with a stated placeholder rather than dropped: that a file was rejected is
+ * itself the evidence, and a silently shorter list would understate why a
+ * candidate cannot be imported.
  *
  * A row that states no list is not a row with no rejections: Sonarr
  * 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079 write the list on
@@ -524,7 +524,7 @@ function candidateRejections(
   // A reason quoting a configured API key is withheld whole, and still stands
   // as the rejection's reason.
   const scrub = (value: string | null | undefined): string | undefined =>
-    publishableText(value, withhold, (reason) => safeText(safeReason(reason, known)));
+    publishableText(value, withhold, (reason) => scrubReason(reason, known));
 
   if (record.rejections === undefined || record.rejections === null) {
     return [{ reason: "this instance did not say whether it rejects the file", type: "unknown" }];

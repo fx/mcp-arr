@@ -67,6 +67,13 @@ export const identifierPatterns: readonly RegExp[] = [
 ];
 
 /**
+ * A link's scheme and the `://` after it. It is tried only from the first letter
+ * of a run that can begin one, because every later letter reaches the same end,
+ * and trying each would make a long run cost the square of its length.
+ */
+export const linkScheme = String.raw`\b(?=[a-z])(?<!\b[a-z][a-z0-9+.-]*?)[a-z][a-z0-9+.-]*:\/\/`;
+
+/**
  * Substrings that must never survive into a mapped message.
  *
  * Each pattern replaces with a fixed marker rather than deleting, so a reader
@@ -75,7 +82,7 @@ export const identifierPatterns: readonly RegExp[] = [
  * surrounding sentence intact instead of eating the space in front of it.
  */
 const redactions: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\b[a-z][a-z0-9+.-]*:\/\/\S+/giu, "[redacted url]"],
+  [new RegExp(String.raw`${linkScheme}\S+`, "giu"), "[redacted url]"],
   [/\\\\[^\s"']+/gu, "[redacted path]"],
   [/\b[a-z]:[\\/][^\s"']*/giu, "[redacted path]"],
   [/(?<=^|[\s"'([])~?\/[^\s"')\]]+/gu, "[redacted path]"],
@@ -97,16 +104,20 @@ const redactions: ReadonlyArray<readonly [RegExp, string]> = [
  * survives. {@link safeTaxonomyLabel} is the single exception, and it is asked
  * for by name by the two fields whose values carry a separator by construction.
  * See {@link namesTaxonomy}.
+ *
+ * A match always covers a whole run, so it is looked for only where a run
+ * begins: trying again from inside a run without a separator finds nothing, and
+ * would make a long one cost the square of its length.
  */
-const residualSeparator = /[^\s"']*[\\/][^\s"']+|[^\s"']+[\\/][^\s"']*/gu;
+const residualSeparator = /(?<![^\s"'])(?:[^\s"']*[\\/][^\s"']+|[^\s"']+[\\/][^\s"']*)/gu;
 
 /**
  * What a matched token becomes.
  *
- * The subject is the whole value the token was found in, after the redactions
- * above ran and before whitespace was collapsed. Only the taxonomy rule reads
- * it, and it reads it to insist that the token is the entire value rather than
- * the surviving tail of something larger.
+ * The subject is the whole value the token was found in, trimmed, after the
+ * redactions above ran and before whitespace was collapsed. Only the taxonomy
+ * rule reads it, and it reads it to insist that the token is the entire value
+ * rather than the surviving tail of something larger.
  */
 type ResidualRule = (token: string, subject: string) => string;
 
@@ -142,7 +153,7 @@ function sanitize(
   for (const [pattern, marker] of redactions) {
     cleaned = cleaned.replaceAll(pattern, marker);
   }
-  const subject = cleaned;
+  const subject = cleaned.trim();
   cleaned = cleaned.replaceAll(residualSeparator, (token) => residual(token, subject));
   cleaned = cleaned.replaceAll(/\s+/gu, " ").trim();
   if (cleaned === "") {
@@ -313,7 +324,7 @@ function namesTaxonomy(token: string): boolean {
  */
 export function safeTaxonomyLabel(value: string | null | undefined): string | undefined {
   return sanitize(value, maxLabelLength, (token, subject) =>
-    token === subject.trim() && namesTaxonomy(token) ? token : redactResidual(),
+    token === subject && namesTaxonomy(token) ? token : redactResidual(),
   );
 }
 
