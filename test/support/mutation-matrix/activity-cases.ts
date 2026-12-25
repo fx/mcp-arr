@@ -90,11 +90,16 @@ export async function recordedHistory(): Promise<readonly Record<string, unknown
   return body.records;
 }
 
+/** A made-up key of the shape the applications generate, which each instance here is configured with. */
+const configuredKey = "0a1b2c3d".repeat(4);
+
 /** One change, on the recorded record it acts on. */
 interface ActivityChange {
   readonly application: MediaApplication;
   readonly intent: "mark_history_failed" | "remove_blocklist_record";
   readonly id: number;
+  /** The release its effects name, where that is not the recorded one. */
+  readonly release?: string;
 }
 
 /** The change a served pair makes to one record. */
@@ -163,10 +168,13 @@ const replacementSearch: Readonly<Record<MediaApplication, (release: string) => 
 };
 
 /** The effects a change of these records has to disclose, spelled out rather than read from the source. */
-function effectsOf({ application, intent }: ActivityChange, ids: readonly number[]) {
+function effectsOf(
+  { application, intent, release: named }: ActivityChange,
+  ids: readonly number[],
+) {
   const [only] = ids;
   const one = ids.length === 1 && only !== undefined;
-  const release = one ? `“${titles[only]}”` : `${ids.length} blocked releases`;
+  const release = one ? `“${named ?? titles[only]}”` : `${ids.length} blocked releases`;
   const disclosed: readonly Disclosed[] =
     intent === "mark_history_failed"
       ? [
@@ -217,13 +225,17 @@ const failure = (code: ToolErrorCode, application?: MediaApplication, says = "")
   remediation: expect.any(String),
 });
 
-/** Compares a whole envelope, in which a warning given twice counts once. */
+/**
+ * Compares a whole envelope, in which a warning given twice counts once, and
+ * which never holds the configured key.
+ */
 function expectEnvelope(result: ToolResult<unknown>, expected: Record<string, unknown>): void {
   const applications = result.applications.map((outcome) => ({
     ...outcome,
     warnings: [...new Set(outcome.warnings)],
   }));
   expect({ ...result, applications }).toEqual({ warnings: [], errors: [], ...expected });
+  expect(JSON.stringify(result)).not.toContain(configuredKey);
 }
 
 /** A record a call answers for, in order, with the code it failed with. */
@@ -299,8 +311,6 @@ function expectRefused(
 interface CaseContext {
   readonly context: ToolContext;
   readonly reference: string;
-  /** The configured key of the instance. */
-  readonly key: string;
   /** The writes of this intent the stand-in performed. */
   written(): readonly number[];
   /** Every write sent, accepted or not, as its method and record route. */
@@ -320,51 +330,62 @@ async function readReference(
   return reference;
 }
 
+/** An answer whose record `id` is titled with the configured key. */
+async function quotingKey(response: Response, id: number): Promise<Response> {
+  const body: unknown = JSON.parse(await response.text(), (_, value) =>
+    value?.id === id && "sourceTitle" in value
+      ? { ...value, sourceTitle: `Example Release ${configuredKey}` }
+      : value,
+  );
+  return jsonResponse(body, response.status);
+}
+
 /**
  * Runs one case against a stand-in of its own.
  *
  * Lidarr's recorded page is taken as its whole history, an unobserved state,
  * so that a download's reads answer complete; `unrecorded` adds to it. With
- * `refuse`, every write is refused before it reaches the instance, echoing its
- * configured key.
+ * `quoteKey`, every read answers the record with the configured key in its
+ * title, and every write is refused, quoting the key, before it reaches the
+ * instance.
  */
 async function withChange(
   change: ActivityChange,
   run: (given: CaseContext) => Promise<void>,
   {
-    refuse = false,
+    quoteKey = false,
     unrecorded = [],
-  }: { refuse?: boolean; unrecorded?: readonly Record<string, unknown>[] } = {},
+  }: { quoteKey?: boolean; unrecorded?: readonly Record<string, unknown>[] } = {},
 ): Promise<void> {
   const { application, intent, id } = change;
   const records = [...(await recordedHistory()), ...unrecorded];
   let held = true;
-  const instance: FixtureInstance = await startFixtureInstance(
-    application,
-    application === "lidarr"
+  const instance: FixtureInstance = await startFixtureInstance(application, {
+    apiKey: configuredKey,
+    ...(application === "lidarr"
       ? { historyRows: () => records.filter((record) => held || record.id !== grab) }
-      : {},
-  );
+      : {}),
+  });
   const attempts: string[] = [];
   const prefix = `${describeApplication(application).apiBasePath}/`;
   try {
     const context = createTestToolContext({
       environment: instanceEnvironment([instance]),
-      fetch: (input, init) => {
+      fetch: async (input, init) => {
         if (init.method !== "GET") {
           attempts.push(`${init.method} ${new URL(input).pathname.replace(prefix, "")}`);
         }
-        if (!refuse || init.method === "GET") {
-          return fetch(input, init);
+        if (quoteKey && init.method !== "GET") {
+          return jsonResponse({ message: `refused for ${configuredKey}` }, 400);
         }
-        return Promise.resolve(jsonResponse({ message: `refused for ${instance.apiKey}` }, 400));
+        const response = await fetch(input, init);
+        return quoteKey && response.ok ? quotingKey(response, id) : response;
       },
     });
     const reference = await readReference({ context, attempts }, change, id);
     await run({
       context,
       reference,
-      key: instance.apiKey,
       written: () =>
         intent === "mark_history_failed" ? instance.failedHistory : instance.removedBlocklist,
       attempts,
@@ -562,25 +583,25 @@ export async function refusesTwoLidarrGrabs(pair: ServedPair): Promise<void> {
   );
 }
 
-/** Withholds the configured key an instance echoes in refusing the write. */
+/**
+ * Withholds a configured key of the generated shape that an instance quotes in
+ * the title of the record, from the plan's effects and the apply's, and in
+ * refusing the write.
+ */
 export function redaction(id: number): CaseFunction {
   return (pair) => {
-    const change = changeOf(pair, id);
+    const change = { ...changeOf(pair, id), release: "Example Release [redacted id]" };
     return withChange(
       change,
-      async ({ context, reference, key, written, attempts }) => {
-        const result = await call(activityChange, context, {
-          intent: change.intent,
-          mode: "apply",
-          records: [reference],
-        });
+      async (given) => {
+        const { context, reference, written, attempts } = given;
+        const result = await call(activityChange, context, await planOf(given, change));
         // The refusal quoting the key really answered this write, once.
         expect(attempts).toEqual([writeOf(change)]);
         expect(written()).toEqual([]);
         expectEnded(result, change, "apply", [[reference, id, "upstream_rejection"]]);
-        expect(JSON.stringify(result)).not.toContain(key);
       },
-      { refuse: true },
+      { quoteKey: true },
     );
   };
 }

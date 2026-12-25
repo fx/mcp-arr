@@ -217,6 +217,8 @@ const grabRoutes: Readonly<Record<ApplicationId, string>> = {
 };
 
 export interface FixtureInstanceOptions {
+  /** The key the instance answers to, in place of its usual one. */
+  readonly apiKey?: string;
   /**
    * Drops every connection instead of answering it, which is what this server
    * sees when a configured instance is not running. Modelled by an accepting
@@ -423,7 +425,7 @@ export async function startFixtureInstance(
   options: FixtureInstanceOptions = {},
 ): Promise<FixtureInstance> {
   const descriptor = describeApplication(application);
-  const apiKey = `${application}-fixture-key`;
+  const apiKey = options.apiKey ?? `${application}-fixture-key`;
   const requests: string[] = [];
   const searches: UpstreamSearch[] = [];
   const grabs: UpstreamGrab[] = [];
