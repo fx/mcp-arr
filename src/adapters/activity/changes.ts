@@ -115,7 +115,9 @@ async function scanForRecord<TRecord extends PagedRecord>(
  * A caller that has to reason about what else the instance recorded alongside
  * the record — the history reconciliation baseline — needs those pages, and
  * re-reading them afterwards would be both extra requests and a second, later
- * view of state that may have moved.
+ * view of state that may have moved. `complete` says whether they left nothing
+ * out: every page before the last was full, and the last was too, or the
+ * distinct records read are as many as the total every page reported.
  */
 async function scanForPage<TRecord extends PagedRecord>(
   client: UpstreamClient,
@@ -125,7 +127,12 @@ async function scanForPage<TRecord extends PagedRecord>(
   recordId: number,
   filter: UpstreamQuery = {},
 ): Promise<
-  | { readonly status: "found"; readonly record: TRecord; readonly walked: readonly TRecord[] }
+  | {
+      readonly status: "found";
+      readonly record: TRecord;
+      readonly walked: readonly TRecord[];
+      readonly complete: boolean;
+    }
   | { readonly status: "absent" }
   | { readonly status: "incomplete" }
   | { readonly status: "beyond_scan" }
@@ -142,16 +149,17 @@ async function scanForPage<TRecord extends PagedRecord>(
     });
     const envelope = parseActivity(pagedEnvelope(schema), body, application, route);
     walked.push(...envelope.records);
-    const match = envelope.records.find((record) => record.id === recordId);
-    if (match !== undefined) {
-      return { status: "found", record: match, walked };
-    }
-
     const total = count(envelope.totalRecords);
     totals.add(total);
-    if (envelope.records.length < maxPageSize || (total !== undefined && walked.length >= total)) {
-      const ids = new Set(walked.map((record) => record.id));
-      return { status: totals.size === 1 && ids.size === total ? "absent" : "incomplete" };
+    const full = envelope.records.length >= maxPageSize;
+    const whole = () =>
+      totals.size === 1 && new Set(walked.map((record) => record.id)).size === total;
+    const match = envelope.records.find((record) => record.id === recordId);
+    if (match !== undefined) {
+      return { status: "found", record: match, walked, complete: full || whole() };
+    }
+    if (!full || (total !== undefined && walked.length >= total)) {
+      return { status: whole() ? "absent" : "incomplete" };
     }
   }
   return { status: "beyond_scan" };
@@ -170,7 +178,8 @@ async function scanForPage<TRecord extends PagedRecord>(
  * be read then, and can be now, is still not new.
  */
 export interface HistoryBaseline {
-  readonly priorRecordIds: readonly number[];
+  /** Absent where the read may have left a record out, and then nothing is shown to be new. */
+  readonly priorRecordIds?: readonly number[] | undefined;
   /**
    * The series or movie whose own history the records were read from, or
    * `undefined` where they came from the paged route. The two views hold
@@ -235,7 +244,13 @@ export async function readHistoryRecord(
         : { [history.parameter]: request.mediaId },
     );
     return found.status === "found"
-      ? foundHistory(profile, found.record, found.walked, undefined, client.carriesConfiguredKey)
+      ? foundHistory(
+          profile,
+          found.record,
+          found.complete ? found.walked : undefined,
+          undefined,
+          client.carriesConfiguredKey,
+        )
       : { status: found.status };
   }
 
@@ -270,7 +285,7 @@ export async function readWholeHistory(
 }
 
 /**
- * Pairs the record with every record the same read held.
+ * Pairs the record with every record the same read held, where it left none out.
  *
  * Both are taken from the same read, so the baseline costs no extra request
  * and cannot drift from the state the mutation was validated against.
@@ -278,7 +293,7 @@ export async function readWholeHistory(
 function foundHistory(
   profile: MediaProfile,
   match: HistoryUpstream,
-  alongside: readonly HistoryUpstream[],
+  alongside: readonly HistoryUpstream[] | undefined,
   scopedTo: number | undefined,
   withhold: ConfiguredKeyCheck,
 ): HistoryRecordLookup {
@@ -286,7 +301,7 @@ function foundHistory(
   return {
     status: "found",
     record,
-    priorRecordIds: alongside.map((entry) => entry.id),
+    priorRecordIds: alongside?.map((entry) => entry.id),
     scopedTo,
     downloadId: verbatim(match.downloadId),
   };
@@ -446,7 +461,7 @@ export async function reconcileHistoryFailure(
   baseline: HistoryBaseline,
 ): Promise<Reconciliation> {
   const identity = record.downloadIdentity;
-  if (identity === undefined) {
+  if (identity === undefined || baseline.priorRecordIds === undefined) {
     return { status: "unconfirmed" };
   }
 

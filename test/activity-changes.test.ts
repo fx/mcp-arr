@@ -409,6 +409,29 @@ describe("history failure reconciliation on the view its baseline came from", ()
     },
   );
 
+  it.each([
+    ["is smaller than its total", { totalRecords: 2 }],
+    ["has no total", {}],
+    ["has a null total", { totalRecords: null }],
+  ])("has no baseline where the grab's page %s", async (_case, total) => {
+    const before = { pages: [{ ...total, records: [unnamed] }] };
+
+    await expect(settle(before, { pages: paged([failure(9500), unnamed]) })).resolves.toEqual({
+      status: "unconfirmed",
+    });
+    // Nothing is asked for either: a read here would be refused.
+    await expect(settle(before, "failed")).resolves.toEqual({ status: "unconfirmed" });
+  });
+
+  it("confirms from a new failure where the grab's page was full, whatever its total", async () => {
+    const newer = filler(99, 1);
+    const before = { pages: [{ records: [...newer, unnamed] }] };
+
+    await expect(settle(before, { pages: paged([failure(9600), ...newer]) })).resolves.toEqual({
+      status: "confirmed",
+    });
+  });
+
   it("compares a series' own history with itself where the grab names no series", async () => {
     const before = { pages: paged([failure(9500), unnamed]), scoped: [unnamed] };
 

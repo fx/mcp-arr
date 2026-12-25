@@ -373,7 +373,7 @@ async function readHistoryPreconditions(
       baseline:
         lookup.status === "found"
           ? { priorRecordIds: lookup.priorRecordIds, scopedTo: lookup.scopedTo }
-          : { priorRecordIds: [] },
+          : { priorRecordIds: undefined },
       download,
     });
   }
