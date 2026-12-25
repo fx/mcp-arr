@@ -442,6 +442,7 @@ export const importExecuteHandler: OperationHandler = async (invocation) => {
     observation: observationForJob(submission.command.observation, submission.command.message),
     // This server has no way to ask an application to stop a running import.
     cancellation: { supported: false },
+    redactMessage: submission.command.redact,
   });
 
   return {

@@ -1,6 +1,7 @@
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
+import { literalRedaction } from "../acquisition/parse.js";
 import type { MediaApplication } from "../library/model.js";
 import { manualImportCommandName, mediaApplicationProfiles } from "../media-application.js";
 import { UnservedOperationError } from "../unserved.js";
@@ -8,6 +9,7 @@ import {
   type CandidateOrigin,
   type ImportScanContext,
   importFileFields,
+  knownLiterals,
   recoverCandidateRow,
   type UpstreamCandidate,
   type UpstreamMappingPatch,
@@ -165,6 +167,7 @@ export async function submitManualImport(
     throw new UnservedOperationError(application, "a file-by-file manual import");
   }
   const prepared: PreparedFile[] = [];
+  const literals: string[] = [];
   for (const file of files) {
     const found = await recoverCandidateRow(client, application, file.origin, file.identity);
     if (found.status !== "ok") {
@@ -184,6 +187,7 @@ export async function submitManualImport(
       };
     }
     prepared.push(entry);
+    literals.push(...knownLiterals(context, row));
   }
 
   if (options.confirm !== undefined && !(await options.confirm())) {
@@ -201,11 +205,13 @@ export async function submitManualImport(
     prepared.map((file) => file.entry),
     importMode,
   );
+  const redact = literalRedaction(literals);
   const accepted = readAcceptedCommand(
     await client.post(commandRoute, body),
     application,
     commandRoute,
     client.carriesConfiguredKey,
+    redact,
   );
 
   return {
@@ -217,6 +223,7 @@ export async function submitManualImport(
       name: manualImportCommandName,
       observation: accepted.observation,
       message: accepted.message,
+      redact,
     },
   };
 }

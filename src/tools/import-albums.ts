@@ -643,6 +643,7 @@ export const albumImportHandler = async (
     command: { name: submission.command.name, upstreamId: submission.command.upstreamId },
     observation: observationForJob(submission.command.observation, submission.command.message),
     cancellation: { supported: false },
+    redactMessage: submission.command.redact,
   });
   return {
     status: "ok",

@@ -1,7 +1,7 @@
 import type { ApplicationId } from "../applications.js";
 import type { UpstreamClient } from "../http/client.js";
 import { isUpstreamError, UpstreamError } from "../http/errors.js";
-import type { UpstreamCommandObservation } from "../state/jobs.js";
+import type { MessageRedaction, UpstreamCommandObservation } from "../state/jobs.js";
 import {
   observationForJob,
   readAcceptedCommand,
@@ -73,7 +73,8 @@ export type CommandRefresh =
 /**
  * Reads the current state of one upstream command. The record must match
  * the requested id and, when supplied, every label must agree with the
- * expected command name.
+ * expected command name. `redact` is the job's own message redaction, where it
+ * holds one.
  *
  * Nothing an instance can do to this read is an exception: what comes back is
  * an observation the job store can fold in, or a redacted failure that names
@@ -92,11 +93,18 @@ export async function readCommandRecord(
   application: ApplicationId,
   upstreamId: string,
   expectedName?: string,
+  redact?: MessageRedaction,
 ): Promise<CommandRefresh> {
   const route = commandRecordRoute(upstreamId);
   try {
     const response = await client.get(route);
-    const accepted = readAcceptedCommand(response, application, route, client.carriesConfiguredKey);
+    const accepted = readAcceptedCommand(
+      response,
+      application,
+      route,
+      client.carriesConfiguredKey,
+      redact,
+    );
     if (
       accepted.upstreamId !== upstreamId ||
       (expectedName !== undefined && !matchesCommandName(response, expectedName))

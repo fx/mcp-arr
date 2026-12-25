@@ -245,6 +245,50 @@ describe("job projection", () => {
     );
   });
 
+  it("keeps a job's message redaction until the job ends, however it ends", async () => {
+    const redactMessage = (message: string) => message.replaceAll("Example Folder", "[hidden]");
+    const start = (state: string, acknowledgement: CancellationAcknowledgement) => {
+      const { jobs } = store();
+      const record = jobs.project({
+        application: "sonarr",
+        command,
+        observation: { state },
+        cancellation: acknowledging(acknowledgement),
+        redactMessage,
+      });
+      return { jobs, record };
+    };
+    const held = ({ jobs, record }: ReturnType<typeof start>) => {
+      const resolution = jobs.resolve(record.reference);
+      if (!resolution.ok) {
+        throw new Error("Expected a held job");
+      }
+      return resolution.record;
+    };
+
+    const folded = start("queued", { kind: "requested" });
+    expect(folded.record.redactMessage).toBe(redactMessage);
+    for (const state of [undefined, "started"]) {
+      folded.jobs.observe(folded.record.reference, { state });
+      expect(held(folded).redactMessage, String(state)).toBe(redactMessage);
+    }
+    await folded.jobs.cancel(folded.record.reference);
+    expect(held(folded).redactMessage).toBe(redactMessage);
+    folded.jobs.observe(folded.record.reference, { state: "failed" });
+    expect(held(folded)).toMatchObject({ status: "failed", redactMessage: undefined });
+
+    expect(start("failed", { kind: "requested" }).record.redactMessage).toBeUndefined();
+    for (const acknowledgement of [
+      { kind: "accepted" },
+      { kind: "already_finished", status: "completed" },
+    ] as const) {
+      const cancelled = start("started", acknowledgement);
+      await cancelled.jobs.cancel(cancelled.record.reference);
+      expect(held(cancelled).terminal, acknowledgement.kind).toBeDefined();
+      expect(held(cancelled).redactMessage, acknowledgement.kind).toBeUndefined();
+    }
+  });
+
   it("does not grow its warning list as the same observation repeats", () => {
     const { jobs } = store();
     const record = jobs.project({

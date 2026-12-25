@@ -137,6 +137,8 @@ async function refreshJob(
     invocation.adapter.client,
     record.application,
     record.command.upstreamId,
+    undefined,
+    record.redactMessage,
   );
   if (refresh.status !== "observed") {
     // A failed refresh learned nothing, so it answers from the held record —

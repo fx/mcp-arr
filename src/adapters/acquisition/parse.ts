@@ -1,6 +1,12 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
-import { type ConfiguredKeyCheck, publishableText, withheldMarker } from "../../http/secrets.js";
+import {
+  type ConfiguredKeyCheck,
+  comparable,
+  publishableText,
+  withheldMarker,
+} from "../../http/secrets.js";
+import type { MessageRedaction } from "../../state/jobs.js";
 import { safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
 import {
   count,
@@ -164,11 +170,12 @@ const protectedPathPattern = new RegExp(
   "giu",
 );
 
-const protectedPatterns: readonly RegExp[] = [
-  /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bmagnet:\?)\S+/giu,
-  /(?<![\w-])(?:api[\s_-]?key|rss[\s_-]?key|passkey|auth(?:orization)?|token|secret|password|passwd|session|cookie)\s*[=:]\s*[^\s;]+(?:\s*;\s*[^\s;=]+\s*=\s*[^\s;]+)*/giu,
-  protectedPathPattern,
-];
+const linkPattern = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bmagnet:\?)\S+/giu;
+
+const credentialPattern =
+  /(?<![\w-])(?:api[\s_-]?key|rss[\s_-]?key|passkey|auth(?:orization)?|token|secret|password|passwd|session|cookie)\s*[=:]\s*[^\s;]+(?:\s*;\s*[^\s;=]+\s*=\s*[^\s;]+)*/giu;
+
+const protectedPatterns: readonly RegExp[] = [linkPattern, credentialPattern, protectedPathPattern];
 
 const maxRejectionReasonLength = 300;
 
@@ -212,6 +219,104 @@ export function safeReason(
   return scrubbed.length > maxRejectionReasonLength
     ? `${scrubbed.slice(0, maxRejectionReasonLength - 1)}…`
     : scrubbed;
+}
+
+/**
+ * The ordinary words download folders are commonly called and messages
+ * commonly use. They name nothing private, and hiding them would garble a
+ * message such as "Import is complete".
+ */
+const commonFolderNames: ReadonlySet<string> = new Set([
+  "complete",
+  "completed",
+  "incomplete",
+  "download",
+  "downloads",
+  "importing",
+  "imported",
+  "finished",
+]);
+
+/**
+ * The runs the shape rules read as one: an identifier, and what they stop a
+ * path at. A path is read from past an opening bracket, to keep the bracket.
+ */
+const identifierRun = /[\w-]+/gu;
+const unbrokenRun = /[^\s"'([][^\s"']*/gu;
+const separator = /[\\/]/u;
+
+/** Whether two neighbouring characters belong to one ASCII word or one number. */
+function continues(left: string | undefined, right: string | undefined): boolean {
+  return /^(?:[a-z]{2}|\d{2})$/iu.test(`${left ?? ""}${right ?? ""}`);
+}
+
+/** Where a literal stands in a text by itself, rather than inside a longer word or number. */
+function* occurrences(message: string, literal: string): Generator<readonly [number, number]> {
+  for (let at = message.indexOf(literal); at >= 0; at = message.indexOf(literal, at + 1)) {
+    const end = at + literal.length;
+    if (!continues(message[at - 1], literal[0]) && !continues(literal.at(-1), message[end])) {
+      yield [at, end];
+    }
+  }
+}
+
+/**
+ * A step that hides the literal values a scan knew in a message an application
+ * wrote, for the shape rules to run after.
+ *
+ * It has to run first, because those rules stop at a space:
+ * `/downloads/Example Series` would lose its first word to them and leave
+ * `Series`, which no longer matches anything. So that hiding a value never
+ * uncovers what they would have hidden, a value is hidden together with all of
+ * the link, credential, identifier, or run holding a path separator it is in or
+ * touches. Literals are matched as a scan matches them, case-sensitively and
+ * from {@link minimumRedactableSecretLength} characters on, but not inside a
+ * longer word or number. A message that repeats none is returned as it was.
+ */
+export function literalRedaction(literals: readonly string[]): MessageRedaction {
+  const known = [...new Set(literals.map((literal) => comparable(literal).trim()))].filter(
+    (literal) =>
+      literal.length >= minimumRedactableSecretLength &&
+      !commonFolderNames.has(literal.toLowerCase()),
+  );
+  return (message) => {
+    const read = comparable(message);
+    const found = known.flatMap((literal) => [...occurrences(read, literal)]);
+    if (found.length === 0) {
+      return message;
+    }
+    const protectedRuns = [
+      ...[linkPattern, credentialPattern, identifierRun].flatMap((pattern) => [
+        ...read.matchAll(pattern),
+      ]),
+      ...[...read.matchAll(unbrokenRun)].filter(([run]) => separator.test(run)),
+    ].map((match) => [match.index, match.index + match[0].length] as const);
+
+    // Spans that overlap or touch are hidden as one, where a literal is among them.
+    const spans = [
+      ...found.map(([start, end]) => ({ start, end, hidden: true })),
+      ...protectedRuns.map(([start, end]) => ({ start, end, hidden: false })),
+    ].sort((left, right) => left.start - right.start);
+    const merged: typeof spans = [];
+    for (const span of spans) {
+      const last = merged.at(-1);
+      if (last !== undefined && span.start <= last.end) {
+        last.end = Math.max(last.end, span.end);
+        last.hidden ||= span.hidden;
+      } else {
+        merged.push(span);
+      }
+    }
+
+    let result = "";
+    let shownTo = 0;
+    for (const { start, end } of merged.filter((span) => span.hidden)) {
+      const kind = separator.test(read.slice(start, end)) ? "path" : "id";
+      result += `${read.slice(shownTo, start)}[redacted ${kind}]`;
+      shownTo = end;
+    }
+    return result + read.slice(shownTo);
+  };
 }
 
 /**

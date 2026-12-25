@@ -4,6 +4,7 @@ import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import {
   isTerminalJobStatus,
+  type MessageRedaction,
   normalizeJobStatus,
   type UpstreamCommandObservation,
 } from "../../state/jobs.js";
@@ -159,13 +160,16 @@ const acceptedCommandSchema = z.object({
  * redactors is deliberate — neither is widened here, and no third denylist is
  * invented. A message quoting a configured API key, which need not look like
  * either, is withheld whole — and where no marker is left to stand for it, is
- * no message at all, since a message is never empty.
+ * no message at all, since a message is never empty. `redact` hides the literal
+ * values the command's own import knew, and runs before both: see
+ * `literalRedaction`.
  */
 function commandMessage(
   value: string | null | undefined,
   withhold: ConfiguredKeyCheck,
+  redact: MessageRedaction = (text) => text,
 ): string | undefined {
-  const message = publishableText(value, withhold, (text) => safeReason(safeText(text)));
+  const message = publishableText(value, withhold, (text) => safeReason(safeText(redact(text))));
   return message === "" ? undefined : message;
 }
 
@@ -335,6 +339,11 @@ export interface StartedCommand {
    * sentence specifically. {@link observationForJob} is that decision.
    */
   readonly message: string | undefined;
+  /**
+   * Hides the values the command's import knew in any later message about it,
+   * for the job that will read one. Unset for a search, which knows none.
+   */
+  readonly redact?: MessageRedaction | undefined;
 }
 
 /**
@@ -366,6 +375,7 @@ export function readAcceptedCommand(
   application: ApplicationId,
   route: string,
   withhold: ConfiguredKeyCheck,
+  redact?: MessageRedaction,
 ): {
   readonly upstreamId: string;
   readonly observation: UpstreamCommandObservation;
@@ -375,7 +385,7 @@ export function readAcceptedCommand(
   // Sanitized rather than passed through: the message is the one field on this
   // response an instance composes for itself, so it is the one place the values
   // kept off the model-facing contract can still appear.
-  const message = commandMessage(accepted.message, withhold);
+  const message = commandMessage(accepted.message, withhold, redact);
   return {
     upstreamId: String(accepted.id),
     observation: {

@@ -1,9 +1,11 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
 import { isUpstreamError, UpstreamError } from "../../http/errors.js";
+import type { MessageRedaction } from "../../state/jobs.js";
 import { folderPrefix } from "../../state/title-locks.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
+import { literalRedaction } from "../acquisition/parse.js";
 import type { JudgedDownload } from "../activity/media.js";
 import { downloadIdentity } from "../activity/parse.js";
 import { matchesCommandName } from "../activity/shared.js";
@@ -25,6 +27,7 @@ import {
   type ImportScanContext,
   importFileFields,
   isContextRow,
+  knownLiterals,
   manualImportRoute,
   mapAlbumCandidates,
   mapCandidate,
@@ -318,6 +321,8 @@ export type AlbumValidation =
       readonly members: readonly ValidatedAlbumMember[];
       /** Undefined when the batch can be compared only in its own path context. */
       readonly sourceFiles: readonly string[] | undefined;
+      /** Hides what the members' scans knew in the command's messages. */
+      readonly redact: MessageRedaction;
     }
   | { readonly status: "refused"; readonly error: ToolError };
 
@@ -726,6 +731,9 @@ export async function validateAlbumImport(
     status: "ok",
     members: validated,
     sourceFiles: sources === "exclusive" ? undefined : sources,
+    redact: literalRedaction(
+      [...recovered.values()].flatMap(({ context, row }) => knownLiterals(context, row)),
+    ),
   };
 }
 
@@ -828,7 +836,13 @@ export async function submitAlbumImport(
     throw error;
   }
   options?.onReply();
-  const accepted = readAcceptedCommand(response, application, route, client.carriesConfiguredKey);
+  const accepted = readAcceptedCommand(
+    response,
+    application,
+    route,
+    client.carriesConfiguredKey,
+    validated.redact,
+  );
   // Neither a missing record at an invalid id nor the end of a different
   // command would say anything about this import. Treat either as a lost answer.
   if (
@@ -845,6 +859,7 @@ export async function submitAlbumImport(
       name: manualImportCommandName,
       observation: accepted.observation,
       message: accepted.message,
+      redact: validated.redact,
     },
   };
 }
