@@ -628,7 +628,7 @@ function plannedRelease(application: ApplicationId, release: SelectedRelease) {
 
 /** The hints of the codes a lost answer carries say to retry, which could grab the release twice. */
 const lostGrabRemediation =
-  "Check the application's queue and history for this release before grabbing it again.";
+  "Check the application's history and the download client for this release before grabbing it again.";
 
 /**
  * Grabs releases a previous search returned.

@@ -671,6 +671,27 @@ describe("arr_release_grab", () => {
       expect(posts).toBe(outcomes.length);
     });
 
+    it("names only places every application has to check, Prowlarr included", async () => {
+      const context = contextFor(upstream({ grab: answers.lost }));
+      const search = await call(searchTool, context, {
+        target: "prowlarr_aggregate",
+        term: "example series",
+      });
+      const [release] = searchDataFor(search, "prowlarr").releases;
+
+      const result = await call(grabTool, context, {
+        mode: "apply",
+        releases: [release?.reference],
+      });
+
+      const { error } = outcomeFor(result, "prowlarr");
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(error).toMatchObject({ code: "unavailable_application", remediation: checkFirst });
+      expect(error?.remediation).toContain("history and the download client");
+      // Prowlarr has no queue.
+      expect(error?.remediation).not.toContain("queue");
+    });
+
     it("says no release was accepted when each was refused for its own reason", async () => {
       const { result } = await grabWith("refused", "expired");
 
