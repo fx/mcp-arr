@@ -495,9 +495,9 @@ function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun
  * Decides how a completed handler settles its receipt.
  *
  * The three answers are not interchangeable. One whose answer was lost settles
- * as outcome-unknown and stays reconcilable; a mutation nothing was sent for
- * settles as `failed`, which is the one state a later identical attempt may
- * reuse; everything else succeeded.
+ * as outcome-unknown and stays reconcilable; a mutation shown to have had no
+ * effect settles as `failed`, which is the one state a later identical attempt
+ * may reuse; everything else succeeded.
  *
  * Only the first two retain the per-item outcomes, because only they are ever
  * answered from. A repeat of a succeeded or outcome-unknown apply is served
@@ -678,8 +678,8 @@ async function validateAndApply(
   return runFor(
     applicationOutcome({
       application: options.application,
-      // Neither an outcome nothing established nor a mutation that was never
-      // sent is reported as `ok`. The receipt already says so, and an envelope
+      // Neither an outcome nothing established nor a mutation that changed
+      // nothing is reported as `ok`. The receipt already says so, and an envelope
       // that said otherwise would describe the call more favorably than the
       // record it carries — a caller reading only the text summary would act on
       // a success that nothing observed. A replayed receipt in the same state

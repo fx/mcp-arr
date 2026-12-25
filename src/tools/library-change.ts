@@ -3397,14 +3397,13 @@ interface AppliedItems {
    */
   readonly unresolved?: ToolError | undefined;
   /**
-   * How many upstream writes were actually dispatched.
+   * How many upstream writes the application accepted, whatever a later re-read
+   * of them showed.
    *
-   * Counted rather than inferred, because it is the one thing that decides
-   * whether this mutation may be recorded as never having happened. "Every
-   * item reported an error" does not decide it: a single record whose write
-   * timed out produces exactly that, and the request was sent.
+   * Counted rather than inferred from the items, because an item that already
+   * matched reports success although nothing was sent for it.
    */
-  readonly dispatched: number;
+  readonly accepted: number;
 }
 
 /**
@@ -3480,7 +3479,7 @@ async function sendItems(
 ): Promise<AppliedItems> {
   const failures = new Map<string, ToolError>();
   let unresolved: ToolError | undefined;
-  let dispatched = 0;
+  let accepted = 0;
   const confirmed = new Map<string, ReadonlySet<number>>();
 
   for (const write of context.writes) {
@@ -3496,9 +3495,9 @@ async function sendItems(
         continue;
       }
     }
-    dispatched += 1;
     try {
       await writeResource(invocation.adapter.client, write.path, write.payload);
+      accepted += 1;
     } catch (error) {
       const failure = toolErrorForThrown(error, application);
       failures.set(write.path, failure);
@@ -3562,7 +3561,7 @@ async function sendItems(
     );
   });
 
-  return { outcomes, unresolved, dispatched };
+  return { outcomes, unresolved, accepted };
 }
 
 /**
@@ -3580,7 +3579,7 @@ async function applyRequests(
 ): Promise<AppliedItems> {
   const failures = new Map<string, ToolError>();
   let unresolved: ToolError | undefined;
-  let dispatched = 0;
+  let accepted = 0;
 
   const uncertain = new Map<string, string>();
   for (const request of context.requests) {
@@ -3599,9 +3598,9 @@ async function applyRequests(
       );
       continue;
     }
-    dispatched += 1;
     try {
       await request.send(invocation.adapter.client);
+      accepted += 1;
     } catch (error) {
       // A file deletion answered 409 is one the instance refused as
       // conflicting with its own state: nothing was deleted, and a retry may
@@ -3646,39 +3645,22 @@ async function applyRequests(
     );
   });
 
-  return { outcomes, unresolved, dispatched };
+  return { outcomes, unresolved, accepted };
 }
 
 /**
- * Whether this apply can be recorded as never having happened.
+ * The failure of an apply that changed nothing, so its receipt settles
+ * `failed` and the same call can be retried.
  *
- * Both halves are needed: no upstream request was dispatched at all, and every
- * selection failed before one could be. "Every item errored" alone is equally
- * true of a single resource whose write timed out, and recording that as
- * unattempted would turn "we may have written and do not know" into "we
- * definitely did not", which is the one direction a receipt must never round in.
+ * It changed nothing when the application accepted no write and nothing it was
+ * sent is unresolved: every item then failed before its request, was refused in
+ * a way that proves no effect, or already matched. One accepted write settles
+ * the call as applied, since a retry would send that write again, and a write
+ * whose answer was lost leaves the outcome unknown instead.
  */
-function unattemptedFailure(applied: AppliedItems): ToolError | undefined {
-  return applied.dispatched === 0 &&
-    applied.outcomes.length > 0 &&
-    applied.outcomes.every((item) => item.status === "error")
-    ? applied.outcomes[0]?.error
-    : undefined;
-}
-
-/**
- * The failure of a deletion every item of which failed while nothing it sent
- * is unresolved, so its receipt settles `failed` and the same call can be
- * retried. An item that failed before its request sent nothing, whatever its
- * error, and one whose request failed is counted only when that failure proves
- * nothing changed: a request whose answer was lost leaves the outcome unknown
- * instead.
- */
-function refusedFailure(applied: AppliedItems): ToolError | undefined {
-  return applied.unresolved === undefined &&
-    applied.outcomes.length > 0 &&
-    applied.outcomes.every((item) => item.status === "error")
-    ? applied.outcomes[0]?.error
+function noEffectFailure(applied: AppliedItems): ToolError | undefined {
+  return applied.unresolved === undefined && applied.accepted === 0
+    ? applied.outcomes.find((item) => item.error !== undefined)?.error
     : undefined;
 }
 
@@ -3922,9 +3904,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     }
 
     const sent = await applyRequests(invocation, application.value, context);
-    const unattempted =
-      unattemptedFailure(sent) ??
-      (context.intent === "update_file_metadata" ? undefined : refusedFailure(sent));
+    const unattempted = noEffectFailure(sent);
     return {
       status: "ok",
       items: sent.outcomes,
@@ -3949,7 +3929,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
   }
 
   const applied = await applyItems(invocation, application.value, context);
-  const unattempted = unattemptedFailure(applied);
+  const unattempted = noEffectFailure(applied);
 
   return {
     status: "ok",

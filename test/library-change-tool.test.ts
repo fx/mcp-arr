@@ -108,8 +108,11 @@ interface Instances {
   silenceCreates(application: ApplicationId): void;
   /** Lets a route answer normally again. */
   healRoute(application: ApplicationId, route: string): void;
-  /** Drops the connection on every write, as a lost answer would. */
-  dropWrites(application: ApplicationId): void;
+  /**
+   * Drops the connection on every write, or on every write to one route, as a
+   * lost answer would.
+   */
+  dropWrites(application: ApplicationId, route?: string): void;
   stop(application: ApplicationId): void;
 }
 
@@ -150,7 +153,7 @@ async function createInstances(): Promise<Instances> {
   const stopped = new Set<ApplicationId>();
   const failing = new Map<string, { status: number; method?: string | undefined }>();
   const silent = new Set<ApplicationId>();
-  const dropped = new Set<ApplicationId>();
+  const dropped = new Set<string>();
   const key = (application: ApplicationId, route: string) => `${application}/${route}`;
 
   const collectionOf = (application: ApplicationId, route: string): Record<string, unknown>[] => {
@@ -185,7 +188,7 @@ async function createInstances(): Promise<Instances> {
 
     // Dropped after the request is recorded, because the point of this mode is
     // that the instance did receive it.
-    if (method !== "GET" && dropped.has(application)) {
+    if (method !== "GET" && (dropped.has(application) || dropped.has(key(application, route)))) {
       throw new Error("connection reset");
     }
 
@@ -291,8 +294,8 @@ async function createInstances(): Promise<Instances> {
     healRoute: (application, route) => {
       failing.delete(key(application, route));
     },
-    dropWrites: (application) => {
-      dropped.add(application);
+    dropWrites: (application, route) => {
+      dropped.add(route === undefined ? application : key(application, route));
     },
     stop: (application) => {
       stopped.add(application);
@@ -2273,5 +2276,335 @@ describe("arr_library_change refuses Lidarr's own choices for Sonarr and Radarr"
       }
       expect(writes(application), application).toEqual([]);
     }
+  });
+});
+
+describe("arr_library_change writes the instance refuses", () => {
+  type Served = "sonarr" | "radarr";
+  type Intent = Record<string, unknown> & { readonly intent: string };
+
+  interface RefusedWrite {
+    readonly intent: Intent;
+    readonly method: string;
+    readonly route: string;
+  }
+
+  /** The recorded series or movies, by reference. */
+  async function records(application: Served, ...titles: string[]): Promise<string[]> {
+    const items = application === "sonarr" ? await seriesRecords() : await movieRecords();
+    return titles.map((title) =>
+      requireReference(items.find((item) => item.title === title)?.reference, title),
+    );
+  }
+
+  /** The recorded files of the recorded series or movie, by reference. */
+  async function files(application: Served): Promise<string[]> {
+    const [parent] = await records(application, firstTitle[application]);
+    const items =
+      application === "sonarr"
+        ? await episodeFileRecords(parent ?? "")
+        : await movieFileRecords(parent ?? "");
+    return items.map((item) => requireReference(item.reference, "file"));
+  }
+
+  const firstTitle = { sonarr: "Example Series", radarr: "Example Movie" } as const;
+  const secondTitle = { sonarr: "Example Anime", radarr: "Example Awaited Movie" } as const;
+  const unmonitoredTitle = {
+    sonarr: "Example Retired Series",
+    radarr: "Example Archived Movie",
+  } as const;
+  const recordRoute = { sonarr: "series/12", radarr: "movie/8" } as const;
+  const secondRoute = { sonarr: "series/13", radarr: "movie/9" } as const;
+  const fileRoute = { sonarr: "episodefile/2001", radarr: "moviefile/501" } as const;
+
+  /** A root folder no record is under, in the shape configuration observation publishes. */
+  function otherRoot(application: Served): string {
+    const [root] = instances.body(application, "rootfolder") as Record<string, unknown>[];
+    instances.replace(application, "rootfolder", [
+      root,
+      { ...root, id: 2, path: "/media/example/archive" },
+    ]);
+    return state.references.mint({
+      kind: "configuration",
+      applications: [application],
+      payload: () => ({
+        kind: "domain",
+        snapshot: { upstreamId: "2", fingerprint: "test", detail: { kind: "root_folder" } },
+      }),
+    }).reference;
+  }
+
+  const refusedWrites: Readonly<Record<string, (application: Served) => Promise<RefusedWrite>>> = {
+    add_media: async (application) => {
+      const existing = application === "sonarr" ? await seriesRecords() : await movieRecords();
+      const title = application === "sonarr" ? "Example New Series" : "Example Unadded Movie";
+      return {
+        intent: {
+          intent: "add_media",
+          application,
+          lookup: (await lookupCandidate(application, title)).reference,
+          rootFolder: existing[0]?.rootFolder?.reference,
+          qualityProfile: existing[0]?.qualityProfile?.reference,
+          monitor: "all",
+          searchOnAdd: false,
+        },
+        method: "POST",
+        route: application === "sonarr" ? "series" : "movie",
+      };
+    },
+    set_monitoring: async (application) => ({
+      intent: {
+        intent: "set_monitoring",
+        items: await records(application, firstTitle[application]),
+        monitored: false,
+      },
+      method: "PUT",
+      route: recordRoute[application],
+    }),
+    edit_media: async (application) => ({
+      intent: {
+        intent: "edit_media",
+        items: await records(application, firstTitle[application]),
+        changes: { rootFolder: otherRoot(application) },
+      },
+      method: "PUT",
+      route: recordRoute[application],
+    }),
+    delete_media: async (application) => ({
+      intent: {
+        intent: "delete_media",
+        items: await records(application, firstTitle[application]),
+        deleteFiles: false,
+        addImportListExclusion: false,
+      },
+      method: "DELETE",
+      route: recordRoute[application],
+    }),
+    update_file_metadata: async (application) => ({
+      intent: {
+        intent: "update_file_metadata",
+        files: (await files(application)).slice(0, 1),
+        changes: { releaseGroup: "EXAMPLEALT" },
+      },
+      method: "PUT",
+      route: fileRoute[application],
+    }),
+    delete_file: async (application) => ({
+      intent: { intent: "delete_file", files: (await files(application)).slice(0, 1) },
+      method: "DELETE",
+      route: fileRoute[application],
+    }),
+    rename: async (application) => ({
+      intent: { intent: "rename", media: (await records(application, firstTitle[application]))[0] },
+      method: "POST",
+      route: "command",
+    }),
+    move_media: async (application) => ({
+      intent: {
+        intent: "move_media",
+        media: (await records(application, firstTitle[application]))[0],
+        rootFolder: otherRoot(application),
+      },
+      method: "POST",
+      route: "command",
+    }),
+  };
+
+  const sentTo = (application: Served) =>
+    writes(application).map((write) => `${write.method} ${write.route}`);
+
+  const cases = Object.keys(refusedWrites).flatMap((intent) =>
+    (["sonarr", "radarr"] as const).flatMap((application) =>
+      (["direct", "planned"] as const).map((form) => ({ intent, application, form })),
+    ),
+  );
+
+  it.each(cases)(
+    "settles a $form $intent refused on $application failed, and sends it again on retry",
+    async ({ intent: name, application, form }) => {
+      const prepared = await refusedWrites[name]?.(application);
+      if (prepared === undefined) {
+        throw new Error(`No refused write for ${name}`);
+      }
+      const { intent, method, route } = prepared;
+      const apply =
+        form === "direct"
+          ? { ...intent, mode: "apply" }
+          : { mode: "apply", plan: planReference(await change({ ...intent, mode: "plan" })) };
+
+      instances.failRoute(application, route, 400, method);
+      const refused = await change(apply);
+      expect(refused.status).toBe("error");
+      expect(errorCodes(refused)).toContain("upstream_rejection");
+      expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+
+      instances.healRoute(application, route);
+      const retried = await change(apply);
+      expect(retried.status).toBe("ok");
+      expect(retried.mutation?.receipt).toMatchObject({ state: "succeeded" });
+      expect(sentTo(application)).toEqual([`${method} ${route}`, `${method} ${route}`]);
+    },
+  );
+
+  /** Two writes of one call, for each intent that sends one write per item. */
+  const pairs: Readonly<
+    Record<string, () => Promise<{ intent: Intent; routes: readonly [string, string] }>>
+  > = {
+    set_monitoring: async () => ({
+      intent: {
+        intent: "set_monitoring",
+        items: await records("sonarr", firstTitle.sonarr, secondTitle.sonarr),
+        monitored: false,
+      },
+      routes: [recordRoute.sonarr, secondRoute.sonarr],
+    }),
+    edit_media: async () => ({
+      intent: {
+        intent: "edit_media",
+        items: await records("sonarr", firstTitle.sonarr, secondTitle.sonarr),
+        changes: { rootFolder: otherRoot("sonarr") },
+      },
+      routes: [recordRoute.sonarr, secondRoute.sonarr],
+    }),
+    update_file_metadata: async () => ({
+      intent: {
+        intent: "update_file_metadata",
+        files: await files("sonarr"),
+        changes: { releaseGroup: "EXAMPLEALT" },
+      },
+      routes: [fileRoute.sonarr, "episodefile/2003"],
+    }),
+  };
+
+  async function pairOf(name: string) {
+    const prepared = await pairs[name]?.();
+    if (prepared === undefined) {
+      throw new Error(`No pair of writes for ${name}`);
+    }
+    return { apply: { ...prepared.intent, mode: "apply" }, routes: prepared.routes };
+  }
+
+  const statuses = (result: ToolResult<unknown>) =>
+    outcomeFor(result, "sonarr").items?.map((item) => item.status);
+
+  it.each(Object.keys(pairs))(
+    "settles %s failed when both of its writes are refused",
+    async (name) => {
+      const { apply, routes } = await pairOf(name);
+      for (const route of routes) instances.failRoute("sonarr", route, 400, "PUT");
+
+      const refused = await change(apply);
+      expect(statuses(refused)).toEqual(["error", "error"]);
+      expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+
+      for (const route of routes) instances.healRoute("sonarr", route);
+      expect((await change(apply)).status).toBe("ok");
+      expect(writes("sonarr")).toHaveLength(4);
+    },
+  );
+
+  it.each(
+    Object.keys(pairs).flatMap((name) => [
+      { name, refused: 0 },
+      { name, refused: 1 },
+    ]),
+  )(
+    "answers a repeat of $name from its receipt when only write $refused was refused",
+    async ({ name, refused }) => {
+      const { apply, routes } = await pairOf(name);
+      instances.failRoute("sonarr", routes[refused] ?? "", 400, "PUT");
+
+      const first = await change(apply);
+      expect(first.status).toBe("partial");
+      expect(statuses(first)).toEqual(refused === 0 ? ["error", "ok"] : ["ok", "error"]);
+      expect(first.mutation?.receipt).toMatchObject({ state: "succeeded" });
+
+      instances.healRoute("sonarr", routes[refused] ?? "");
+      const repeated = await change(apply);
+      expect(repeated.mutation?.receipt).toEqual(first.mutation?.receipt);
+      expect(statuses(repeated)).toEqual(statuses(first));
+      expect(writes("sonarr")).toHaveLength(2);
+    },
+  );
+
+  it.each(
+    Object.keys(pairs).flatMap((name) => [
+      { name, lost: 0 },
+      { name, lost: 1 },
+    ]),
+  )(
+    "keeps $name unknown when the answer to write $lost was lost and the other was refused",
+    async ({ name, lost }) => {
+      const { apply, routes } = await pairOf(name);
+      instances.dropWrites("sonarr", routes[lost]);
+      instances.failRoute("sonarr", routes[1 - lost] ?? "", 400, "PUT");
+
+      const first = await change(apply);
+      expect(statuses(first)).toEqual(["error", "error"]);
+      expect(first.mutation?.receipt).toMatchObject({ state: "outcome_unknown" });
+
+      instances.healRoute("sonarr", routes[1 - lost] ?? "");
+      const repeated = await change(apply);
+      expect(repeated.mutation?.receipt?.reference).toBe(first.mutation?.receipt?.reference);
+      expect(writes("sonarr")).toHaveLength(2);
+    },
+  );
+
+  it.each(["sonarr", "radarr"] as const)(
+    "sends a refused %s change again when the record beside it already matched",
+    async (application) => {
+      const apply = {
+        intent: "set_monitoring",
+        mode: "apply",
+        items: await records(application, unmonitoredTitle[application], firstTitle[application]),
+        monitored: false,
+      };
+      const route = recordRoute[application];
+      instances.failRoute(application, route, 400, "PUT");
+
+      const refused = await change(apply);
+      expect(refused.status).toBe("error");
+      expect(outcomeFor(refused, application).items?.map((item) => item.status)).toEqual([
+        "ok",
+        "error",
+      ]);
+      expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+
+      instances.healRoute(application, route);
+      expect((await change(apply)).status).toBe("ok");
+      expect(sentTo(application)).toEqual([`PUT ${route}`, `PUT ${route}`]);
+    },
+  );
+
+  it("sends a refused file change again when the file beside it already matched", async () => {
+    instances.patch("sonarr", "episodefile", 2003, { releaseGroup: "EXAMPLEALT" });
+    const { apply, routes } = await pairOf("update_file_metadata");
+    instances.failRoute("sonarr", routes[0], 400, "PUT");
+
+    const refused = await change(apply);
+    expect(statuses(refused)).toEqual(["error", "ok"]);
+    expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+
+    instances.healRoute("sonarr", routes[0]);
+    expect((await change(apply)).status).toBe("ok");
+    expect(sentTo("sonarr")).toEqual([`PUT ${routes[0]}`, `PUT ${routes[0]}`]);
+  });
+
+  it("tries a record that could not be read again when the record beside it already matched", async () => {
+    const apply = {
+      intent: "set_monitoring",
+      mode: "apply",
+      items: await records("sonarr", unmonitoredTitle.sonarr, firstTitle.sonarr),
+      monitored: false,
+    };
+    instances.failRoute("sonarr", recordRoute.sonarr, 500, "GET");
+
+    const unread = await change(apply);
+    expect(unread.mutation?.receipt).toMatchObject({ state: "failed" });
+    expect(writes("sonarr")).toEqual([]);
+
+    instances.healRoute("sonarr", recordRoute.sonarr);
+    expect((await change(apply)).status).toBe("ok");
+    expect(sentTo("sonarr")).toEqual([`PUT ${recordRoute.sonarr}`]);
   });
 });
