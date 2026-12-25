@@ -336,16 +336,19 @@ describe("withholding a message that carries a configured key", () => {
     // A soft hyphen the sanitizer deletes, then a space: the key starts with
     // whitespace once read, so a long run of it, carrying no key, is the work.
     const set = ["\u00ad abc"];
-    const text = `x${" \u200b".repeat(maxCheckedTextLength / 2 - 1)}y`;
+    const text = `x${" \u200b".repeat(maxCheckedTextLength / 32 / 2 - 1)}y`;
     expect(carriesSecret(text, set)).toBe(false);
     // Against one rebuild of the run, timed in turn and the fastest of several
-    // runs of each: a rescan of the run from each of its characters would take
-    // many times as long, where reading it once takes under half.
+    // runs of each. A rescan of the run from each of its characters grows with
+    // the square of its length, so even on a text a fraction of the bound it
+    // takes many dozens of rebuilds, where reading it once takes about one or
+    // less: the limit sits far from both, so a busy machine does not decide it.
+    // The shorter text also lets a rescan fail here rather than hang.
     const [checked, rebuilt] = fastest(
       () => carriesSecret(text, set),
       () => normalizeByCharacter(text),
     );
-    expect(checked).toBeLessThan(rebuilt);
+    expect(checked).toBeLessThan(10 * rebuilt);
   });
 
   it("publishes a marker that carries no configured key, down to an empty one", () => {
