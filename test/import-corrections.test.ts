@@ -1025,6 +1025,8 @@ describe("free space", () => {
     ["a drive with forward slashes", "C:/", "C:/Example/Series"],
     ["a folder on a drive", "C:\\Example", "C:\\Example\\Series"],
     ["a network share", "\\\\example\\share", "\\\\example\\share\\Series"],
+    ["a network share with forward slashes", "//example/share", "//example/share/Series"],
+    ["the root", "/", "/example/Series"],
   ])("reads the mount of %s", async (_case, path, destination) => {
     const running = instance({ diskspace: [{ path, freeSpace: 5_000, totalSpace: 9_000 }] });
     expect(await checkFreeSpace(running.client, "sonarr", destination, 1_000)).toEqual({
@@ -1041,6 +1043,10 @@ describe("free space", () => {
     ["a path from no drive", "\\Example"],
     ["a server without a share", "\\\\server"],
     ["a server with an empty share", "\\\\server\\"],
+    ["a server without a share after forward slashes", "//server"],
+    ["a server with an empty share after forward slashes", "//server/"],
+    ["a server without a share after mixed separators", "/\\server"],
+    ["two forward slashes alone", "//"],
   ])("answers unknown for every destination where a row names %s", async (_case, path) => {
     const running = instance({
       diskspace: [
@@ -1070,6 +1076,7 @@ describe("free space", () => {
     ["either separator inside a path", "C:\\Example\\TV", "C:/Example/TV", "C:\\Example\\TV"],
     ["either case on a drive", "C:\\Example", "c:\\example", "C:\\Example"],
     ["either spelling of a share", "\\\\example\\share", "\\\\EXAMPLE/Share", "\\\\example\\share"],
+    ["either separator before a share", "\\\\example\\share", "//EXAMPLE/Share", "//example/share"],
   ])("where two rows name one mount by %s", (_case, first, second, folder) => {
     const spaceFor = (figures: readonly (number | null)[]) => {
       const running = instance({
@@ -1132,6 +1139,30 @@ describe("free space", () => {
       "\\\\EXAMPLE/Share/Nested",
       ["\\\\example\\share\\nested\\Show", "\\\\Example\\Share/Nested/Show"],
     ],
+    [
+      "the separators before its server",
+      "\\\\example\\share",
+      "//EXAMPLE/Share/Nested",
+      ["\\\\example\\share\\nested\\Series", "//example/share/nested/Series"],
+    ],
+    [
+      "the separators before its parent's server",
+      "//EXAMPLE/Share",
+      "\\\\example\\share\\Nested",
+      ["\\\\example\\share\\nested\\Series", "//example/share/nested/Series"],
+    ],
+    [
+      "case after forward slashes",
+      "//example/share",
+      "//EXAMPLE/Share/Nested",
+      ["\\\\example\\share\\nested\\Series", "//example/share/nested/Series"],
+    ],
+    [
+      "mixed separators before its server",
+      "/\\example\\share",
+      "\\/EXAMPLE/Share/Nested",
+      ["\\\\example\\share\\nested\\Series", "/\\example/share/nested/Series"],
+    ],
   ])("where a nested Windows mount differs in %s", (_case, parent, nested, destinations) => {
     const cases = destinations.flatMap((destination) => [
       { destination, order: "parent first" },
@@ -1174,6 +1205,7 @@ describe("free space", () => {
   it.each([
     ["a longer folder name on a drive", "C:\\Library", "C:\\Library2\\Show"],
     ["a longer share name", "\\\\example\\share", "\\\\example\\share2\\Show"],
+    ["a path from one slash", "//example/share", "/example/share/Show"],
     ["another case", "/media/Example", "/media/example/one"],
     ["a name that goes on with a backslash", "/mnt/volume", "/mnt/volume\\one"],
     ["a name that ends in a backslash", "/mnt/volume", "/mnt/volume\\/one"],

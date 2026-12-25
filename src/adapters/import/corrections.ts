@@ -297,11 +297,14 @@ function isUnderMount(destination: string, root: string): boolean {
  *
  * These instances run on both kinds of platform. A path from a drive or a
  * network share reads the same in either separator and either case, so it is
- * given one of each. On any other path a backslash is part of a name and case
- * tells two names apart, so both stay.
+ * given one of each; two leading separators, whichever they are, begin a share.
+ * On any other path a backslash is part of a name and case tells two names
+ * apart, so both stay.
  */
 function comparablePath(path: string): string {
-  const unified = /^(?:[a-z]:|\\\\)/iu.test(path) ? path.replaceAll("\\", "/").toLowerCase() : path;
+  const unified = /^(?:[a-z]:|[\\/]{2})/iu.test(path)
+    ? path.replaceAll("\\", "/").toLowerCase()
+    : path;
   return unified.replace(/\/+$/u, "");
 }
 
@@ -387,11 +390,11 @@ interface Mount extends ReportedMount {
 }
 
 /**
- * A path from `/`, from a drive's root, or from a network share named with its
- * server. A drive letter alone, a lone backslash, and a server alone say where
- * no mount is.
+ * A path from one `/`, from a drive's root, or from a network share named with
+ * its server after two separators, whichever they are. A drive letter alone, a
+ * lone backslash, and a server alone say where no mount is.
  */
-const absolutePath = /^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/iu;
+const absolutePath = /^(?:\/(?![\\/])|[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/iu;
 
 /**
  * The mounts the instance reports.
