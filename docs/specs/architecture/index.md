@@ -194,6 +194,7 @@ The applications that own a media library — Sonarr, Radarr, and Lidarr — dif
 - MCP tools MUST have protocol-level stdio integration tests for schemas, results, errors, and stdout cleanliness, for each toolset.
 - The HTTP transport MUST have protocol-level integration tests against a real listener for authentication, origin validation, statelessness, and the absence of every credential from responses and diagnostics.
 - `arr` toolset mutations MUST have tests for direct apply, planned apply, stale plans, retries, partial failure, and redaction.
+- Every pair of an implemented `arr` toolset mutation and an application it serves MUST have a row in the mutation case matrix that gives each of those six cases as an executable test, a concrete reason the case cannot apply, or a listed known gap. The known-gap list MUST only shrink: a change that adds a pair MUST NOT add an entry to it. The test compares only the current rows and list, so review enforces this.
 - `media` toolset mutations MUST have tests for repeated and concurrent calls, partial failure, and redaction.
 - Each read that decides a write, or settles one whose answer was lost, MUST have a test for every one of these cases it can meet: field missing, field null, row missing, read failed, and page cut at the scan bound. A case the application's contract makes a "no" MUST be tested as that "no".
 - The full build, type check, lint, and test suite MUST run in CI and failures MUST block merge.
