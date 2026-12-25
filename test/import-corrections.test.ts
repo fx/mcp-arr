@@ -1463,7 +1463,10 @@ describe("disclosure", () => {
     // second. The tool layer publishes the first and never the second.
     const { context, ...shown } = result.validation.candidate;
     expect(context.candidateId).toBe(3001);
-    expect(JSON.stringify(shown)).not.toContain("3001");
+    // The file identity is checked by value and left out of the search: it is a
+    // salted digest, whose digits can spell a short identifier by coincidence.
+    expect(shown.fileIdentity).toBe(fileIdentity(cleanFile));
+    expect(JSON.stringify({ ...shown, fileIdentity: "" })).not.toContain("3001");
   });
 });
 

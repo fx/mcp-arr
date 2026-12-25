@@ -281,7 +281,7 @@ describe("arr_release_search results", () => {
 
     expect(releases).toHaveLength(fixture.length);
     for (const release of releases) {
-      expect(release.reference).toMatch(/^rel_[A-Za-z0-9_-]{8,64}$/u);
+      expect(release.reference).toMatch(/^rel_[A-Za-z0-9_-]{30}$/u);
       expect(release.application).toBe("sonarr");
     }
     // Every reference is distinct, so two releases can never be grabbed as one.
@@ -293,8 +293,11 @@ describe("arr_release_search results", () => {
     for (const record of fixture) {
       expect(serialized).not.toContain(String(record.guid));
     }
+    // The references, whose shape is checked above, are left out here: their
+    // random body can spell a short word by coincidence.
+    const described = JSON.stringify(releases.map(({ reference, ...rest }) => rest));
     for (const forbidden of ["guid", "downloadUrl", "magnetUrl", "infoUrl"]) {
-      expect(serialized).not.toContain(forbidden);
+      expect(described).not.toContain(forbidden);
     }
 
     // The search itself is a read: nothing was posted to the instance.
