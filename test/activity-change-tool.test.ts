@@ -384,6 +384,8 @@ interface StubOptions {
   /** Applies the write to the stub's own copy before dropping the answer. */
   readonly applyThenDrop?: boolean;
   readonly dropWrites?: boolean;
+  /** Answers a read in place of the recorded body, told how many writes were sent before it. */
+  readonly read?: (route: string, sent: number, body: unknown) => unknown;
 }
 
 async function stubContext(options: StubOptions = {}): Promise<ToolContext> {
@@ -402,12 +404,14 @@ async function stubContext(options: StubOptions = {}): Promise<ToolContext> {
   );
 
   const removed = new Set<number>();
+  let sent = 0;
   const fetch: FetchLike = async (input, init) => {
     const url = new URL(input);
     const route = url.pathname.replace(/^\/api\/v3\//u, "");
     const method = init.method ?? "GET";
 
     if (method === "DELETE" || method === "POST") {
+      sent += 1;
       const blocklistId = /^blocklist\/(\d+)$/u.exec(route);
       if (options.applyThenDrop === true && blocklistId !== null) {
         removed.add(Number(blocklistId[1]));
@@ -421,6 +425,10 @@ async function stubContext(options: StubOptions = {}): Promise<ToolContext> {
     const body = bodies.get(route);
     if (body === undefined) {
       return jsonResponse({ message: "not found" }, 404);
+    }
+    const replaced = options.read?.(route, sent, body);
+    if (replaced !== undefined) {
+      return replaced instanceof Response ? replaced : jsonResponse(replaced);
     }
     if (route === "blocklist" && removed.size > 0) {
       const paged = body as { records: Record<string, unknown>[] };
@@ -457,6 +465,55 @@ describe("arr_activity_change reconciliation", () => {
     // Confirmed means succeeded: the receipt must not stay open for a retry of
     // a mutation this server has established already happened.
     expect(mutation(result).receipt?.state).toBe("succeeded");
+  });
+
+  it.each([
+    ["without a total", (records: unknown) => ({ records })],
+    ["with a null total", (records: unknown) => ({ records, totalRecords: null })],
+    ["with a total larger than its rows", (records: unknown) => ({ records, totalRecords: 2 })],
+    ["with a failure", () => jsonResponse({ message: "busy" }, 500)],
+  ])(
+    "leaves a removal unknown when the blocklist answers the re-read %s",
+    async (_case, answer) => {
+      const context = await stubContext({
+        dropWrites: true,
+        read: (route, sent, body) =>
+          route === "blocklist" && sent > 0
+            ? answer((body as { records: { id: number }[] }).records.filter((r) => r.id !== 7001))
+            : undefined,
+      });
+      const reference = await referenceFor(context, "sonarr", "blocklist", 7001);
+
+      const result = await call(changeTool, context, {
+        intent: "remove_blocklist_record",
+        mode: "apply",
+        records: [reference],
+      });
+
+      expect(outcomeFor(result, "sonarr").items?.[0]?.status).toBe("error");
+      expect(mutation(result).receipt?.state).toBe("outcome_unknown");
+    },
+  );
+
+  it("does not call a record gone when the blocklist did not answer whole", async () => {
+    let queried = false;
+    const context = await stubContext({
+      read: (route) =>
+        route === "blocklist" && queried ? { records: [], totalRecords: 2 } : undefined,
+    });
+    const reference = await referenceFor(context, "sonarr", "blocklist", 7001);
+    queried = true;
+
+    const result = await call(changeTool, context, {
+      intent: "remove_blocklist_record",
+      mode: "apply",
+      records: [reference],
+    });
+
+    const error = outcomeFor(result, "sonarr").items?.[0]?.error;
+    expect(error?.code).toBe("conflict");
+    expect(error?.message).toContain("not established; nothing was sent");
+    expect(mutation(result).receipt?.state).toBe("failed");
   });
 
   it("reports a removal the instance did not apply as retryable, not unknown", async () => {

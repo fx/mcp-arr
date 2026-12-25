@@ -174,12 +174,13 @@ function blocked(error: ToolError): PreconditionRead {
  * Turns one record lookup into either the record or the error that describes
  * why it cannot be acted on.
  *
- * The three lookup answers map to two different codes on purpose. A record the
+ * The lookup answers map to two different codes on purpose. A record the
  * instance no longer holds is a `stale_reference`, whose remedy is to read the
  * view again; a record further back than this server will page for is a
  * `conflict`, because the reference is not stale — the record is simply out of
  * reach, and telling a caller to re-read would send it round a loop that ends
- * the same way.
+ * the same way. A scan that did not read every record is a `conflict` too:
+ * whether the record is still there is not known, so it is not called gone.
  */
 function recordOrError<TRecord>(
   application: MediaApplication,
@@ -196,7 +197,16 @@ function recordOrError<TRecord>(
         ok: false,
         error: stale(application, `that ${subject} is no longer held by this instance`),
       };
-    default:
+    case "incomplete":
+      return {
+        ok: false,
+        error: createToolError({
+          code: "conflict",
+          message: `${application}: that ${subject} was not found, but this instance did not return every record it holds, so whether it is still there is not established; nothing was sent`,
+          application,
+        }),
+      };
+    case "beyond_scan":
       return {
         ok: false,
         error: createToolError({

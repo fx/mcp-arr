@@ -13,6 +13,7 @@ import {
   readBlocklistRecord,
   readFailureHandlingPolicy,
   readHistoryRecord,
+  reconcileBlocklistRemoval,
   reconcileHistoryFailure,
   removeBlocklistRecord,
 } from "../src/adapters/activity/changes.js";
@@ -328,6 +329,67 @@ describe("blocklist record reads", () => {
     await expect(readBlocklistRecord(harness.client, profileFor("radarr"), 7999)).resolves.toEqual({
       status: "absent",
     });
+  });
+});
+
+describe("blocklist removal reconciliation", () => {
+  const row = (id: number) => ({ id, sourceTitle: "Example Release" });
+  const rows = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_unused, index) => row(from + index));
+
+  /** Reconciles the removal of record 7001 against the given pages. */
+  function reconcile(...pages: readonly Record<string, unknown>[]) {
+    const harness = harnessFor("sonarr", (call) =>
+      jsonResponse(pages[Number(call.url.searchParams.get("page")) - 1]),
+    );
+    return {
+      harness,
+      settled: reconcileBlocklistRemoval(harness.client, profileFor("sonarr"), 7001),
+    };
+  }
+
+  it.each([
+    ["the total is missing", [{ records: rows(1, 2) }]],
+    ["the total is null", [{ totalRecords: null, records: rows(1, 2) }]],
+    ["the total is larger than the rows held", [{ totalRecords: 3, records: rows(1, 2) }]],
+    [
+      "the total changes between pages",
+      [
+        { totalRecords: 102, records: rows(1, 100) },
+        { totalRecords: 101, records: rows(101, 101) },
+      ],
+    ],
+    [
+      "a row repeats across pages",
+      [
+        { totalRecords: 101, records: rows(1, 100) },
+        { totalRecords: 101, records: rows(100, 100) },
+      ],
+    ],
+  ])("confirms nothing when %s", async (_case, pages) => {
+    const { harness, settled } = reconcile(...pages);
+
+    await expect(settled).resolves.toEqual({ status: "unconfirmed" });
+    expect(harness.calls).toHaveLength(pages.length);
+  });
+
+  it("confirms nothing past its scan bound", async () => {
+    const pages = Array.from({ length: maxRecordScanPages }, (_unused, index) => ({
+      totalRecords: 5000,
+      records: rows(index * 100 + 1, index * 100 + 100),
+    }));
+
+    await expect(reconcile(...pages).settled).resolves.toEqual({ status: "unconfirmed" });
+  });
+
+  it("confirms from a complete walk that does not hold the record", async () => {
+    const { harness, settled } = reconcile(
+      { totalRecords: 101, records: rows(1, 100) },
+      { totalRecords: 101, records: rows(101, 101) },
+    );
+
+    await expect(settled).resolves.toEqual({ status: "confirmed" });
+    expect(harness.calls).toHaveLength(2);
   });
 });
 

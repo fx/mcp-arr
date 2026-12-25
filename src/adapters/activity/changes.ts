@@ -65,13 +65,16 @@ export const maxRecordScanPages = 10;
 /**
  * What looking for one record answered.
  *
- * The three cases stay apart for the reason above. Only `found` may be mutated;
- * `absent` is a reference whose record no longer exists, and `beyond_scan` is a
- * record this server declined to keep paging for.
+ * The cases stay apart for the reason above. Only `found` may be mutated;
+ * `absent` is a reference whose record no longer exists, `beyond_scan` is a
+ * record this server declined to keep paging for, and `incomplete` is a walk
+ * that ended without showing it had read every record, which shows nothing
+ * about the one it did not find.
  */
 export type RecordLookup<TRecord> =
   | { readonly status: "found"; readonly record: TRecord }
   | { readonly status: "absent" }
+  | { readonly status: "incomplete" }
   | { readonly status: "beyond_scan" };
 
 interface PagedRecord {
@@ -83,9 +86,14 @@ interface PagedRecord {
  *
  * The walk stops as soon as the instance says there is nothing further — a short
  * page, or a running count that has reached the total it reported — so a small
- * collection costs one request. Exhausting the collection answers `absent`;
- * exhausting the bound first answers `beyond_scan`, and the two are never
- * collapsed.
+ * collection costs one request. Exhausting the bound first answers
+ * `beyond_scan`.
+ *
+ * A walk that ended answers `absent` only when the distinct records it read are
+ * as many as the total every page reported. A total that is missing, that
+ * differs from that count, or that moved between pages leaves a record this
+ * walk may have missed — one that slid onto a page already read shows up as a
+ * duplicate or a changed total — so it answers `incomplete` instead.
  */
 async function scanForRecord<TRecord extends PagedRecord>(
   client: UpstreamClient,
@@ -118,9 +126,12 @@ async function scanForPage<TRecord extends PagedRecord>(
 ): Promise<
   | { readonly status: "found"; readonly record: TRecord; readonly page: readonly TRecord[] }
   | { readonly status: "absent" }
+  | { readonly status: "incomplete" }
   | { readonly status: "beyond_scan" }
 > {
   let seen = 0;
+  const ids = new Set<number>();
+  const totals = new Set<number | undefined>();
   for (let page = 1; page <= maxRecordScanPages; page += 1) {
     const body = await client.get(route, {
       ...filter,
@@ -136,9 +147,13 @@ async function scanForPage<TRecord extends PagedRecord>(
     }
 
     seen += envelope.records.length;
+    for (const record of envelope.records) {
+      ids.add(record.id);
+    }
     const total = count(envelope.totalRecords);
+    totals.add(total);
     if (envelope.records.length < maxPageSize || (total !== undefined && seen >= total)) {
-      return { status: "absent" };
+      return { status: totals.size === 1 && ids.size === total ? "absent" : "incomplete" };
     }
   }
   return { status: "beyond_scan" };
@@ -168,6 +183,7 @@ export type HistoryRecordLookup =
       readonly downloadId?: string | undefined;
     }
   | { readonly status: "absent" }
+  | { readonly status: "incomplete" }
   | { readonly status: "beyond_scan" };
 
 export interface HistoryRecordLookupRequest {
@@ -452,7 +468,8 @@ export async function reconcileHistoryFailure(
  * either is still there or it is not. A record that is gone confirms the
  * removal; one that is still present shows it did not apply, and that is the
  * rare case where a retry is provably safe rather than merely plausible. A scan
- * that ran past its bound establishes neither.
+ * that ran past its bound, or that could not show it read the whole blocklist,
+ * establishes neither.
  */
 export async function reconcileBlocklistRemoval(
   client: UpstreamClient,
