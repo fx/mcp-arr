@@ -110,7 +110,7 @@ export function albumAddPayload(
   };
 }
 
-const heldArtistSchema = z.looseObject({ id: upstreamId });
+const heldArtistSchema = z.looseObject({ id: upstreamId.positive() });
 
 /**
  * The artist the library holds under a MusicBrainz id, or `undefined`.
@@ -121,6 +121,10 @@ const heldArtistSchema = z.looseObject({ id: upstreamId });
  * merged from, or none. Lidarr stores the ids its metadata service returns,
  * which are already in that form; an artist stored under another spelling is
  * not found, because finding it would mean reading the whole library.
+ *
+ * An artist answered under an id no record has is refused as one this server
+ * cannot read: it shows neither that the library holds the artist nor that it
+ * does not, and an album would be filed under it.
  */
 export async function findArtist(
   client: UpstreamClient,

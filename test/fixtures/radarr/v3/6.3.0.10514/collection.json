@@ -29,7 +29,8 @@
           "title": "Example Movie Sequel",
           "year": 2024
         }
-      ]
+      ],
+      "tags": []
     },
     {
       "id": 22,
@@ -43,7 +44,8 @@
       "searchOnAdd": false,
       "minimumAvailability": "announced",
       "images": [],
-      "movies": []
+      "movies": [],
+      "tags": []
     }
   ]
 }

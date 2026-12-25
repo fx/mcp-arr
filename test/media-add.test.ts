@@ -655,7 +655,7 @@ describe("media_add new-record settings", () => {
       ["radarr", "movie", newMovie, movieDefaults],
       ["sonarr", "series", newSeries, seriesDefaults],
     ] as const) {
-      const unadded = instances.catalog(application).find((record) => record.id === 0);
+      const unadded = instances.catalog(application).find((record) => record.id === undefined);
       if (unadded === undefined) {
         throw new Error(`the recorded ${application} lookup holds a title not in the library`);
       }
@@ -670,7 +670,7 @@ describe("media_add new-record settings", () => {
   });
 
   it("changes nothing the lookup proposed beyond folder, profile, monitoring, and search", async () => {
-    const unadded = instances.catalog("sonarr").find((record) => record.id === 0);
+    const unadded = instances.catalog("sonarr").find((record) => record.id === undefined);
     if (unadded === undefined) {
       throw new Error("the recorded series lookup holds a title not in the library");
     }
@@ -690,7 +690,9 @@ describe("media_add new-record settings", () => {
       Object.keys(sent)
         .filter((field) => !(field in proposal))
         .sort(),
-    ).toEqual(["addOptions", "qualityProfileId", "rootFolderPath"]);
+    ).toEqual(["addOptions", "id", "qualityProfileId", "rootFolderPath"]);
+    // The lookup leaves out the id of a title in no library; a create names it zero.
+    expect(sent.id).toBe(0);
   });
 });
 
@@ -949,4 +951,438 @@ describe("media_add redaction across token boundaries", () => {
       }
     });
   }
+});
+
+/**
+ * An add chooses its quality profile and root folder from two lists, each a
+ * plain list and never a page, so no case here has a cut page.
+ */
+describe("media_add over profiles and folders it cannot read whole", () => {
+  const kinds = [
+    ["movie", "radarr", newMovie, "/media/example/movies"],
+    ["series", "sonarr", newSeries, "/media/example/series"],
+  ] as const;
+  const hd = qualityProfileBody(1, "Example HD", 720);
+  const uhd = qualityProfileBody(2, "Example UHD", 2160);
+  const { id: _id, ...noId } = qualityProfileBody(9, "Example Lost", 1080);
+  const unreadable = [
+    ["no id", noId],
+    ["a null id", { ...noId, id: null }],
+    ["a text id", { ...noId, id: "9" }],
+    ["an id of zero", { ...noId, id: 0 }],
+    ["a negative id", { ...noId, id: -9 }],
+    ["a fractional id", { ...noId, id: 9.5 }],
+    ["nothing at all", null],
+  ] as const;
+
+  function configured(
+    kind: "movie" | "series",
+    folder: string,
+    qualityProfile?: string,
+  ): MediaDefaults {
+    return {
+      ...noMediaDefaults,
+      [kind]: { rootFolder: folder, ...(qualityProfile === undefined ? {} : { qualityProfile }) },
+    };
+  }
+
+  describe.each(kinds)("for a %s", (kind, application, id, folder) => {
+    const plural = kind === "movie" ? "movies" : "TV series";
+    const notKnown = [
+      {
+        code: "unexpected_response",
+        message: `the source of ${plural} answered in a way this server cannot use`,
+        recoverable: false,
+        remediation: `Ask this server's operator to check the version of the source of ${plural}.`,
+      },
+    ];
+
+    it.each(unreadable)(
+      "does not take the one readable profile for the only one beside a row with %s",
+      async (_state, row) => {
+        for (const profiles of [[hd, row], [row]]) {
+          instances.serve(application, "qualityprofile", profiles);
+          const { content } = await add({ kind, id }, configured(kind, folder));
+          expect(content.errors).toEqual(notKnown);
+        }
+        expect(instances.writes()).toEqual([]);
+      },
+    );
+
+    it.each(unreadable)(
+      "does not choose the resolution, nor call the name unknown, of a row with %s",
+      async (_state, row) => {
+        // The row is 1080p, the nearest to 1080p, and the one named, or says nothing.
+        instances.serve(application, "qualityprofile", [hd, uhd, row]);
+        for (const [resolution, name] of [
+          ["1080p", undefined],
+          ["1080p", "Example HD"],
+          ["2160p", "Example Lost"],
+          [undefined, "Example Lost"],
+        ] as const) {
+          const { content } = await add(
+            { kind, id, ...(resolution === undefined ? {} : { resolution }) },
+            configured(kind, folder, name),
+          );
+          expect(content.errors, `${resolution} ${name}`).toEqual(notKnown);
+        }
+        expect(instances.writes()).toEqual([]);
+      },
+    );
+
+    it.each(unreadable.filter(([, row]) => row !== null))(
+      "takes the profile a resolution chooses whatever a row with %s says of another",
+      async (_state, row) => {
+        // 480p beside the 1080p asked for: another resolution, which loses to it.
+        const lower = { ...qualityProfileBody(9, "Example Low", 480), id: row?.id };
+        const fullHd = qualityProfileBody(3, "Example Full HD", 1080);
+        for (const [profiles, name] of [
+          [[lower, uhd, fullHd], undefined],
+          [[lower, uhd, fullHd], "Example UHD"],
+        ] as const) {
+          instances = await createMediaInstances();
+          instances.serve(application, "qualityprofile", profiles);
+          const { content } = await add(
+            { kind, id, resolution: "1080p" },
+            configured(kind, folder, name),
+          );
+          expect(content).toMatchObject({ outcome: "added", resolution: "1080p" });
+          expect(onlyCreate().qualityProfileId).toBe(3);
+        }
+      },
+    );
+
+    // Asked for exactly, and as the nearest one to it.
+    const asked = ["1080p", "2160p"] as const;
+    const fullHd = qualityProfileBody(3, "Example Full HD", 1080);
+    const { name: _name, ...nameless } = noId;
+    const wider = { ...qualityProfileBody(9, "Example Wide", 1080, [720, 1080]), id: undefined };
+
+    it.each([
+      ["reports no name", nameless],
+      ["has a later name and allows more", wider],
+      ["has an earlier name", { ...noId, name: "Example A" }],
+    ])(
+      "does not break a tie for a resolution with a row with no id that %s",
+      async (_state, row) => {
+        for (const resolution of asked) {
+          for (const profiles of [
+            [hd, fullHd, row],
+            [row, fullHd, hd],
+          ]) {
+            instances.serve(application, "qualityprofile", profiles);
+            // A configured profile that is not among the tied ones breaks no tie.
+            for (const name of [undefined, "Example HD"]) {
+              const { content } = await add(
+                { kind, id, resolution },
+                configured(kind, folder, name),
+              );
+              expect(content.errors, `${resolution} ${name}`).toEqual(notKnown);
+            }
+          }
+        }
+        expect(instances.writes()).toEqual([]);
+      },
+    );
+
+    it("gives a tie with a row with no id to the configured profile", async () => {
+      for (const resolution of asked) {
+        for (const row of [nameless, wider]) {
+          instances = await createMediaInstances();
+          instances.serve(application, "qualityprofile", [row, hd, fullHd]);
+          const { content } = await add(
+            { kind, id, resolution },
+            configured(kind, folder, "Example Full HD"),
+          );
+          expect(content).toMatchObject({ outcome: "added", resolution: "1080p" });
+          expect(onlyCreate().qualityProfileId).toBe(3);
+        }
+      }
+    });
+
+    it("does not choose by resolution beside a row whose own cannot be told", async () => {
+      const of = (resolution: unknown) => ({
+        ...noId,
+        cutoff: 1,
+        items: [{ quality: { id: 1, resolution }, items: [], allowed: true }],
+      });
+      for (const row of [
+        null,
+        {},
+        { ...noId, cutoff: null },
+        { ...noId, cutoff: "9" },
+        { ...noId, items: null },
+        { ...noId, items: "9" },
+        ...[undefined, null, "1080", 1080.5, 0, -1080].map(of),
+      ]) {
+        instances.serve(application, "qualityprofile", [hd, uhd, row]);
+        for (const name of [undefined, "Example HD"]) {
+          const { content } = await add(
+            { kind, id, resolution: "2160p" },
+            configured(kind, folder, name),
+          );
+          expect(content.errors, `${JSON.stringify(row)} ${name}`).toEqual(notKnown);
+        }
+      }
+      expect(instances.writes()).toEqual([]);
+    });
+
+    it("calls a configured name unknown only while every profile reports its own", async () => {
+      for (const name of [undefined, null, " ", 5]) {
+        instances.serve(application, "qualityprofile", [hd, { ...uhd, name }]);
+        for (const resolution of [undefined, "720p"]) {
+          const { content } = await add(
+            { kind, id, ...(resolution === undefined ? {} : { resolution }) },
+            configured(kind, folder, "Example Gone"),
+          );
+          expect(content.errors, `${name} ${resolution}`).toEqual(notKnown);
+        }
+      }
+      for (const profiles of [
+        [hd, uhd],
+        [hd, noId],
+      ]) {
+        instances.serve(application, "qualityprofile", profiles);
+        const { content } = await add({ kind, id }, configured(kind, folder, "Example Gone"));
+        expect(content.errors.map((error) => error.code)).toEqual(["deployment_configuration"]);
+      }
+      expect(instances.writes()).toEqual([]);
+    });
+
+    it("uses a readable configured profile whatever the row beside it says", async () => {
+      for (const resolution of [undefined, "2160p"] as const) {
+        instances = await createMediaInstances();
+        instances.serve(application, "qualityprofile", [null, hd, uhd]);
+        const { content } = await add(
+          { kind, id, ...(resolution === undefined ? {} : { resolution }) },
+          configured(kind, folder, "Example UHD"),
+        );
+        expect(content.outcome).toBe("added");
+        expect(onlyCreate().qualityProfileId).toBe(2);
+      }
+    });
+
+    it("still asks the operator to choose among several readable profiles, or to create one", async () => {
+      for (const [profiles, message] of [
+        [[hd, uhd, null], "several quality profiles"],
+        [[], "has no quality profile"],
+      ] as const) {
+        instances.serve(application, "qualityprofile", profiles);
+        const { content } = await add({ kind, id }, configured(kind, folder));
+        expect(content.errors.map((error) => error.code)).toEqual(["deployment_configuration"]);
+        expect(content.errors[0]?.message).toContain(message);
+      }
+      expect(instances.writes()).toEqual([]);
+    });
+
+    it("uses the only profile, even one that reports nothing but its id", async () => {
+      instances.serve(application, "qualityprofile", [{ id: 4 }]);
+      const { content } = await add({ kind, id }, configured(kind, folder));
+      expect(content.outcome).toBe("added");
+      expect(onlyCreate().qualityProfileId).toBe(4);
+    });
+
+    it("adds nothing when the profiles cannot be read, or are not a list", async () => {
+      for (const body of [{ records: [hd] }, null, "none"]) {
+        instances.serve(application, "qualityprofile", body);
+        const { content } = await add({ kind, id }, configured(kind, folder));
+        expect(content.errors, JSON.stringify(body)).toEqual(notKnown);
+      }
+      instances.failRoute(application, "qualityprofile", 500);
+      expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
+      expect(instances.writes()).toEqual([]);
+    });
+
+    it("does not take a folder it cannot read for a choice", async () => {
+      instances.serve(application, "qualityprofile", [hd]);
+      for (const folders of [
+        [{ id: 1 }],
+        [{ id: 1, path: null }],
+        [{ id: 1, path: " " }],
+        [{ id: 1, path: 5 }],
+        [{ path: folder }],
+        [{ id: null, path: folder }],
+        [{ id: "1", path: folder }],
+        [{ id: 1.5, path: folder }],
+        { records: [{ id: 1, path: folder }] },
+        null,
+        [null],
+        [{ id: 1, path: folder }, null],
+      ]) {
+        instances.serve(application, "rootfolder", folders);
+        const { content } = await add({ kind, id });
+        expect(content.errors, JSON.stringify(folders)).toEqual(notKnown);
+      }
+      // A configured path is not called absent while a folder reports none.
+      instances.serve(application, "rootfolder", [{ id: 1 }, { id: 2, path: "/media/example/a" }]);
+      expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
+      instances.failRoute(application, "rootfolder", 500);
+      expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
+      expect(instances.writes()).toEqual([]);
+    });
+
+    it("chooses a folder by its path alone, which is all an add sends of it", async () => {
+      for (const folderId of [0, -1]) {
+        instances = await createMediaInstances();
+        instances.serve(application, "qualityprofile", [hd]);
+        instances.serve(application, "rootfolder", [{ id: folderId, path: folder }]);
+        expect((await add({ kind, id })).content.outcome, String(folderId)).toBe("added");
+        expect(onlyCreate().rootFolderPath).toBe(folder);
+      }
+    });
+
+    it("reports an unreadable folder and profile once", async () => {
+      instances.serve(application, "rootfolder", [{ id: 1 }]);
+      instances.serve(application, "qualityprofile", [null]);
+      expect((await add({ kind, id })).content.errors).toEqual(notKnown);
+    });
+
+    it("reports the operator's own problem beside an answer that is not known", async () => {
+      instances.serve(application, "rootfolder", []);
+      instances.serve(application, "qualityprofile", [null]);
+      expect((await add({ kind, id })).content.errors.map((error) => error.code)).toEqual([
+        "deployment_configuration",
+        "unexpected_response",
+      ]);
+      expect(instances.writes()).toEqual([]);
+    });
+  });
+});
+
+/**
+ * Whether a title is already in the library is the lookup's to say, in a plain
+ * list and never a page. An id of zero is left out of an answer, so an absent
+ * one is the ordinary "no".
+ */
+describe("media_add over the id a lookup reports", () => {
+  const kinds = [
+    ["movie", "radarr", newMovie, movieDefaults],
+    ["series", "sonarr", newSeries, seriesDefaults],
+  ] as const;
+
+  function candidateOf(application: "radarr" | "sonarr", id: number): Record<string, unknown> {
+    const field = application === "radarr" ? "tmdbId" : "tvdbId";
+    const found = instances.catalog(application).find((record) => record[field] === id);
+    if (found === undefined) {
+      throw new Error(`No recorded ${application} candidate ${id}`);
+    }
+    return found;
+  }
+
+  it.each(kinds)("refuses a %s whose id is unreadable", async (kind, application, id, defaults) => {
+    for (const unreadable of [null, -1, "12", 1.5]) {
+      candidateOf(application, id).id = unreadable;
+      const { content } = await add({ kind, id }, defaults);
+      expect(
+        content.errors.map((error) => error.code),
+        String(unreadable),
+      ).toEqual(["unexpected_response"]);
+    }
+    expect(instances.writes()).toEqual([]);
+  });
+
+  it.each(kinds)(
+    "refuses a lookup that answers several rows for one %s",
+    async (kind, application, id, defaults) => {
+      const route = application === "radarr" ? "movie/lookup" : "series/lookup";
+      const row = candidateOf(application, id);
+      const answer = (ids: readonly unknown[]) =>
+        instances.serve(
+          application,
+          route,
+          ids.map((held) => ({ ...row, id: held })),
+        );
+      // The application answers an identifier with one title or none.
+      for (const ids of [
+        [undefined, undefined],
+        [undefined, 77],
+        [77, undefined],
+        [77, 77],
+        [77, 78],
+      ]) {
+        answer(ids);
+        const { content } = await add({ kind, id }, defaults);
+        expect(
+          content.errors.map((error) => error.code),
+          JSON.stringify(ids),
+        ).toEqual(["unexpected_response"]);
+      }
+      expect(instances.writes()).toEqual([]);
+    },
+  );
+
+  it.each(kinds)(
+    "adds a %s whose id is absent or zero",
+    async (kind, application, id, defaults) => {
+      expect(candidateOf(application, id)).not.toHaveProperty("id");
+      for (const absent of [undefined, 0]) {
+        instances = await createMediaInstances();
+        candidateOf(application, id).id = absent;
+        const { content } = await add({ kind, id }, defaults);
+        expect(content.outcome, String(absent)).toBe("added");
+        expect(onlyCreate().id).toBe(0);
+      }
+    },
+  );
+
+  it.each(kinds)(
+    "adds no %s when the lookup fails or leaves the title out",
+    async (kind, application, id, defaults) => {
+      const route = application === "radarr" ? "movie/lookup" : "series/lookup";
+      instances.serve(application, route, []);
+      expect((await add({ kind, id }, defaults)).content.errors[0]?.code).toBe("not_found");
+      instances.failRoute(application, route, 500);
+      expect((await add({ kind, id }, defaults)).content.errors[0]?.code).toBe(
+        "unexpected_response",
+      );
+      expect(instances.writes()).toEqual([]);
+    },
+  );
+
+  it.each(kinds)(
+    "does not settle a lost create of a %s from a lookup that does not say it is held",
+    async (kind, application, id, defaults) => {
+      const route = application === "radarr" ? "movie/lookup" : "series/lookup";
+      const rereads: Record<string, () => void> = {
+        ...Object.fromEntries(
+          [undefined, null, 0, -1, "77", 1.5].map((held) => [
+            `an id of ${JSON.stringify(held)}`,
+            () => {
+              candidateOf(application, id).id = held;
+            },
+          ]),
+        ),
+        ...Object.fromEntries(
+          [undefined, 77].map((other) => [
+            `rows of 77 and ${other}`,
+            () => {
+              const row = candidateOf(application, id);
+              instances.serve(application, route, [
+                { ...row, id: 77 },
+                { ...row, id: other },
+              ]);
+            },
+          ]),
+        ),
+        "a failed read": () => instances.failRoute(application, route, 500),
+        "the title left out": () => instances.serve(application, route, []),
+      };
+      for (const [label, answerReread] of Object.entries(rereads)) {
+        instances = await createMediaInstances();
+        // The create's answer was lost, and the lookup read after it answers so.
+        instances.beforeCreate(() => {
+          answerReread();
+          throw new TypeError("fetch failed");
+        });
+        const { content } = await add({ kind, id }, defaults);
+        expect(content.outcome, label).toBeUndefined();
+        expect(
+          content.errors.map((error) => error.code),
+          label,
+        ).toEqual(["unavailable_application"]);
+        expect(creates(), label).toHaveLength(1);
+        expect(instances.requests.at(-1), label).toMatchObject({ method: "GET", route });
+      }
+    },
+  );
 });

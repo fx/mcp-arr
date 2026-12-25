@@ -717,10 +717,28 @@ describe("media_fix for an album", () => {
   it.each([
     { status: "warning", trackedDownloadState: "downloading" },
     { status: "failed", trackedDownloadState: "downloading" },
+    { status: "failed", trackedDownloadState: "downloadFailed" },
+    { status: "failed", trackedDownloadState: "downloadFailedPending" },
   ])("still replaces a download that says it is stalled or failed (%j)", async (fields) => {
     staged.queue = [{ ...queueRow(501), ...fields }];
     expect(outcomes(await fix())).toEqual([{ action: "replaced" }]);
   });
+
+  it.each(["importPending", "importing", "imported"])(
+    "leaves a download alone while its tracked state is %s, though its client reports a failure",
+    async (trackedDownloadState) => {
+      staged.queue = [
+        {
+          ...queueRow(501),
+          status: "failed",
+          trackedDownloadState,
+          trackedDownloadStatus: "ok",
+        },
+      ];
+      expect(outcomes(await fix())).toEqual([]);
+      expect(writes()).toEqual([]);
+    },
+  );
 
   it("reads the whole queue once to settle every replacement that returned 404", async () => {
     staged.queue = [

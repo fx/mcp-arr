@@ -7,6 +7,7 @@ import {
   createChildRecord,
   createRecord,
   hasPendingAddOptions,
+  isUsableId,
   type LookupCandidate,
   type QualityProfileRecord,
   readConfigurationRecords,
@@ -26,7 +27,7 @@ import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { MediaKindDefaults } from "../../config/environment.js";
 import type { MediaDefaultSetting } from "../../config/media-kinds.js";
 import type { UpstreamClient } from "../../http/client.js";
-import { isUpstreamError } from "../../http/errors.js";
+import { isUpstreamError, UpstreamError } from "../../http/errors.js";
 import {
   type AddDestination,
   isUnheld,
@@ -43,6 +44,7 @@ import { removalPending, reserveAlbumMembership, reserveMusicAdd } from "./downl
 import {
   type DeploymentProblem,
   deploymentError,
+  distinctErrors,
   type MediaError,
   mediaError,
   mediaErrorFor,
@@ -167,7 +169,8 @@ async function existingResolution(
       );
       profileId = profileIdOf(record.qualityProfileId);
     }
-    const known = profiles ?? (await readQualityProfiles(adapter.client, route.application));
+    const known =
+      profiles ?? (await readQualityProfiles(adapter.client, route.application)).profiles;
     const profile = known.find((candidateProfile) => candidateProfile.id === profileId);
     const resolution = profile === undefined ? undefined : axis(profile);
     return {
@@ -186,6 +189,13 @@ interface SettingValues {
   readonly metadataProfile: ConfigurationRecord;
 }
 
+/**
+ * Why a setting was not chosen: the operator's configuration does not decide
+ * it, or the instance's answer left out what the choice rests on, which no
+ * change to that configuration would mend.
+ */
+type SettingProblem = DeploymentProblem | "not_known";
+
 /** What one setting is chosen from, and where its problems are collected. */
 interface SettingInput {
   /** The value the operator configured for this kind and setting, if any. */
@@ -195,10 +205,12 @@ interface SettingInput {
   readonly folders: readonly ConfigurationRecord[];
   /** The kind's quality profiles, rated on its own axis. */
   readonly profiles: readonly RatedProfile[];
+  /** The ones it answered with no usable id, which a choice may rest on but never take. */
+  readonly unidentifiedProfiles: readonly RatedProfile[];
   /** The instance's metadata profiles, and of them those the kind defaults to. */
   readonly metadataProfiles: readonly ConfigurationRecord[];
   readonly metadataDefaults: readonly ConfigurationRecord[];
-  readonly problems: DeploymentProblem[];
+  readonly problems: SettingProblem[];
 }
 
 /**
@@ -226,20 +238,25 @@ export type ChosenDefaults = {
 
 /**
  * The configured root folder, else the instance's only one. A configured path
- * that names nothing is reported rather than replaced.
+ * that names nothing is reported rather than replaced, and a folder that
+ * reports no path leaves the choice it bears on not known.
  */
 function chooseRootFolder({ configured, folders, problems }: SettingInput): string | undefined {
   if (configured !== undefined) {
     const path = folders.find((folder) => folder.name === configured)?.name;
     if (path === undefined) {
-      problems.push({ setting: "rootFolder", reason: "unknown" });
+      problems.push(
+        folders.some((folder) => folder.name === undefined)
+          ? "not_known"
+          : { setting: "rootFolder", reason: "unknown" },
+      );
     }
     return path;
   }
   if (folders.length === 1) {
     const path = folders[0]?.name;
     if (path === undefined) {
-      problems.push({ setting: "rootFolder", reason: "none" });
+      problems.push("not_known");
     }
     return path;
   }
@@ -252,22 +269,46 @@ function chooseRootFolder({ configured, folders, problems }: SettingInput): stri
  * the instance's only one. A configured name that names nothing is reported
  * whether or not the call asked for a resolution, so a stale setting is never
  * silently bypassed.
+ *
+ * A choice that rests on what the instance's answer left out is not known: a
+ * configured name while a profile reports none, or only one with no usable id
+ * has it; an only profile beside one with no usable id; and a resolution such
+ * a profile is nearest to, ties for, or may be nearest to, as its own cannot be
+ * told. A configured profile wins a tie by itself, and one that has the
+ * resolution asked for wins whatever they say.
  */
 function chooseQualityProfile({
   configured,
   resolution,
   profiles,
+  unidentifiedProfiles,
   problems,
 }: SettingInput): RatedProfile | undefined {
+  const every = [...profiles, ...unidentifiedProfiles];
   const named =
     configured === undefined
       ? undefined
       : profiles.find((profile) => profile.profile.name === configured);
   if (configured !== undefined && named === undefined) {
+    if (every.some(({ profile }) => profile.name === undefined || profile.name === configured)) {
+      problems.push("not_known");
+      return undefined;
+    }
     problems.push({ setting: "qualityProfile", reason: "unknown" });
   }
   if (resolution !== undefined) {
-    const chosen = chooseProfile(profiles, resolution, configured);
+    const chosen = chooseProfile(every, resolution, configured);
+    if (
+      named?.resolution !== resolution &&
+      unidentifiedProfiles.some(
+        (rated) =>
+          rated.resolution === undefined ||
+          (chosen !== named && rated.resolution === chosen?.resolution),
+      )
+    ) {
+      problems.push("not_known");
+      return undefined;
+    }
     if (chosen === undefined) {
       problems.push({ setting: "resolution" });
     }
@@ -275,6 +316,10 @@ function chooseQualityProfile({
   }
   if (configured !== undefined) {
     return named;
+  }
+  if (unidentifiedProfiles.length > 0 && profiles.length <= 1) {
+    problems.push("not_known");
+    return undefined;
   }
   if (profiles.length === 1) {
     return profiles[0];
@@ -290,6 +335,11 @@ function chooseQualityProfile({
  * The configured metadata profile, else the one the kind defaults to among the
  * instance's. A configured name that names nothing is reported rather than
  * replaced.
+ *
+ * Every choice here is by name, the default one included, since the reserved
+ * empty profile is told by its name. So where a profile reports no name, a
+ * name that was not found, or a default other than several named ones, is not
+ * known, and neither is a chosen profile whose identifier no profile can have.
  */
 function chooseMetadataProfile({
   configured,
@@ -297,15 +347,26 @@ function chooseMetadataProfile({
   metadataDefaults,
   problems,
 }: SettingInput): ConfigurationRecord | undefined {
-  if (configured !== undefined) {
-    const named = metadataProfiles.find((profile) => profile.name === configured);
-    if (named === undefined) {
-      problems.push({ setting: "metadataProfile", reason: "unknown" });
-    }
-    return named;
+  const allNamed = metadataProfiles.every((profile) => profile.name !== undefined);
+  const chosen =
+    configured !== undefined
+      ? metadataProfiles.find((profile) => profile.name === configured)
+      : metadataDefaults.length === 1
+        ? metadataDefaults[0]
+        : undefined;
+  if (chosen?.name !== undefined && isUsableId(chosen.id)) {
+    return chosen;
   }
-  if (metadataDefaults.length === 1) {
-    return metadataDefaults[0];
+  const several =
+    configured === undefined &&
+    metadataDefaults.filter((profile) => profile.name !== undefined).length > 1;
+  if (chosen !== undefined || (!allNamed && !several)) {
+    problems.push("not_known");
+    return undefined;
+  }
+  if (configured !== undefined) {
+    problems.push({ setting: "metadataProfile", reason: "unknown" });
+    return undefined;
   }
   problems.push({
     setting: "metadataProfile",
@@ -375,15 +436,18 @@ export async function chooseDefaults(
   if (!profiles.ok && settings.includes("qualityProfile")) {
     return { ok: false, errors: [profiles.error] };
   }
-  const known = profiles.ok ? profiles.value : undefined;
-  const problems: DeploymentProblem[] = [];
+  const known = profiles.ok ? profiles.value.profiles : undefined;
+  const problems: SettingProblem[] = [];
   // A kind with no quality axis rates every profile as having no resolution.
-  const rated = (known ?? []).map(ratedOn(qualityAxis ?? (() => undefined)));
+  const rate = ratedOn(qualityAxis ?? (() => undefined));
+  const rated = (known ?? []).map(rate);
+  const unidentified = profiles.ok ? profiles.value.unidentified.map(rate) : [];
   const input = (setting: MediaDefaultSetting): SettingInput => ({
     configured: configured[setting],
     resolution,
     folders: folders.value,
     profiles: rated,
+    unidentifiedProfiles: unidentified,
     metadataProfiles: metadataProfiles.value,
     metadataDefaults: declared.metadataProfiles?.(metadataProfiles.value) ?? [],
     problems,
@@ -394,7 +458,12 @@ export async function chooseDefaults(
       .map((setting) => [setting, settingChoosers[setting](input(setting))]),
   );
   if (problems.length > 0 || settings.some((setting) => chosen[setting] === undefined)) {
-    return { ok: false, errors: problems.map((problem) => deploymentError(kind, problem)) };
+    const errors = problems.map((problem) =>
+      problem === "not_known"
+        ? mediaError(kind, "unexpected_response")
+        : deploymentError(kind, problem),
+    );
+    return { ok: false, errors: distinctErrors(errors) };
   }
   return { ok: true, chosen, profiles: known };
 }
@@ -835,15 +904,19 @@ export async function settledTitle(
  * The record of a child title the library holds, read under its id as the
  * source spells it, which the read asks for in its canonical form too, and
  * whether the kind counts it as held, which a record that does not say
- * refuses.
+ * refuses. So does one whose id no record has: it could be neither monitored
+ * nor searched for, and shows nothing of a create whose answer was lost.
  */
 async function readChild(
   adapter: ApplicationAdapter,
   request: AddRequest,
   candidate: LookupCandidate,
 ): Promise<{ readonly record: LibraryTitle; readonly held: boolean } | undefined> {
-  const { library } = profileForKind(request.kind);
+  const { application, library, record: operation } = profileForKind(request.kind);
   const record = await library.read(adapter.client, String(candidate.metadataId));
+  if (record !== undefined && !isUsableId(record.id)) {
+    throw new UpstreamError("unexpected-response", { application, operation });
+  }
   return record === undefined ? undefined : { record, held: library.held(record) };
 }
 
@@ -1023,7 +1096,7 @@ async function monitorChild(
   if (!checked) return skippedSearch(mediaError(kind, "conflict"));
   const current = checked.record;
   const filed = current.parent;
-  if (current.id <= 0 || filed?.externalId === undefined) {
+  if (filed?.externalId === undefined) {
     return skippedSearch(mediaError(kind, "unexpected_response"));
   }
   if (
