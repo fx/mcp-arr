@@ -6293,11 +6293,11 @@ describe("a tag edit over an artist's current tags", () => {
  * unreadable decides nothing: neither that the record is held nor that it is not.
  */
 describe("a Lidarr add over the id its lookup reports", () => {
-  /** Answers every lookup of one kind with a candidate, as recorded, carrying this id. */
-  async function answerId(
+  /** Answers every lookup of one kind with a candidate, as recorded, one row for each id. */
+  async function answerIds(
     kind: "artist" | "album",
     metadataId: string,
-    id: unknown,
+    ids: readonly unknown[],
     failure: { readonly status?: number; readonly times?: number } = {},
   ) {
     const field = kind === "artist" ? "foreignArtistId" : "foreignAlbumId";
@@ -6308,7 +6308,7 @@ describe("a Lidarr add over the id its lookup reports", () => {
       method: "GET",
       route: `${kind}/lookup`,
       status: 200,
-      body: [{ ...row, id }],
+      body: ids.map((id) => ({ ...row, id })),
       ...failure,
     });
   }
@@ -6326,33 +6326,46 @@ describe("a Lidarr add over the id its lookup reports", () => {
       [undefined, 500],
     ] as const) {
       // An album add reads its candidate twice: for its claim, and under it.
-      await answerId(kind, metadataId, id, { status, times: kind === "artist" ? 1 : 2 });
+      await answerIds(kind, metadataId, [id], { status, times: kind === "artist" ? 1 : 2 });
       expect(errorCode(await change(args)), String(id)).toBe("unexpected_response");
     }
     expect(writesSince(0)).toEqual([]);
   });
 
   it.each(kinds)("asks the library whether it holds an %s", async (kind, metadataId) => {
-    for (const id of [undefined, null, -1, 0]) {
+    // Alone, or in rows of one record that disagree: unobserved states.
+    for (const ids of [
+      [undefined],
+      [null],
+      [-1],
+      [0],
+      [77, null],
+      [null, 77],
+      [77, 78],
+      [78, 77],
+      [77, undefined],
+      [undefined, 77],
+    ]) {
+      const label = JSON.stringify(ids);
       await lidarr.close();
       lidarr = await startLidarrInstance();
       context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
       const args = await addArgs(metadataId, kind);
-      await answerId(kind, metadataId, id);
+      await answerIds(kind, metadataId, ids);
 
       // The library's own answer, when it cannot be read, refuses the add.
       lidarr.fail({ method: "GET", route: kind, status: 500, body: {}, times: 1 });
       const unread = await change(args);
-      expect(unread.status, String(id)).toBe("error");
-      expect(writesSince(0), String(id)).toEqual([]);
+      expect(unread.status, label).toBe("error");
+      expect(writesSince(0), label).toEqual([]);
 
       const added = await change(args);
-      expect(added.status, String(id)).toBe("ok");
-      expect(sent("POST", kind), String(id)).toHaveLength(1);
+      expect(added.status, label).toBe("ok");
+      expect(sent("POST", kind), label).toHaveLength(1);
 
       const again = await change({ ...args, searchOnAdd: true });
-      expect(errorCode(again), String(id)).toBe("conflict");
-      expect(sent("POST", kind), String(id)).toHaveLength(1);
+      expect(errorCode(again), label).toBe("conflict");
+      expect(sent("POST", kind), label).toHaveLength(1);
     }
   });
 });

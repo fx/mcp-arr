@@ -425,8 +425,9 @@ export async function readQualityProfiles(
  * first (`FindByTvdbId`, `FindByTmdbId`), so a title they hold comes back with
  * its id. A null or negative id is one none of them writes, and says nothing,
  * and neither do several rows of one title that disagree about it. Where the
- * lookup is all that answers, either is refused; an application whose library
- * is asked for the title itself is decided by that read instead.
+ * lookup is all that answers, either is refused. An application whose library
+ * is asked for the title itself reports no `existingId` for either: that read
+ * decides before a create, and a lost create stays unknown.
  */
 export async function readLookupCandidate(
   client: UpstreamClient,
@@ -452,13 +453,11 @@ export async function readLookupCandidate(
     return undefined;
   }
   const held = match.id ?? 0;
-  if (
-    mediaApplicationProfiles[application].findTitle === undefined &&
-    (held < 0 || matches.some(({ id = 0 }) => id !== held))
-  ) {
+  const unknown = held < 0 || matches.some(({ id = 0 }) => id !== held);
+  if (unknown && mediaApplicationProfiles[application].findTitle === undefined) {
     throw new UpstreamError("unexpected-response", { application, operation: route });
   }
-  const existingId = count(match.id);
+  const existingId = unknown ? undefined : count(match.id);
   const found = match[lookup.metadataIdField];
   return {
     metadataId: typeof found === "string" ? found : metadataId,

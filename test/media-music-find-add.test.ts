@@ -958,6 +958,16 @@ const unusableIds = [
   ["fractional", 1.5],
 ] as const;
 
+/** Ids two rows of one title disagree about, in either order: unobserved states. */
+const disagreeingIds = [
+  [77, null],
+  [null, 77],
+  [77, 78],
+  [78, 77],
+  [77, undefined],
+  [undefined, 77],
+] as const;
+
 /** Lidarr's profiles are plain lists, never pages, so no case here has a cut page. */
 describe("a music add over profiles it cannot read whole", () => {
   const kinds = [
@@ -1156,7 +1166,8 @@ describe("a music add over the id its lookup reports", () => {
     }
     expect(writesSince(0)).toEqual([]);
 
-    for (const unreadable of [undefined, null, 0, -1]) {
+    for (const ids of [[undefined], [null], [0], [-1], ...disagreeingIds]) {
+      const label = JSON.stringify(ids);
       await lidarr.close();
       lidarr = await startLidarrInstance();
       state = createWorkflowState();
@@ -1165,16 +1176,17 @@ describe("a music add over the id its lookup reports", () => {
         method: "GET",
         route: `${kind}/lookup`,
         status: 200,
-        body: [{ ...row, id: unreadable }],
+        body: ids.map((unreadable) => ({ ...row, id: unreadable })),
       });
 
       lidarr.fail({ method: "GET", route: kind, status: 500, body: {}, times: 1 });
-      expect(codes(await add(kind, id))).toEqual(["unexpected_response"]);
-      expect(writesSince(0)).toEqual([]);
+      expect(codes(await add(kind, id)), label).toEqual(["unexpected_response"]);
+      expect(writesSince(0), label).toEqual([]);
 
-      expect((await add(kind, id)).outcome).toBe("added");
-      expect((await add(kind, id)).outcome).toBe("already_in_library");
-      expect(sent("POST", kind)).toHaveLength(1);
+      expect((await add(kind, id)).outcome, label).toBe("added");
+      expect(bodyOf(sent("POST", kind)[0]).id, label).toBe(0);
+      expect((await add(kind, id)).outcome, label).toBe("already_in_library");
+      expect(sent("POST", kind), label).toHaveLength(1);
     }
   });
 });
@@ -1425,11 +1437,14 @@ describe("a lost music create the library does not confirm", () => {
     },
   );
 
-  it.each(unusableIds)("stays unknown for an artist reread under a %s id", async (_, id) => {
+  it.each([
+    ...unusableIds.map(([state, id]) => [`a ${state} id`, [id]] as const),
+    ...disagreeingIds.map((ids) => [`ids ${ids.map(String).join(" and ")}`, ids] as const),
+  ])("stays unknown for an artist reread under %s", async (_, ids) => {
     lidarr.onRequest(({ method, body }) => {
       if (method !== "POST") return;
       lidarr.loseWriteAnswers(true);
-      const answer = [{ ...(body as Row), id }];
+      const answer = ids.map((id) => ({ ...(body as Row), id }));
       lidarr.fail({ method: "GET", route: "artist/lookup", status: 200, body: answer });
     });
     const result = await add("artist", newArtist);
