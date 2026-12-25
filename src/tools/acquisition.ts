@@ -6,7 +6,9 @@ import {
   wantedSearchOf,
 } from "../adapters/acquisition/commands.js";
 import {
+  type ReleaseGrabOutcome,
   type ReleaseGrabRequest,
+  type ReleaseGrabResult,
   runReleaseGrab,
   upstreamSearchCacheMs,
 } from "../adapters/acquisition/grab.js";
@@ -32,6 +34,7 @@ import { queryDigest } from "../adapters/library/paging.js";
 import type { ApplicationId } from "../applications.js";
 import type { PreconditionRead } from "../state/plans.js";
 import { type ReferenceEntry, referenceLifetimes } from "../state/references.js";
+import type { ReleaseGrabHold } from "../state/release-grabs.js";
 import {
   createToolError,
   type ToolError,
@@ -120,6 +123,8 @@ interface ReleaseSnapshotDetail {
   readonly protocol: ReleaseProtocol;
   readonly indexerId?: number | undefined;
   readonly indexerName?: string | undefined;
+  /** How many grabs of the release had lost their answer when this was minted. */
+  readonly knownLosses: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -163,7 +168,8 @@ function readReleaseDetail(entry: ReferenceEntry): ReleaseSnapshotDetail | undef
     protocol === undefined ||
     typeof detail.search !== "string" ||
     typeof detail.media !== "string" ||
-    typeof detail.title !== "string"
+    typeof detail.title !== "string" ||
+    typeof detail.knownLosses !== "number"
   ) {
     return undefined;
   }
@@ -177,6 +183,7 @@ function readReleaseDetail(entry: ReferenceEntry): ReleaseSnapshotDetail | undef
     protocol,
     indexerId: typeof detail.indexerId === "number" ? detail.indexerId : undefined,
     indexerName: typeof detail.indexerName === "string" ? detail.indexerName : undefined,
+    knownLosses: detail.knownLosses,
   };
 }
 
@@ -318,16 +325,21 @@ function publishRelease(release: ReleaseCandidate, reference: string): Published
  * into the store, keyed by a random token, and the caller receives the token.
  * The identity itself — the release GUID and its indexer — never appears in the
  * published payload, which is why the grab tool can accept only a reference.
+ *
+ * A reference minted after a grab of its release lost its answer can grab the
+ * release again, so a warning says what to check before it does.
  */
 function publishSearch(
   invocation: OperationInvocation,
   request: ReleaseSearchRequest,
   data: ReleaseSearchData,
-): ReleaseSearchResult {
+): { readonly data: ReleaseSearchResult; readonly warnings: readonly string[] } {
   const search = queryDigest(digestPartsFor(invocation.application, request));
   const media = mediaContextKey(request);
+  const warnings: string[] = [];
 
   const releases = data.items.map((item) => {
+    const knownLosses = invocation.state.releaseGrabs.losses(item.identity);
     const entry = invocation.state.references.mint({
       kind: "release",
       applications: [item.identity.application],
@@ -345,14 +357,20 @@ function publishSearch(
             protocol: item.release.protocol,
             indexerId: item.identity.indexerId,
             indexerName: item.release.indexer.name,
+            knownLosses,
           } satisfies ReleaseSnapshotDetail,
         },
       }),
     });
+    if (knownLosses > 0) {
+      warnings.push(
+        `the answer to an earlier grab of release ${entry.reference} was lost, so it may already have been grabbed; check the application's history and the download client before grabbing it`,
+      );
+    }
     return publishRelease(item.release, entry.reference);
   });
 
-  return {
+  const published: ReleaseSearchResult = {
     target: data.target,
     releases,
     completeness:
@@ -370,6 +388,7 @@ function publishSearch(
             })),
           },
   };
+  return { data: published, warnings };
 }
 
 /**
@@ -460,11 +479,12 @@ export const releaseSearchHandler: OperationHandler = async (invocation) => {
     return { status: "error", error: outcome.error };
   }
 
+  const { data, warnings } = publishSearch(invocation, request.value, outcome.data);
   return {
     status: "ok",
-    data: publishSearch(invocation, request.value, outcome.data),
+    data,
     continuation: outcome.continuation,
-    warnings: outcome.warnings,
+    warnings: [...(outcome.warnings ?? []), ...warnings],
   };
 };
 
@@ -629,7 +649,34 @@ function plannedRelease(application: ApplicationId, release: SelectedRelease) {
 
 /** The hints of the codes a lost answer carries say to retry, which could grab the release twice. */
 const lostGrabRemediation =
-  "Check the application's history and the download client for this release before grabbing it again.";
+  "Check the application's history and the download client for this release before grabbing it again. To grab it again on purpose, repeat the release search and use the new reference.";
+
+/** Why a release is not sent while another grab of it is unknown or unfinished. */
+const holds: Readonly<
+  Record<ReleaseGrabHold, { readonly reason: string; readonly remediation: string }>
+> = {
+  lost: {
+    reason:
+      "the answer to an earlier grab of this release was lost, so it may already have been grabbed",
+    remediation: lostGrabRemediation,
+  },
+  in_flight: {
+    reason: "another grab of this release has not finished",
+    remediation:
+      "Read that grab's outcome first, and grab this release again only if it was refused.",
+  },
+};
+
+/** What keeps a selected release from being sent now, if anything does. */
+function holdOn(invocation: OperationInvocation, release: SelectedRelease) {
+  const hold = invocation.state.releaseGrabs.heldBy(release.identity, release.detail.knownLosses);
+  return hold === undefined ? undefined : holds[hold];
+}
+
+/** Whether a grab failed without proof that the application did nothing. */
+function isLost({ error }: ReleaseGrabOutcome): boolean {
+  return error !== undefined && !toolErrorProvesNoEffect(error.code);
+}
 
 /**
  * Grabs releases a previous search returned.
@@ -640,7 +687,8 @@ const lostGrabRemediation =
  * one of the two. Each selected release is then grabbed on its own and reports
  * its own outcome, so a mixed result stays mixed instead of collapsing into a
  * single success or a single failure. One whose answer was lost keeps the whole
- * call's outcome unknown, whatever was accepted beside it.
+ * call's outcome unknown, whatever was accepted beside it, and is not sent again
+ * by any other call until a new search returns it.
  */
 export const releaseGrabHandler: OperationHandler = async (invocation) => {
   const selected = readGrabInput(invocation);
@@ -655,18 +703,27 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
       stage: "planned",
       releases: releases.map((release) => plannedRelease(application, release)),
     };
-    const effects = releases.map((release) => grabEffect(application, release));
+    const sendable = releases.filter((release) => holdOn(invocation, release) === undefined);
     return {
       status: "ok",
       data,
       plan: {
-        requestedEffects: effects,
+        requestedEffects: releases.map((release) => grabEffect(application, release)),
         // Every selected release is still resolvable and still within its
-        // lifetime, so each one is predicted; whether the instance's own cache
-        // still holds it is only knowable by asking, which apply does.
-        predictedEffects: effects,
+        // lifetime, so each one apply would not hold back is predicted; whether
+        // the instance's own cache still holds it is only knowable by asking,
+        // which apply does.
+        predictedEffects: sendable.map((release) => grabEffect(application, release)),
         warnings: [
           "a release reference expires before the instance's own search cache does; apply this plan before it does or repeat the search",
+          ...releases.flatMap((release) => {
+            const hold = holdOn(invocation, release);
+            return hold === undefined
+              ? []
+              : [
+                  `release ${release.reference} would not be sent: ${hold.reason}. ${hold.remediation}`,
+                ];
+          }),
         ],
       },
     };
@@ -679,31 +736,54 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     };
   }
 
+  const { releaseGrabs } = invocation.state;
+  // The releases this call sent, which are the only ones it may settle.
+  const claimed: SelectedRelease[] = [];
   const requests: readonly ReleaseGrabRequest[] = releases.map((release) => ({
     reference: release.reference,
     identity: release.identity,
     // Checked again just before this release's own request goes out. The
     // batching below means a later request runs some time after the
     // preconditions were read, and a reference that ran out in between must be
-    // refused rather than acted on.
+    // refused rather than acted on. The claim comes last and in the same step,
+    // so no other call can send the release in between.
     recheck: () => {
       const current = resolveRelease(invocation, release.reference);
-      if (current.ok && releaseBinding(current.value) === releaseBinding(release)) {
-        return undefined;
+      if (!current.ok || releaseBinding(current.value) !== releaseBinding(release)) {
+        return current.ok
+          ? invalid(invocation, "a release no longer stands for the result it was selected from")
+          : current.error;
       }
-      return current.ok
-        ? invalid(invocation, "a release no longer stands for the result it was selected from")
-        : current.error;
+      const hold = holdOn(invocation, release);
+      if (hold !== undefined) {
+        return createToolError({
+          code: "conflict",
+          message: `${application}: ${hold.reason}; nothing was sent for it`,
+          application,
+          remediation: hold.remediation,
+        });
+      }
+      releaseGrabs.claim(release.identity);
+      claimed.push(release);
+      return undefined;
     },
   }));
-  const result = await runReleaseGrab(application, invocation.adapter.client, requests);
+  let result: ReleaseGrabResult | undefined;
+  try {
+    result = await runReleaseGrab(application, invocation.adapter.client, requests);
+  } finally {
+    for (const { reference, identity } of claimed) {
+      const outcome = result?.outcomes.find((entry) => entry.reference === reference);
+      releaseGrabs.settle(identity, outcome === undefined || isLost(outcome));
+    }
+  }
 
   const byReference = new Map(result.outcomes.map((outcome) => [outcome.reference, outcome]));
   let lost: ToolError | undefined;
   const items: ItemOutcome[] = releases.map((release) => {
     const outcome = byReference.get(release.reference);
     let error = outcome?.error;
-    const unknown = error !== undefined && !toolErrorProvesNoEffect(error.code);
+    const unknown = outcome !== undefined && isLost(outcome);
     if (error !== undefined && unknown) {
       error = { ...error, remediation: lostGrabRemediation };
       lost ??= error;

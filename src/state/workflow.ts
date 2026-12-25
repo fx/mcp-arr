@@ -5,6 +5,7 @@ import { createDownloadWrites, type DownloadWrites } from "./download-writes.js"
 import { createJobStore, type JobStore } from "./jobs.js";
 import { createPlanStore, type PlanStore } from "./plans.js";
 import { createReferenceStore, type ReferenceStore } from "./references.js";
+import { createReleaseGrabs, type ReleaseGrabs } from "./release-grabs.js";
 import { createTitleLocks, type TitleLocks } from "./title-locks.js";
 
 /**
@@ -33,6 +34,8 @@ export interface WorkflowState {
   readonly downloadClaims: DownloadClaims;
   /** Written by both toolsets, and read to settle a lost queue write. */
   readonly downloadWrites: DownloadWrites;
+  /** Shared by every grab, so one selection knows what another sent. */
+  readonly releaseGrabs: ReleaseGrabs;
   readonly titleLocks: TitleLocks;
 }
 
@@ -63,6 +66,7 @@ export function createWorkflowState(options: WorkflowStateOptions = {}): Workflo
     jobs: createJobStore(references, clock),
     downloadClaims: createDownloadClaims(),
     downloadWrites: createDownloadWrites(),
+    releaseGrabs: createReleaseGrabs(),
     titleLocks: createTitleLocks(),
   };
 }
