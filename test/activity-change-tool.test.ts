@@ -620,9 +620,11 @@ describe("arr_activity_change reconciliation", () => {
 
   it.each([
     ["the same download", "a1b2", "outcome_unknown"],
+    ["a download it does not name", undefined, "outcome_unknown"],
+    ["a download it names as null", null, "outcome_unknown"],
     ["another download", "c3d4", "succeeded"],
   ])("settles a lost mark-failed after one of %s in the same call", async (_case, first, state) => {
-    const grab = (id: number, downloadId: string) => ({
+    const grab = (id: number, downloadId: string | null | undefined) => ({
       id,
       seriesId: 12,
       eventType: "grabbed",
@@ -639,7 +641,7 @@ describe("arr_activity_change reconciliation", () => {
         if (route === "history") {
           return { records: grabs, totalRecords: 2 };
         }
-        // Where both grabs are of one download, the failure is the first write's.
+        // Where both grabs can be of one download, the failure can be the first write's.
         return route === "history/series"
           ? [...grabs, ...(sent > 1 ? [failure(9500, "a1b2")] : [])]
           : undefined;

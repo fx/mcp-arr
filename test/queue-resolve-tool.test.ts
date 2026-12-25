@@ -842,6 +842,8 @@ describe("a lost answer whose row is still queued in another state", () => {
 
   it.each([
     ["the same download", canary, "outcome_unknown"],
+    ["a download it does not name", undefined, "outcome_unknown"],
+    ["a download it names as null", null, "outcome_unknown"],
     ["another download", "another-download", "succeeded"],
   ])("settles a row after one of %s in the same call", async (_case, downloadId, expected) => {
     const first = instance.rows.find((row) => row.id === blockedImport) as QueueRow;
@@ -853,7 +855,7 @@ describe("a lost answer whose row is still queued in another state", () => {
     instance.deleteBehavior = "lose";
     instance.onLoss = () => {
       second.trackedDownloadState = "importing";
-      // Where both rows are of one download, this is the first request's event.
+      // Where both rows can be of one download, this can be the first request's event.
       instance.history = [event(9001, "downloadIgnored", { seriesId: second.seriesId })];
     };
 

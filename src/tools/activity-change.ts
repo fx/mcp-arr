@@ -776,15 +776,16 @@ async function applyItems(
           const downloadId = item.download?.downloadId;
           if (scope.kind !== "download") {
             // Every baseline was read before this call's first write, so an
-            // earlier write for the same download leaves a failure that would
-            // pass for this one's.
+            // earlier write for the same download, or for one it did not name,
+            // leaves a failure that would pass for this one's.
             const identity = item.record.downloadIdentity;
             const index = context.items.findIndex(({ reference }) => reference === item.reference);
             const repeated = context.items
               .slice(0, index)
               .some(
                 (earlier) =>
-                  earlier.status === "ok" && earlier.record.downloadIdentity === identity,
+                  earlier.status === "ok" &&
+                  (earlier.record.downloadIdentity ?? identity) === identity,
               );
             if (repeated) {
               return Promise.resolve({ status: "unconfirmed" });
