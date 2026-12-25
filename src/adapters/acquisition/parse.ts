@@ -232,7 +232,8 @@ export function scrubLabel(
 /**
  * {@link scrubLabel} for a label that is shown and nothing else — never
  * matched, translated, or sent back upstream — withheld whole where it quotes a
- * configured API key.
+ * configured API key. The key is looked for in the label as it was written:
+ * sanitizing or shortening it first could leave part of a key to read.
  */
 export function scrubShownLabel(
   value: string | null | undefined,
@@ -304,18 +305,10 @@ function namesNothing(label: string): boolean {
  * substring happened to sit inside the name is not a reason to publish
  * "Freeleech, see [redacted]" and discard "[redacted] Freeleech" — they carry
  * the same information and now meet the same fate.
- */
-export function safeLabelList(
-  values: readonly (string | null | undefined)[] | null | undefined,
-  known: readonly string[],
-): readonly string[] | undefined {
-  return publishedList(values, (value) => scrubLabel(value, known));
-}
-
-/**
- * {@link safeLabelList} for a list that is shown and nothing else, a member
- * quoting a configured API key withheld whole. Its marker stays in the list, so
- * the list still says that something was there.
+ *
+ * The list is shown and nothing else, so a member quoting a configured API key
+ * is withheld whole. Its marker stays in the list, so the list still says that
+ * something was there.
  */
 export function shownLabelList(
   values: readonly (string | null | undefined)[] | null | undefined,
@@ -345,7 +338,7 @@ export function safeTaxonomyList(
 function publishedList(
   values: readonly (string | null | undefined)[] | null | undefined,
   scrub: (value: string) => string | undefined,
-  withhold: ConfiguredKeyCheck = () => false,
+  withhold: ConfiguredKeyCheck,
 ): readonly string[] | undefined {
   if (!Array.isArray(values)) {
     return undefined;

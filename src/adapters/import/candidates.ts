@@ -5,7 +5,6 @@ import { isUpstreamError } from "../../http/errors.js";
 import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
 import {
-  safeLabelList,
   safeReason,
   safeTaxonomyList,
   scrubLabel,
@@ -39,6 +38,7 @@ import {
   text,
   upstreamId,
   upstreamText,
+  verbatim,
 } from "../library/parse.js";
 import { episodesOf, levelOf, mediaApplicationProfiles } from "../media-application.js";
 import {
@@ -54,6 +54,7 @@ import {
   isRetainedLabel,
   isSeasonNumber,
   type QualityRevision,
+  unshowableName,
 } from "./model.js";
 
 /**
@@ -659,12 +660,14 @@ export function mapCandidate(
   const known = knownLiterals(context, record);
   const rejections = candidateRejections(context, record, withhold);
   const importable = rejections.length === 0;
-  // The mapping's names are read twice: as they are shown, and as the context
-  // retains them. The retained copy is never withheld but still goes through
-  // the label cleaning it always has, so what an import compares and sends does
-  // not depend on how it is shown.
+  // The mapping's names are read twice: sanitized, as they are shown, and
+  // exactly as the application reported them, as the context retains them. Two
+  // names that are shown alike are still two names to compare and send.
   const languageNames = (record.languages ?? []).map((language) => language.name);
-  const retainedLanguages = safeLabelList(languageNames, known);
+  const retainedLabel = (value: unknown) => retained(verbatim(value), isRetainedLabel);
+  const quality = retainedLabel(record.quality?.quality?.name);
+  const languages = languageNames.map(retainedLabel).filter((name) => name !== undefined);
+  const shownName = (name: string) => scrubShownLabel(name, known, withhold) || unshowableName;
 
   return {
     application,
@@ -739,13 +742,17 @@ export function mapCandidate(
       existingFileId,
       importable,
       // Held to the retained-label rule the reference schema enforces, so the
-      // adapter cannot produce a selection the boundary would refuse. The
-      // mappers above already turn a blank upstream string into absence; this
-      // is what makes that a stated rule rather than a coincidence.
+      // adapter cannot produce a selection the boundary would refuse. A blank
+      // upstream string is already absent; this is what makes that a stated
+      // rule rather than a coincidence.
       selected: present({
-        quality: retained(scrubLabel(record.quality?.quality?.name, known), isRetainedLabel),
-        languages: retainedLanguages?.filter((language) => isRetainedLabel(language)),
-        releaseGroup: retained(scrubLabel(record.releaseGroup, known), isRetainedLabel),
+        quality,
+        languages: languages.length === 0 ? undefined : languages,
+        releaseGroup: retainedLabel(record.releaseGroup),
+      }),
+      shownNames: present({
+        quality: quality === undefined ? undefined : shownName(quality),
+        languages: languages.length === 0 ? undefined : languages.map(shownName),
       }),
     },
   };
