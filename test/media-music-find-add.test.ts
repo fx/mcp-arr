@@ -1252,3 +1252,30 @@ describe("a music add over several library records of one album", () => {
     expect(sent("POST", "album")).toHaveLength(1);
   });
 });
+
+describe("a lost music create the library does not confirm", () => {
+  it.each([
+    ["artist", newArtist, "artist/lookup", "fails"],
+    ["artist", newArtist, "artist/lookup", "leaves it out"],
+    ["album", newAlbum, "album", "fails"],
+    ["album", newAlbum, "album", "leaves it out"],
+  ] as const)(
+    "stays unknown for an %s (%s) where the %s reread %s",
+    async (kind, id, route, how) => {
+      let rereadFrom = Number.POSITIVE_INFINITY;
+      lidarr.onRequest(({ method }) => {
+        if (method !== "POST") return;
+        rereadFrom = lidarr.requests.length;
+        lidarr.loseWriteAnswers(true);
+        const [status, body] = how === "fails" ? [500, {}] : [200, []];
+        lidarr.fail({ method: "GET", route, status, body });
+      });
+      const result = await add(kind, id);
+      expect(result.outcome).toBeUndefined();
+      expect(codes(result)).toEqual(["unavailable_application"]);
+      expect(sent("POST", kind)).toHaveLength(1);
+      expect(writesSince(0)).toHaveLength(1);
+      expect(lidarr.requests.slice(rereadFrom).map((request) => request.route)).toContain(route);
+    },
+  );
+});
