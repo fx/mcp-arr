@@ -858,7 +858,7 @@ describe("a release whose earlier grab lost its answer", () => {
   });
   const unfinished = {
     code: "conflict",
-    message: "sonarr: another grab of this release has not finished; nothing was sent for it",
+    message: "sonarr: another grab of this release was still being sent; nothing was sent for it",
     remediation,
   };
   const duplicate = {
@@ -969,22 +969,60 @@ describe("a release whose earlier grab lost its answer", () => {
     expect(sent()).toEqual([]);
   });
 
-  it("is caught when another call loses it after this one was checked", async () => {
-    const { answer, grab, guidOf, pend, search, sent } = acquisitionOf("lidarr");
+  it.each(["directly", "by a plan"])(
+    "is caught when another call loses it after a grab applied %s was checked",
+    async (how) => {
+      const { answer, apply, grab, guidOf, pend, plan, search, sent } = acquisitionOf("lidarr");
+      const { all } = await search();
+      // The last two wait for the answers of the first batch.
+      const selection = all.slice(0, grabConcurrency + 2);
+      const [first = "", late = "", last = ""] = [selection[0], ...selection.slice(-2)];
+      const planned = await plan(...selection);
+      const { arrived, finish } = pend(first);
+      const running =
+        how === "directly" ? grab(...selection) : apply(planned.result.mutation?.plan);
+      await arrived;
+      answer(late, lost);
+      await grab(late);
+      sent();
+
+      finish(accepted);
+
+      const items = (await running).outcome.items ?? [];
+      expect(items.map((item) => item.status)).toEqual(
+        selection.map((reference) => (reference === late ? "error" : "ok")),
+      );
+      expect(items.at(-2)?.error).toMatchObject(lostEarlier("lidarr"));
+      expect(sent()).toEqual([guidOf(last)]);
+    },
+  );
+
+  it("still says why it was held back when its reference runs out during the call", async () => {
+    const clock = createManualClock(Date.now());
+    const { answer, grab, guidOf, pend, search, sent } = acquisitionOf(
+      "lidarr",
+      createWorkflowState({ clock }),
+    );
     const { all } = await search();
-    const [first = "", second = "", third = "", fourth = "", last = ""] = all;
-    const { arrived, finish } = pend(first);
-    // Five releases take two batches, so the last waits for the first one's answer.
-    const running = grab(first, second, third, fourth, last);
-    await arrived;
-    answer(last, lost);
-    await grab(last);
+    const batch = all.slice(0, grabConcurrency);
+    const held = all[grabConcurrency] ?? "";
+    answer(held, lost);
+    await grab(held);
     sent();
+    const guids = batch.map(guidOf);
+    const { arrived, finish } = pend(batch[0] ?? "");
 
+    const running = grab(...batch, held);
+    await arrived;
+    clock.advance(referenceLifetimes.release + 1);
     finish(accepted);
+    const { outcome } = await running;
 
-    expect((await running).outcome.items?.[4]?.error).toMatchObject(lostEarlier("lidarr"));
-    expect(sent()).not.toContain(guidOf(last));
+    expect(outcome.items?.at(-1)).toMatchObject({
+      reference: held,
+      error: lostEarlier("lidarr"),
+    });
+    expect(sent()).toEqual(guids);
   });
 
   it("is not predicted by a plan made after the loss, which warns", async () => {
@@ -1077,7 +1115,7 @@ describe("a release whose earlier grab lost its answer", () => {
     const planned = await plan(b);
     expect(planned.result.mutation?.predictedEffects).toEqual([]);
     expect(JSON.stringify(planned.result)).toContain(
-      `release ${b} would not be sent: another grab of this release has not finished`,
+      `release ${b} would not be sent: another grab of this release was still being sent`,
     );
 
     const second = await grab(b, c);
@@ -1228,7 +1266,7 @@ describe("a release whose earlier grab lost its answer", () => {
       await otherGrab;
       finish(accepted);
 
-      expect((await running).outcome.items?.at(-1)?.error?.message).toContain("has not finished");
+      expect((await running).outcome.items?.at(-1)?.error?.message).toContain("still being sent");
       expect(sent()).toEqual(selection.slice(0, -1).map(guidOf));
     },
   );

@@ -6,6 +6,7 @@ import {
   wantedSearchOf,
 } from "../adapters/acquisition/commands.js";
 import {
+  type ReleaseGrabOutcome,
   type ReleaseGrabRequest,
   runReleaseGrab,
   upstreamSearchCacheMs,
@@ -608,9 +609,18 @@ type SelectionHold = ReleaseGrabHold | "duplicate";
 
 const holdReasons: Readonly<Record<SelectionHold, string>> = {
   lost: "the answer to an earlier grab of this release was lost, so it may already have been grabbed",
-  in_flight: "another grab of this release has not finished",
+  in_flight: "another grab of this release was still being sent",
   duplicate: "this selection already names this release through another reference",
 };
+
+function heldError(application: ApplicationId, hold: SelectionHold): ToolError {
+  return createToolError({
+    code: "conflict",
+    message: `${application}: ${holdReasons[hold]}; nothing was sent for ${hold === "duplicate" ? "this one" : "it"}`,
+    application,
+    remediation: lostGrabRemediation,
+  });
+}
 
 const contextKind = "release-grab";
 
@@ -789,7 +799,8 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
   }
 
   const { releaseGrabs } = invocation.state;
-  const requests: readonly ReleaseGrabRequest[] = releases.map((release) => ({
+  const sendable = releases.filter((release) => !holds.has(release.reference));
+  const requests: readonly ReleaseGrabRequest[] = sendable.map((release) => ({
     reference: release.reference,
     identity: release.identity,
     // Checked again just before this release's own request goes out. The
@@ -806,14 +817,9 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
           ? invalid(invocation, "a release no longer stands for the result it was selected from")
           : current.error;
       }
-      const hold = holds.get(release.reference) ?? holdOf(invocation, release);
+      const hold = holdOf(invocation, release);
       if (hold !== undefined) {
-        return createToolError({
-          code: "conflict",
-          message: `${application}: ${holdReasons[hold]}; nothing was sent for ${hold === "duplicate" ? "this one" : "it"}`,
-          application,
-          remediation: lostGrabRemediation,
-        });
+        return heldError(application, hold);
       }
       releaseGrabs.claim(release.identity);
       return undefined;
@@ -824,7 +830,17 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
   }));
   const result = await runReleaseGrab(application, invocation.adapter.client, requests);
 
-  const byReference = new Map(result.outcomes.map((outcome) => [outcome.reference, outcome]));
+  const byReference = new Map<string, ReleaseGrabOutcome>();
+  for (const [reference, hold] of holds) {
+    byReference.set(reference, {
+      reference,
+      state: "failed",
+      error: heldError(application, hold),
+    });
+  }
+  for (const outcome of result.outcomes) {
+    byReference.set(outcome.reference, outcome);
+  }
   let lost: ToolError | undefined;
   const items: ItemOutcome[] = releases.map((release) => {
     const outcome = byReference.get(release.reference);
