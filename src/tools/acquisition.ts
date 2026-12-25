@@ -211,7 +211,8 @@ function mediaContextKey(request: ReleaseSearchRequest): string {
  *
  * The parts are listed here in a fixed, code-authored order and exclude
  * everything the caller's detail level changes, so the same release
- * fingerprints alike whether it was read at `summary` or at `full`.
+ * fingerprints alike whether it was read at `summary` or at `full`. The title
+ * is the original one, so two releases whose titles are withheld still differ.
  */
 function releaseFingerprint(item: ReleaseSearchItem): string {
   const release = item.release;
@@ -219,7 +220,7 @@ function releaseFingerprint(item: ReleaseSearchItem): string {
     item.identity.application,
     item.identity.guid,
     item.identity.indexerId,
-    release.title,
+    item.originalTitle,
     release.protocol,
     release.sizeBytes,
     release.publishedAt,

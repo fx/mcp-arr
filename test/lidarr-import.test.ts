@@ -16,6 +16,7 @@ import { submitManualImport } from "../src/adapters/import/execute.js";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { describeApplication } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
+import { withheldTextMarker } from "../src/http/secrets.js";
 import { createManualClock } from "../src/state/clock.js";
 import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
@@ -861,6 +862,25 @@ function sentSince(target: Stub, from: number): readonly string[] {
 }
 
 describe("Lidarr album reprocessing", () => {
+  it("withholds the file name of a library track that quotes a configured key, scanned and re-decided", async () => {
+    const key = lidarrEnvironment.LIDARR_API_KEY ?? "";
+    const held = { ...row(3, { context: true }), path: `/media/example/${key}/example-3.flac` };
+    const target = stub(byDownload({ "example-download-1": [row(1), held] }));
+    const scanned = await inspectDownload(target, 501);
+    const decided = inspection(
+      await call(inspect, target.context, {
+        source: "candidate_reprocess",
+        candidate: scanned.candidates[0]?.reference,
+        mapping: { quality: "MP3-320" },
+      }),
+    );
+    for (const { albums } of [scanned, decided]) {
+      expect(albums?.map(({ context }) => context.map((entry) => entry.fileName))).toEqual([
+        [withheldTextMarker],
+      ]);
+    }
+  });
+
   it("corrects a mixed group to the one release the caller chose, on every row, and clears the mark", async () => {
     const download = [row(1), row(2, { release: 106 }), row(3, { context: true })];
     const target = stub(byDownload({ "example-download-1": download }));
@@ -3713,6 +3733,36 @@ describe("Lidarr album import", () => {
       const outcome = onlyOutcome(await importAll(target, references(scanned)));
       expect(outcome.error?.code, JSON.stringify(drift)).toBe("stale_reference");
       expect(writesSince(target, before)).toEqual([]);
+    }
+  });
+
+  it("tells a file's withheld quality and release group apart from another's, and from no change", async () => {
+    const key = lidarrEnvironment.LIDARR_API_KEY ?? "";
+    const named = (name: string) => ({
+      quality: { quality: { id: 6, name }, revision: { version: 1, real: 0, isRepack: false } },
+    });
+    for (const [before, after] of [
+      [named(`One ${key}`), named(`Two ${key}`)],
+      [{ releaseGroup: `One ${key}` }, { releaseGroup: `Two ${key}` }],
+    ]) {
+      const files = [{ ...row(1), ...before }, row(2)];
+      const target = stub(byDownload({ "example-download-1": files }));
+      const scanned = await inspectDownload(target, 501);
+      expect(JSON.stringify(scanned)).not.toContain(key);
+      expect(JSON.stringify(scanned.candidates[0])).toContain(withheldTextMarker);
+
+      files[0] = { ...row(1), ...after };
+      const sent = target.requests.length;
+      const drifted = onlyOutcome(await importAll(target, references(scanned)));
+      expect(drifted.error?.code, JSON.stringify(after)).toBe("stale_reference");
+      expect(writesSince(target, sent)).toEqual([]);
+
+      files[0] = { ...row(1), ...before };
+      const unchanged = await importAll(target, references(scanned));
+      expect(onlyOutcome(unchanged).status, JSON.stringify(before)).toBe("ok");
+      expect(target.commands).toHaveLength(1);
+      expect(JSON.stringify(target.commands)).toContain(`One ${key}`);
+      expect(JSON.stringify([drifted, unchanged])).not.toContain(key);
     }
   });
 

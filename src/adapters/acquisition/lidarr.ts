@@ -132,6 +132,7 @@ async function search(
     map: (record): ReleaseSearchItem => ({
       release: mapRelease(record, detail, searched, named, client.carriesConfiguredKey),
       identity: cacheIdentity(application, record),
+      originalTitle: record.title,
     }),
   });
 }

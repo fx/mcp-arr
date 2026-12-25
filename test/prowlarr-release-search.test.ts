@@ -5,6 +5,7 @@ import {
   type ReleaseSearchOutcome,
   runReleaseSearch,
 } from "../src/adapters/acquisition/service.js";
+import { withheldTextMarker } from "../src/http/secrets.js";
 import { createManualClock } from "../src/state/clock.js";
 import {
   expectError,
@@ -17,6 +18,7 @@ import {
   type UpstreamCall,
 } from "./support/acquisition.js";
 import { fixtureBody } from "./support/library.js";
+import { testApiKeys } from "./support/tool-context.js";
 
 /**
  * The Prowlarr aggregate search.
@@ -112,6 +114,27 @@ function searched(calls: readonly UpstreamCall[]): number[] {
 }
 
 describe("prowlarr aggregate search", () => {
+  it("orders releases published together by their own titles, withheld or not", async () => {
+    const [recorded] = fixtures.releases;
+    const titled = ["Example C", "Example A", "Example B"].map((name, index) => ({
+      ...recorded,
+      indexerId: 1,
+      guid: `example-${String(index)}`,
+      title: `${name} ${testApiKeys.prowlarr}`,
+    }));
+    const { outcome } = await run({
+      search: (indexerId) => jsonResponse(indexerId === 1 ? titled : []),
+    });
+
+    const { items } = expectOk(outcome).data;
+    expect(titlesOf(items)).toEqual([withheldTextMarker, withheldTextMarker, withheldTextMarker]);
+    expect(items.map((item) => item.identity.guid)).toEqual([
+      "example-1",
+      "example-2",
+      "example-0",
+    ]);
+  });
+
   it("asks each enabled indexer separately and skips one the instance disabled", async () => {
     const { outcome, calls } = await run({
       search: (indexerId) => jsonResponse(releasesFrom(indexerId, `Example Indexer ${indexerId}`)),

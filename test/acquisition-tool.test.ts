@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { upstreamSearchCacheMs } from "../src/adapters/acquisition/grab.js";
 import { type ApplicationId, describeApplication } from "../src/applications.js";
 import type { FetchLike } from "../src/http/client.js";
+import { withheldTextMarker } from "../src/http/secrets.js";
 import { createManualClock } from "../src/state/clock.js";
 import { referenceLifetimes } from "../src/state/references.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
@@ -18,6 +19,7 @@ import {
   jsonResponse,
   loadStatusFixtures,
   sampleReferences,
+  testApiKeys,
 } from "./support/tool-context.js";
 
 /**
@@ -319,6 +321,30 @@ describe("arr_release_search results", () => {
 
     expect(outcomeFor(result, "sonarr").error?.code).toBe("invalid_input");
     expect(instance.requests.some((request) => request.route === "release")).toBe(false);
+  });
+
+  it("tells two releases apart by their own titles where both are withheld", async () => {
+    const [recorded] = searchBodies.get("sonarr/release") as readonly Record<string, unknown>[];
+    const state = createWorkflowState();
+    /** Searches one release under a title, and reads what its reference stands for. */
+    const fingerprintOf = async (title: string) => {
+      const { releases } = await searched({
+        state,
+        read: ({ route }) =>
+          route === "release" ? jsonResponse([{ ...recorded, title }]) : undefined,
+      });
+      const [release] = releases;
+      expect(release?.title).toBe(withheldTextMarker);
+      const resolution = state.references.resolve(release?.reference ?? "", "release");
+      if (!resolution.ok || resolution.entry.payload.kind !== "domain") {
+        throw new Error("Expected the release's reference to resolve");
+      }
+      return resolution.entry.payload.snapshot.fingerprint;
+    };
+
+    const first = await fingerprintOf(`Example One ${testApiKeys.sonarr}`);
+    expect(await fingerprintOf(`Example One ${testApiKeys.sonarr}`)).toBe(first);
+    expect(await fingerprintOf(`Example Two ${testApiKeys.sonarr}`)).not.toBe(first);
   });
 
   it("keeps a planted upstream secret out of every result, reference, and receipt", async () => {

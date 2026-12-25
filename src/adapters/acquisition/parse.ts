@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ApplicationId } from "../../applications.js";
-import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, publishableText, withheldMarker } from "../../http/secrets.js";
 import { safeLabel, safeTaxonomyLabel } from "../activity/parse.js";
 import {
   count,
@@ -243,7 +243,21 @@ export function scrubShownLabel(
 }
 
 /**
- * The same, for the two fields whose values carry a path separator by design.
+ * A text shown exactly as it is written, withheld whole where it quotes a
+ * configured API key.
+ *
+ * For a release's title and a name a refusal repeats, which take the key check
+ * and no other rule: a scene name such as
+ * `Artist-Album_Name-WEB-FLAC-2020-GROUP` has the shape of an identifier and a
+ * title such as `Example/Zero` that of a path, and the label rules would empty
+ * the field a caller chooses by.
+ */
+export function shownAsWritten(value: string, withhold: ConfiguredKeyCheck): string {
+  return withhold(value) ? withheldMarker(withhold) : value;
+}
+
+/**
+ * {@link scrubLabel}, for the two fields whose values carry a path separator by design.
  *
  * A Prowlarr category is `TV/HD` and a custom format can be `Repack/Proper`, so
  * {@link scrubLabel} empties exactly the half of those fields that carries the
@@ -295,7 +309,20 @@ export function safeLabelList(
   values: readonly (string | null | undefined)[] | null | undefined,
   known: readonly string[],
 ): readonly string[] | undefined {
-  return scrubbedList(values, known, scrubLabel);
+  return publishedList(values, (value) => scrubLabel(value, known));
+}
+
+/**
+ * {@link safeLabelList} for a list that is shown and nothing else, a member
+ * quoting a configured API key withheld whole. Its marker stays in the list, so
+ * the list still says that something was there.
+ */
+export function shownLabelList(
+  values: readonly (string | null | undefined)[] | null | undefined,
+  known: readonly string[],
+  withhold: ConfiguredKeyCheck,
+): readonly string[] | undefined {
+  return publishedList(values, (value) => scrubLabel(value, known), withhold);
 }
 
 /**
@@ -304,26 +331,32 @@ export function safeLabelList(
  * The two callers are the only fields in the project whose published values
  * carry a path separator by construction: Prowlarr's indexer categories and the
  * custom formats an operator configures. Every other list stays on
- * {@link safeLabelList}, because tolerance that is not needed is only exposure.
+ * the strict rule, because tolerance that is not needed is only exposure. Each
+ * is only ever shown, so a member is withheld as {@link shownLabelList}'s is.
  */
 export function safeTaxonomyList(
   values: readonly (string | null | undefined)[] | null | undefined,
   known: readonly string[],
+  withhold: ConfiguredKeyCheck,
 ): readonly string[] | undefined {
-  return scrubbedList(values, known, scrubTaxonomyLabel);
+  return publishedList(values, (value) => scrubTaxonomyLabel(value, known), withhold);
 }
 
-function scrubbedList(
+function publishedList(
   values: readonly (string | null | undefined)[] | null | undefined,
-  known: readonly string[],
-  scrub: (value: string | null | undefined, known: readonly string[]) => string | undefined,
+  scrub: (value: string) => string | undefined,
+  withhold: ConfiguredKeyCheck = () => false,
 ): readonly string[] | undefined {
   if (!Array.isArray(values)) {
     return undefined;
   }
+  const named = (value: string): string | undefined => {
+    const label = scrub(value);
+    return label === undefined || namesNothing(label) ? undefined : label;
+  };
   const cleaned = values
-    .map((value) => scrub(value, known))
-    .filter((value): value is string => value !== undefined && !namesNothing(value));
+    .map((value) => publishableText(value, withhold, named))
+    .filter((value): value is string => value !== undefined);
   return cleaned.length === 0 ? undefined : cleaned;
 }
 
@@ -429,14 +462,15 @@ function releaseAgeMinutes(record: UpstreamRelease): number | undefined {
 function releaseQuality(
   quality: UpstreamRelease["quality"],
   known: readonly string[],
+  withhold: ConfiguredKeyCheck,
 ): ReleaseQuality | undefined {
   if (quality === null || quality === undefined) {
     return undefined;
   }
   const version = count(quality.revision?.version);
   return present({
-    name: scrubLabel(quality.quality?.name, known),
-    source: scrubLabel(quality.quality?.source, known),
+    name: scrubShownLabel(quality.quality?.name, known, withhold),
+    source: scrubShownLabel(quality.quality?.source, known, withhold),
     resolution: count(quality.quality?.resolution),
     proper: version === undefined ? undefined : version > 1,
     repack: flag(quality.revision?.isRepack),
@@ -450,7 +484,8 @@ function releaseQuality(
  * operator wrote, a flag an indexer declares, a category an indexer publishes —
  * so any of them can carry a tracker URL, a credential, or a server path
  * exactly as a rejection reason can, and all of them are scrubbed on the way
- * out against the same literals, the release's own cache identity included.
+ * out against the same literals, the release's own cache identity included, and
+ * withheld whole where it quotes a configured API key.
  * That is also what the import adapter does with the same fields, so one
  * concept cannot be scrubbed on one surface and published verbatim on the
  * other. The categories arrive already scrubbed because only Prowlarr reports
@@ -461,6 +496,7 @@ function releaseDetail(
   detail: ReleaseDetailLevel,
   categories: readonly string[] | undefined,
   known: readonly string[],
+  withhold: ConfiguredKeyCheck,
 ): ReleaseDetail | undefined {
   if (detail !== "full") {
     return undefined;
@@ -473,9 +509,10 @@ function releaseDetail(
     customFormats: safeTaxonomyList(
       (record.customFormats ?? []).map((format) => format.name),
       known,
+      withhold,
     ),
     customFormatScore: count(record.customFormatScore),
-    indexerFlags: safeLabelList(indexerFlagStrings(record.indexerFlags), known),
+    indexerFlags: shownLabelList(indexerFlagStrings(record.indexerFlags), known, withhold),
     categories,
   });
 }
@@ -488,7 +525,7 @@ export interface ReleaseBaseOptions {
    * empty rejection list that would read as an approval.
    */
   readonly decided: boolean;
-  /** Whether a rejection's reason or a shown label quotes a configured API key. */
+  /** Whether a title, a rejection's reason, or a shown label quotes a configured API key. */
   readonly withhold: ConfiguredKeyCheck;
   readonly categories?: readonly string[] | undefined;
   /** The application's own protocol words, where it does not write the normalized ones. */
@@ -509,36 +546,39 @@ export interface ReleaseBaseOptions {
  * already scrub their counterparts of these fields; publishing one of them
  * verbatim here is the divergence, not the scrubbing.
  *
- * The title is deliberately not among them. It is the release's identity — the
- * one field a caller reads to choose between two offers, and the one this
- * schema requires — and every other adapter in this project passes an
- * application's own title through as it stands.
+ * The title is held to the same configured-key check and to nothing else. It is
+ * the one field a caller reads to choose between two offers, and the one this
+ * schema requires, so it is published exactly as it is written or withheld
+ * whole. Whatever compares two releases reads the original title the search
+ * item keeps beside this result, never the published one.
  */
 export function mapReleaseBase(
   record: UpstreamRelease,
   options: ReleaseBaseOptions,
 ): ReleaseCandidateBase {
   const known = [record.guid];
+  const withhold = options.withhold;
   return {
-    title: record.title,
+    title: shownAsWritten(record.title, withhold),
     indexer: {
       id: count(record.indexerId),
-      name: scrubShownLabel(record.indexer, known, options.withhold),
+      name: scrubShownLabel(record.indexer, known, withhold),
     },
     protocol: releaseProtocol(record.protocol, options.protocols),
-    quality: releaseQuality(record.quality, known),
-    languages: safeLabelList(
+    quality: releaseQuality(record.quality, known, withhold),
+    languages: shownLabelList(
       (record.languages ?? []).map((language) => language.name),
       known,
+      withhold,
     ),
     sizeBytes: count(record.size),
     publishedAt: text(record.publishDate),
     ageMinutes: releaseAgeMinutes(record),
     seeders: count(record.seeders),
     leechers: count(record.leechers),
-    releaseGroup: scrubLabel(record.releaseGroup, known),
-    decision: options.decided ? releaseDecision(record, options.withhold) : undefined,
-    detail: releaseDetail(record, options.detail, options.categories, known),
+    releaseGroup: scrubShownLabel(record.releaseGroup, known, withhold),
+    decision: options.decided ? releaseDecision(record, withhold) : undefined,
+    detail: releaseDetail(record, options.detail, options.categories, known, withhold),
   };
 }
 

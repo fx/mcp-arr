@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
 import type { ToolError } from "../../tools/errors.js";
+import { shownAsWritten } from "../acquisition/parse.js";
 import {
   matchOption,
   type NamedOption,
@@ -129,7 +130,7 @@ export async function compileCorrections(
     if (matched === undefined) {
       return {
         status: "invalid",
-        reason: `this instance defines no quality named “${corrections.quality}”`,
+        reason: `this instance defines no quality named “${shownAsWritten(corrections.quality, client.carriesConfiguredKey)}”`,
       };
     }
     patch.quality = matched.resource;
@@ -142,7 +143,10 @@ export async function compileCorrections(
     for (const name of corrections.languages) {
       const matched = matchOption(options, name);
       if (matched === undefined) {
-        return { status: "invalid", reason: `this instance knows no language named “${name}”` };
+        return {
+          status: "invalid",
+          reason: `this instance knows no language named “${shownAsWritten(name, client.carriesConfiguredKey)}”`,
+        };
       }
       resolved.push(matched);
     }

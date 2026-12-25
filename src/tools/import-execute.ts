@@ -165,7 +165,10 @@ function refusalError(invocation: OperationInvocation, refusal: ImportRefusal): 
  * The identity of the file, the decision the instance just made about it, and
  * the mapping it would be imported under — and nothing else. Free space is
  * deliberately absent: it is checked at apply, and observing it would expire a
- * valid plan every time an unrelated download landed on the same disk.
+ * valid plan every time an unrelated download landed on the same disk. The
+ * mapping's text is the retained one, since what is shown of it may be withheld
+ * and would then read the same whatever it changed to. Only its digest is
+ * published.
  */
 function observationsFor(files: readonly ValidatedFile[]): readonly ReadSetObservation[] {
   return files.map((file) => ({
@@ -175,9 +178,9 @@ function observationsFor(files: readonly ValidatedFile[]): readonly ReadSetObser
       media: file.candidate.media?.id,
       season: file.candidate.seasonNumber,
       episodes: (file.candidate.episodes ?? []).map((episode) => episode.id),
-      quality: file.candidate.quality?.name,
-      languages: [...(file.candidate.languages ?? [])].sort(),
-      releaseGroup: file.candidate.releaseGroup,
+      quality: file.candidate.context.selected?.quality,
+      languages: [...(file.candidate.context.selected?.languages ?? [])].sort(),
+      releaseGroup: file.candidate.context.selected?.releaseGroup,
     },
   }));
 }

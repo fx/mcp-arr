@@ -103,16 +103,12 @@ export const knownGaps: KnownGaps = {
     'nearest test: test/acquisition-tool.test.ts, "returns the existing receipt when the same grab is repeated"',
   "release.grab sonarr partialFailure":
     'nearest test: test/acquisition-tool.test.ts, "reports each release\'s own outcome when only some are accepted"',
-  "release.grab sonarr redaction":
-    'nearest test: test/acquisition-tool.test.ts, "keeps a planted upstream secret out of every result, reference, and receipt"',
   "release.grab radarr directApply":
     'nearest test, below the tool: test/release-grab-adapter.test.ts, "posts only the cache identity, to each application\'s own grab route"',
   "release.grab radarr plannedApply": "no test",
   "release.grab radarr stalePlan": "no test",
   "release.grab radarr retry": "no test",
   "release.grab radarr partialFailure": "no test",
-  "release.grab radarr redaction":
-    'nearest test, below the tool: test/release-grab-adapter.test.ts, "discards the echoed release rather than mapping anything out of it"',
   "release.grab lidarr directApply":
     'nearest test: test/lidarr-acquisition.test.ts, "plans without sending, then grabs by the cache identity alone"',
   "release.grab lidarr plannedApply":
@@ -122,7 +118,6 @@ export const knownGaps: KnownGaps = {
     'nearest test: test/lidarr-acquisition.test.ts, "plans without sending, then grabs by the cache identity alone"',
   "release.grab lidarr partialFailure":
     'nearest test: test/lidarr-acquisition.test.ts, "reports each release\'s own outcome when the cache no longer holds one"',
-  "release.grab lidarr redaction": "no test",
   "release.grab prowlarr directApply":
     'nearest test, below the tool: test/release-grab-adapter.test.ts, "posts only the cache identity, to each application\'s own grab route"',
   "release.grab prowlarr plannedApply": "no test",
@@ -130,7 +125,6 @@ export const knownGaps: KnownGaps = {
   "release.grab prowlarr retry": "no test",
   "release.grab prowlarr partialFailure":
     'nearest test, below the tool: test/release-grab-adapter.test.ts, "reports an outcome for every selected release and never abandons the rest"',
-  "release.grab prowlarr redaction": "no test",
   "queue.resolve.ignore_tracking sonarr directApply":
     'nearest test: test/queue-resolve-tool.test.ts, "applies a direct intent and sends the reviewed request"',
   "queue.resolve.ignore_tracking sonarr plannedApply": "no test",

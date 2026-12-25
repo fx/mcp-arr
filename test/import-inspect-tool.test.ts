@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { withheldTextMarker } from "../src/http/secrets.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
@@ -56,6 +57,12 @@ interface Instance {
   readonly commands: Record<string, unknown>[];
   /** The sentence the instance writes about a command it accepted, if any. */
   commandMessage: string | undefined;
+  /** The release group a reprocess answers with, where not the one it was sent. */
+  decidedGroup: string | undefined;
+  /** What the instance scans, and the qualities and languages it defines. */
+  candidates: Record<string, unknown>[];
+  qualities: unknown;
+  languages: unknown;
 }
 
 /**
@@ -87,6 +94,10 @@ async function createInstance(): Promise<Instance> {
     reprocessed,
     commands,
     commandMessage: undefined,
+    decidedGroup: undefined,
+    candidates,
+    qualities,
+    languages,
     fetch: async (input, init) => {
       const url = new URL(input);
       const route = url.pathname.slice(url.pathname.indexOf("/api/v3/") + "/api/v3/".length);
@@ -100,7 +111,12 @@ async function createInstance(): Promise<Instance> {
           elements.map((element) => {
             const named = Array.isArray(element.episodeIds) ? element.episodeIds : [];
             return reprocessAnswer(
-              element,
+              {
+                ...element,
+                ...(instance.decidedGroup === undefined
+                  ? {}
+                  : { releaseGroup: instance.decidedGroup }),
+              },
               named.length === 0 ? [{ reason: "Episodes not selected", type: "permanent" }] : [],
             );
           }),
@@ -120,7 +136,7 @@ async function createInstance(): Promise<Instance> {
         case "system/status":
           return jsonResponse({ appName: "Sonarr", version: "4.0.19.2979" });
         case "manualimport":
-          return jsonResponse(candidates);
+          return jsonResponse(instance.candidates);
         case "queue":
           return jsonResponse(queue);
         case "queue/details":
@@ -132,9 +148,9 @@ async function createInstance(): Promise<Instance> {
         case "diskspace":
           return jsonResponse(diskspace);
         case "qualitydefinition":
-          return jsonResponse(qualities);
+          return jsonResponse(instance.qualities);
         case "language":
-          return jsonResponse(languages);
+          return jsonResponse(instance.languages);
         default: {
           const single = /^series\/(\d+)$/u.exec(route);
           if (single !== null) {
@@ -181,6 +197,9 @@ async function run(definition: ToolDefinition, args: unknown): Promise<ToolResul
 interface PublishedCandidate {
   readonly reference: string;
   readonly seasonNumber?: number;
+  readonly quality?: { readonly name?: string };
+  readonly languages?: readonly string[];
+  readonly releaseGroup?: string;
   readonly decision: { readonly importable: boolean; readonly rejections: { reason: string }[] };
 }
 
@@ -412,5 +431,132 @@ describe("correcting a candidate's media through the tools", () => {
     expect(instance.commands).toHaveLength(1);
     expect(JSON.stringify(applied)).not.toContain(testApiKeys.sonarr);
     expect(JSON.stringify(applied)).toContain("[withheld: contained a configured credential]");
+  });
+});
+
+describe("a candidate whose quality, language, and release group quote a configured key", () => {
+  const key = testApiKeys.sonarr;
+  const qualityNamed = (name: string) => ({ id: 6, name, source: "bluray", resolution: 1080 });
+  const languageNamed = (name: string) => ({ id: 1, name });
+  const text = { quality: `Quality ${key}`, language: `Language ${key}`, group: `Group ${key}` };
+
+  /** Has the instance scan its clean file under that text, and define its names. */
+  function scanAs(named: typeof text): void {
+    const quality = qualityNamed(named.quality);
+    const language = languageNamed(named.language);
+    const [row, ...rest] = instance.candidates;
+    instance.candidates = [
+      {
+        ...row,
+        quality: { quality, revision: { version: 2, real: 0, isRepack: false } },
+        languages: [language],
+        releaseGroup: named.group,
+      },
+      ...rest,
+    ];
+    instance.qualities = [{ id: 1, quality }];
+    instance.languages = [language];
+  }
+
+  function published(result: ToolResult<unknown>): PublishedCandidate {
+    expect(JSON.stringify(result)).not.toContain(key);
+    const [candidate] = candidatesOf(result);
+    if (candidate === undefined) {
+      throw new Error("Expected a candidate");
+    }
+    return candidate;
+  }
+
+  it("is corrected, planned, and imported by the text it was scanned with", async () => {
+    scanAs(text);
+    const scanned = await scannedCandidate();
+    expect(JSON.stringify(scanned)).not.toContain(key);
+    const withheld = {
+      quality: { name: withheldTextMarker },
+      languages: [withheldTextMarker],
+      releaseGroup: withheldTextMarker,
+    };
+    expect(scanned).toMatchObject(withheld);
+
+    const decided = published(
+      await run(inspectTool, {
+        source: "candidate_reprocess",
+        candidate: scanned.reference,
+        mapping: { episodes: [await episodeReference(correctedSeriesId, correctedEpisodeId)] },
+        applications: ["sonarr"],
+      }),
+    );
+    expect(decided).toMatchObject(withheld);
+    const original = {
+      quality: expect.objectContaining({ quality: qualityNamed(text.quality) }),
+      languages: [languageNamed(text.language)],
+      releaseGroup: text.group,
+    };
+    expect(instance.reprocessed).toEqual([expect.objectContaining(original)]);
+
+    const planned = await run(executeTool, {
+      mode: "plan",
+      candidates: [decided.reference],
+      importMode: "auto",
+    });
+    expect(planned.status).toBe("ok");
+    const applied = await run(executeTool, { mode: "apply", plan: planned.mutation?.plan });
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    for (const result of [planned, applied]) {
+      expect(JSON.stringify(result)).not.toContain(key);
+    }
+    expect(instance.commands).toEqual([
+      expect.objectContaining({
+        files: [expect.objectContaining({ ...original, episodeIds: [correctedEpisodeId] })],
+      }),
+    ]);
+  });
+
+  it("rests a plan on that text, and is refused once it changes to other withheld text", async () => {
+    /** The candidate as scanned under a text, and the digest of the file its plan rests on. */
+    const planFrom = async (named: typeof text) => {
+      scanAs(named);
+      const { reference } = await scannedCandidate();
+      const planned = await run(executeTool, {
+        mode: "plan",
+        candidates: [reference],
+        importMode: "auto",
+      });
+      const read = planned.mutation?.readSet?.find((entry) => entry.key.startsWith("candidate:"));
+      expect(read).toBeDefined();
+      return { reference, digest: read?.digest };
+    };
+
+    const first = await planFrom(text);
+    for (const field of ["quality", "language", "group"] as const) {
+      const other = await planFrom({ ...text, [field]: `Other ${key}` });
+      expect(other.digest, field).not.toBe(first.digest);
+    }
+    expect((await planFrom(text)).digest).toBe(first.digest);
+
+    // The reference stands for the first group. The instance now answers a
+    // reprocess of it with the second, whatever group it was sent.
+    instance.decidedGroup = `Other ${key}`;
+    const refused = await run(executeTool, {
+      mode: "apply",
+      candidates: [first.reference],
+      importMode: "auto",
+    });
+    expect(sonarrOf(refused).error?.code).toBe("stale_reference");
+    expect(sonarrOf(refused).error?.message).toContain("release group");
+    expect(JSON.stringify(refused)).not.toContain(key);
+    expect(instance.commands).toEqual([]);
+  });
+
+  it("names an undefined quality without the key a caller's correction quotes", async () => {
+    const scanned = await scannedCandidate();
+    const refused = await run(inspectTool, {
+      source: "candidate_reprocess",
+      candidate: scanned.reference,
+      mapping: { quality: `Quality ${key}` },
+      applications: ["sonarr"],
+    });
+    expect(sonarrOf(refused).error?.message).toContain(`“${withheldTextMarker}”`);
+    expect(JSON.stringify(refused)).not.toContain(key);
   });
 });

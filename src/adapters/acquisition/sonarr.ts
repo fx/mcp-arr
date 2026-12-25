@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import type { ConfiguredKeyCheck } from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
 import {
   count,
@@ -53,7 +53,9 @@ function mapRelease(
     ...mapReleaseBase(record, { detail, decided: true, withhold }),
     application,
     sonarr: {
-      seriesTitle: text(record.seriesTitle),
+      // Takes the key check a release's title takes, and is otherwise published
+      // as it stands.
+      seriesTitle: publishableText(record.seriesTitle, withhold, text),
       seasonNumber: count(record.seasonNumber),
       episodeNumbers: numbers(record.episodeNumbers),
       absoluteEpisodeNumbers: numbers(record.absoluteEpisodeNumbers),
@@ -82,6 +84,7 @@ async function search(
     map: (record): ReleaseSearchItem => ({
       release: mapRelease(record, detail, client.carriesConfiguredKey),
       identity: cacheIdentity(application, record),
+      originalTitle: record.title,
     }),
   });
 }

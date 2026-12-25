@@ -100,6 +100,7 @@ export interface ReleaseDetail {
 }
 
 export interface ReleaseCandidateBase {
+  /** The title as it is shown, never compared: see {@link ReleaseSearchItem.originalTitle}. */
   readonly title: string;
   readonly indexer: ReleaseIndexer;
   readonly protocol: ReleaseProtocol;
@@ -202,6 +203,12 @@ export interface ReleaseCacheIdentity {
 export interface ReleaseSearchItem {
   readonly release: ReleaseCandidate;
   readonly identity: ReleaseCacheIdentity;
+  /**
+   * The release's title as the application reported it, for ordering and
+   * telling releases apart. Internal, as the identity is: the published title
+   * may be withheld, and two withheld titles read the same.
+   */
+  readonly originalTitle: string;
 }
 
 /**

@@ -1,5 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { fileIdentity, reprocessCandidate } from "../src/adapters/import/candidates.js";
+import {
+  fileIdentity,
+  mapCandidate,
+  reprocessCandidate,
+} from "../src/adapters/import/candidates.js";
 import {
   blockingRejections,
   checkFreeSpace,
@@ -13,9 +17,16 @@ import {
 import type { ImportCandidate, ImportCandidateContext } from "../src/adapters/import/model.js";
 import { isRetainedLabel } from "../src/adapters/import/model.js";
 import type { MediaApplication } from "../src/adapters/library/model.js";
+import { withheldTextMarker } from "../src/http/secrets.js";
+import { createWorkflowState } from "../src/state/workflow.js";
+import {
+  mintCandidateReference,
+  resolveCandidateReference,
+} from "../src/tools/import-references.js";
 import { activityFixture } from "./support/activity.js";
 import { fixtureBody, jsonResponse, libraryHarness, type UpstreamCall } from "./support/library.js";
 import { reprocessAnswer } from "./support/manual-import.js";
+import { testApiKeys } from "./support/tool-context.js";
 
 /**
  * Manual-import corrections and the validation that precedes an import.
@@ -181,6 +192,24 @@ async function compiled(corrections: MappingCorrections) {
 }
 
 describe("the corrections a caller may make", () => {
+  it("names an undefined quality or language as given, unless it quotes a configured key", async () => {
+    const key = testApiKeys.sonarr;
+    for (const [corrections, reason] of [
+      [{ quality: "Example/Quality" }, "this instance defines no quality named “Example/Quality”"],
+      [
+        { quality: `Name ${key}` },
+        `this instance defines no quality named “${withheldTextMarker}”`,
+      ],
+      [{ languages: ["Example"] }, "this instance knows no language named “Example”"],
+      [
+        { languages: ["English", `Name ${key}`] },
+        `this instance knows no language named “${withheldTextMarker}”`,
+      ],
+    ] as const) {
+      expect(await compile(corrections)).toEqual({ status: "invalid", reason });
+    }
+  });
+
   it("accepts exactly five things and nothing else reaches the payload", async () => {
     const running = instance();
     const compilation = await compileCorrections(running.client, "sonarr", {
@@ -1302,4 +1331,52 @@ describe("disclosure", () => {
     expect(context.candidateId).toBe(3001);
     expect(JSON.stringify(shown)).not.toContain("3001");
   });
+});
+
+describe("two candidates whose mapping text is withheld alike", () => {
+  const key = testApiKeys.sonarr;
+  const { references } = createWorkflowState();
+
+  /** The recorded clean candidate with `fields` over it, as mapped and as its reference holds it. */
+  function minted(fields: Record<string, unknown>) {
+    const row = { ...sonarr.candidates[0], ...fields } as Parameters<typeof mapCandidate>[1];
+    const candidate = mapCandidate(
+      { application: "sonarr", sourceKind: "tracked_download", queueItemId: 502, mediaId: 12 },
+      row,
+      (text) => text.includes(key),
+    );
+    const reference = candidate && mintCandidateReference(references, candidate);
+    const resolution = reference && references.resolve(reference, "import_candidate");
+    const retained = reference && resolveCandidateReference(references, reference, "sonarr");
+    if (!candidate || !retained || !retained.ok || !resolution || !resolution.ok) {
+      throw new Error("Expected the candidate to be named");
+    }
+    const { payload } = resolution.entry;
+    return {
+      candidate,
+      retained: retained.value,
+      fingerprint: payload.kind === "domain" ? payload.snapshot.fingerprint : undefined,
+    };
+  }
+
+  for (const [name, fieldOf] of [
+    ["quality", (text: string) => ({ quality: { quality: { name: text } } })],
+    ["languages", (text: string) => ({ languages: [{ name: text }] })],
+    ["release group", (text: string) => ({ releaseGroup: text })],
+  ] as const) {
+    it(`tells them apart by their ${name}`, () => {
+      const first = minted(fieldOf(`One ${key}`));
+      const same = minted(fieldOf(`One ${key}`));
+      const other = minted(fieldOf(`Two ${key}`));
+
+      expect(other.candidate.quality).toEqual(first.candidate.quality);
+      expect(other.candidate.languages).toEqual(first.candidate.languages);
+      expect(other.candidate.releaseGroup).toEqual(first.candidate.releaseGroup);
+
+      expect(same.fingerprint).toBe(first.fingerprint);
+      expect(staleFacts(first.retained, same.candidate)).toEqual([]);
+      expect(other.fingerprint).not.toBe(first.fingerprint);
+      expect(staleFacts(first.retained, other.candidate)).toEqual([name]);
+    });
+  }
 });
