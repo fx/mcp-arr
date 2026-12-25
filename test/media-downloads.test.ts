@@ -156,19 +156,50 @@ const tableRows: readonly {
     remedy: "none",
     reason: downloadReasons.unavailable,
   },
+  ...(["importPending", "importing", "imported"] as const).map((trackedDownloadState) => ({
+    name: `a download tracked as ${trackedDownloadState} whose client reports a failure`,
+    fields: { status: "failed", trackedDownloadState, trackedDownloadStatus: "ok" },
+    state: "importing",
+  })),
+  ...(
+    [
+      ["importBlocked", "warning"],
+      ["importBlocked", undefined],
+      ["importPending", "warning"],
+      ["importPending", "error"],
+    ] as const
+  ).map(([trackedDownloadState, trackedDownloadStatus]) => ({
+    name: `a download tracked as ${trackedDownloadState} with status ${trackedDownloadStatus} whose client reports a failure`,
+    fields: { status: "failed", trackedDownloadState, trackedDownloadStatus },
+    state: "stuck",
+    remedy: "import",
+  })),
   {
-    // Where acting on a row acts on it alone, a failed download is replaced
-    // whatever its import says, as it always was.
-    name: "a failed download whose import is blocked",
-    fields: {
-      status: "failed",
-      trackedDownloadState: "importBlocked",
-      trackedDownloadStatus: "warning",
-    },
+    name: "a failed import whose client reports a failure",
+    fields: { status: "failed", trackedDownloadState: "importFailed" },
+    state: "stuck",
+    remedy: "none",
+    reason: downloadReasons.importFailed,
+  },
+  ...[
+    {},
+    { trackedDownloadState: "somethingNew" },
+    { trackedDownloadState: "importPending" },
+    { trackedDownloadState: "importPending", trackedDownloadStatus: "somethingNew" },
+  ].map((tracked) => ({
+    name: `a client's failure beside ${JSON.stringify(tracked)}`,
+    fields: { status: "failed", ...tracked },
+    state: "stuck",
+    remedy: "none",
+    reason: downloadReasons.unrecognized,
+  })),
+  ...["failedPending", "downloading"].map((trackedDownloadState) => ({
+    name: `a download tracked as ${trackedDownloadState} whose client reports a failure`,
+    fields: { status: "failed", trackedDownloadState, trackedDownloadStatus: "warning" },
     state: "stuck",
     remedy: "replace",
     reason: downloadReasons.failed,
-  },
+  })),
   {
     name: "a download in a state nobody named",
     fields: { status: "somethingNew", trackedDownloadState: "downloading" },
