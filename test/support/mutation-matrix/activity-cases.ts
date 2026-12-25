@@ -7,7 +7,7 @@ import {
 import { findToolDefinition, type ToolDefinition } from "../../../src/tools/definitions.js";
 import type { ToolContext } from "../../../src/tools/dispatch.js";
 import type { ToolErrorCode } from "../../../src/tools/errors.js";
-import type { ApplyRecordState, ToolResult } from "../../../src/tools/results.js";
+import type { EffectSeverity, ToolResult } from "../../../src/tools/results.js";
 import type { ActivityViewResult } from "../../../src/tools/schemas/activity-results.js";
 import { referencePattern } from "../../../src/tools/schemas/common.js";
 import {
@@ -71,7 +71,11 @@ export async function referenceOf(
   if (result.status !== "ok") {
     throw new Error(`Expected the ${view} read to answer ok, not ${result.status}`);
   }
-  const read = onlyOutcome(result).data as ActivityViewResult;
+  const outcome = onlyOutcome(result);
+  if (outcome.application !== application) {
+    throw new Error(`Expected ${application} to answer, not ${outcome.application}`);
+  }
+  const read = outcome.data as ActivityViewResult;
   const items = "items" in read ? (read.items as readonly { id: string; reference: string }[]) : [];
   const found = items.find((item) => item.id === String(id));
   if (found === undefined) {
@@ -114,36 +118,182 @@ const viewOf = (change: ActivityChange) =>
 const writeOf = ({ intent, id }: Pick<ActivityChange, "intent" | "id">) =>
   intent === "mark_history_failed" ? `POST history/failed/${id}` : `DELETE blocklist/${id}`;
 
-/**
- * Asserts how a call ended, its application's own status, the state of its
- * receipt, and each record it answers for by its reference, in order. An
- * application that did part of its work still answers `ok`.
- */
+/** The recorded release each record names, whose ids no two of them share. */
+const titles: Readonly<Record<number, string>> = {
+  9001: "Example Series S01E01 Bluray-1080p",
+  9101: "Example Movie 2021 Bluray-1080p",
+  [grab]: "Example Title 8",
+  7001: "Example Series S02E01 WEBDL-1080p",
+  7002: "Example Anime S01E14 WEBDL-720p",
+  7101: "Example Fallback 2019 WEBDL-1080p",
+  84: "Example Title 3",
+  85: "Example Title 1",
+};
+
+type Disclosed = readonly [severity: EffectSeverity, summary: string];
+
+/** What each stand-in's settings, or their absence, make of a grab marked failed. */
+const replacementSearch: Readonly<Record<MediaApplication, (release: string) => Disclosed[]>> = {
+  sonarr: (release) => [
+    [
+      "consequential",
+      `start a replacement search for ${release}, because this instance redownloads failed grabs automatically`,
+    ],
+  ],
+  radarr: () => [
+    [
+      "informational",
+      "no replacement search follows, because this instance does not redownload failed grabs automatically",
+    ],
+  ],
+  lidarr: (release) => [
+    [
+      "consequential",
+      `a replacement search for ${release} may follow, depending on this instance's failed-download handling`,
+    ],
+    [
+      "consequential",
+      "act on the whole download this grab belongs to, which names 1 grab: album 66 of artist 17",
+    ],
+    [
+      "consequential",
+      "a replacement search that follows may search each artist this download covers: artist 17",
+    ],
+  ],
+};
+
+/** The effects a change of these records has to disclose, spelled out rather than read from the source. */
+function effectsOf({ application, intent }: ActivityChange, ids: readonly number[]) {
+  const [only] = ids;
+  const one = ids.length === 1 && only !== undefined;
+  const release = one ? `“${titles[only]}”` : `${ids.length} blocked releases`;
+  const disclosed: readonly Disclosed[] =
+    intent === "mark_history_failed"
+      ? [
+          ["consequential", `mark the grab of ${release} failed`],
+          ["consequential", `blocklist ${release} so this instance does not grab it again`],
+          ...replacementSearch[application](release),
+        ]
+      : [
+          ["consequential", `remove the blocklist record${one ? "" : "s"} for ${release}`],
+          [
+            "consequential",
+            `allow ${release} to be considered and grabbed again by search and by automatic acquisition`,
+          ],
+          [
+            "informational",
+            "no media file, download-client payload, or queue item is removed by this change",
+          ],
+        ];
+  return disclosed.map(([severity, summary]) => ({ application, severity, summary }));
+}
+
+/** What a change that is sent, or planned, warns of: Lidarr's stand-in reports no such settings. */
+const warningsOf = ({ application, intent }: ActivityChange) =>
+  application === "lidarr" && intent === "mark_history_failed"
+    ? [
+        "this instance did not answer for its failed-download handling, so whether a replacement search follows could not be established",
+        "this instance did not report whether it redownloads failed grabs, so a replacement search may follow",
+      ]
+    : [];
+
+/** The facts a plan rests on, in the order it publishes them. */
+const readSetOf = ({ application, intent }: ActivityChange, reference: string) =>
+  [
+    ...(intent === "mark_history_failed" && application === "lidarr" ? [`grabs:${reference}`] : []),
+    ...(intent === "mark_history_failed" ? ["policy:failed-download-handling"] : []),
+    `record:${reference}`,
+  ].map((key) => ({ key, digest: expect.any(String) }));
+
+const minted = (kind: "plan" | "apply") =>
+  expect.stringMatching(new RegExp(referencePattern(kind), "u"));
+
+/** An error every code here publishes as recoverable; only `says` is held of its prose. */
+const failure = (code: ToolErrorCode, application?: MediaApplication, says = "") => ({
+  code,
+  message: expect.stringContaining(says),
+  ...(application === undefined ? {} : { application }),
+  recoverable: true,
+  remediation: expect.any(String),
+});
+
+/** Compares a whole envelope, in which a warning given twice counts once. */
+function expectEnvelope(result: ToolResult<unknown>, expected: Record<string, unknown>): void {
+  const applications = result.applications.map((outcome) => ({
+    ...outcome,
+    warnings: [...new Set(outcome.warnings)],
+  }));
+  expect({ ...result, applications }).toEqual({ warnings: [], errors: [], ...expected });
+}
+
+/** A record a call answers for, in order, with the code it failed with. */
+type Answered = readonly [reference: string, id: number, failed?: ToolErrorCode];
+
+/** Asserts the whole envelope of a plan, an apply, or the replay of one. */
 function expectEnded(
   result: ToolResult<unknown>,
-  status: ToolResult<unknown>["status"],
-  receipt: ApplyRecordState | undefined,
-  items: readonly (readonly [reference: string, status: string])[],
+  change: ActivityChange,
+  step: "plan" | "apply" | "replay",
+  answered: readonly Answered[],
 ): void {
-  expect(result.status).toBe(status);
-  expect(onlyOutcome(result).status).toBe(status === "error" ? "error" : "ok");
-  expect(result.mutation?.receipt?.state).toBe(receipt);
-  expect(onlyOutcome(result).items?.map((item) => [item.reference, item.status])).toEqual(items);
+  const { application } = change;
+  const refused = answered.every(([, , failed]) => failed !== undefined);
+  const partial = !refused && answered.some(([, , failed]) => failed !== undefined);
+  // A record already gone is not acted on, so no effect is disclosed for it.
+  const acted = answered.filter(([, , failed]) => failed !== "stale_reference");
+  const effects = effectsOf(
+    change,
+    acted.map(([, id]) => id),
+  );
+  expectEnvelope(result, {
+    status: refused ? "error" : partial ? "partial" : "ok",
+    applications: [
+      {
+        application,
+        status: refused ? "error" : "ok",
+        warnings:
+          step === "replay"
+            ? [
+                "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+              ]
+            : warningsOf(change),
+        items: answered.map(([reference, , failed]) => ({
+          reference,
+          status: failed === undefined ? "ok" : "error",
+          warnings: [],
+          ...(failed === undefined ? {} : { error: failure(failed, application) }),
+        })),
+        ...(refused ? { error: failure("conflict", application, "nothing was applied") } : {}),
+      },
+    ],
+    errors: partial ? [failure("partial_failure")] : [],
+    mutation: {
+      requestedEffects: step === "replay" ? [] : effects,
+      predictedEffects: step === "plan" ? effects : [],
+      ...(step === "plan"
+        ? {
+            readSet: answered.flatMap(([reference]) => readSetOf(change, reference)),
+            plan: minted("plan"),
+          }
+        : { receipt: { reference: minted("apply"), state: refused ? "failed" : "succeeded" } }),
+    },
+  });
 }
 
-/** Asserts a call refused whole before it claimed a receipt. */
-function expectRefused(result: ToolResult<unknown>, code: ToolErrorCode): void {
-  expect(result.status).toBe("error");
-  expect(onlyOutcome(result).status).toBe("error");
-  expect(onlyOutcome(result).error?.code).toBe(code);
-  expect(result.mutation?.receipt).toBeUndefined();
-}
-
-/** The receipt an apply answered with, which has to be there. */
-function receiptOf(result: ToolResult<unknown>): string {
-  const reference = result.mutation?.receipt?.reference;
-  expect(reference).toMatch(new RegExp(referencePattern("apply"), "u"));
-  return reference as string;
+/** Asserts the whole envelope of a call refused before it claimed a receipt. */
+function expectRefused(
+  result: ToolResult<unknown>,
+  { application }: ActivityChange,
+  code: ToolErrorCode,
+  says: string,
+): void {
+  expectEnvelope(result, {
+    status: "error",
+    applications: [
+      { application, status: "error", warnings: [], error: failure(code, application, says) },
+    ],
+    mutation: { requestedEffects: [], predictedEffects: [] },
+  });
 }
 
 interface CaseContext {
@@ -228,17 +378,15 @@ async function withChange(
 }
 
 /** Plans the change, sending nothing, and answers the arguments that apply it. */
-async function planOf({ context, reference, attempts }: CaseContext, { intent }: ActivityChange) {
+async function planOf({ context, reference, attempts }: CaseContext, change: ActivityChange) {
   const planned = await call(activityChange, context, {
-    intent,
+    intent: change.intent,
     mode: "plan",
     records: [reference],
   });
-  expectEnded(planned, "ok", undefined, [[reference, "ok"]]);
+  expectEnded(planned, change, "plan", [[reference, change.id]]);
   expect(attempts).toEqual([]);
-  const plan = planned.mutation?.plan;
-  expect(plan).toMatch(new RegExp(referencePattern("plan"), "u"));
-  return { mode: "apply", plan };
+  return { mode: "apply", plan: planned.mutation?.plan };
 }
 
 /** Applies once, then answers the repeat from the first receipt. */
@@ -248,15 +396,13 @@ async function appliesOnce(
   args: Record<string, unknown>,
 ): Promise<void> {
   const applied = await call(activityChange, context, args);
-  expectEnded(applied, "ok", "succeeded", [[reference, "ok"]]);
+  expectEnded(applied, change, "apply", [[reference, change.id]]);
   expect(attempts).toEqual([writeOf(change)]);
   expect(written()).toEqual([change.id]);
-  const receipt = receiptOf(applied);
 
   const repeated = await call(activityChange, context, args);
-  expectEnded(repeated, "ok", "succeeded", [[reference, "ok"]]);
-  expect(receiptOf(repeated)).toBe(receipt);
-  expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already applied");
+  expectEnded(repeated, change, "replay", [[reference, change.id]]);
+  expect(repeated.mutation?.receipt).toEqual(applied.mutation?.receipt);
   expect(attempts).toEqual([writeOf(change)]);
   expect(written()).toEqual([change.id]);
 }
@@ -270,7 +416,7 @@ export function directApply(id: number): CaseFunction {
         mode: "apply",
         records: [reference],
       });
-      expectEnded(applied, "ok", "succeeded", [[reference, "ok"]]);
+      expectEnded(applied, change, "apply", [[reference, change.id]]);
       expect(attempts).toEqual([writeOf(change)]);
       expect(written()).toEqual([change.id]);
     });
@@ -298,7 +444,7 @@ function refusesPlanAfter(
   return (pair) => {
     const change = changeOf(pair, id);
     return withChange(change, async (given) => {
-      const { context, written, attempts } = given;
+      const { context, reference, written, attempts } = given;
       const args = await planOf(given, change);
       const removed = [...(await depart(given, change))].sort();
       const expectSent = () => {
@@ -309,7 +455,7 @@ function refusesPlanAfter(
       expectSent();
 
       const applied = await call(activityChange, context, args);
-      expectRefused(applied, "stale_plan");
+      expectRefused(applied, change, "stale_plan", `record:${reference}`);
       expectSent();
     });
   };
@@ -331,9 +477,9 @@ export function staleRemovalPlan(id: number, other: number): CaseFunction {
     const beside = await readReference(given, change, other);
     const records = [reference, beside];
     const removed = await call(activityChange, context, { intent, mode: "apply", records });
-    expectEnded(removed, "ok", "succeeded", [
-      [reference, "ok"],
-      [beside, "ok"],
+    expectEnded(removed, change, "apply", [
+      [reference, id],
+      [beside, other],
     ]);
     return [id, other];
   });
@@ -366,7 +512,7 @@ export function partialRemoval(id: number, other: number): CaseFunction {
         mode: "apply",
         records: [gone],
       });
-      expectEnded(removed, "ok", "succeeded", [[gone, "ok"]]);
+      expectEnded(removed, change, "apply", [[gone, other]]);
       expect(attempts).toEqual([writeOf({ intent, id: other })]);
       expect(written()).toEqual([other]);
 
@@ -375,9 +521,9 @@ export function partialRemoval(id: number, other: number): CaseFunction {
         mode: "apply",
         records: [reference, gone],
       });
-      expectEnded(result, "partial", "succeeded", [
-        [reference, "ok"],
-        [gone, "error"],
+      expectEnded(result, change, "apply", [
+        [reference, id],
+        [gone, other, "stale_reference"],
       ]);
       expect(attempts).toEqual([other, id].map((id) => writeOf({ intent, id })));
       expect(written()).toEqual([other, id]);
@@ -408,8 +554,7 @@ export async function refusesTwoLidarrGrabs(pair: ServedPair): Promise<void> {
         mode: "apply",
         records: [reference, second],
       });
-      expectRefused(result, "invalid_input");
-      expect(onlyOutcome(result).error?.message).toContain("one Lidarr history record per call");
+      expectRefused(result, change, "invalid_input", "one Lidarr history record per call");
       expect(attempts).toEqual([]);
       expect(written()).toEqual([]);
     },
@@ -432,8 +577,7 @@ export function redaction(id: number): CaseFunction {
         // The refusal quoting the key really answered this write, once.
         expect(attempts).toEqual([writeOf(change)]);
         expect(written()).toEqual([]);
-        expectEnded(result, "error", "failed", [[reference, "error"]]);
-        expect(onlyOutcome(result).items?.[0]?.error?.code).toBe("upstream_rejection");
+        expectEnded(result, change, "apply", [[reference, id, "upstream_rejection"]]);
         expect(JSON.stringify(result)).not.toContain(key);
       },
       { refuse: true },
