@@ -9,6 +9,7 @@ import {
   type ImportScanContext,
   importFileFields,
   recoverCandidateRow,
+  rowEpisodeIds,
   type UpstreamCandidate,
   type UpstreamMappingPatch,
 } from "./candidates.js";
@@ -97,7 +98,8 @@ export type ImportSubmission =
   | { readonly status: "absent"; readonly identity: string; readonly error: ToolError }
   | { readonly status: "unmapped"; readonly identity: string; readonly error: ToolError }
   /**
-   * One file would be imported somewhere other than it was approved for.
+   * One file would be imported somewhere other than it was approved for, or
+   * now names an episode the application does not identify.
    * Nothing is submitted, for the same reason a file that has gone stops the
    * whole submission.
    */
@@ -171,6 +173,20 @@ export async function submitManualImport(
       return { status: found.status, identity: file.identity, error: found.error };
     }
     const { context, row, path } = found.recovered;
+    // No episodes were selected for this file, so the row's own are what would
+    // be sent, and a row that leaves one unidentified does not say what they
+    // all are. A selected mapping is sent as it is, whatever this row says.
+    if (file.patch.episodeIds === undefined && rowEpisodeIds(application, row) === "unidentified") {
+      return {
+        status: "moved",
+        identity: file.identity,
+        error: createToolError({
+          code: "conflict",
+          message: `${application}: a file now names an episode this instance does not identify`,
+          application,
+        }),
+      };
+    }
     const entry = prepareFile(context, row, path, file.patch, file.identity);
     if (file.approved !== undefined && !targets(application, entry.entry, file.approved)) {
       return {

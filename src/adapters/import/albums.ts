@@ -215,7 +215,8 @@ export async function reprocessAlbumGroup(
     manualImportRoute,
   );
   // Each answered candidate row is read over the scan row it re-decides, so a
-  // field the answer does not state keeps what the scan reported.
+  // field the answer does not state, its rejections apart, keeps what the scan
+  // reported.
   const decided = answered.map((row) => {
     const scanned = members.find((member) => member.path === row.path);
     return isContextRow(row) || scanned === undefined ? row : decidedAlbumRow(scanned.row, row);
@@ -494,8 +495,9 @@ async function heldTracksChanged(
  * group that was selected; either refuses. Each member's file must still be
  * there, from the download it was inspected from. Each album's complete group
  * is then reprocessed with exactly the elements the command will carry; the
- * context rows of the answer are set aside, and any rejection, or any row whose
- * tracks or release differ from what is sent, refuses.
+ * context rows of the answer are set aside, and any rejection, any row that
+ * states no rejection list, or any row whose tracks or release differ from what
+ * is sent, refuses.
  */
 export async function validateAlbumImport(
   client: UpstreamClient,
@@ -698,7 +700,16 @@ export async function validateAlbumImport(
           "the application did not validate every file of this album; inspect it again",
         );
       }
-      if ((row.rejections ?? []).length > 0) {
+      // Lidarr 3.1.6.5079 writes the list on every row, empty where there is
+      // nothing to reject, so a row without one has not been accepted.
+      if (row.rejections === undefined || row.rejections === null) {
+        return refusal(
+          application,
+          "upstream_rejection",
+          "this application did not say whether it rejects a file of this album; inspect it again",
+        );
+      }
+      if (row.rejections.length > 0) {
         return refusal(
           application,
           "upstream_rejection",
