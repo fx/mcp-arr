@@ -145,6 +145,12 @@ describe("a command message that repeats a known literal", () => {
       "正在导入[redacted id]完成",
     ],
     [
+      "ending in an accent written apart",
+      ["Example Cine\u0301"],
+      "Importing Example Cine\u0301 now",
+      "Importing [redacted id] now",
+    ],
+    [
       "that is long enough only as reported",
       ["My  Show"],
       "Importing My  Show now",
@@ -170,6 +176,15 @@ describe("a command message that repeats a known literal", () => {
     ["a longer word with an accent", ["Example Ciné"], "Importing Example Cinéma now"],
     ["a longer word of another script", ["Пример Кино"], "Importing Пример Кинотеатр now"],
     ["a longer word past the basic plane", ["Example 𐐨"], "Importing Example 𐐨𐐩 now"],
+    ["a last letter accented apart", ["Example Cafe"], "Importing Example Cafe\u0301 now"],
+    [
+      "a longer word with an accent written apart",
+      ["Example Cine\u0301"],
+      "Importing Example Cine\u0301ma now",
+    ],
+    ["a word begun with an accent apart", ["cole Example"], "Importing E\u0301cole Example now"],
+    ["a word begun in titlecase", ["ungla Example"], "Importing \u01c5ungla Example now"],
+    ["a word ended in titlecase", ["Example D"], "Importing Example D\u01c5 now"],
     ["a longer number", ["Season 1"], "Importing Season 10 now"],
     ["a longer number in other digits", ["Season ١"], "Importing Season ١٠ now"],
     ["a literal padded to eight characters", [" exdl-20 "], "Importing exdl-20 now"],

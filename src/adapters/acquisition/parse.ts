@@ -248,14 +248,14 @@ const separator = /[\\/]/u;
  * Whether the text goes on with the same word or number across a cut, told from
  * the characters on either side of it.
  *
- * Only a letter with case, of any script, continues a word. A script without
- * case, such as Chinese or Japanese, writes its words without spaces between
- * them, so a value beside another of its letters may well stand by itself and
- * has to be hidden.
+ * Only a letter with case, of any script, or an accent written apart from its
+ * letter continues a word. A script without case, such as Chinese or Japanese,
+ * writes its words without spaces between them, so a value beside another of
+ * its letters may well stand by itself and has to be hidden.
  */
 function continues(before: string, after: string): boolean {
   return (
-    (/[\p{Lu}\p{Ll}]$/u.test(before) && /^[\p{Lu}\p{Ll}]/u.test(after)) ||
+    (/[\p{Cased}\p{M}]$/u.test(before) && /^[\p{Cased}\p{M}]/u.test(after)) ||
     (/\p{Nd}$/u.test(before) && /^\p{Nd}/u.test(after))
   );
 }
