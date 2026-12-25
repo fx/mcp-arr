@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { withheldTextMarker } from "../src/http/secrets.js";
 import { createWorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
@@ -10,6 +11,7 @@ import {
   allApplicationsEnvironment,
   createTestToolContext,
   jsonResponse,
+  testApiKeys,
 } from "./support/tool-context.js";
 
 /**
@@ -324,6 +326,37 @@ for (const application of ["sonarr", "radarr"] as const) {
           }
           expect(reprocessed).toEqual([]);
           expect(shown.join("\n")).not.toContain(original);
+        });
+      }
+    }
+
+    // Shortening or sanitizing first would leave part of the key to read.
+    const key = testApiKeys[application];
+    for (const [how, original, scannedFolder] of [
+      ["the shown length cuts through", `${"Example ".repeat(14)}${key}`, folderName],
+      ["the scan's folder name is part of", `Example ${key}`, key.slice(0, -4)],
+    ] as const) {
+      for (const [field, labels, reason] of [
+        ["quality", { ...ordinary, quality: original }, "this instance defines no quality named"],
+        [
+          "language",
+          { ...ordinary, languages: ["English", original] },
+          "this instance knows no language named",
+        ],
+      ] as const) {
+        it(`withholds an undefined ${field} quoting a configured key ${how}`, async () => {
+          row = { ...row, folderName: scannedFolder };
+          const candidate = await scanned(labels);
+          qualities = qualities.filter(({ quality }) => (quality as Row).name !== original);
+          languages = languages.filter(({ name }) => name !== original);
+          for (const refused of [await reprocess(candidate), await plan(candidate)]) {
+            expect(outcomeOf(refused)?.error?.message).toBe(
+              `${application}: ${reason} “${withheldTextMarker}”`,
+            );
+          }
+          for (const part of [key, key.slice(0, 7), key.slice(-4)]) {
+            expect(shown.join("\n")).not.toContain(part);
+          }
         });
       }
     }

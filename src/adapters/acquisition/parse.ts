@@ -232,7 +232,8 @@ export function scrubLabel(
 /**
  * {@link scrubLabel} for a label that is shown and nothing else — never
  * matched, translated, or sent back upstream — withheld whole where it quotes a
- * configured API key.
+ * configured API key. The key is looked for in the label as it was written:
+ * sanitizing or shortening it first could leave part of a key to read.
  */
 export function scrubShownLabel(
   value: string | null | undefined,

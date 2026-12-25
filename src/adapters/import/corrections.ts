@@ -66,7 +66,7 @@ export interface MappingCorrections {
   readonly releaseGroup?: string | undefined;
 }
 
-/** A name the application reported, and the sanitized form a refusal shows. */
+/** A name the application reported, and the sanitized or withheld form a refusal shows. */
 export interface RetainedName {
   readonly original: string;
   readonly shown: string;

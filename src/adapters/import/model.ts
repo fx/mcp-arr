@@ -53,7 +53,7 @@ export function isRetainedLabel(value: string): boolean {
   return value.length > 0;
 }
 
-/** What a refusal shows for a retained name that sanitizes to nothing. */
+/** What a refusal shows for a retained name with nothing left to show. */
 export const unshowableName = "[redacted]";
 
 /**
@@ -251,7 +251,11 @@ export interface SelectedMapping {
   readonly releaseGroup?: string | undefined;
 }
 
-/** The sanitized names of a {@link SelectedMapping}; no message quotes its release group. */
+/**
+ * The names of a {@link SelectedMapping} as a refusal shows them: sanitized, or
+ * withheld whole where they quote a configured API key. No message quotes its
+ * release group.
+ */
 export interface ShownNames {
   readonly quality?: string | undefined;
   /** One per selected language, in the same order. */

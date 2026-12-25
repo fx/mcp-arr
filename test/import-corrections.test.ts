@@ -1359,6 +1359,19 @@ describe("two candidates whose mapping text is shown alike", () => {
     };
   }
 
+  it("names a candidate whose names are withheld without a marker", () => {
+    const candidate = mapCandidate(
+      { application: "sonarr", sourceKind: "tracked_download", queueItemId: 502, mediaId: 12 },
+      sonarr.candidates[0] as Parameters<typeof mapCandidate>[1],
+      () => true,
+    );
+    expect(candidate?.context.shownNames).toEqual({
+      quality: "[redacted]",
+      languages: ["[redacted]"],
+    });
+    expect(candidate && mintCandidateReference(references, candidate)).toBeDefined();
+  });
+
   it("tells one language from two, whatever characters its name holds", () => {
     const named = (...names: string[]) => minted({ languages: names.map((name) => ({ name })) });
     expect(named("A\u0000string:B").fingerprint).not.toBe(named("A", "B").fingerprint);

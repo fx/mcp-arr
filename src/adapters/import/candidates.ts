@@ -667,7 +667,7 @@ export function mapCandidate(
   const retainedLabel = (value: unknown) => retained(verbatim(value), isRetainedLabel);
   const quality = retainedLabel(record.quality?.quality?.name);
   const languages = languageNames.map(retainedLabel).filter((name) => name !== undefined);
-  const shownName = (name: string) => scrubLabel(name, known) ?? unshowableName;
+  const shownName = (name: string) => scrubShownLabel(name, known, withhold) || unshowableName;
 
   return {
     application,
