@@ -72,7 +72,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - The default tool surface MUST NOT accept arbitrary filesystem paths.
 - Candidate results MUST include proposed media mapping, episode mapping where applicable, file size/fingerprint, quality, languages, release group/type, custom formats, indexer flags, and structured rejections.
 - Canonical server filesystem paths and raw download IDs MUST remain internal.
-- A rejection a scan or a reprocessing answer states MUST NOT show the scan's folder path, folder name, or download identifier, whole or in part, where the application repeats one as it reported it, a name with a space in it included. Values shorter than eight characters are not hidden by themselves. The rest of the sentence MUST stay readable.
+- A rejection a scan or a reprocessing answer states MUST NOT show the scan's folder path, folder name, or download identifier, whole or in part, where the application repeats one as it reported it, a name with a space in it included. Values shorter than eight characters are not hidden by themselves. A rejection that repeats none of them, and holds nothing the general rules hide, MUST be unchanged.
 
 #### Scenario: Scan a tracked download
 
