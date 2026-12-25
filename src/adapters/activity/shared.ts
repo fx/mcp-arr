@@ -385,14 +385,22 @@ export async function allCommandsEnded(
 
 const commandStatusSchema = commandSchema.pick({ status: true });
 
+/** The same labels, each read on its own: one that is malformed leaves the others readable. */
+const readableText = upstreamText.catch(undefined);
+const readableNameSchema = z.object({
+  name: readableText,
+  commandName: readableText,
+  body: z.object({ name: readableText }).nullish().catch(undefined),
+});
+
 /**
  * Whether a complete command list shows no unfinished command of this name.
  *
  * `CommandResourceMapper` in Sonarr 4.0.19.2979, Radarr 6.3.0.10514 and Lidarr
  * 3.1.6.5079 writes a name and a status for every command. So a command is
- * ruled out only by a terminal status, or by names that are all another
- * command's: one that says neither may be the one asked about. No other field
- * decides, so a malformed one does not matter.
+ * ruled out only by a terminal status, or by at least one readable name and
+ * none that is this one: a command that says neither may be the one asked
+ * about. No other field decides, so a malformed one does not matter.
  */
 export async function noUnfinishedCommand(
   client: UpstreamClient,
@@ -406,7 +414,7 @@ export async function noUnfinishedCommand(
     const { data: state } = commandStatusSchema.safeParse(command);
     const status = text(state?.status)?.toLowerCase();
     if (status !== undefined && terminal.has(status)) return true;
-    const { data: labels } = commandNameSchema.safeParse(command);
+    const { data: labels } = readableNameSchema.safeParse(command);
     const names = labels === undefined ? [] : reportedNames(labels);
     return names.length > 0 && !names.includes(name);
   });

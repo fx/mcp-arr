@@ -515,6 +515,10 @@ describe.each(applications)(
         "names two commands",
         { id: 2, name: "RssSync", commandName: "Manual Import", status: "queued" },
       ],
+      [
+        "is an import by the one name that can be read",
+        { id: 2, name: 42, commandName: "Manual Import", status: "started" },
+      ],
       ["is not a record", null],
     ])("sends no second import while a command %s", async (_case, command) => {
       expect(await retryWith([ended, command])).toBe(1);
@@ -543,6 +547,14 @@ describe.each(applications)(
       ["holds an ended command with no name", [{ id: 2, status: "completed" }]],
       ["holds another command still running", [{ id: 2, name: "RssSync", status: "started" }]],
       ["holds another command with no status", [{ id: 2, name: "RssSync" }]],
+      [
+        "holds another command still running, whose body cannot be read",
+        [{ id: 2, name: "RssSync", body: 42, status: "started" }],
+      ],
+      [
+        "holds another command still running, whose label is not text",
+        [{ id: 2, name: "RssSync", commandName: 42, status: "started" }],
+      ],
       ["holds a malformed field nothing depends on", [{ ...ended, started: 42, message: {} }]],
     ])("sends the import again when the list %s", async (_case, commands) => {
       expect(await retryWith(commands)).toBe(2);
