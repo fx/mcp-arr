@@ -6239,3 +6239,50 @@ describe("a tag edit over an artist's current tags", () => {
     expect(writesSince(before)).toEqual([]);
   });
 });
+
+/**
+ * Lidarr's library is asked for the record itself, so an id its lookup leaves
+ * unreadable decides nothing: neither that the record is held nor that it is not.
+ */
+describe("a Lidarr add over the id its lookup reports", () => {
+  /** Answers every lookup of one kind with a candidate, as recorded, carrying this id. */
+  async function answerId(kind: "artist" | "album", metadataId: string, id: unknown) {
+    const field = kind === "artist" ? "foreignArtistId" : "foreignAlbumId";
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", `${kind}/lookup`)))
+      .body as Record<string, unknown>[];
+    const row = recorded.find((record) => record[field] === metadataId);
+    lidarr.fail({
+      method: "GET",
+      route: `${kind}/lookup`,
+      status: 200,
+      body: [{ ...row, id }],
+    });
+  }
+
+  it.each([
+    ["artist", newArtist],
+    ["album", newAlbum],
+  ] as const)("asks the library whether it holds an %s", async (kind, metadataId) => {
+    for (const id of [null, -1, 0]) {
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
+      const args = await addArgs(metadataId, kind);
+      await answerId(kind, metadataId, id);
+
+      // The library's own answer, when it cannot be read, refuses the add.
+      lidarr.fail({ method: "GET", route: kind, status: 500, body: {}, times: 1 });
+      const unread = await change(args);
+      expect(unread.status, String(id)).toBe("error");
+      expect(writesSince(0), String(id)).toEqual([]);
+
+      const added = await change(args);
+      expect(added.status, String(id)).toBe("ok");
+      expect(sent("POST", kind), String(id)).toHaveLength(1);
+
+      const again = await change({ ...args, searchOnAdd: true });
+      expect(errorCode(again), String(id)).toBe("conflict");
+      expect(sent("POST", kind), String(id)).toHaveLength(1);
+    }
+  });
+});

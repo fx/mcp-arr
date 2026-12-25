@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { UpstreamBody, UpstreamClient } from "../../http/client.js";
+import { UpstreamError } from "../../http/errors.js";
 import {
   type ChildAddParent,
   kindFacts,
@@ -413,6 +414,16 @@ export async function readQualityProfiles(
  * the reference stands for. Its `id` is what makes duplicate detection possible
  * without a second pass over the whole library: the instance itself reports the
  * library record a candidate already is.
+ *
+ * An absent `id` says a candidate is in no library, and is the ordinary answer
+ * for a new title. Sonarr 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079
+ * declare `RestResource.Id` with `JsonIgnoreCondition.WhenWritingDefault`, so an
+ * id of zero is left out of the answer, and zero means the same. For a term
+ * naming an identifier, `SkyHookProxy` asks Sonarr's and Radarr's own library
+ * first (`FindByTvdbId`, `FindByTmdbId`), so a title they hold comes back with
+ * its id. A null or negative id is one none of them writes, and says nothing.
+ * Where the lookup is all that answers, it is refused; an application whose
+ * library is asked for the title itself is decided by that read instead.
  */
 export async function readLookupCandidate(
   client: UpstreamClient,
@@ -435,6 +446,12 @@ export async function readLookupCandidate(
   });
   if (match === undefined) {
     return undefined;
+  }
+  if (
+    (match.id === null || (match.id !== undefined && match.id < 0)) &&
+    mediaApplicationProfiles[application].findTitle === undefined
+  ) {
+    throw new UpstreamError("unexpected-response", { application, operation: route });
   }
   const existingId = count(match.id);
   const found = match[lookup.metadataIdField];

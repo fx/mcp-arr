@@ -2851,3 +2851,110 @@ describe("arr_library_change edit_media over a record's current tags", () => {
     },
   );
 });
+
+/**
+ * An add rests on the lookup alone to say whether Sonarr or Radarr already
+ * holds the title. The lookup answers with a plain list, never a page.
+ */
+describe("arr_library_change add_media over the id a lookup reports", () => {
+  const candidates = [
+    { application: "sonarr", route: "series/lookup", title: "Example New Series" },
+    { application: "radarr", route: "movie/lookup", title: "Example Unadded Movie" },
+  ] as const;
+
+  async function addArgs({ application, title }: (typeof candidates)[number]) {
+    const found = await lookupCandidate(application, title);
+    const [record] = application === "sonarr" ? await seriesRecords() : await movieRecords();
+    return {
+      intent: "add_media",
+      application,
+      lookup: found.reference,
+      rootFolder: requireReference(record?.rootFolder?.reference, "root folder"),
+      qualityProfile: requireReference(record?.qualityProfile?.reference, "quality profile"),
+      monitor: "all",
+      searchOnAdd: false,
+    };
+  }
+
+  /** Sets the id of the candidate titled `title`; the row beside it stays. */
+  function answerId({ application, route, title }: (typeof candidates)[number], id: unknown) {
+    const rows = instances.body(application, route) as Record<string, unknown>[];
+    instances.replace(
+      application,
+      route,
+      rows.map((row) => (row.title === title ? { ...row, id } : row)),
+    );
+  }
+
+  it.each(candidates)(
+    "refuses a $application add whose candidate's id is unreadable, planned or applied",
+    async (subject) => {
+      const args = await addArgs(subject);
+      const planned = await change({ ...args, mode: "plan" });
+      expect(planned.status).toBe("ok");
+
+      for (const id of [null, -1, "12"]) {
+        answerId(subject, id);
+        for (const attempt of [
+          { ...args, mode: "plan" },
+          { ...args, mode: "apply" },
+          { mode: "apply", plan: planReference(planned) },
+        ]) {
+          const result = await change(attempt);
+          expect(result.status, String(id)).toBe("error");
+          expect(errorCodes(result), String(id)).toContain("unexpected_response");
+        }
+      }
+      expect(writes(subject.application)).toEqual([]);
+    },
+  );
+
+  it.each(candidates)(
+    "adds a $application candidate whose id is absent or zero, whatever the row beside it says",
+    async (subject) => {
+      const { application, route, title } = subject;
+      for (const id of [undefined, 0]) {
+        instances = await createInstances();
+        context = createTestToolContext({
+          environment: allApplicationsEnvironment,
+          fetch: instances.fetch,
+          state,
+        });
+        const args = await addArgs(subject);
+        answerId(subject, id);
+        const rows = instances.body(application, route) as Record<string, unknown>[];
+        instances.replace(
+          application,
+          route,
+          rows.map((row) => (row.title === title ? row : { ...row, id: null })),
+        );
+
+        const result = await change({ ...args, mode: "apply" });
+
+        expect(result.status, String(id)).toBe("ok");
+        expect(writes(application).map((write) => [write.method, write.body?.title])).toEqual([
+          ["POST", title],
+        ]);
+      }
+    },
+  );
+
+  it.each(candidates)(
+    "adds nothing when $application's lookup fails, drops the candidate, or holds the title",
+    async (subject) => {
+      const { application, route } = subject;
+      const args = { ...(await addArgs(subject)), mode: "apply" };
+
+      answerId(subject, 77);
+      expect(errorCodes(await change(args))).toEqual(["conflict"]);
+
+      instances.failRoute(application, route, 500);
+      expect(errorCodes(await change(args))).toEqual(["unexpected_response"]);
+      instances.healRoute(application, route);
+
+      instances.replace(application, route, []);
+      expect(errorCodes(await change(args))).toEqual(["stale_reference"]);
+      expect(writes(application)).toEqual([]);
+    },
+  );
+});

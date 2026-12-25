@@ -1048,3 +1048,39 @@ describe("a music add over profiles it cannot read whole", () => {
     expect(writesSince(0)).toEqual([]);
   });
 });
+
+/**
+ * The library is asked for the artist or album itself, so the id the lookup
+ * reports is not what says it is absent, and an unreadable one refuses nothing.
+ */
+describe("a music add over the id its lookup reports", () => {
+  it.each([
+    ["artist", newArtist],
+    ["album", newAlbum],
+  ] as const)("asks the library whether it holds an %s", async (kind, id) => {
+    const field = kind === "artist" ? "foreignArtistId" : "foreignAlbumId";
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", `${kind}/lookup`)))
+      .body as Row[];
+    const row = recorded.find((record) => record[field] === id);
+    for (const unreadable of [null, -1]) {
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      state = createWorkflowState();
+      context = mediaContext();
+      lidarr.fail({
+        method: "GET",
+        route: `${kind}/lookup`,
+        status: 200,
+        body: [{ ...row, id: unreadable }],
+      });
+
+      lidarr.fail({ method: "GET", route: kind, status: 500, body: {}, times: 1 });
+      expect(codes(await add(kind, id))).toEqual(["unexpected_response"]);
+      expect(writesSince(0)).toEqual([]);
+
+      expect((await add(kind, id)).outcome).toBe("added");
+      expect((await add(kind, id)).outcome).toBe("already_in_library");
+      expect(sent("POST", kind)).toHaveLength(1);
+    }
+  });
+});

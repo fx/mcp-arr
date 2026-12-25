@@ -655,7 +655,7 @@ describe("media_add new-record settings", () => {
       ["radarr", "movie", newMovie, movieDefaults],
       ["sonarr", "series", newSeries, seriesDefaults],
     ] as const) {
-      const unadded = instances.catalog(application).find((record) => record.id === 0);
+      const unadded = instances.catalog(application).find((record) => record.id === undefined);
       if (unadded === undefined) {
         throw new Error(`the recorded ${application} lookup holds a title not in the library`);
       }
@@ -670,7 +670,7 @@ describe("media_add new-record settings", () => {
   });
 
   it("changes nothing the lookup proposed beyond folder, profile, monitoring, and search", async () => {
-    const unadded = instances.catalog("sonarr").find((record) => record.id === 0);
+    const unadded = instances.catalog("sonarr").find((record) => record.id === undefined);
     if (unadded === undefined) {
       throw new Error("the recorded series lookup holds a title not in the library");
     }
@@ -690,7 +690,9 @@ describe("media_add new-record settings", () => {
       Object.keys(sent)
         .filter((field) => !(field in proposal))
         .sort(),
-    ).toEqual(["addOptions", "qualityProfileId", "rootFolderPath"]);
+    ).toEqual(["addOptions", "id", "qualityProfileId", "rootFolderPath"]);
+    // The lookup leaves out the id of a title in no library; a create names it zero.
+    expect(sent.id).toBe(0);
   });
 });
 
@@ -1106,4 +1108,86 @@ describe("media_add over profiles and folders it cannot read whole", () => {
       expect(instances.writes()).toEqual([]);
     });
   });
+});
+
+/**
+ * Whether a title is already in the library is the lookup's to say, in a plain
+ * list and never a page. An id of zero is left out of an answer, so an absent
+ * one is the ordinary "no".
+ */
+describe("media_add over the id a lookup reports", () => {
+  const kinds = [
+    ["movie", "radarr", newMovie, movieDefaults],
+    ["series", "sonarr", newSeries, seriesDefaults],
+  ] as const;
+
+  function candidateOf(application: "radarr" | "sonarr", id: number): Record<string, unknown> {
+    const field = application === "radarr" ? "tmdbId" : "tvdbId";
+    const found = instances.catalog(application).find((record) => record[field] === id);
+    if (found === undefined) {
+      throw new Error(`No recorded ${application} candidate ${id}`);
+    }
+    return found;
+  }
+
+  it.each(kinds)("refuses a %s whose id is unreadable", async (kind, application, id, defaults) => {
+    for (const unreadable of [null, -1, "12", 1.5]) {
+      candidateOf(application, id).id = unreadable;
+      const { content } = await add({ kind, id }, defaults);
+      expect(
+        content.errors.map((error) => error.code),
+        String(unreadable),
+      ).toEqual(["unexpected_response"]);
+    }
+    expect(instances.writes()).toEqual([]);
+  });
+
+  it.each(kinds)(
+    "adds a %s whose id is absent or zero",
+    async (kind, application, id, defaults) => {
+      expect(candidateOf(application, id)).not.toHaveProperty("id");
+      for (const absent of [undefined, 0]) {
+        instances = await createMediaInstances();
+        candidateOf(application, id).id = absent;
+        const { content } = await add({ kind, id }, defaults);
+        expect(content.outcome, String(absent)).toBe("added");
+        expect(onlyCreate().id).toBe(0);
+      }
+    },
+  );
+
+  it.each(kinds)(
+    "adds no %s when the lookup fails or leaves the title out",
+    async (kind, application, id, defaults) => {
+      const route = application === "radarr" ? "movie/lookup" : "series/lookup";
+      instances.serve(application, route, []);
+      expect((await add({ kind, id }, defaults)).content.errors[0]?.code).toBe("not_found");
+      instances.failRoute(application, route, 500);
+      expect((await add({ kind, id }, defaults)).content.errors[0]?.code).toBe(
+        "unexpected_response",
+      );
+      expect(instances.writes()).toEqual([]);
+    },
+  );
+
+  it.each(kinds)(
+    "does not settle a lost create of a %s from an unreadable id",
+    async (kind, application, id, defaults) => {
+      const outcomes: (string | undefined)[] = [];
+      for (const unreadable of [undefined, null]) {
+        instances = await createMediaInstances();
+        // The create never took effect, its answer was lost, and the lookup
+        // read after it answers with this id.
+        instances.beforeCreate(() => {
+          candidateOf(application, id).id = unreadable;
+          throw new TypeError("fetch failed");
+        });
+        const { content } = await add({ kind, id }, defaults);
+        expect(content.outcome).toBeUndefined();
+        expect(creates()).toHaveLength(1);
+        outcomes.push(content.errors[0]?.code);
+      }
+      expect(outcomes).toEqual(["unavailable_application", "unavailable_application"]);
+    },
+  );
 });
