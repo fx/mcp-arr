@@ -97,6 +97,12 @@ describe("a command message that repeats a known literal", () => {
       "Refused [redacted id] today",
     ],
     [
+      "in the value after a repeated credential word",
+      ["exdl-204"],
+      "Refused password: password: a.exdl-204.b today",
+      "Refused [redacted id] today",
+    ],
+    [
       "in a longer identifier",
       ["exdl-204"],
       "Added aaaaaaaaaaaa-exdl-204-bbbbbbbbbbbbbb today",
@@ -250,6 +256,12 @@ describe("a command message that repeats a known literal", () => {
       expect(published(message, literals)).toBe(published(message));
     });
   }
+
+  it("hides the value after a repeated credential word where it repeats no literal", () => {
+    expect(published("Refused password: password: value today", [folder])).toBe(
+      "Refused [redacted] today",
+    );
+  });
 
   it("is still withheld whole where it quotes a configured key the literal is part of", () => {
     const key = "Example Series key";
