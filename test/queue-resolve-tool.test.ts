@@ -54,7 +54,14 @@ interface QueueRow extends Record<string, unknown> {
   status: string;
 }
 
+/** Where each application keeps one title's history, and the version its fixtures record. */
+const applicationFacts = {
+  sonarr: { appName: "Sonarr", version: "4.0.19.2979", historyRoute: "history/series" },
+  radarr: { appName: "Radarr", version: "6.3.0.10514", historyRoute: "history/movie" },
+} as const;
+
 interface Instance {
+  readonly application: keyof typeof applicationFacts;
   readonly fetch: (input: string, init: RequestInit) => Promise<Response>;
   readonly requests: { method: string; route: string; query: URLSearchParams }[];
   rows: QueueRow[];
@@ -86,17 +93,19 @@ interface Instance {
 }
 
 /**
- * A Sonarr whose queue this test can change.
+ * A Sonarr, or a Radarr, whose queue this test can change.
  *
  * The rows start as the recorded, version-labelled queue fixture, so what the
  * readers parse is a real payload rather than a hand-written one; only the
  * mutations below alter it. Writes are applied to its own copy, so a test can
  * assert both what was sent and what a later read would see.
  */
-async function createInstance(): Promise<Instance> {
-  const fixture = await activityFixture<{ records: QueueRow[] }>("sonarr", "queue");
+async function createInstance(application: Instance["application"] = "sonarr"): Promise<Instance> {
+  const { appName, version, historyRoute } = applicationFacts[application];
+  const fixture = await activityFixture<{ records: QueueRow[] }>(application, "queue");
   const written = () => instance.requests.some((request) => request.method !== "GET");
   const instance: Instance = {
+    application,
     requests: [],
     rows: fixture.records.map((record) => ({
       ...record,
@@ -112,7 +121,7 @@ async function createInstance(): Promise<Instance> {
     loseFor: new Set<number>(),
     acceptFor: new Set<number>(),
     refuseFor: new Set<number>(),
-    version: "4.0.19.2979",
+    version,
     unreachable: false,
     fetch: async (input, init) => {
       const url = new URL(input);
@@ -125,7 +134,7 @@ async function createInstance(): Promise<Instance> {
       if (instance.unreachable) {
         throw new Error("connection refused");
       }
-      if ((init.headers as Record<string, string>)["X-Api-Key"] !== testApiKeys.sonarr) {
+      if ((init.headers as Record<string, string>)["X-Api-Key"] !== testApiKeys[application]) {
         return jsonResponse({ message: "unauthorized" }, 401);
       }
 
@@ -155,7 +164,7 @@ async function createInstance(): Promise<Instance> {
 
       switch (route) {
         case "system/status":
-          return jsonResponse({ appName: "Sonarr", version: instance.version });
+          return jsonResponse({ appName, version: instance.version });
         case "queue":
           return jsonResponse({
             page: 1,
@@ -175,7 +184,7 @@ async function createInstance(): Promise<Instance> {
             totalRecords: instance.blocklist.length,
             records: instance.blocklist,
           });
-        case "history/series":
+        case historyRoute:
           if (instance.historyFails === (written() ? "after_write" : "before_write")) {
             return jsonResponse({ message: "busy" }, 500);
           }
@@ -194,8 +203,8 @@ let instance: Instance;
 let state: WorkflowState;
 let context: ToolContext;
 
-beforeEach(async () => {
-  instance = await createInstance();
+async function start(application?: Instance["application"]): Promise<void> {
+  instance = await createInstance(application);
   state = createWorkflowState();
   context = createTestToolContext({
     environment: { ...allApplicationsEnvironment },
@@ -203,7 +212,9 @@ beforeEach(async () => {
     state,
     operations,
   });
-});
+}
+
+beforeEach(() => start());
 
 async function run(definition: ToolDefinition, args: unknown): Promise<ToolResult<unknown>> {
   const parsed = definition.inputSchema.safeParse(args);
@@ -220,7 +231,7 @@ async function queueReferences(): Promise<readonly string[]> {
   const result = await run(queryTool, {
     view: "queue",
     detail: "summary",
-    applications: ["sonarr"],
+    applications: [instance.application],
   });
   const outcome = result.applications[0];
   if (outcome?.status !== "ok" || outcome.data === undefined) {
@@ -822,6 +833,58 @@ describe("a lost answer whose row is still queued in another state", () => {
       ["on both sides", [unrelated], [own, unrelated]],
     ])("settles from a new event, %s", async (_when, before, after) => {
       await expect(settle(ignore, before, after)).resolves.toBe("succeeded");
+    });
+  });
+
+  describe.each([
+    ["sonarr", 501, { seriesId: "12" }],
+    ["radarr", 601, { movieId: "8" }],
+  ] as const)("over the recorded history of %s", (application, rowId, query) => {
+    const { historyRoute } = applicationFacts[application];
+
+    it.each([
+      ["settles from a new event", [], [{ id: 9999 }], "succeeded"],
+      ["stays unknown with an old event only", [{ id: 9999 }], [{ id: 9999 }], "outcome_unknown"],
+      [
+        "stays unknown with a new event of another download only",
+        [],
+        [{ id: 9999, downloadId: "another-download" }],
+        "outcome_unknown",
+      ],
+    ])("%s", async (_case, before, after, expected) => {
+      await start(application);
+      const recorded = await activityFixture<Record<string, unknown>[]>(application, historyRoute);
+      const withEvents = (events: readonly Record<string, unknown>[]) => [
+        ...events.map((fields) => ({
+          ...recorded[0],
+          eventType: "downloadIgnored",
+          downloadId: canary,
+          ...fields,
+        })),
+        ...recorded,
+      ];
+      const reference = await referenceFor(rowId);
+      instance.history = withEvents(before);
+      instance.deleteBehavior = "lose";
+      instance.onLoss = () => {
+        const row = instance.rows.find((candidate) => candidate.id === rowId) as QueueRow;
+        row.trackedDownloadState = "importing";
+        instance.history = withEvents(after);
+      };
+
+      const result = await run(resolveTool, { ...ignore, mode: "apply", items: [reference] });
+
+      expect(result.mutation?.receipt?.state).toBe(expected);
+      expect(outcomeOf(result).items?.[0]?.status).toBe(expected === "succeeded" ? "ok" : "error");
+      // Read once before the write and once after it.
+      expect(
+        instance.requests
+          .filter((request) => request.route.startsWith("history"))
+          .map((request) => [request.route, Object.fromEntries(request.query)]),
+      ).toEqual([
+        [historyRoute, query],
+        [historyRoute, query],
+      ]);
     });
   });
 
