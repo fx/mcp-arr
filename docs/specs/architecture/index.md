@@ -96,7 +96,7 @@ The feature contracts are split across:
 - A result MUST NOT be refused because a value the answer does not depend on arrived in a shape this server does not model; the unusable value MUST be omitted and the rest of the result returned.
 - An upstream payload MUST NOT be required to carry a member the result does not read.
 - A read of an application that decides a write MUST distinguish "no" from "not known". A missing or null field, a row left out of the answer, a failed read, and whatever a page cut at the server's scan bound leaves out are not known, and the write MUST then be refused with nothing sent for it. An unusable value the decision does not depend on MUST NOT refuse the write; how a result reports it stays with the rules above.
-- Absence, null, or zero is a "no" only where the application's contract makes it the answer for that field or row, as a Sonarr or Radarr lookup result without a library id says the title is not in the library; a Lidarr one does not, because Lidarr can leave a held record unmarked. The code or its test MUST show that contract, by a recorded fixture or the application's source.
+- Absence, null, or zero is a "no" only where the application's contract makes it the answer for that field or row, as an `id` of `0` on a Sonarr or Radarr lookup result says the title is not in the library, where a missing `id` does not. The code or its test MUST show that contract, by a recorded fixture or the application's source.
 - The outcome of a write whose answer was lost MUST stay unknown, as `outcome_unknown` where an apply record carries it, until a read settles it; a read that is itself not known settles nothing.
 
 #### Scenario: An advisory field changes shape
