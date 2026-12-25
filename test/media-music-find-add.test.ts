@@ -1110,15 +1110,32 @@ describe("a music add over the id its lookup reports", () => {
   });
 });
 
+/** Every shape of an id that names no record; `undefined` is one left out. */
+const unusableIds = [
+  ["zero", 0],
+  ["negative", -1],
+  ["missing", undefined],
+  ["null", null],
+  ["text", "7"],
+  ["fractional", 1.5],
+] as const;
+
 /** Lidarr gives every record it holds a positive id, so any other names no record. */
 describe("a music add over a library record whose id is unusable", () => {
-  it.each([0, -1])("monitors no album the library answers under id %i", async (unusable) => {
-    lidarr.patchAlbum(heldAlbumId, { monitored: false, id: unusable });
-    expect(codes(await add("album", heldAlbum))).toEqual(["unexpected_response"]);
-    expect(writesSince(0)).toEqual([]);
-  });
+  it.each(unusableIds)(
+    "monitors no album the library answers under a %s id",
+    async (_, unusable) => {
+      // Only the library's own answer: the lookup still marks the album held.
+      lidarr.patchAlbum(heldAlbumId, { monitored: false });
+      const album = lidarr.albums().find((record) => record.id === heldAlbumId);
+      lidarr.answerRead("album", () => [{ ...album, id: unusable }]);
+      expect(codes(await add("album", heldAlbum))).toEqual(["unexpected_response"]);
+      expect(lidarr.requests.at(-1)?.route).toBe("album");
+      expect(writesSince(0)).toEqual([]);
+    },
+  );
 
-  it.each([0, -1])("searches for no album read back under id %i", async (unusable) => {
+  it.each(unusableIds)("searches for no album read back under a %s id", async (_, unusable) => {
     lidarr.patchAlbum(heldAlbumId, { monitored: false });
     lidarr.onRequest(({ method }) => {
       if (method !== "PUT") return;
@@ -1131,12 +1148,11 @@ describe("a music add over a library record whose id is unusable", () => {
     expect(writesSince(0).map(({ route }) => route)).toEqual(["album/monitor"]);
   });
 
-  it.each([0, -1])("does not settle a lost album create on id %i", async (unusable) => {
-    const lose = (id?: number) =>
+  it.each(unusableIds)("does not settle a lost album create on a %s id", async (_, unusable) => {
+    const lose = (id: unknown) =>
       lidarr.onRequest(({ method, body }) => {
         if (method !== "POST") return;
         lidarr.loseWriteAnswers(true);
-        if (id === undefined) return;
         const { artist } = body as Row;
         lidarr.answerRead("album", () => [
           { ...(body as Row), id, artistId: heldArtistId, artist },
@@ -1157,25 +1173,29 @@ describe("a music add over a library record whose id is unusable", () => {
     expect((await add("album", newAlbum)).outcome).toBe("added");
   });
 
-  it.each([0, -1])("adds nothing where the library answers the artist under id %i", async (id) => {
-    await twoAlbumsOfOneNewArtist();
-    expect((await add("album", newAlbum)).outcome).toBe("added");
-    const artist = heldBy(newAlbumArtist);
-    lidarr.settle(Number(artist.id));
-    artist.id = id;
-    const before = lidarr.requests.length;
-    for (const [kind, title] of [
-      ["album", otherNewAlbum],
-      ["artist", newAlbumArtist],
-    ] as const) {
-      if (kind === "artist") {
-        const { id: _id, ...unmarked } = artist;
-        lidarr.fail({ method: "GET", route: "artist/lookup", status: 200, body: [unmarked] });
+  it.each(unusableIds)(
+    "adds nothing where the library answers the artist under a %s id",
+    async (_, id) => {
+      await twoAlbumsOfOneNewArtist();
+      expect((await add("album", newAlbum)).outcome).toBe("added");
+      const artist = heldBy(newAlbumArtist);
+      lidarr.settle(Number(artist.id));
+      lidarr.answerRead("artist", () => [{ ...artist, id }]);
+      const before = lidarr.requests.length;
+      for (const [kind, title] of [
+        ["album", otherNewAlbum],
+        ["artist", newAlbumArtist],
+      ] as const) {
+        if (kind === "artist") {
+          const { id: _id, ...unmarked } = artist;
+          lidarr.fail({ method: "GET", route: "artist/lookup", status: 200, body: [unmarked] });
+        }
+        const result = await add(kind, title);
+        expect(result.outcome, kind).toBeUndefined();
+        expect(codes(result), kind).toEqual(["unexpected_response"]);
+        expect(lidarr.requests.at(-1)?.route, kind).toBe("artist");
       }
-      const result = await add(kind, title);
-      expect(result.outcome, kind).toBeUndefined();
-      expect(codes(result), kind).toEqual(["unexpected_response"]);
-    }
-    expect(writesSince(before)).toEqual([]);
-  });
+      expect(writesSince(before)).toEqual([]);
+    },
+  );
 });
