@@ -119,9 +119,9 @@ function changeOf({ operation, application }: ServedPair, id: number): ActivityC
 const viewOf = (change: ActivityChange) =>
   change.intent === "mark_history_failed" ? "history" : "blocklist";
 
-/** The one request a change sends, as its method and record route. */
+/** The one request a change sends whole: its method, route with any query, and body. */
 const writeOf = ({ intent, id }: Pick<ActivityChange, "intent" | "id">) =>
-  intent === "mark_history_failed" ? `POST history/failed/${id}` : `DELETE blocklist/${id}`;
+  intent === "mark_history_failed" ? `POST history/failed/${id} {}` : `DELETE blocklist/${id}`;
 
 /** The recorded release each record names, whose ids no two of them share. */
 const titles: Readonly<Record<number, string>> = {
@@ -313,7 +313,7 @@ interface CaseContext {
   readonly reference: string;
   /** The writes of this intent the stand-in performed. */
   written(): readonly number[];
-  /** Every write sent, accepted or not, as its method and record route. */
+  /** Every write sent, accepted or not, in the form of {@link writeOf}. */
   readonly attempts: readonly string[];
   /** Drops the grab from every later read of Lidarr's history. */
   lose(): void;
@@ -373,7 +373,9 @@ async function withChange(
       environment: instanceEnvironment([instance]),
       fetch: async (input, init) => {
         if (init.method !== "GET") {
-          attempts.push(`${init.method} ${new URL(input).pathname.replace(prefix, "")}`);
+          const { pathname, search } = new URL(input);
+          const body = init.body === undefined ? "" : ` ${String(init.body)}`;
+          attempts.push(`${init.method} ${pathname.replace(prefix, "")}${search}${body}`);
         }
         if (quoteKey && init.method !== "GET") {
           return jsonResponse({ message: `refused for ${configuredKey}` }, 400);
