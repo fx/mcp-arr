@@ -73,7 +73,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_library_change` MUST support setting monitoring for Sonarr series, seasons, or episodes, for Radarr movies or collections, and for Lidarr artists or albums.
 - Profile, root-folder, tag, series-type, minimum-availability, and other application-specific changes MUST be represented by typed fields.
 - Bulk changes MUST report an outcome for each selected item and MUST NOT claim transactional behavior.
-- When a library change of any intent had no effect, its receipt MUST settle as `failed`, so that an identical retry is sent. A change had no effect when the application accepted none of its writes, at least one selected item failed, and no write's outcome is unknown; an item that already matched the requested state sends no write. A write whose outcome is unknown, such as one whose answer was lost, MUST leave the whole change's outcome unknown; otherwise a change with at least one accepted write MUST settle as succeeded with each item's own outcome. Repeating either MUST send nothing.
+- When a library change of any intent had no effect, its receipt MUST settle as `failed`. A `failed` receipt MUST NOT answer a retry: an identical retry MUST be validated against current state like any other apply, and its writes sent where it passes, so a retried plan whose state has moved is refused as `stale_plan` with nothing sent. A change had no effect when the application accepted none of its writes, at least one selected item failed, and no write's outcome is unknown; an item that already matched the requested state sends no write. A write whose outcome is unknown, such as one whose answer was lost, MUST leave the whole change's outcome unknown; otherwise a change with at least one accepted write MUST settle as succeeded with each item's own outcome. Repeating either MUST send nothing.
 
 #### Scenario: Partial bulk monitoring update
 
@@ -84,7 +84,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 #### Scenario: Retry a change the application refused
 
 - **GIVEN** the application refused every write of a monitoring change, and its receipt settled as `failed`
-- **WHEN** the caller applies the same change again
+- **WHEN** the caller applies the same change again and it passes validation against current state
 - **THEN** the writes are sent again rather than answered from the receipt
 
 ### Deletion Effects
@@ -178,4 +178,4 @@ None.
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-12-18 | Lidarr library views, lookup by name and MusicBrainz id, bounded album and track reads, string metadata ids, and track-file metadata added | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
 | 2026-12-18 | Lidarr artist and album adds with a metadata profile, the album-stays-monitored rule, album adds under an existing artist that leave it unchanged, writes refused until an added artist's post-add actions have run, artist and album monitoring, album-refresh and queued-move disclosures, per-artist serialization including renames and track-file deletions, and single-album track-file deletion with exact path checks and per-file refusal reporting added | [0040-lidarr-library-mutations](../../changes/0040-lidarr-library-mutations.md) |
-| 2026-12-25 | A library change of any intent that had no effect settles its receipt as `failed`, so an identical retry is sent, as file deletions already did | [Tasks](../../tasks.md) |
+| 2026-12-25 | A library change of any intent that had no effect settles its receipt as `failed`, so an identical retry is validated and sent again rather than answered from the receipt, as file deletions already did | [Tasks](../../tasks.md) |
