@@ -341,9 +341,11 @@ for (const application of ["sonarr", "radarr"] as const) {
 
     // Shortening or sanitizing first would leave part of the key to read.
     const key = testApiKeys[application];
+    // Long enough that a random reference cannot spell it by coincidence.
+    const keyTail = key.slice(-8);
     for (const [how, original, scannedFolder] of [
       ["the shown length cuts through", `${"Example ".repeat(14)}${key}`, folderName],
-      ["the scan's folder name is part of", `Example ${key}`, key.slice(0, -4)],
+      ["the scan's folder name is part of", `Example ${key}`, key.slice(0, -keyTail.length)],
     ] as const) {
       for (const [field, labels, reason] of [
         ["quality", { ...ordinary, quality: original }, "this instance defines no quality named"],
@@ -363,7 +365,7 @@ for (const application of ["sonarr", "radarr"] as const) {
               `${application}: ${reason} “${withheldTextMarker}”`,
             );
           }
-          for (const part of [key, key.slice(0, 7), key.slice(-4)]) {
+          for (const part of [key, key.slice(0, 7), keyTail]) {
             expect(shown.join("\n")).not.toContain(part);
           }
         });
