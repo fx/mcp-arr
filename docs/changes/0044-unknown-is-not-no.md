@@ -25,7 +25,7 @@ This change MUST satisfy the project's standing testing rules (see [Architecture
 
 Skipping or weakening any of these rules to land the PR MUST be treated as a bug in the PR, not in the rule.
 
-This change adds no behavior, so it adds no test. The Testing Contract now lists the cases a read that decides a write needs tested.
+This change adds no behavior, so it adds no test. The Testing Contract now lists the cases to test for a read that decides a write or settles a lost one.
 
 ### Functional requirements
 

@@ -95,8 +95,8 @@ The feature contracts are split across:
 - The accepted timeout range MUST be bounded so that the configured delay is one a single `setTimeout` can honor without being clamped.
 - A result MUST NOT be refused because a value the answer does not depend on arrived in a shape this server does not model; the unusable value MUST be omitted and the rest of the result returned.
 - An upstream payload MUST NOT be required to carry a member the result does not read.
-- A read of an application that decides a write MUST distinguish "no" from "not known". A missing or null field, a row left out of the answer, a failed read, and whatever a page cut at the server's scan bound leaves out are not known, and the write MUST then be refused with nothing sent for it. A value the decision does not depend on is still omitted under the rules above, never a reason to refuse the write.
-- Absence, null, or zero is a "no" only where the application's contract makes it the answer for that field or row, as a lookup result without a library id says the title is not in the library. The code or its test MUST show that contract, by a recorded fixture or the application's source.
+- A read of an application that decides a write MUST distinguish "no" from "not known". A missing or null field, a row left out of the answer, a failed read, and whatever a page cut at the server's scan bound leaves out are not known, and the write MUST then be refused with nothing sent for it. An unusable value the decision does not depend on MUST NOT refuse the write; how a result reports it stays with the rules above.
+- Absence, null, or zero is a "no" only where the application's contract makes it the answer for that field or row, as a Sonarr or Radarr lookup result without a library id says the title is not in the library; a Lidarr one does not, because Lidarr can leave a held record unmarked. The code or its test MUST show that contract, by a recorded fixture or the application's source.
 - The outcome of a write whose answer was lost MUST stay unknown, as `outcome_unknown` where an apply record carries it, until a read settles it; a read that is itself not known settles nothing.
 
 #### Scenario: An advisory field changes shape
@@ -195,7 +195,7 @@ The applications that own a media library — Sonarr, Radarr, and Lidarr — dif
 - The HTTP transport MUST have protocol-level integration tests against a real listener for authentication, origin validation, statelessness, and the absence of every credential from responses and diagnostics.
 - `arr` toolset mutations MUST have tests for direct apply, planned apply, stale plans, retries, partial failure, and redaction.
 - `media` toolset mutations MUST have tests for repeated and concurrent calls, partial failure, and redaction.
-- Each read that decides a write MUST have a test for every one of these cases it can meet: field missing, field null, row missing, read failed, and page cut at the scan bound.
+- Each read that decides a write, or settles one whose answer was lost, MUST have a test for every one of these cases it can meet: field missing, field null, row missing, read failed, and page cut at the scan bound. A case the application's contract makes a "no" MUST be tested as that "no".
 - The full build, type check, lint, and test suite MUST run in CI and failures MUST block merge.
 - Committed tests MUST NOT be focused, skipped, or dependent on live personal *arr instances.
 - A recorded upstream fixture MUST correspond to a response the application it names genuinely produces at the version and route it names, and MUST NOT be authored from documentation or inferred from another application's shape.
