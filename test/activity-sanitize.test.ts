@@ -20,6 +20,7 @@ import {
   outcomesOf,
   payloadOutcomes,
 } from "./support/projection.js";
+import { fastest } from "./support/timing.js";
 import { createTestToolContext } from "./support/tool-context.js";
 
 /**
@@ -254,6 +255,37 @@ describe("upstream text sanitization", () => {
     expect(safeTaxonomyLabel("Genre TV/HD")).toBe("Genre [redacted path]");
     expect(safeTaxonomyLabel("TV/HD TV/SD")).toBe("[redacted path] [redacted path]");
   });
+
+  it("takes a whole run around a separator, wherever in it the separator is", () => {
+    const path = "[redacted path]";
+    for (const [value, expected] of [
+      ["a/b", path],
+      ["a/ b", `${path} b`],
+      ["a.b\\c/d..e f", `${path} f`],
+      ["a\\", path],
+      ["\\a", path],
+      ["a \\ b / c", "a \\ b / c"],
+      ['"a/b"c/d\'e', `"${path}"${path}'e`],
+      ["'a/'/'b", `'${path}'/'b`],
+      ["a b.c d/e f.g", `a b.c ${path} f.g`],
+    ] as const) {
+      expect(safeText(value), value).toBe(expected);
+    }
+  });
+
+  it("reads a long run without a separator once", () => {
+    // Against the same length in short runs, timed in turn and the fastest of
+    // several runs of each. Looking for a separator again from each character of
+    // the run takes hundreds of times as long, where reading it once takes about
+    // as long: the limit sits far from both, so a busy machine does not decide it.
+    const run = ".".repeat(20_000);
+    const words = "... ".repeat(5_000);
+    const [long, short] = fastest(
+      () => safeText(run),
+      () => safeText(words),
+    );
+    expect(long).toBeLessThan(20 * short);
+  }, 60_000);
 
   it("deletes hidden characters and collapses real whitespace to a space", () => {
     // A control or format character is removed outright; a tab and a line break

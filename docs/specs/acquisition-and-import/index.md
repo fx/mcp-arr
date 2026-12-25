@@ -73,6 +73,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Candidate results MUST include proposed media mapping, episode mapping where applicable, file size/fingerprint, quality, languages, release group/type, custom formats, indexer flags, and structured rejections.
 - Canonical server filesystem paths and raw download IDs MUST remain internal.
 - Where a rejection from a scan or a reprocessing answer repeats the scan's folder path, folder name, or download identifier as the application reported it, a value of at least eight characters, not counting spaces around it, MUST be hidden whole, a name with a space in it included, also where a general rule takes only part of it. Occurrences of one value that overlap each other are taken from the left.
+- A rejection or a label a scan reports MUST be shortened to its length limit only after every value to be hidden in it has been hidden, so an identifier that crosses the limit MUST be hidden whole.
 
 #### Scenario: Scan a tracked download
 
@@ -206,3 +207,4 @@ None.
 | 2026-12-25 | The folder path, folder name, and download identifier of an import's scan hidden in the application's messages about its command, in the import's answer and in later job reads | [Tasks](../../tasks.md) |
 | 2026-12-25 | An import refused when a row does not state its rejections or identify an episode it names, or when its destination's mount states no free space | [Tasks](../../tasks.md) |
 | 2026-12-25 | The folder path, folder name, and download identifier of a scan hidden whole in its rejections, a name with a space in it included | [Tasks](../../tasks.md) |
+| 2026-12-25 | An identifier that crosses the length limit of a scan's rejection or label hidden whole | [Tasks](../../tasks.md) |

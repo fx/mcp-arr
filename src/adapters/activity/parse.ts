@@ -97,8 +97,12 @@ const redactions: ReadonlyArray<readonly [RegExp, string]> = [
  * survives. {@link safeTaxonomyLabel} is the single exception, and it is asked
  * for by name by the two fields whose values carry a separator by construction.
  * See {@link namesTaxonomy}.
+ *
+ * A match always covers a whole run, so it is looked for only where a run
+ * begins: trying again from inside a run without a separator finds nothing, and
+ * would make a long one cost the square of its length.
  */
-const residualSeparator = /[^\s"']*[\\/][^\s"']+|[^\s"']+[\\/][^\s"']*/gu;
+const residualSeparator = /(?<![^\s"'])(?:[^\s"']*[\\/][^\s"']+|[^\s"']+[\\/][^\s"']*)/gu;
 
 /**
  * What a matched token becomes.
