@@ -6332,26 +6332,41 @@ describe("a Lidarr add over the id its lookup reports", () => {
     expect(writesSince(0)).toEqual([]);
   });
 
-  it.each(kinds)("asks the library whether it holds an %s", async (kind, metadataId) => {
-    // Alone, or in rows of one record that disagree: unobserved states.
+  it.each(kinds)("adds no %s its lookup answers in several rows", async (kind, metadataId) => {
+    // Lidarr answers an identifier with one record or none.
+    const args = await addArgs(metadataId, kind);
     for (const ids of [
-      [undefined],
-      [null],
-      [-1],
-      [0],
-      [77, null],
-      [null, 77],
-      [77, 78],
-      [78, 77],
-      [77, undefined],
+      [undefined, undefined],
       [undefined, 77],
+      [77, 77],
+      [77, 78],
     ]) {
-      const label = JSON.stringify(ids);
+      await answerIds(kind, metadataId, ids);
+      expect(errorCode(await change(args)), JSON.stringify(ids)).toBe("unexpected_response");
+    }
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it("adds no album whose rows name different artists", async () => {
+    const args = await addArgs(newAlbum, "album");
+    const row = (await recordedAlbumCandidates()).find(
+      (record) => record.foreignAlbumId === newAlbum,
+    );
+    const artist = { ...(row?.artist as object), foreignArtistId: newArtist };
+    const body = [row, { ...row, artist }];
+    lidarr.fail({ method: "GET", route: "album/lookup", status: 200, body });
+    expect(errorCode(await change(args))).toBe("unexpected_response");
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it.each(kinds)("asks the library whether it holds an %s", async (kind, metadataId) => {
+    for (const id of [undefined, null, -1, 0]) {
+      const label = String(id);
       await lidarr.close();
       lidarr = await startLidarrInstance();
       context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
       const args = await addArgs(metadataId, kind);
-      await answerIds(kind, metadataId, ids);
+      await answerIds(kind, metadataId, [id]);
 
       // The library's own answer, when it cannot be read, refuses the add.
       lidarr.fail({ method: "GET", route: kind, status: 500, body: {}, times: 1 });

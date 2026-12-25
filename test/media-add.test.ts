@@ -1282,7 +1282,7 @@ describe("media_add over the id a lookup reports", () => {
   });
 
   it.each(kinds)(
-    "reads every row a lookup answers for one %s, not the first alone",
+    "refuses a lookup that answers several rows for one %s",
     async (kind, application, id, defaults) => {
       const route = application === "radarr" ? "movie/lookup" : "series/lookup";
       const row = candidateOf(application, id);
@@ -1292,14 +1292,13 @@ describe("media_add over the id a lookup reports", () => {
           route,
           ids.map((held) => ({ ...row, id: held })),
         );
+      // The application answers an identifier with one title or none.
       for (const ids of [
-        [undefined, null],
-        [0, -1],
+        [undefined, undefined],
         [undefined, 77],
         [77, undefined],
-        [77, null],
+        [77, 77],
         [77, 78],
-        [-1, -1],
       ]) {
         answer(ids);
         const { content } = await add({ kind, id }, defaults);
@@ -1308,13 +1307,7 @@ describe("media_add over the id a lookup reports", () => {
           JSON.stringify(ids),
         ).toEqual(["unexpected_response"]);
       }
-      answer([77, 77]);
-      expect((await add({ kind, id }, defaults)).content.outcome).toBe("already_in_library");
       expect(instances.writes()).toEqual([]);
-
-      answer([undefined, 0]);
-      expect((await add({ kind, id }, defaults)).content.outcome).toBe("added");
-      expect(creates()).toHaveLength(1);
     },
   );
 
@@ -1359,10 +1352,18 @@ describe("media_add over the id a lookup reports", () => {
             },
           ]),
         ),
-        "rows that disagree": () => {
-          const row = candidateOf(application, id);
-          instances.serve(application, route, [{ ...row, id: 77 }, row]);
-        },
+        ...Object.fromEntries(
+          [undefined, 77].map((other) => [
+            `rows of 77 and ${other}`,
+            () => {
+              const row = candidateOf(application, id);
+              instances.serve(application, route, [
+                { ...row, id: 77 },
+                { ...row, id: other },
+              ]);
+            },
+          ]),
+        ),
         "a failed read": () => instances.failRoute(application, route, 500),
         "the title left out": () => instances.serve(application, route, []),
       };

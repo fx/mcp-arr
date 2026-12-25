@@ -2911,7 +2911,7 @@ describe("arr_library_change add_media over the id a lookup reports", () => {
   );
 
   it.each(candidates)(
-    "refuses a $application add when the rows of its candidate disagree about the id",
+    "refuses a $application add when several rows answer for its candidate",
     async (subject) => {
       const { application, route, title } = subject;
       const args = { ...(await addArgs(subject)), mode: "apply" };
@@ -2924,9 +2924,11 @@ describe("arr_library_change add_media over the id a lookup reports", () => {
           route,
           ids.map((id) => ({ ...row, id })),
         );
+      // The application answers an identifier with one title or none.
       for (const ids of [
-        [undefined, null],
+        [undefined, undefined],
         [undefined, 77],
+        [77, 77],
         [77, 78],
       ]) {
         answer(ids);
@@ -2934,13 +2936,7 @@ describe("arr_library_change add_media over the id a lookup reports", () => {
           "unexpected_response",
         ]);
       }
-      answer([77, 77]);
-      expect(errorCodes(await change(args))).toEqual(["conflict"]);
       expect(writes(application)).toEqual([]);
-
-      answer([undefined, 0]);
-      expect((await change(args)).status).toBe("ok");
-      expect(writes(application)).toHaveLength(1);
     },
   );
 

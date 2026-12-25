@@ -24,7 +24,6 @@ import {
   mediaRecordKinds,
 } from "./model.js";
 import {
-  count,
   optionalUpstreamId,
   parseUpstream,
   text,
@@ -421,13 +420,12 @@ export async function readQualityProfiles(
  * for a new title. Sonarr 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079
  * declare `RestResource.Id` with `JsonIgnoreCondition.WhenWritingDefault`, so an
  * id of zero is left out of the answer, and zero means the same. For a term
- * naming an identifier, `SkyHookProxy` asks Sonarr's and Radarr's own library
- * first (`FindByTvdbId`, `FindByTmdbId`), so a title they hold comes back with
- * its id. A null or negative id is one none of them writes, and says nothing,
- * and neither do several rows of one title that disagree about it. Where the
- * lookup is all that answers, either is refused. An application whose library
- * is asked for the title itself reports no `existingId` for either: that read
- * decides before a create, and a lost create stays unknown.
+ * naming an identifier, `SkyHookProxy` answers one title or none, so several
+ * rows of it are refused. It asks Sonarr's and Radarr's own library first
+ * (`FindByTvdbId`, `FindByTmdbId`), so a title they hold comes back with its
+ * id. A null or negative id is one none of them writes, and says nothing: it is
+ * refused where the lookup is all that answers, and is no `existingId` where
+ * the library is asked for the title itself.
  */
 export async function readLookupCandidate(
   client: UpstreamClient,
@@ -452,18 +450,18 @@ export async function readLookupCandidate(
   if (match === undefined) {
     return undefined;
   }
-  const held = match.id ?? 0;
-  const unknown = held < 0 || matches.some(({ id = 0 }) => id !== held);
-  if (unknown && mediaApplicationProfiles[application].findTitle === undefined) {
+  const { id = 0 } = match;
+  const unknown = id === null || id < 0;
+  const lookupDecides = mediaApplicationProfiles[application].findTitle === undefined;
+  if (matches.length > 1 || (unknown && lookupDecides)) {
     throw new UpstreamError("unexpected-response", { application, operation: route });
   }
-  const existingId = unknown ? undefined : count(match.id);
   const found = match[lookup.metadataIdField];
   return {
     metadataId: typeof found === "string" ? found : metadataId,
     title: String(match[lookup.titleField]),
-    existingId: existingId !== undefined && existingId > 0 ? existingId : undefined,
-    resource: { ...match, id: existingId ?? 0 },
+    existingId: isUsableId(id) ? id : undefined,
+    resource: { ...match, id: unknown ? 0 : id },
   };
 }
 
