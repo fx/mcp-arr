@@ -145,6 +145,8 @@ interface StubOptions {
   readonly held?: readonly number[];
   /** The free bytes of the one reported mount. */
   readonly free?: number;
+  /** Mounts reported beside that one. */
+  readonly mounts?: readonly Row[];
   /** What a reprocess answers, where it is not each sent row re-decided. */
   readonly answer?: (sent: readonly Row[]) => readonly Row[] | undefined;
   /** The track file each held track is backed by, where not one of its own. */
@@ -348,6 +350,7 @@ function stub(
       case "diskspace":
         return jsonResponse([
           { path: "/media/example", freeSpace: options.free ?? 1e12, totalSpace: 2e12 },
+          ...(options.mounts ?? []),
         ]);
       case "qualitydefinition":
         return jsonResponse([
@@ -3843,6 +3846,65 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
+  it.each([
+    ["missing", undefined, "upstream_rejection"],
+    ["null", null, "upstream_rejection"],
+    ["not a list", "none", "unexpected_response"],
+  ] as const)(
+    "refuses, sending no command, when the fresh reprocess's rejections are %s",
+    async (_case, rejections, code) => {
+      const files = [row(1), row(2)];
+      let stated = true;
+      const target = stub(byDownload({ "example-download-1": files }), undefined, {
+        answer: (sent) =>
+          stated
+            ? undefined
+            : redecide(files, sent).map((answer, index) =>
+                index === 1 ? { ...answer, rejections } : answer,
+              ),
+      });
+      const scanned = await inspectDownload(target, 501);
+      stated = false;
+
+      const outcome = onlyOutcome(await importAll(target, references(scanned)));
+      expect(outcome.error?.code).toBe(code);
+      expect(target.reprocessed).toHaveLength(1);
+      expect(target.commands).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["missing", undefined],
+    ["null", null],
+  ] as const)(
+    "imports no album whose rejections are %s in the scan or in a correction's answer",
+    async (_case, rejections) => {
+      const unstated = [row(1), { ...row(2), rejections }];
+      const target = stub(byDownload({ "example-download-1": unstated }));
+      const scanned = await inspectDownload(target, 501);
+      expect(scanned.candidates.map(({ decision }) => decision.importable)).toEqual([true, false]);
+      expect(onlyOutcome(await importAll(target, references(scanned))).error?.code).toBeDefined();
+
+      const files = [row(1), row(2)];
+      const corrected = stub(byDownload({ "example-download-1": files }), undefined, {
+        answer: (sent) => redecide(files, sent).map((answer) => ({ ...answer, rejections })),
+      });
+      const [first] = (await inspectDownload(corrected, 501)).candidates;
+      const decided = inspection(
+        await call(inspect, corrected.context, {
+          source: "candidate_reprocess",
+          candidate: first?.reference,
+          mapping: { releaseGroup: "OtherGroup" },
+        }),
+      );
+      expect(decided.candidates.map(({ decision }) => decision.importable)).toEqual([false, false]);
+      expect(
+        onlyOutcome(await importAll(corrected, references(decided))).error?.code,
+      ).toBeDefined();
+      expect([...target.commands, ...corrected.commands]).toEqual([]);
+    },
+  );
+
   it("refuses the same file named through two inspections", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1)] }));
     const [first] = (await inspectDownload(target, 501)).candidates;
@@ -3986,6 +4048,24 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
     expect(writesSince(target, before)).toEqual(["POST manualimport"]);
   });
+
+  it.each([
+    ["missing", undefined, "conflict"],
+    ["null", null, "conflict"],
+    ["not a number", "plenty", "unexpected_response"],
+  ] as const)(
+    "refuses, sending no command, when the free space of the album's own mount is %s",
+    async (_case, freeSpace, code) => {
+      const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+        mounts: [{ path: "/media/example/example-1", freeSpace, totalSpace: 2e12 }],
+      });
+      const scanned = await inspectDownload(target, 501);
+
+      const outcome = onlyOutcome(await importAll(target, references(scanned)));
+      expect(outcome.error?.code).toBe(code);
+      expect(target.commands).toEqual([]);
+    },
+  );
 
   it("refuses, sending nothing, when a file of the album a corrected group moved to appears", async () => {
     const files = [row(1), row(2)];

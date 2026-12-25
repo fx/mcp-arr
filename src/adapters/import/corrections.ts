@@ -320,9 +320,10 @@ const diskSpaceSchema = z.object({
  *
  * The margin is bytes rather than a path: what a caller needs to know is
  * whether the import fits, and naming the mount it would land on would disclose
- * a server location for no gain. An instance that reports no disk space at all
- * yields `unknown` rather than a pass — this is a precondition, and a
- * precondition nobody checked has not been met.
+ * a server location for no gain. An instance that reports no disk space at all,
+ * or none for the mount the file would land on, yields `unknown` rather than a
+ * pass — this is a precondition, and a precondition nobody checked has not been
+ * met.
  */
 export interface FreeSpaceCheck {
   readonly status: "sufficient" | "insufficient" | "unknown";
@@ -360,35 +361,51 @@ export async function checkFreeSpace(
   };
 }
 
-/** One mount as the instance reports it: its path and its free bytes. */
-interface Mount {
+/** One mount as the instance reports it: its path, and its free bytes where it says. */
+interface ReportedMount {
   readonly path: string;
+  readonly free: number | undefined;
+}
+
+/** A mount whose free bytes are known, zero included. */
+interface Mount extends ReportedMount {
   readonly free: number;
 }
 
+/**
+ * The mounts the instance reports.
+ *
+ * Sonarr 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079 write the path
+ * and the free bytes of every mount they list, a full one's zero included. So a
+ * mount without a figure is kept, since leaving it out would let the mount
+ * above it answer in its place; and a list holding one without a path answers
+ * for no destination, since that one could be the mount itself.
+ */
 async function readMounts(
   client: UpstreamClient,
   application: MediaApplication,
-): Promise<readonly Mount[]> {
+): Promise<readonly ReportedMount[]> {
   const mounts = parseUpstream(
     z.array(diskSpaceSchema),
     await client.get(diskSpaceRoute),
     application,
     diskSpaceRoute,
   );
-  return mounts.flatMap((mount) => {
-    const path = mount.path ?? undefined;
-    const free = count(mount.freeSpace);
-    return path === undefined || path === "" || free === undefined ? [] : [{ path, free }];
-  });
+  const reported = mounts.flatMap(({ path, freeSpace }) =>
+    path === undefined || path === null || path.trim() === ""
+      ? []
+      : [{ path, free: count(freeSpace) }],
+  );
+  return reported.length === mounts.length ? reported : [];
 }
 
 /**
  * The mount a destination sits on: the longest reported path it is under, by
  * path component, which is how a nested mount is told from the root under it.
+ * Nothing where that mount states no free bytes, whatever the ones above it say.
  */
-function mountOf(mounts: readonly Mount[], destination: string): Mount | undefined {
-  let best: Mount | undefined;
+function mountOf(mounts: readonly ReportedMount[], destination: string): Mount | undefined {
+  let best: ReportedMount | undefined;
   for (const mount of mounts) {
     if (!isUnderMount(destination, mount.path)) {
       continue;
@@ -397,7 +414,11 @@ function mountOf(mounts: readonly Mount[], destination: string): Mount | undefin
       best = mount;
     }
   }
-  return best;
+  return best !== undefined && statesFreeBytes(best) ? best : undefined;
+}
+
+function statesFreeBytes(mount: ReportedMount): mount is Mount {
+  return mount.free !== undefined;
 }
 
 /**
@@ -407,7 +428,8 @@ function mountOf(mounts: readonly Mount[], destination: string): Mount | undefin
  * Two destinations on one filesystem share its free space, so what both are to
  * receive is summed onto the one mount each resolves to before it is compared
  * — two albums that each fit can still not fit together. A destination on no
- * reported mount answers `unknown`, which is not room enough.
+ * reported mount, or on one that states no free bytes, answers `unknown`, which
+ * is not room enough.
  */
 export async function checkFreeSpaceTogether(
   client: UpstreamClient,

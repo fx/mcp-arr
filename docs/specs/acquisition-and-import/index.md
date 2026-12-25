@@ -106,6 +106,9 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_import_execute` MUST accept only validated candidate references and an explicit import mode.
 - Immediately before execution, the server MUST rerun upstream candidate reprocessing with the exact selected mapping.
 - Execution MUST stop when any blocking rejection remains or file/media/queue fingerprints changed.
+- A scan or reprocessing row that does not state its rejections MUST be treated as rejected, never as having none; a reprocessing answer that leaves them out MUST NOT fall back to the scan's.
+- A row that names an episode without a usable identifier MUST NOT be imported for the episodes it does identify; only a caller who names the episodes explicitly settles its mapping. A row that names no episodes at all matched none.
+- Free space MUST be read from the mount the destination sits on. Where that mount states no figure, or any listed mount states no path, the space is not known and execution MUST stop, whatever the mounts above it report; a figure of zero is a full mount.
 - Matching, staleness checks, plan read sets, and requests MUST use the quality, language, and release-group values the application reported; a blank value names none and MAY compare equal to an absent one. Sanitization MUST apply only to text a result shows.
 - Execution MUST submit the allowlisted `ManualImport` workflow rather than expose arbitrary command names.
 - Every tracked-download import MUST be presented as potentially source-consuming unless the adapter can prove otherwise from current state.
@@ -186,3 +189,4 @@ None.
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-12-18 | Lidarr album and artist search, monitored-only search refusal, album-group import grouped by album across inspections with one source per group, the explicit non-destructive replace value, the mapping equality guard, and the import side-effect disclosures added | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
 | 2026-12-25 | A release that another grab is still sending, or whose earlier grab lost its answer, held back whichever selection names it; after a loss, a new search returns a reference that can grab it, with a warning | [Tasks](../../tasks.md) |
+| 2026-12-25 | An import refused when a row does not state its rejections or identify an episode it names, or when its destination's mount states no free space | [Tasks](../../tasks.md) |

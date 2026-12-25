@@ -1245,6 +1245,16 @@ describe("media_fix importing an album", () => {
       "mappingChanged",
     ],
     ["omits a file", (rows: readonly Row[]) => rows.slice(1), "changed"],
+    [
+      "leaves out a file's rejections",
+      (rows: readonly Row[]) => rows.map((row) => ({ ...row, rejections: undefined })),
+      "refused",
+    ],
+    [
+      "answers a file's rejections with null",
+      (rows: readonly Row[]) => rows.map((row) => ({ ...row, rejections: null })),
+      "refused",
+    ],
     ["adds a file", (rows: readonly Row[]) => [...rows, scanRow(6)], "changed"],
   ] as const)(
     "imports nothing when the reprocess before the command %s",
@@ -1277,6 +1287,8 @@ describe("media_fix importing an album", () => {
       [{ ...scanRow(3), rejections: [{ reason: "Rejected", type: "permanent" }] }],
       "refused",
     ],
+    ["a file's rejections are missing", [{ ...scanRow(3), rejections: undefined }], "refused"],
+    ["a file's rejections are null", [{ ...scanRow(3), rejections: null }], "refused"],
   ] as const)("imports nothing when %s", async (_case, rows, reason) => {
     scan = rows;
     for (const kind of ["album", "artist"] as const) {
@@ -1294,6 +1306,11 @@ describe("media_fix importing an album", () => {
       "noSpace",
     ],
     ["no confirmed free space", [], "unverifiedSpace"],
+    [
+      "no free space stated for its own mount",
+      [{ path: "/media/example", freeSpace: 1e12 }, { path: "/media/example/example-1" }],
+      "unverifiedSpace",
+    ],
   ] as const)("refuses an album with %s", async (_case, disks, reason) => {
     instance.answerRead("diskspace", () => disks);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: downloadReasons[reason] }]);

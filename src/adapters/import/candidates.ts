@@ -506,6 +506,11 @@ function rejectionType(value: string | null | undefined): ImportRejectionType {
  * rejection whose reason is entirely redacted is kept with a stated placeholder
  * rather than dropped: that a file was rejected is itself the evidence, and a
  * silently shorter list would understate why a candidate cannot be imported.
+ *
+ * A row that states no list is not a row with no rejections: Sonarr
+ * 4.0.19.2979, Radarr 6.3.0.10514, and Lidarr 3.1.6.5079 write the list on
+ * every scan and reprocess row, empty where there is nothing to reject. That
+ * is a rejection of its own, so the file is importable nowhere.
  */
 function candidateRejections(
   context: ImportScanContext,
@@ -519,7 +524,10 @@ function candidateRejections(
   const scrub = (value: string | null | undefined): string | undefined =>
     publishableText(value, withhold, (reason) => safeText(safeReason(reason, known)));
 
-  return (record.rejections ?? []).map((rejection) => ({
+  if (record.rejections === undefined || record.rejections === null) {
+    return [{ reason: "this instance did not say whether it rejects the file", type: "unknown" }];
+  }
+  return record.rejections.map((rejection) => ({
     reason:
       scrub(rejection.reason) ??
       scrub(rejection.message) ??
@@ -555,6 +563,27 @@ function retained<TValue>(
 /** An upstream record identifier, where zero means the instance named none. */
 function recordId(value: number | undefined): number | undefined {
   return retained(value, isRecordIdentifier);
+}
+
+/**
+ * The episodes a row maps its file to, or `"unidentified"` where it names one
+ * without a usable identifier.
+ *
+ * Sonarr 4.0.19.2979 leaves the list out where it matched no episode, so an
+ * absent list is a real "none". An entry of it is a database record, whose id
+ * is always above zero, so an entry without one is an episode this server
+ * cannot name — and the rest of the list is not the file's mapping.
+ */
+export function rowEpisodeIds(
+  application: MediaApplication,
+  row: UpstreamCandidate,
+): readonly number[] | "unidentified" {
+  if (episodesOf(mediaApplicationProfiles[application]) === undefined) {
+    return [];
+  }
+  const ids = (row.episodes ?? []).map((episode) => recordId(count(episode.id)));
+  const known = ids.filter((id) => id !== undefined);
+  return known.length === ids.length ? known : "unidentified";
 }
 
 function proper(version: number | undefined): boolean | undefined {
@@ -644,12 +673,10 @@ export function mapCandidate(
   const identity = fileIdentity(path);
   const mediaId = recordId(count(record[profile.record.resource]?.id));
   const child = episodesOf(profile);
-  const episodeIds =
-    child === undefined
-      ? []
-      : (record.episodes ?? [])
-          .map((episode) => recordId(count(episode.id)))
-          .filter((id): id is number => id !== undefined);
+  // Never the part of the list that could be read: a later correction of
+  // something else would carry it along and import the file for the rest.
+  const named = rowEpisodeIds(application, record);
+  const episodeIds = named === "unidentified" ? [] : named;
   const existingFileId = recordId(count(record[profile.file.field]));
   const music = albumMapping(application, record);
   const candidateId = recordId(count(record.id));
@@ -658,7 +685,17 @@ export function mapCandidate(
     retained(count(record.seasonNumber), isSeasonNumber) ??
     retained(context.seasonNumber, isSeasonNumber);
   const known = knownLiterals(context, record);
-  const rejections = candidateRejections(context, record, withhold);
+  const rejections: readonly ImportRejection[] = [
+    ...candidateRejections(context, record, withhold),
+    ...(named === "unidentified"
+      ? [
+          {
+            reason: "this instance names an episode for the file without identifying it",
+            type: "unknown" as const,
+          },
+        ]
+      : []),
+  ];
   const importable = rejections.length === 0;
   // The mapping's names are read twice: sanitized, as they are shown, and
   // exactly as the application reported them, as the context retains them. Two
@@ -1431,6 +1468,10 @@ export async function reprocessCandidate(
  * decision the answer does state — including an empty rejection list — wins
  * over the scan's, which is the whole reason for asking.
  *
+ * The rejections are the exception, and are the answer's even where it states
+ * none: the scan judged another mapping, so its list says nothing about this
+ * one, and {@link candidateRejections} reads a missing list as not known.
+ *
  * Four fields the answer does state are deliberately not taken from it, because
  * what it states for them is a default rather than a decision. Sonarr answers
  * `releaseType: "unknown"` for a file its own scan called a single episode or a
@@ -1474,12 +1515,12 @@ function decidedRow(
       quality: decided.quality,
       languages: decided.languages,
       releaseGroup: decided.releaseGroup,
-      rejections: decided.rejections,
       // Both applications restate these as a numeric bitfield here, which names
       // nothing a caller can read, so an answer that is not a list of names
       // leaves the scan's names in place.
       indexerFlags: Array.isArray(decided.indexerFlags) ? decided.indexerFlags : undefined,
     }),
+    rejections: decided.rejections,
   };
 }
 
@@ -1488,8 +1529,9 @@ function decidedRow(
  *
  * Lidarr's reprocess answers with the whole resource, so its mapping — the
  * artist, the album, the release, the tracks — and its decision are taken from
- * the answer, and anything the answer does not state keeps the value the scan
- * reported moments ago, as {@link decidedRow} does for the other applications.
+ * the answer, and anything the answer does not state, its rejections apart,
+ * keeps the value the scan reported moments ago, as {@link decidedRow} does for
+ * the other applications.
  */
 export function decidedAlbumRow(
   scanned: UpstreamCandidate,
@@ -1504,8 +1546,8 @@ export function decidedAlbumRow(
       tracks: decided.tracks,
       quality: decided.quality,
       releaseGroup: decided.releaseGroup,
-      rejections: decided.rejections,
     }),
+    rejections: decided.rejections,
   };
 }
 
@@ -1571,7 +1613,10 @@ function scannedFolderName(context: ImportScanContext): string | undefined {
  *
  * The caller's corrections win where there are any and the instance's own
  * decision fills the rest, which is what makes the mapping that is imported the
- * mapping that was validated.
+ * mapping that was validated. A row that names an episode without identifying
+ * it fills in no episodes at all, never the ones it did identify: a reprocess
+ * then answers that none are selected, and the import itself refuses before it
+ * is sent.
  */
 export function importFileFields(
   context: ImportScanContext,
@@ -1580,13 +1625,10 @@ export function importFileFields(
   patch: UpstreamMappingPatch,
 ): UpstreamBody {
   const mediaId = patch.mediaId ?? scannedMediaId(context.application, row);
+  const scannedEpisodes = rowEpisodeIds(context.application, row);
   const episodeIds = movesMediaUnnamed(context.application, row, patch)
     ? []
-    : (patch.episodeIds ??
-      (row.episodes ?? []).flatMap((episode) => {
-        const id = count(episode.id);
-        return id === undefined ? [] : [id];
-      }));
+    : (patch.episodeIds ?? (scannedEpisodes === "unidentified" ? [] : scannedEpisodes));
   const quality =
     patch.quality === undefined
       ? row.quality

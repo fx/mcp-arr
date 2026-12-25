@@ -994,6 +994,32 @@ describe("free space", () => {
     ).toMatchObject({ status: "unknown" });
   });
 
+  it("answers unknown for the mount that states no figure, and for that one alone", async () => {
+    const running = instance({
+      diskspace: [
+        { path: "/media", freeSpace: 5_000, totalSpace: 9_000 },
+        { path: "/media/example", freeSpace: null, totalSpace: 9_000 },
+      ],
+    });
+    const together = (...destinations: string[]) =>
+      checkFreeSpaceTogether(
+        running.client,
+        "sonarr",
+        destinations.map((destination) => ({ destination, bytes: 1_000 })),
+      );
+
+    // Neither the mount above it nor an album that fits elsewhere answers for it.
+    expect(await checkFreeSpace(running.client, "sonarr", "/media/example/one", 1_000)).toEqual({
+      status: "unknown",
+      requiredBytes: 1_000,
+    });
+    expect(await together("/media/other", "/media/example/one")).toEqual({
+      status: "unknown",
+      requiredBytes: 1_000,
+    });
+    expect(await together("/media/other", "/media/another")).toEqual({ status: "sufficient" });
+  });
+
   it("sums what several destinations receive onto the one mount they share", async () => {
     const running = instance({
       diskspace: [
