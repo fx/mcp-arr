@@ -897,7 +897,7 @@ describe("a release whose earlier grab lost its answer", () => {
   );
 
   it("is left out of a selection that overlaps, whose other releases are sent", async () => {
-    const { answer, grab, guidOf, search, sent } = acquisitionOf();
+    const { answer, grab, guidOf, plan, search, sent } = acquisitionOf();
     const { a, b, c } = await search();
     answer(b, lost);
     await grab(a, b);
@@ -911,6 +911,10 @@ describe("a release whose earlier grab lost its answer", () => {
       { reference: b, status: "error", error: lostEarlier("sonarr") },
       { reference: c, status: "ok" },
     ]);
+    // Only what was sent is reported as requested.
+    expect(result.mutation?.requestedEffects).toEqual(
+      (await plan(c)).result.mutation?.requestedEffects,
+    );
   });
 
   it("is refused through any reference older than the loss", async () => {
@@ -1023,6 +1027,34 @@ describe("a release whose earlier grab lost its answer", () => {
       error: lostEarlier("lidarr"),
     });
     expect(sent()).toEqual(guids);
+  });
+
+  it("keeps to what was validated when its reference runs out before the call sends", async () => {
+    const clock = createManualClock(Date.now());
+    const state = createWorkflowState({ clock });
+    const { answer, grab, guidOf, search, sent } = acquisitionOf("sonarr", state);
+    const { b } = await search();
+    answer(b, lost);
+    await grab(b);
+    sent();
+    clock.advance(referenceLifetimes.release / 2);
+    const { a } = await search();
+    // The receipt is claimed after the validation and before the handler runs.
+    const { begin } = state.applies;
+    Object.assign(state.applies, {
+      begin: (...args: Parameters<typeof begin>) => {
+        clock.advance(referenceLifetimes.release / 2 + 1);
+        return begin(...args);
+      },
+    });
+
+    const { outcome } = await grab(b, a);
+
+    expect(outcome.items).toMatchObject([
+      { reference: b, status: "error", error: lostEarlier("sonarr") },
+      { reference: a, status: "ok" },
+    ]);
+    expect(sent()).toEqual([guidOf(a)]);
   });
 
   it("is not predicted by a plan made after the loss, which warns", async () => {
@@ -1179,9 +1211,10 @@ describe("a release whose earlier grab lost its answer", () => {
       `release ${b} would not be sent: this selection already names this release through another reference`,
     );
 
-    const { outcome } = await grab(older.b, b);
+    const { result, outcome } = await grab(older.b, b);
     expect(sent()).toEqual([guidOf(b)]);
     expect(outcome.items).toMatchObject([{ status: "ok" }, { status: "error", error: duplicate }]);
+    expect(result.mutation?.requestedEffects).toHaveLength(1);
   });
 
   it("is sent through the newer of two references where the older is held back", async () => {

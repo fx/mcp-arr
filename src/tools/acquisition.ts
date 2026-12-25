@@ -627,6 +627,7 @@ const contextKind = "release-grab";
 /** What the precondition reader found, which the handler acts on for its whole call. */
 interface ReleaseGrabContext {
   readonly kind: typeof contextKind;
+  readonly releases: readonly SelectedRelease[];
   /** The selected references that are held back, and why. */
   readonly holds: ReadonlyMap<string, SelectionHold>;
 }
@@ -689,7 +690,7 @@ export const releaseGrabPreconditions: PreconditionReader = (invocation) => {
   const holds = selectionHolds(invocation, selected.value);
   return Promise.resolve<PreconditionRead>({
     status: "ok",
-    validated: { kind: contextKind, holds } satisfies ReleaseGrabContext,
+    validated: { kind: contextKind, releases: selected.value, holds } satisfies ReleaseGrabContext,
     observations: [
       {
         key: "grab-releases",
@@ -744,11 +745,6 @@ function isLost(error: ToolError | undefined): boolean {
  * an apply never sends a release its plan said it would not.
  */
 export const releaseGrabHandler: OperationHandler = async (invocation) => {
-  const selected = readGrabInput(invocation);
-  if (!selected.ok) {
-    return { status: "error", error: selected.error };
-  }
-  const releases = selected.value;
   const application = invocation.application;
   const context = invocation.validated;
   if (!isReleaseGrabContext(context)) {
@@ -761,7 +757,7 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
       }),
     };
   }
-  const { holds } = context;
+  const { releases, holds } = context;
 
   if (invocation.mode === "plan") {
     const data: ReleaseGrabResultData = {
@@ -860,7 +856,7 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     };
   });
 
-  const effects = releases.map((release) => grabEffect(application, release));
+  const effects = sendable.map((release) => grabEffect(application, release));
   // Settled as unknown even where nothing was accepted, so that the receipt
   // keeps the items and a repeated call reports them. The published data can
   // only call a release accepted or failed, and nothing established either for a
