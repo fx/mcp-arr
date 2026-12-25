@@ -374,7 +374,9 @@ export const toolDefinitions: readonly ToolDefinition[] = [
     description:
       "Add media from a lookup result, set monitoring, edit typed metadata, delete records, " +
       "update or delete media files, or rename. Physical file deletion is always an explicit " +
-      "choice, and rename in plan mode returns the proposed paths without renaming.",
+      "choice, and rename in plan mode returns the proposed paths without renaming. " +
+      "Only add_media takes application; the other intents take it from the references they " +
+      "are given.",
     inputSchema: libraryChangeInputSchema,
     outputSchema: libraryChangeOutputSchema,
     annotations: destructive,

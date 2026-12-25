@@ -687,6 +687,31 @@ describe("published kinds", () => {
     }
   });
 
+  it("say which form takes a misplaced option, after the id message if there is one", () => {
+    const messages = (schema: z.ZodType, input: unknown) =>
+      schema.safeParse(input).error?.issues.map((issue) => issue.message);
+
+    // Two forms share kind=series, which still names every form that takes these.
+    for (const key of ["season", "episode"]) {
+      expect(messages(searchAgainInputSchema, { kind: "movie", id: 1, [key]: 2 }), key).toEqual([
+        `Unrecognized key: "${key}". Only kind=series takes "${key}" at the top level; leave it out there otherwise.`,
+      ]);
+    }
+    // This call already names that kind, so naming it again would not help.
+    expect(messages(searchAgainInputSchema, { kind: "series", id: 1, episode: 3 })).toEqual([
+      'Unrecognized key: "episode". Only another form takes "episode" at the top level; leave it out there otherwise.',
+    ]);
+
+    const episodes =
+      'Unrecognized key: "episodes". Only kind=series takes "episodes" at the top level; leave it out there otherwise.';
+    const request = { kind: "movie", id: 1, episodes: "future" };
+    expect(messages(addInputSchema, request)).toEqual([episodes]);
+    expect(messages(addInputSchema, { ...request, id: "bad" })).toEqual([
+      "kind=movie needs id (digits, no leading zero)",
+      episodes,
+    ]);
+  });
+
   it("use an example id that fits its kind's strict form", () => {
     for (const kind of titleKinds) {
       const { schema, input } = kindProfiles[kind].identity;

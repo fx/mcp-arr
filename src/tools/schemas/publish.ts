@@ -242,10 +242,15 @@ function mergeBranches(branches: readonly JsonSchema[], describeTypes: boolean):
  * value sets overlap — which is exactly what makes the value answer "which
  * variant is this". `mode` never qualifies, because the plan-reference form
  * fixes it to a value the direct forms also accept.
+ *
+ * With `allowShared`, variants may declare the same value set, as two forms of
+ * one kind do, so a value answers "which group of variants" instead. At least
+ * two different sets are still needed, or the value would tell nothing apart.
  */
 function inferDiscriminator(
   branches: readonly JsonSchema[],
   merged: MergedRoot,
+  allowShared = false,
 ): string | undefined {
   let best: { readonly name: string; readonly declaring: number } | undefined;
 
@@ -256,12 +261,12 @@ function inferDiscriminator(
     if (declared.length < 2 || !declared.every(isStringChoice)) {
       continue;
     }
-    const seen = new Set<string>();
-    const values = declared.flatMap((node) => [...choiceValues(node)]);
-    for (const value of values) {
-      seen.add(value);
-    }
-    const disjoint = seen.size === values.length;
+    const declaredSets = declared.map((node) => [...choiceValues(node)]);
+    const sets = allowShared
+      ? [...new Map(declaredSets.map((set) => [JSON.stringify(set), set])).values()]
+      : declaredSets;
+    const values = sets.flat();
+    const disjoint = sets.length > 1 && new Set(values).size === values.length;
     // Strictly greater, so a tie resolves to the first qualifying property in
     // the merged root's key order — which is the order the converted union
     // declares its properties in, and so is deterministic for a given union
@@ -718,6 +723,38 @@ export function objectInput<TSchema extends z.ZodType>(object: TSchema): TSchema
   }) as TSchema;
 }
 
+/**
+ * The union's message for undeclared root keys, and where another form takes one.
+ *
+ * The published root merges every form, so a caller cannot tell from "Unrecognized
+ * key" alone that the key is real but belongs to another form. A key no form
+ * declares adds nothing. The caller's own discriminator value is only compared,
+ * never repeated: no value a caller supplies reaches the message.
+ */
+function describeMisplacedKeys(
+  message: string,
+  keys: readonly string[],
+  branches: readonly JsonSchema[],
+  discriminator: string | undefined,
+  input: Readonly<Record<string, unknown>>,
+): string {
+  const sentences = keys.flatMap((key) => {
+    const homes = branches.filter((branch) => Object.hasOwn(propertiesOf(branch), key));
+    if (homes.length === 0) {
+      return [];
+    }
+    const valuesByHome = homes.map((branch) => discriminatorValues(branch, discriminator));
+    const values = [...new Set(valuesByHome.flat())];
+    const identified =
+      discriminator !== undefined &&
+      valuesByHome.every((home) => home.length > 0) &&
+      !values.some((value) => value === input[discriminator]);
+    const home = identified ? `${discriminator}=${values.join("|")}` : "another form";
+    return [`Only ${home} takes "${key}" at the top level; leave it out there otherwise.`];
+  });
+  return sentences.length === 0 ? message : [`${message}.`, ...sentences].join(" ");
+}
+
 /** One fault of a refused input, worded by the tool rather than by the union. */
 export interface Refusal {
   readonly message: string;
@@ -733,8 +770,8 @@ interface VariantOptions {
    */
   readonly describeTypes?: boolean;
   /**
-   * The fault to word in place of the union, or `undefined` to keep the union's
-   * own issues. The issues the union still raises for the corrected input
+   * The fault to word in place of the union, or `undefined` to leave the refusal
+   * to the union's issues. The issues the union still raises for the corrected input
    * follow the message. Asked only once the union has refused the input, so it
    * can reword a refusal but never cause one.
    */
@@ -772,7 +809,8 @@ interface VariantOptions {
  * and the server SDK validates an incoming call against this Zod schema rather
  * than against the JSON Schema it publishes. Every accepted input and every
  * parsed result is therefore exactly the union's own, and so is every rejection
- * message except for the one fault {@link VariantOptions.refusal} words.
+ * message except for the one fault {@link VariantOptions.refusal} words and the
+ * sentences {@link describeMisplacedKeys} adds after the union's own message.
  */
 export function variantUnion<TSchema extends z.ZodType>(
   union: TSchema,
@@ -783,6 +821,9 @@ export function variantUnion<TSchema extends z.ZodType>(
   const branches = collectBranches(converted, []);
   const merged = mergeBranches(branches, options.describeTypes === true);
   const discriminator = inferDiscriminator(branches, merged);
+  // Only a refusal may name a value that several forms share: the published
+  // lines need one that names a single form.
+  const refusalDiscriminator = discriminator ?? inferDiscriminator(branches, merged, true);
 
   const published = z
     .looseObject({})
@@ -800,9 +841,20 @@ export function variantUnion<TSchema extends z.ZodType>(
         refusal === undefined ? parsed.error : union.safeParse(refusal.corrected).error;
       // Each issue is already finalized, message included, so re-raising it
       // reproduces the union's own wording; only the raw-issue input field has
-      // to be restored.
+      // to be restored. Only the root is merged, so only a key refused there can
+      // belong to another form.
       for (const issue of remaining?.issues ?? []) {
-        context.issues.push({ input: context.value, ...issue } as z.core.$ZodRawIssue);
+        const message =
+          issue.code === "unrecognized_keys" && issue.path.length === 0
+            ? describeMisplacedKeys(
+                issue.message,
+                issue.keys,
+                branches,
+                refusalDiscriminator,
+                context.value,
+              )
+            : issue.message;
+        context.issues.push({ input: context.value, ...issue, message } as z.core.$ZodRawIssue);
       }
     })
     .meta({

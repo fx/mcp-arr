@@ -713,9 +713,14 @@ describe("published tool surface", () => {
  * an extra one nobody asked for fails rather than collapsing into the expected
  * value; sorted rather than in Zod's own order, because what is pinned here is
  * the wording each mechanism produces and not the sequence it collects them in.
+ * What is `added` to the value is what the test expects to be refused.
  */
-function rejectionMessages(name: (typeof toolNames)[number], value: unknown): readonly string[] {
-  const parsed = parseInput(name, value);
+function rejectionMessages(
+  name: (typeof toolNames)[number],
+  value: Record<string, unknown>,
+  added: Record<string, unknown> = {},
+): readonly string[] {
+  const parsed = parseInput(name, { ...value, ...added });
   if (parsed.success) {
     throw new Error(`${name} accepted an input this test requires it to reject`);
   }
@@ -799,6 +804,117 @@ describe("input rejection messages", () => {
     for (const name of toolNames) {
       const withExtra = { ...sampleFor(name), unexpectedProperty: "value" };
       expect(rejectionMessages(name, withExtra), name).toEqual([unrecognizedKey]);
+    }
+  });
+
+  /** What is said of a misplaced key; `home` is the form that takes it. */
+  const takenBy = (home: string, key: string) =>
+    `Only ${home} takes "${key}" at the top level; leave it out there otherwise.`;
+
+  const editMedia = {
+    intent: "edit_media",
+    mode: "plan",
+    items: [sampleReferences.media],
+    changes: { monitored: true },
+  };
+  const applyPlan = { mode: "apply", plan: sampleReferences.plan };
+
+  it("says which form takes a key that the form supplied does not", () => {
+    expect(rejectionMessages("arr_library_change", editMedia, { application: "radarr" })).toEqual([
+      'Unrecognized key: "application". Only intent=add_media takes "application" at the top level; leave it out there otherwise.',
+    ]);
+
+    const cases: ReadonlyArray<
+      readonly [
+        (typeof toolNames)[number],
+        Record<string, unknown>,
+        Record<string, unknown>,
+        string,
+      ]
+    > = [
+      [
+        "arr_library_change",
+        editMedia,
+        { files: [sampleReferences.mediaFile] },
+        `Unrecognized key: "files". ${takenBy("intent=update_file_metadata|delete_file", "files")}`,
+      ],
+      // A key no form takes stays listed, and only the other one is explained.
+      [
+        "arr_library_change",
+        editMedia,
+        { application: "radarr", unexpectedProperty: "value" },
+        `Unrecognized keys: "application", "unexpectedProperty". ${takenBy("intent=add_media", "application")}`,
+      ],
+      [
+        "arr_library_change",
+        editMedia,
+        { application: "radarr", deleteFiles: true },
+        'Unrecognized keys: "application", "deleteFiles". ' +
+          `${takenBy("intent=add_media", "application")} ${takenBy("intent=delete_media", "deleteFiles")}`,
+      ],
+      [
+        "arr_library_change",
+        applyPlan,
+        { application: "radarr" },
+        `Unrecognized key: "application". ${takenBy("intent=add_media", "application")}`,
+      ],
+      [
+        "arr_library_query",
+        { view: "movies" },
+        { artist: sampleReferences.media },
+        `Unrecognized key: "artist". ${takenBy("view=albums|track_files", "artist")}`,
+      ],
+    ];
+    for (const [name, input, misplaced, expected] of cases) {
+      expect(rejectionMessages(name, input, misplaced), expected).toEqual([expected]);
+    }
+  });
+
+  it("names no form where no discriminator value would tell it apart", () => {
+    const plan = { plan: sampleReferences.plan };
+    const expected = [`Unrecognized key: "plan". ${takenBy("another form", "plan")}`];
+    // The plan form has no intent, and the last three tools have no discriminator.
+    expect(rejectionMessages("arr_library_change", editMedia, plan)).toEqual(expected);
+    for (const name of ["arr_release_grab", "arr_import_execute", "arr_job_cancel"] as const) {
+      expect(rejectionMessages(name, { ...sampleFor(name), mode: "plan" }, plan), name).toEqual(
+        expected,
+      );
+    }
+
+    // The intent named already takes it, so naming the values would not help.
+    expect(rejectionMessages("arr_library_change", applyPlan, { intent: "edit_media" })).toEqual([
+      `Unrecognized key: "intent". ${takenBy("another form", "intent")}`,
+    ]);
+  });
+
+  it("keeps the wording of a key no form takes, and of a nested one", () => {
+    expect(
+      rejectionMessages("arr_library_change", editMedia, {
+        constructor: "value",
+        toString: "value",
+      }),
+    ).toEqual(['Unrecognized keys: "constructor", "toString"']);
+    expect(
+      rejectionMessages("arr_library_change", {
+        ...editMedia,
+        changes: { monitored: true, application: "radarr" },
+      }),
+    ).toEqual(['Unrecognized key: "application"']);
+  });
+
+  it("repeats no value supplied for a misplaced or unknown key", () => {
+    const supplied = "supplied-value";
+    const messages = [
+      ...rejectionMessages("arr_library_change", editMedia, {
+        application: supplied,
+        unexpectedProperty: supplied,
+      }),
+      ...rejectionMessages("arr_library_change", applyPlan, { intent: supplied }),
+    ];
+    expect(messages).toHaveLength(2);
+    for (const message of messages) {
+      expect(message).toContain("leave it out there otherwise");
+      expect(message).not.toContain(supplied);
     }
   });
 
