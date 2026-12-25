@@ -35,9 +35,9 @@ Reporting a monitoring-only plan going stale on an untouched editable field as a
 
 ## A Secret Field's Name Is Published; Its Value and a Withheld Field's Name Are Not
 
-The configuration adapter draws the line at values, not at names of credentials. `ConfiguredSecret.name` in `src/adapters/configuration/model.ts` carries the upstream field name — including one a Prowlarr Cardigann definition chose — and `serializeProvider` reports those names for every provider, dynamically defined ones included. `SecretDisposition.name` in `src/adapters/configuration/write.ts` does the same for a diff, because saying which credentials a full-resource write preserved is the promise that write has to make.
+The configuration adapter draws the line at values, not at names of credentials. `ConfiguredSecret.name` in `src/adapters/configuration/model.ts` carries the upstream field name — including one a Prowlarr Cardigann definition chose — and `serializeProvider` reports those names for every provider, dynamically defined ones included.
 
-What is deliberately withheld is different and is enforced elsewhere: a secret's **value** never leaves, and the names of **withheld** fields are reported only as `WithheldFields.count`. Asking for a secret field's name to be redacted, counted, or restricted to a static list is a false positive — it would make the diff disagree with an observation of the same record, and it closes nothing, since any caller that can plan a reconciliation can already call `arr_config_observe`.
+What is deliberately withheld is different and is enforced elsewhere: a secret's **value** never leaves, and the names of **withheld** fields are reported only as `WithheldFields.count`. Asking for a secret field's name to be redacted, counted, or restricted to a static list is a false positive: a record's `secrets` list exists to say which credentials are configured, and it carries no value.
 
 ## A Configured Key Is an Operator's Token, Not Text This Server Writes
 
@@ -51,17 +51,12 @@ A performance finding that needs a configured key far longer than the applicatio
 
 A rename preview's record names and file paths are the operator's own library metadata and filesystem paths, returned to that operator. They are disclosed verbatim apart from configured-key withholding. A finding that needs those names or paths to contain URLs, credentials, control characters, or ambiguous separators is tracked as one follow-up for every application (rename-disclosure hardening) and is not a finding on a single PR.
 
-## Planning Builds the Same Request an Apply Sends
-
-`runConfigurationReconciliation` runs one sequence for both modes: it compiles the desired state, reads the record, builds the complete upstream resource, and then either returns the plan or sends it. Planning a credential change therefore requires the credential, and the writer assigns it into a payload the plan mode discards.
-
-That is deliberate. A plan is worth reading only if it describes the request the apply will send, and a plan mode that built a different payload — one with the credential left out — would describe something else. The value is used inside one call and is gone when it returns: the bundle is erased in an outer `finally` on every path, the payload is a local that is never returned, and neither the plan, the receipt, the diff, nor the read set has a field a credential could travel in. Asking for the planning path to skip the write, or to build a payload without the secret, is a false positive — it trades the one guarantee that makes a plan meaningful for the removal of a short-lived local object.
-
 ## One Operation Declares One Side Effect, and the Effects Carry the Rest
 
-`OperationSideEffect` in `src/tools/operations.ts` is a single value per operation, and `arr_capabilities` reports it. An intent that does two consequential things therefore cannot say both there: `config.reconcile.force_provider_save` writes configuration *and*, on every apply, tests the provider first, which contacts whatever that provider is configured against. It is declared `mutate`, because the save is what it is for, and the contact is disclosed where a caller actually reads it — the tool's own annotation already declares `openWorldHint`, and the intent's *requested* effects name the contact in both plan and apply, unconditionally rather than as a prediction.
+`OperationSideEffect` in `src/tools/operations.ts` is a single value per operation, and `arr_capabilities` reports it. An intent that does two consequential things therefore cannot say both there: `queue.resolve.blocklist_and_remove` removes the download and asks the download client to delete its data, *and* blocks the release from being grabbed again. It is declared `destructive`, its most consequential part, and the block is disclosed as an effect of its own: `effectsFor` in `src/adapters/activity/transitions.ts` lists it whichever replacement-search choice the caller made. A plan carries it in both its requested and its predicted effects whenever at least one selected item can be resolved, and an apply that resolves an item reports it in its requested effects.
 
-Asking for the declaration to become `external` instead is a false positive: that trades one omission for a worse one, since a client would then read a configuration write as a read-only probe. Asking for a second declaration field is a change to change 0002's published capability contract, not a fix to this intent.
+Asking for a second declaration, or for a weaker one that names the block, is a false positive. A consequential effect missing from the disclosed effects is a real finding.
+
 ## Zod 4 `.int()` Already Means Safe Integer
 
 In the pinned zod 4, `z.number().int()` accepts only safe integers — `2 ** 53` and larger are refused, as are fractions and infinities; verified by parsing those values against the pinned version. So `z.number().int().positive()` already means "positive safe integer", and reporting it as missing a `Number.isSafeInteger` check is a false positive. That was true of zod 3, whose `.int()` used `Number.isInteger`.
