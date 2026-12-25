@@ -514,6 +514,11 @@ export type AlbumQuery =
  * metadata service returns, which are already in that form; a stored id spelled
  * some third way is not found, because finding it would mean reading the whole
  * library.
+ *
+ * So one row or none names a MusicBrainz id, whichever spelling it is asked
+ * under. Several that do, even of one record, or another row that gives the
+ * record a different one, do not say what the library holds, and the read is
+ * refused before any of them is dropped.
  */
 export async function readAlbumTitles(
   client: UpstreamClient,
@@ -534,17 +539,25 @@ export async function readAlbumTitles(
         : [...new Set([String(wanted), query.foreignAlbumId.trim()])].map((foreignAlbumId) => ({
             foreignAlbumId,
           }));
-  const records = new Map<number, z.infer<typeof albumTitleSchema>>();
+  const { application } = albumProfile;
+  const rows: AlbumUpstream[] = [];
   for (const filter of sent) {
-    for (const record of parseUpstream(
-      z.array(albumTitleSchema),
-      await client.get(albumRoute, filter),
-      albumProfile.application,
-      albumRoute,
-    )) {
-      records.set(record.id, record);
+    const body = await client.get(albumRoute, filter);
+    rows.push(...parseUpstream(z.array(albumTitleSchema), body, application, albumRoute));
+  }
+  if ("foreignAlbumId" in query) {
+    const named = rows.find((row) => metadataIdOf(row.foreignAlbumId) === wanted);
+    if (
+      named !== undefined &&
+      rows.some(
+        (row) =>
+          row !== named && (row.id === named.id || metadataIdOf(row.foreignAlbumId) === wanted),
+      )
+    ) {
+      throw new UpstreamError("unexpected-response", { application, operation: albumRoute });
     }
   }
+  const records = new Map(rows.map((row) => [row.id, row]));
   return [...records.values()]
     .map(mapAlbum)
     .filter((album) =>

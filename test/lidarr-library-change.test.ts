@@ -4170,6 +4170,39 @@ describe("adding an album under an artist the library holds", () => {
     expect(writesSince(before)).toEqual([]);
   });
 
+  it.each([
+    ["foreignAlbumId", "the album itself"],
+    ["artistId", "the artist's albums"],
+  ])("adds nothing where the library's answer by %s, for %s, cannot be read", async (filter) => {
+    const candidate = (await recordedAlbumCandidates()).find(
+      (record) => record.foreignAlbumId === heldArtistAlbum,
+    );
+    const args = await addArgs(heldArtistAlbum, "album");
+    // Any row naming the album shows it is not new, whatever else it says.
+    const answers: readonly (readonly [number, unknown])[] = [
+      ...[undefined, null, 0, -1, "7", 1.5].map((id) => [200, [{ ...candidate, id }]] as const),
+      ...[undefined, null, " ", 5].map(
+        (id) => [200, [{ ...candidate, id: 7, foreignAlbumId: id }]] as const,
+      ),
+      [200, [null]],
+      [200, null],
+      [200, { records: [] }],
+      [500, {}],
+    ];
+    for (const [status, body] of answers) {
+      let answered = false;
+      lidarr.onRequest(({ route, query }) => {
+        if (route !== "album" || query[filter] === undefined || answered) return;
+        answered = true;
+        lidarr.fail({ method: "GET", route, status, body, times: 1 });
+      });
+      const code = errorCode(await change(args));
+      expect(answered).toBe(true);
+      expect(["unexpected_response", "conflict"], JSON.stringify(body)).toContain(code);
+    }
+    expect(writesSince(0)).toEqual([]);
+  });
+
   it("neither reads nor needs a configuration it does not use", async () => {
     const before = lidarr.requests.length;
     const planned = await change(await addArgs(heldArtistAlbum, "album", { mode: "plan" }));
@@ -4196,27 +4229,40 @@ describe("adding an album under an artist the library holds", () => {
   it("refuses, sending nothing, when the held record names no artist id or another one", async () => {
     const args = await addArgs(heldArtistAlbum, "album");
     const held = heldBy(heldArtistId);
-    const cases = [
+    const cases: readonly {
+      readonly label: string;
+      readonly record: unknown;
+      readonly status?: number;
+      readonly code?: string;
+    }[] = [
       { label: "missing", record: (({ foreignArtistId: _id, ...rest }) => rest)(held) },
       { label: "blank", record: { ...held, foreignArtistId: "  " } },
       { label: "another artist", record: { ...held, foreignArtistId: newAlbumArtist } },
       { label: "different local id", record: { ...held, id: 9999 } },
+      ...[undefined, null, 0, -1, "7", 1.5].map((id) => ({
+        label: `id ${JSON.stringify(id)}`,
+        record: { ...held, id },
+        code: typeof id === "number" && id < 1 ? "conflict" : "unexpected_response",
+      })),
+      { label: "null artist id", record: { ...held, foreignArtistId: null } },
+      { label: "no record", record: null, code: "unexpected_response" },
+      { label: "failed read", record: {}, status: 500, code: "unexpected_response" },
     ];
-    for (const { label, record } of cases) {
+    for (const { label, record, status = 200, code = "conflict" } of cases) {
       const before = lidarr.requests.length;
       // The artist's own record, merged from another id or with its id taken
       // off: an unobserved state.
       lidarr.fail({
         method: "GET",
         route: `artist/${String(held.id)}`,
-        status: 200,
+        status,
         body: record,
         times: 1,
       });
 
       const result = await change(args);
 
-      expect(errorCode(result), label).toBe("conflict");
+      expect(errorCode(result), label).toBe(code);
       expect(writesSince(before), label).toEqual([]);
     }
     // The same id padded is the same artist.
@@ -6103,5 +6149,274 @@ describe("Lidarr deletions resting on a read that fails or a row the server cann
     expect(repeated.applications[0]?.items?.[0]).toEqual(item);
     expect(writesSince(before)).toEqual([]);
     expect(sent("DELETE", `album/${albumOne}`)).toHaveLength(1);
+  });
+});
+
+/** An artist is read on its own route, one record and never a page. */
+describe("a tag edit over an artist's current tags", () => {
+  const unknownTags = [
+    ["missing", undefined],
+    ["null", null],
+    ["not a list", "1"],
+    ["a list holding null", [1, null]],
+    ["a list holding text", [1, "2"]],
+    ["a list holding a fraction", [1, 1.5]],
+    ["a list holding zero", [1, 0]],
+    ["a list holding a negative number", [1, -2]],
+  ] as const;
+
+  /** Two artists and two tags on the instance, which the recorded one held none of. */
+  async function setUp() {
+    lidarr.replaceConfiguration("tag", [
+      { id: 1, label: "example-tag" },
+      { id: 2, label: "example-other" },
+    ]);
+    const observed = await call(observeTool, { domain: "tags", applications: ["lidarr"] });
+    const [own, added] =
+      (outcome(observed).data as { records?: { reference: string }[] }).records ?? [];
+    const subject = await artistRecord();
+    const other = await artistRecord("1");
+    artist("1").tags = [1];
+    return { own: own?.reference, added: added?.reference, subject, other };
+  }
+
+  function artist(id: string): Record<string, unknown> {
+    const found = lidarr.artists().find((record) => String(record.id) === id);
+    if (found === undefined) {
+      throw new Error(`The library holds no artist ${id}`);
+    }
+    return found;
+  }
+
+  const itemErrors = (result: ToolResult<unknown>) =>
+    outcome(result).items?.map((item) => item.error?.code);
+
+  it.each(unknownTags)(
+    "refuses an artist whose tags are %s and edits the one beside it",
+    async (_state, tags) => {
+      const { own, added, subject, other } = await setUp();
+      artist(recordedArtist).tags = tags;
+      const before = lidarr.requests.length;
+
+      const removal = await change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [subject.reference],
+        changes: { monitored: false, tags: { remove: [own] } },
+      });
+      expect(itemErrors(removal)).toEqual(["unexpected_response"]);
+      expect(writesSince(before)).toEqual([]);
+
+      const result = await change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [subject.reference, other.reference],
+        changes: { tags: { add: [added] } },
+      });
+
+      expect(result.status).toBe("partial");
+      expect(itemErrors(result)).toEqual(["unexpected_response", undefined]);
+      const [put, ...more] = writesSince(before);
+      expect(more).toEqual([]);
+      expect(put).toMatchObject({ method: "PUT", route: "artist/1", body: { tags: [1, 2] } });
+    },
+  );
+
+  it("refuses a plan whose artist no longer says which tags it has", async () => {
+    const { added, subject } = await setUp();
+    const planned = await change({
+      intent: "edit_media",
+      mode: "plan",
+      items: [subject.reference],
+      changes: { tags: { add: [added] } },
+    });
+    expect(planned.status).toBe("ok");
+    artist(recordedArtist).tags = null;
+    const before = lidarr.requests.length;
+
+    const applied = await change({ mode: "apply", plan: planned.mutation?.plan });
+
+    expect(errorCode(applied)).toBe("stale_plan");
+    expect(writesSince(before)).toEqual([]);
+  });
+
+  it("reads an empty list as no tags, and lets an edit of another field through without one", async () => {
+    const { added, subject } = await setUp();
+    artist(recordedArtist).tags = [];
+    const tagged = await change({
+      intent: "edit_media",
+      mode: "apply",
+      items: [subject.reference],
+      changes: { tags: { add: [added] } },
+    });
+    expect(tagged.status).toBe("ok");
+    const [put] = sent("PUT", `artist/${recordedArtist}`);
+    expect(bodyOf(put).tags).toEqual([2]);
+
+    artist(recordedArtist).tags = null;
+    const edited = await change({
+      intent: "edit_media",
+      mode: "apply",
+      items: [subject.reference],
+      changes: { monitored: heldArtist().monitored !== true },
+    });
+    expect(edited.status).toBe("ok");
+    const [, second, ...more] = sent("PUT", `artist/${recordedArtist}`);
+    expect(more).toEqual([]);
+    expect(bodyOf(second).tags).toBeNull();
+  });
+
+  it("sends no tag edit of an artist that is gone or cannot be read", async () => {
+    const { added, subject } = await setUp();
+    const before = lidarr.requests.length;
+    for (const status of [404, 500]) {
+      lidarr.fail({
+        method: "GET",
+        route: `artist/${recordedArtist}`,
+        status,
+        body: {},
+      });
+      const result = await change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [subject.reference],
+        changes: { tags: { add: [added] } },
+      });
+      expect(result.status, String(status)).toBe("error");
+    }
+    expect(writesSince(before)).toEqual([]);
+  });
+});
+
+/**
+ * Lidarr's library is asked for the record itself, so an id its lookup leaves
+ * unreadable decides nothing: neither that the record is held nor that it is not.
+ */
+describe("a Lidarr add over the id its lookup reports", () => {
+  /** Answers every lookup of one kind with a candidate, as recorded, one row for each id. */
+  async function answerIds(
+    kind: "artist" | "album",
+    metadataId: string,
+    ids: readonly unknown[],
+    failure: { readonly status?: number; readonly times?: number } = {},
+  ) {
+    const field = kind === "artist" ? "foreignArtistId" : "foreignAlbumId";
+    const recorded = (await loadFixture(fixtureRoot, fixturePathFor("lidarr", `${kind}/lookup`)))
+      .body as Record<string, unknown>[];
+    const row = recorded.find((record) => record[field] === metadataId);
+    lidarr.fail({
+      method: "GET",
+      route: `${kind}/lookup`,
+      status: 200,
+      body: ids.map((id) => ({ ...row, id })),
+      ...failure,
+    });
+  }
+
+  const kinds = [
+    ["artist", newArtist],
+    ["album", newAlbum],
+  ] as const;
+
+  it.each(kinds)("adds no %s when its lookup fails or answers no id", async (kind, metadataId) => {
+    const args = await addArgs(metadataId, kind);
+    for (const [id, status] of [
+      ["7", 200],
+      [1.5, 200],
+      [undefined, 500],
+    ] as const) {
+      // An album add reads its candidate twice: for its claim, and under it.
+      await answerIds(kind, metadataId, [id], { status, times: kind === "artist" ? 1 : 2 });
+      expect(errorCode(await change(args)), String(id)).toBe("unexpected_response");
+    }
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it.each(kinds)("adds no %s its lookup answers in several rows", async (kind, metadataId) => {
+    // Lidarr answers an identifier with one record or none.
+    const args = await addArgs(metadataId, kind);
+    for (const ids of [
+      [undefined, undefined],
+      [undefined, 77],
+      [77, 77],
+      [77, 78],
+    ]) {
+      await answerIds(kind, metadataId, ids);
+      expect(errorCode(await change(args)), JSON.stringify(ids)).toBe("unexpected_response");
+    }
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it("adds no album whose rows name different artists", async () => {
+    const args = await addArgs(newAlbum, "album");
+    const row = (await recordedAlbumCandidates()).find(
+      (record) => record.foreignAlbumId === newAlbum,
+    );
+    const artist = { ...(row?.artist as object), foreignArtistId: newArtist };
+    const body = [row, { ...row, artist }];
+    lidarr.fail({ method: "GET", route: "album/lookup", status: 200, body });
+    expect(errorCode(await change(args))).toBe("unexpected_response");
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it.each(kinds)("asks the library whether it holds an %s", async (kind, metadataId) => {
+    for (const id of [undefined, null, -1, 0]) {
+      const label = String(id);
+      await lidarr.close();
+      lidarr = await startLidarrInstance();
+      context = createTestToolContext({ environment: lidarrInstanceEnvironment(lidarr) });
+      const args = await addArgs(metadataId, kind);
+      await answerIds(kind, metadataId, [id]);
+
+      // The library's own answer, when it cannot be read, refuses the add.
+      lidarr.fail({ method: "GET", route: kind, status: 500, body: {}, times: 1 });
+      const unread = await change(args);
+      expect(unread.status, label).toBe("error");
+      expect(writesSince(0), label).toEqual([]);
+
+      const added = await change(args);
+      expect(added.status, label).toBe("ok");
+      expect(sent("POST", kind), label).toHaveLength(1);
+
+      const again = await change({ ...args, searchOnAdd: true });
+      expect(errorCode(again), label).toBe("conflict");
+      expect(sent("POST", kind), label).toHaveLength(1);
+    }
+  });
+});
+
+/** Lidarr gives every artist it holds a positive id, so any other names no record. */
+describe("a Lidarr add under an artist whose library id is unusable", () => {
+  it.each([
+    ["zero", 0],
+    ["negative", -1],
+    ["missing", undefined],
+    ["null", null],
+    ["text", "7"],
+    ["fractional", 1.5],
+  ])("adds nothing where the library answers the artist under a %s id", async (_, id) => {
+    await twoAlbumsOfOneNewArtist();
+    expect((await change(await addArgs(newAlbum, "album"))).status).toBe("ok");
+    const artist = heldBy(newAlbumArtist);
+    lidarr.settle(Number(artist.id));
+    const { id: _id, ...unmarked } = artist;
+    lidarr.fail({ method: "GET", route: "artist/lookup", status: 200, body: [unmarked] });
+    const adds = [await addArgs(otherNewAlbum, "album"), await addArgs(newAlbumArtist, "artist")];
+    const before = lidarr.requests.length;
+
+    // Beside it, answers that are no artist at all, or more than one.
+    for (const body of [[{ ...artist, id }], null, {}, [null], [artist, artist]]) {
+      lidarr.answerRead("artist", () => body);
+      for (const args of adds) {
+        const from = lidarr.requests.length;
+        expect(errorCode(await change(args)), JSON.stringify(body)).toBe("unexpected_response");
+        expect(lidarr.requests.slice(from).map(({ route }) => route)).toContain("artist");
+      }
+    }
+    lidarr.fail({ method: "GET", route: "artist", status: 500, body: {} });
+    for (const args of adds) {
+      expect(errorCode(await change(args))).toBe("unexpected_response");
+    }
+    expect(writesSince(before)).toEqual([]);
   });
 });

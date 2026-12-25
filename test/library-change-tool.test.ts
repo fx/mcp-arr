@@ -2613,3 +2613,379 @@ describe("arr_library_change writes the instance refuses", () => {
     expect(sentTo("sonarr")).toEqual([`PUT ${recordRoute.sonarr}`]);
   });
 });
+
+/**
+ * A tag edit writes a record's whole tag list back, so it rests on the list
+ * the record reports. Each record is read on its own route, which answers with
+ * one record and is never paged, so no case here has a cut page.
+ */
+describe("arr_library_change edit_media over a record's current tags", () => {
+  const titles = [
+    {
+      noun: "series",
+      application: "sonarr",
+      route: "series",
+      view: "series",
+      subject: 12,
+      other: 14,
+      own: 3,
+      added: 5,
+    },
+    {
+      noun: "movie",
+      application: "radarr",
+      route: "movie",
+      view: "movies",
+      subject: 8,
+      other: 10,
+      own: 7,
+      added: 8,
+    },
+    {
+      noun: "collection",
+      application: "radarr",
+      route: "collection",
+      view: "collections",
+      subject: 21,
+      other: 22,
+      own: 7,
+      added: 8,
+    },
+  ] as const;
+  type Title = (typeof titles)[number];
+
+  const unknownTags = [
+    ["missing", undefined],
+    ["null", null],
+    ["not a list", "7"],
+    ["a list holding null", [7, null]],
+    ["a list holding text", [7, "8"]],
+    ["a list holding a fraction", [7, 1.5]],
+    ["a list holding zero", [7, 0]],
+    ["a list holding a negative number", [7, -8]],
+  ] as const;
+  const cases = titles.flatMap((title) =>
+    unknownTags.map(([state, tags]) => [title.noun, state, title, tags] as const),
+  );
+
+  /** References to the subject and the record beside it, both reporting one tag. */
+  async function selection({ application, route, view: name, subject, other, own }: Title) {
+    // The recorded collections have no tags, so each record is given its own.
+    instances.patch(application, route, subject, { tags: [own] });
+    instances.patch(application, route, other, { tags: [own] });
+    const data = await view({ view: name, applications: [application] });
+    const items = "items" in data ? (data.items as { id?: string; reference?: string }[]) : [];
+    return [subject, other].map((id) =>
+      requireReference(items.find((item) => item.id === String(id))?.reference, "record"),
+    ) as [string, string];
+  }
+
+  function tag(application: "sonarr" | "radarr", id: number): string {
+    return state.references.mint({
+      kind: "configuration",
+      applications: [application],
+      payload: () => ({
+        kind: "domain",
+        snapshot: { upstreamId: String(id), fingerprint: "test", detail: { kind: "tag" } },
+      }),
+    }).reference;
+  }
+
+  function itemErrors(result: ToolResult<unknown>, application: ApplicationId) {
+    return outcomeFor(result, application).items?.map((item) => item.error?.code);
+  }
+
+  function sentRecords(application: ApplicationId) {
+    return writes(application).map(({ method, route, body }) => ({
+      method,
+      route,
+      tags: body?.tags,
+      monitored: body?.monitored,
+    }));
+  }
+
+  it.each(cases)(
+    "refuses a %s whose tags are %s, whole, and edits the record beside it",
+    async (_noun, _state, title, tags) => {
+      const { application, route, subject, other, own, added } = title;
+      const [unreadable, readable] = await selection(title);
+      instances.patch(application, route, subject, { tags });
+
+      const result = await change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [unreadable, readable, unreadable],
+        changes: { monitored: false, tags: { add: [tag(application, added)] } },
+      });
+
+      expect(result.status).toBe("partial");
+      expect(itemErrors(result, application)).toEqual([
+        "unexpected_response",
+        undefined,
+        "unexpected_response",
+      ]);
+      expect(outcomeFor(result, application).items?.[0]?.error?.message).toBe(
+        `${application}: this record does not report its current tags in a form this server can read, so they cannot be changed`,
+      );
+      expect(sentRecords(application)).toEqual([
+        { method: "PUT", route: `${route}/${other}`, tags: [own, added], monitored: false },
+      ]);
+    },
+  );
+
+  it.each(titles.map((title) => [title.noun, title] as const))(
+    "removes no tag from a %s that does not say which it has, and sends nothing",
+    async (_noun, title) => {
+      const { application, route, subject, own } = title;
+      const [reference] = await selection(title);
+      for (const [label, tags] of unknownTags) {
+        instances.patch(application, route, subject, { tags });
+        const result = await change({
+          intent: "edit_media",
+          mode: "apply",
+          items: [reference],
+          changes: { tags: { remove: [tag(application, own)] } },
+        });
+        expect(result.status, label).toBe("error");
+        expect(itemErrors(result, application), label).toEqual(["unexpected_response"]);
+      }
+      expect(writes(application)).toEqual([]);
+    },
+  );
+
+  it.each(titles.map((title) => [title.noun, title] as const))(
+    "plans and applies a tag edit of a %s only where the tags are known",
+    async (_noun, title) => {
+      const { application, route, subject, other, own, added } = title;
+      const [first, second] = await selection(title);
+      const args = {
+        intent: "edit_media",
+        mode: "plan",
+        items: [first, second],
+        changes: { tags: { add: [tag(application, added)] } },
+      };
+
+      // Known when planned, and not when applied: the plan no longer holds.
+      const planned = await change(args);
+      expect(planned.status).toBe("ok");
+      instances.patch(application, route, subject, { tags: null });
+      const stale = await change({ mode: "apply", plan: planReference(planned) });
+      expect(errorCodes(stale)).toContain("stale_plan");
+      expect(writes(application)).toEqual([]);
+
+      const partial = await change(args);
+      expect(itemErrors(partial, application)).toEqual(["unexpected_response", undefined]);
+      await change({ mode: "apply", plan: planReference(partial) });
+      expect(sentRecords(application)).toEqual([
+        expect.objectContaining({ route: `${route}/${other}`, tags: [own, added] }),
+      ]);
+    },
+  );
+
+  it.each(titles.map((title) => [title.noun, title] as const))(
+    "reads an empty tag list of a %s as no tags",
+    async (_noun, title) => {
+      const { application, route, subject, added } = title;
+      const [reference] = await selection(title);
+      instances.patch(application, route, subject, { tags: [] });
+
+      const result = await change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [reference],
+        changes: { tags: { add: [tag(application, added)] } },
+      });
+
+      expect(result.status).toBe("ok");
+      expect(sentRecords(application)).toEqual([
+        expect.objectContaining({ route: `${route}/${subject}`, tags: [added] }),
+      ]);
+    },
+  );
+
+  it.each(titles.map((title) => [title.noun, title] as const))(
+    "changes other fields of a %s whose tags are not known, which that does not rest on",
+    async (_noun, title) => {
+      const { application, route, subject } = title;
+      const [reference] = await selection(title);
+      instances.patch(application, route, subject, { tags: null });
+
+      const monitoring = await change({
+        intent: "set_monitoring",
+        mode: "apply",
+        items: [reference],
+        monitored: false,
+      });
+      expect(monitoring.status).toBe("ok");
+      const edited = await change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [reference],
+        changes: { monitored: true },
+      });
+      expect(edited.status).toBe("ok");
+      // The record goes back as it was read, its tags included.
+      const sent = { method: "PUT", route: `${route}/${subject}`, tags: null };
+      expect(sentRecords(application)).toEqual([
+        { ...sent, monitored: false },
+        { ...sent, monitored: true },
+      ]);
+    },
+  );
+
+  it.each(titles.map((title) => [title.noun, title] as const))(
+    "sends no tag edit of a %s that is gone or cannot be read",
+    async (_noun, title) => {
+      const { application, route, subject, added } = title;
+      const [reference] = await selection(title);
+      for (const status of [404, 500]) {
+        instances.failRoute(application, `${route}/${subject}`, status, "GET");
+        const result = await change({
+          intent: "edit_media",
+          mode: "apply",
+          items: [reference],
+          changes: { tags: { add: [tag(application, added)] } },
+        });
+        expect(result.status, String(status)).toBe("error");
+      }
+      expect(writes(application)).toEqual([]);
+    },
+  );
+});
+
+/**
+ * An add rests on the lookup alone to say whether Sonarr or Radarr already
+ * holds the title. The lookup answers with a plain list, never a page.
+ */
+describe("arr_library_change add_media over the id a lookup reports", () => {
+  const candidates = [
+    { application: "sonarr", route: "series/lookup", title: "Example New Series" },
+    { application: "radarr", route: "movie/lookup", title: "Example Unadded Movie" },
+  ] as const;
+
+  async function addArgs({ application, title }: (typeof candidates)[number]) {
+    const found = await lookupCandidate(application, title);
+    const [record] = application === "sonarr" ? await seriesRecords() : await movieRecords();
+    return {
+      intent: "add_media",
+      application,
+      lookup: found.reference,
+      rootFolder: requireReference(record?.rootFolder?.reference, "root folder"),
+      qualityProfile: requireReference(record?.qualityProfile?.reference, "quality profile"),
+      monitor: "all",
+      searchOnAdd: false,
+    };
+  }
+
+  /** Sets the id of the candidate titled `title`; the row beside it stays. */
+  function answerId({ application, route, title }: (typeof candidates)[number], id: unknown) {
+    const rows = instances.body(application, route) as Record<string, unknown>[];
+    instances.replace(
+      application,
+      route,
+      rows.map((row) => (row.title === title ? { ...row, id } : row)),
+    );
+  }
+
+  it.each(candidates)(
+    "refuses a $application add whose candidate's id is unreadable, planned or applied",
+    async (subject) => {
+      const args = await addArgs(subject);
+      const planned = await change({ ...args, mode: "plan" });
+      expect(planned.status).toBe("ok");
+
+      for (const id of [null, -1, "12", 1.5]) {
+        answerId(subject, id);
+        for (const attempt of [
+          { ...args, mode: "plan" },
+          { ...args, mode: "apply" },
+          { mode: "apply", plan: planReference(planned) },
+        ]) {
+          const result = await change(attempt);
+          expect(result.status, String(id)).toBe("error");
+          expect(errorCodes(result), String(id)).toContain("unexpected_response");
+        }
+      }
+      expect(writes(subject.application)).toEqual([]);
+    },
+  );
+
+  it.each(candidates)(
+    "refuses a $application add when several rows answer for its candidate",
+    async (subject) => {
+      const { application, route, title } = subject;
+      const args = { ...(await addArgs(subject)), mode: "apply" };
+      const row = (instances.body(application, route) as Record<string, unknown>[]).find(
+        (record) => record.title === title,
+      );
+      const answer = (ids: readonly unknown[]) =>
+        instances.replace(
+          application,
+          route,
+          ids.map((id) => ({ ...row, id })),
+        );
+      // The application answers an identifier with one title or none.
+      for (const ids of [
+        [undefined, undefined],
+        [undefined, 77],
+        [77, 77],
+        [77, 78],
+      ]) {
+        answer(ids);
+        expect(errorCodes(await change(args)), JSON.stringify(ids)).toEqual([
+          "unexpected_response",
+        ]);
+      }
+      expect(writes(application)).toEqual([]);
+    },
+  );
+
+  it.each(candidates)(
+    "adds a $application candidate whose id is absent or zero, whatever the row beside it says",
+    async (subject) => {
+      const { application, route, title } = subject;
+      for (const id of [undefined, 0]) {
+        instances = await createInstances();
+        context = createTestToolContext({
+          environment: allApplicationsEnvironment,
+          fetch: instances.fetch,
+          state,
+        });
+        const args = await addArgs(subject);
+        answerId(subject, id);
+        const rows = instances.body(application, route) as Record<string, unknown>[];
+        instances.replace(
+          application,
+          route,
+          rows.map((row) => (row.title === title ? row : { ...row, id: null })),
+        );
+
+        const result = await change({ ...args, mode: "apply" });
+
+        expect(result.status, String(id)).toBe("ok");
+        expect(writes(application).map((write) => [write.method, write.body?.title])).toEqual([
+          ["POST", title],
+        ]);
+      }
+    },
+  );
+
+  it.each(candidates)(
+    "adds nothing when $application's lookup fails, drops the candidate, or holds the title",
+    async (subject) => {
+      const { application, route } = subject;
+      const args = { ...(await addArgs(subject)), mode: "apply" };
+
+      answerId(subject, 77);
+      expect(errorCodes(await change(args))).toEqual(["conflict"]);
+
+      instances.failRoute(application, route, 500);
+      expect(errorCodes(await change(args))).toEqual(["unexpected_response"]);
+      instances.healRoute(application, route);
+
+      instances.replace(application, route, []);
+      expect(errorCodes(await change(args))).toEqual(["stale_reference"]);
+      expect(writes(application)).toEqual([]);
+    },
+  );
+});
