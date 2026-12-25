@@ -546,6 +546,73 @@ describe("arr_activity_change reconciliation", () => {
     expect(outcome.error?.message).not.toContain("timed out");
   });
 
+  describe("a mark-failed whose reference names no series", () => {
+    const download = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
+    const grab = { id: 9001, seriesId: 12, eventType: "grabbed", downloadId: download };
+    const unnamed = { ...grab, seriesId: null };
+    const failure = { ...grab, id: 9500, eventType: "downloadFailed" };
+    const page = (...records: readonly unknown[]) => ({ records, totalRecords: records.length });
+
+    /** Loses the answer, over a history that names the series only after the query. */
+    async function markFailed(read: (route: string, sent: number) => unknown) {
+      let queried = false;
+      const context = await stubContext({
+        dropWrites: true,
+        read: (route, sent) => {
+          if (route === "history" && !queried) {
+            return page(unnamed);
+          }
+          return read(route, sent);
+        },
+      });
+      const reference = await referenceFor(context, "sonarr", "history", 9001);
+      queried = true;
+      return call(changeTool, context, {
+        intent: "mark_history_failed",
+        mode: "apply",
+        records: [reference],
+      });
+    }
+
+    it("stays unknown when the series' own history holds an old failure", async () => {
+      const result = await markFailed((route) =>
+        route === "history" ? page(grab) : route === "history/series" ? [grab, failure] : undefined,
+      );
+
+      expect(outcomeFor(result, "sonarr").items?.[0]?.status).toBe("error");
+      expect(mutation(result).receipt?.state).toBe("outcome_unknown");
+    });
+
+    it("stays unknown when an old failure moved up below the grab", async () => {
+      const result = await markFailed((route, sent) =>
+        route === "history" ? (sent === 0 ? page(unnamed) : page(unnamed, failure)) : undefined,
+      );
+
+      expect(mutation(result).receipt?.state).toBe("outcome_unknown");
+    });
+
+    it("stays unknown when the re-read fails", async () => {
+      const result = await markFailed((route, sent) =>
+        route === "history"
+          ? sent === 0
+            ? page(grab)
+            : jsonResponse({ message: "busy" }, 500)
+          : undefined,
+      );
+
+      expect(mutation(result).receipt?.state).toBe("outcome_unknown");
+    });
+
+    it("succeeds when a new failure appeared", async () => {
+      const result = await markFailed((route, sent) =>
+        route === "history" ? (sent === 0 ? page(grab) : page(failure, grab)) : undefined,
+      );
+
+      expect(outcomeFor(result, "sonarr").items?.[0]?.status).toBe("ok");
+      expect(mutation(result).receipt?.state).toBe("succeeded");
+    });
+  });
+
   it("leaves a mark-failed whose answer was lost as outcome-unknown", async () => {
     const context = await stubContext({ dropWrites: true });
     const reference = await referenceFor(context, "sonarr", "history", 9001);

@@ -258,7 +258,7 @@ describe("history failure reconciliation", () => {
     // here would settle a receipt as succeeded on evidence that was already
     // there before the write.
     await expect(
-      reconcileHistoryFailure(harness.client, profile, lookup.record, lookup.priorFailureIds),
+      reconcileHistoryFailure(harness.client, profile, lookup.record, lookup),
     ).resolves.toEqual({ status: "unconfirmed" });
   });
 
@@ -282,7 +282,7 @@ describe("history failure reconciliation", () => {
     expect(lookup.priorFailureIds).toEqual([]);
 
     await expect(
-      reconcileHistoryFailure(harness.client, profile, lookup.record, lookup.priorFailureIds),
+      reconcileHistoryFailure(harness.client, profile, lookup.record, lookup),
     ).resolves.toEqual({ status: "confirmed" });
   });
 
@@ -301,8 +301,121 @@ describe("history failure reconciliation", () => {
 
     // With nothing to match on, there is no evidence either way.
     await expect(
-      reconcileHistoryFailure(harness.client, profile, lookup.record, lookup.priorFailureIds),
+      reconcileHistoryFailure(harness.client, profile, lookup.record, lookup),
     ).resolves.toEqual({ status: "unconfirmed" });
+  });
+});
+
+describe("history failure reconciliation on the view its baseline came from", () => {
+  const download = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
+  const grab = { id: 9001, seriesId: 12, eventType: "grabbed", downloadId: download };
+  const unnamed = { ...grab, seriesId: null };
+  const failure = (id: number, fields: Record<string, unknown> = {}) => ({
+    id,
+    seriesId: 12,
+    eventType: "downloadFailed",
+    downloadId: download,
+    ...fields,
+  });
+  const paged = (...pages: readonly (readonly unknown[])[]) => {
+    const totalRecords = pages.flat().length;
+    return pages.map((page) => ({ totalRecords, records: page }));
+  };
+
+  /**
+   * Validates the grab against one history and reconciles against another.
+   * Each is the paged route's pages beside the series' own whole history.
+   */
+  async function settle(
+    before: { pages: readonly unknown[]; scoped?: readonly unknown[] },
+    after: { pages: readonly unknown[]; scoped?: readonly unknown[] } | "failed",
+    mediaId?: number,
+  ) {
+    let held: typeof after = before;
+    const harness = harnessFor("sonarr", (call) => {
+      if (held === "failed") {
+        return jsonResponse({ message: "busy" }, 500);
+      }
+      return call.url.pathname.endsWith("history/series")
+        ? jsonResponse(held.scoped ?? [])
+        : jsonResponse(held.pages[Number(call.url.searchParams.get("page")) - 1]);
+    });
+    const profile = profileFor("sonarr");
+    const lookup = await readHistoryRecord(harness.client, profile, {
+      historyRecordId: grab.id,
+      mediaId,
+    });
+    if (lookup.status !== "found") {
+      throw new Error("Expected the recorded grab");
+    }
+    held = after;
+    return reconcileHistoryFailure(harness.client, profile, lookup.record, lookup);
+  }
+
+  it("does not confirm from an old failure on a page before the grab's", async () => {
+    const pages = paged([failure(9500), ...filler(99, 1)], [unnamed]);
+
+    await expect(settle({ pages }, { pages })).resolves.toEqual({ status: "unconfirmed" });
+  });
+
+  it("does not confirm from an old failure only the series' own history holds", async () => {
+    const pages = paged([grab]);
+    const scoped = [grab, failure(9500)];
+
+    await expect(settle({ pages, scoped }, { pages, scoped })).resolves.toEqual({
+      status: "unconfirmed",
+    });
+  });
+
+  it("does not confirm from an old failure that moved up below the grab", async () => {
+    const newer = filler(99, 1);
+    const before = { pages: paged([...newer, unnamed], [failure(9500)]) };
+    const after = { pages: paged([...newer.slice(1), unnamed, failure(9500)]) };
+
+    await expect(settle(before, after)).resolves.toEqual({ status: "unconfirmed" });
+  });
+
+  it("compares a series' own history with itself where the grab names no series", async () => {
+    const before = { pages: paged([failure(9500), unnamed]), scoped: [unnamed] };
+
+    await expect(settle(before, before, 12)).resolves.toEqual({ status: "unconfirmed" });
+  });
+
+  it.each([
+    ["paged", undefined],
+    ["series'", 12],
+  ])("confirms from a new failure on the %s history", async (_view, mediaId) => {
+    const before = { pages: paged([failure(9500), grab]), scoped: [grab, failure(9500)] };
+    const after = {
+      pages: paged([failure(9600), failure(9500), grab]),
+      scoped: [grab, failure(9500), failure(9600)],
+    };
+
+    await expect(settle(before, after, mediaId)).resolves.toEqual({ status: "confirmed" });
+  });
+
+  it.each([
+    ["a missing download id", { downloadId: undefined }],
+    ["a null download id", { downloadId: null }],
+    ["a missing event type", { eventType: undefined }],
+    ["a null event type", { eventType: null }],
+  ])("does not confirm from a new event with %s", async (_case, fields) => {
+    const after = {
+      pages: paged([failure(9600, fields), grab]),
+      scoped: [grab, failure(9600, fields)],
+    };
+
+    for (const mediaId of [undefined, 12]) {
+      await expect(
+        settle({ pages: paged([grab]), scoped: [grab] }, after, mediaId),
+      ).resolves.toEqual({ status: "unconfirmed" });
+    }
+  });
+
+  it.each([undefined, 12])("answers a failed re-read as a failure (series %s)", async (mediaId) => {
+    await expect(
+      settle({ pages: paged([grab]), scoped: [grab] }, "failed", mediaId),
+    ).rejects.toBeInstanceOf(UpstreamError);
   });
 });
 

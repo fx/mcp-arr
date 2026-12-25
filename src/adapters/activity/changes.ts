@@ -109,11 +109,12 @@ async function scanForRecord<TRecord extends PagedRecord>(
 }
 
 /**
- * The same walk, keeping the page the record was found on.
+ * The same walk, keeping every record it read up to and including the page the
+ * record was found on.
  *
  * A caller that has to reason about what else the instance recorded alongside
- * the record — the history reconciliation baseline — needs that page, and
- * re-reading it afterwards would be both an extra request and a second, later
+ * the record — the history reconciliation baseline — needs those pages, and
+ * re-reading them afterwards would be both extra requests and a second, later
  * view of state that may have moved.
  */
 async function scanForPage<TRecord extends PagedRecord>(
@@ -124,13 +125,12 @@ async function scanForPage<TRecord extends PagedRecord>(
   recordId: number,
   filter: UpstreamQuery = {},
 ): Promise<
-  | { readonly status: "found"; readonly record: TRecord; readonly page: readonly TRecord[] }
+  | { readonly status: "found"; readonly record: TRecord; readonly walked: readonly TRecord[] }
   | { readonly status: "absent" }
   | { readonly status: "incomplete" }
   | { readonly status: "beyond_scan" }
 > {
-  let seen = 0;
-  const ids = new Set<number>();
+  const walked: TRecord[] = [];
   const totals = new Set<number | undefined>();
   for (let page = 1; page <= maxRecordScanPages; page += 1) {
     const body = await client.get(route, {
@@ -141,18 +141,16 @@ async function scanForPage<TRecord extends PagedRecord>(
       sortDirection: "descending",
     });
     const envelope = parseActivity(pagedEnvelope(schema), body, application, route);
+    walked.push(...envelope.records);
     const match = envelope.records.find((record) => record.id === recordId);
     if (match !== undefined) {
-      return { status: "found", record: match, page: envelope.records };
+      return { status: "found", record: match, walked };
     }
 
-    seen += envelope.records.length;
-    for (const record of envelope.records) {
-      ids.add(record.id);
-    }
     const total = count(envelope.totalRecords);
     totals.add(total);
-    if (envelope.records.length < maxPageSize || (total !== undefined && seen >= total)) {
+    if (envelope.records.length < maxPageSize || (total !== undefined && walked.length >= total)) {
+      const ids = new Set(walked.map((record) => record.id));
       return { status: totals.size === 1 && ids.size === total ? "absent" : "incomplete" };
     }
   }
@@ -160,9 +158,9 @@ async function scanForPage<TRecord extends PagedRecord>(
 }
 
 /**
- * What a history re-read establishes.
+ * The failures a history re-read found already recorded, and where it looked.
  *
- * The prior failures are the half that makes reconciliation sound. A successful
+ * They are the half that makes reconciliation sound. A successful
  * mark-failed records a *new* `download_failed` event against the same
  * download, so "an event exists" proves nothing on its own — the instance may
  * have recorded one before this call, or another actor may have failed the same
@@ -170,18 +168,28 @@ async function scanForPage<TRecord extends PagedRecord>(
  * there when the mutation was validated, which is why the baseline is captured
  * from the very read that validated it rather than looked up afterwards.
  */
+export interface FailureBaseline {
+  readonly priorFailureIds: readonly number[];
+  /**
+   * The series or movie whose own history the failures were read from, or
+   * `undefined` where they came from the paged route. The two views hold
+   * different records, so only a later read of the same one can be compared.
+   */
+  readonly scopedTo?: number | undefined;
+}
+
+/** What a history re-read establishes. */
 export type HistoryRecordLookup =
-  | {
+  | ({
       readonly status: "found";
       readonly record: HistoryRecord;
-      readonly priorFailureIds: readonly number[];
       /**
        * The download-client identifier the record carries, for the one request
        * that reads the download's grabs and for nothing else: it is never
        * mapped, published, or kept beyond the read that uses it.
        */
       readonly downloadId?: string | undefined;
-    }
+    } & FailureBaseline)
   | { readonly status: "absent" }
   | { readonly status: "incomplete" }
   | { readonly status: "beyond_scan" };
@@ -226,7 +234,7 @@ export async function readHistoryRecord(
         : { [history.parameter]: request.mediaId },
     );
     return found.status === "found"
-      ? foundHistory(profile, found.record, found.page, client.carriesConfiguredKey)
+      ? foundHistory(profile, found.record, found.walked, undefined, client.carriesConfiguredKey)
       : { status: found.status };
   }
 
@@ -236,19 +244,20 @@ export async function readHistoryRecord(
   const match = records.find((record) => record.id === request.historyRecordId);
   return match === undefined
     ? { status: "absent" }
-    : foundHistory(profile, match, records, client.carriesConfiguredKey);
+    : foundHistory(profile, match, records, request.mediaId, client.carriesConfiguredKey);
 }
 
 /**
  * Pairs the record with the failures already recorded against its download.
  *
- * Both are taken from the same response, so the baseline costs no extra request
+ * Both are taken from the same read, so the baseline costs no extra request
  * and cannot drift from the state the mutation was validated against.
  */
 function foundHistory(
   profile: MediaProfile,
   match: HistoryUpstream,
   alongside: readonly HistoryUpstream[],
+  scopedTo: number | undefined,
   withhold: ConfiguredKeyCheck,
 ): HistoryRecordLookup {
   const record = mapMediaHistoryRecord(profile, match, "full", withhold);
@@ -256,6 +265,7 @@ function foundHistory(
     status: "found",
     record,
     priorFailureIds: failureIdsFor(profile, alongside, record.downloadIdentity, withhold),
+    scopedTo,
     downloadId: verbatim(match.downloadId),
   };
 }
@@ -416,19 +426,23 @@ export type Reconciliation =
  * handling the client's own identifier. Where the grab carried no identity
  * there is nothing to match on, and the answer stays unconfirmed rather than
  * being guessed from timing.
+ *
+ * The read is the view the baseline came from. The paged one is asked for
+ * newest first, so a failure listed below the grab is older than it, and is
+ * not counted: it can be one that moved up from a page the baseline never read.
  */
 export async function reconcileHistoryFailure(
   client: UpstreamClient,
   profile: MediaProfile,
   record: HistoryRecord,
-  priorFailureIds: readonly number[],
+  baseline: FailureBaseline,
 ): Promise<Reconciliation> {
   const identity = record.downloadIdentity;
   if (identity === undefined) {
     return { status: "unconfirmed" };
   }
 
-  const mediaId = record.context.mediaId;
+  const mediaId = baseline.scopedTo;
   const scoped = mediaId === undefined ? undefined : recordHistoryRoute(profile);
   const body =
     scoped === undefined
@@ -441,12 +455,15 @@ export async function reconcileHistoryFailure(
       : await client.get(scoped.route, { [scoped.parameter]: mediaId });
   const records =
     scoped === undefined
-      ? parseActivity(
-          pagedEnvelope(historyRecordSchema),
-          body,
-          profile.application,
-          sharedRoutes.history,
-        ).records
+      ? newerThan(
+          record.context.historyRecordId,
+          parseActivity(
+            pagedEnvelope(historyRecordSchema),
+            body,
+            profile.application,
+            sharedRoutes.history,
+          ).records,
+        )
       : parseActivity(z.array(historyRecordSchema), body, profile.application, scoped.route);
 
   // Only an event that was not there when this mutation was validated. An
@@ -454,11 +471,20 @@ export async function reconcileHistoryFailure(
   // actor that recorded one meanwhile — would otherwise make a write that never
   // landed look like one that did, which is the direction a receipt must never
   // round in.
-  const known = new Set(priorFailureIds);
+  const known = new Set(baseline.priorFailureIds);
   const appeared = failureIdsFor(profile, records, identity, client.carriesConfiguredKey).some(
     (id) => !known.has(id),
   );
   return appeared ? { status: "confirmed" } : { status: "unconfirmed" };
+}
+
+/** The records a newest-first page lists before one, or all of them where it does not list it. */
+function newerThan(
+  historyRecordId: number,
+  records: readonly HistoryUpstream[],
+): readonly HistoryUpstream[] {
+  const index = records.findIndex((record) => record.id === historyRecordId);
+  return index === -1 ? records : records.slice(0, index);
 }
 
 /**

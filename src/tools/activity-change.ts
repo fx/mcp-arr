@@ -3,6 +3,7 @@ import {
   blocklistRemovalEffects,
   checkHistoryFailure,
   type DownloadHistory,
+  type FailureBaseline,
   type FailureHandlingPolicy,
   failurePolicyState,
   type HistoryRecordLookup,
@@ -66,7 +67,7 @@ interface ValidatedHistoryItem {
    * so a failure that predates this call cannot be read as evidence that this
    * call applied.
    */
-  readonly priorFailureIds: readonly number[];
+  readonly baseline: FailureBaseline;
   /**
    * The download this record belongs to, where the application fails a whole
    * download: what the plan discloses and fingerprints as the extent of the
@@ -370,7 +371,10 @@ async function readHistoryPreconditions(
       status: "ok",
       reference,
       record: record.record,
-      priorFailureIds: lookup.status === "found" ? lookup.priorFailureIds : [],
+      baseline:
+        lookup.status === "found"
+          ? { priorFailureIds: lookup.priorFailureIds, scopedTo: lookup.scopedTo }
+          : { priorFailureIds: [] },
       download,
     });
   }
@@ -772,7 +776,7 @@ async function applyItems(
           const scope = profile.downloadScope;
           const downloadId = item.download?.downloadId;
           if (scope.kind !== "download") {
-            return reconcileHistoryFailure(client, profile, item.record, item.priorFailureIds);
+            return reconcileHistoryFailure(client, profile, item.record, item.baseline);
           }
           return downloadId === undefined
             ? Promise.resolve({ status: "unconfirmed" })
