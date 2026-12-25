@@ -1022,6 +1022,8 @@ describe("free space", () => {
 
   it.each([
     ["a drive", "C:\\", "C:\\Example\\Series"],
+    ["a drive with forward slashes", "C:/", "C:/Example/Series"],
+    ["a folder on a drive", "C:\\Example", "C:\\Example\\Series"],
     ["a network share", "\\\\example\\share", "\\\\example\\share\\Series"],
   ])("reads the mount of %s", async (_case, path, destination) => {
     const running = instance({ diskspace: [{ path, freeSpace: 5_000, totalSpace: 9_000 }] });
@@ -1030,6 +1032,88 @@ describe("free space", () => {
       freeBytes: 5_000,
       requiredBytes: 1_000,
     });
+  });
+
+  it.each([
+    ["a bare drive letter", "C:"],
+    ["a path relative to a drive", "C:Example"],
+    ["a bare backslash", "\\"],
+    ["a path from no drive", "\\Example"],
+    ["a server without a share", "\\\\server"],
+    ["a server with an empty share", "\\\\server\\"],
+  ])("answers unknown for every destination where a row names %s", async (_case, path) => {
+    const running = instance({
+      diskspace: [
+        { path: "/media", freeSpace: 5_000, totalSpace: 9_000 },
+        { path, freeSpace: 5_000, totalSpace: 9_000 },
+      ],
+    });
+    const unknown = { status: "unknown", requiredBytes: 1_000 };
+
+    expect(await checkFreeSpace(running.client, "sonarr", "/media/example", 1_000)).toEqual(
+      unknown,
+    );
+    expect(
+      await checkFreeSpaceTogether(running.client, "sonarr", [
+        { destination: "/media/example", bytes: 1_000 },
+      ]),
+    ).toEqual(unknown);
+  });
+
+  // Each pair of rows is one mount, so neither its order nor its spelling may
+  // decide which row answers.
+  describe.each([
+    ["the same path", "/media/example", "/media/example", "/media/example"],
+    ["a trailing separator first", "/media/example/", "/media/example", "/media/example"],
+    ["a trailing separator last", "/media/example", "/media/example/", "/media/example"],
+    ["either separator after a drive", "C:\\", "C:/", "C:\\Example"],
+  ])("where two rows name one mount by %s", (_case, first, second, folder) => {
+    const spaceFor = (figures: readonly (number | null)[]) => {
+      const running = instance({
+        diskspace: [
+          { path: "/", freeSpace: 90_000, totalSpace: 90_000 },
+          { path: first, freeSpace: figures[0], totalSpace: 9_000 },
+          { path: second, freeSpace: figures[1], totalSpace: 9_000 },
+        ],
+      });
+      return {
+        one: (bytes: number) => checkFreeSpace(running.client, "sonarr", `${folder}/one`, bytes),
+        both: (bytes: number) =>
+          checkFreeSpaceTogether(running.client, "sonarr", [
+            { destination: `${folder}/one`, bytes },
+            { destination: `${folder}/two`, bytes },
+          ]),
+      };
+    };
+
+    it.each([[[5_000, null]], [[null, 5_000]]])(
+      "answers unknown where one states no figure: %j",
+      async (figures) => {
+        const space = spaceFor(figures);
+        const unknown = { status: "unknown", requiredBytes: 1_000 };
+        expect(await space.one(1_000)).toEqual(unknown);
+        expect(await space.both(1_000)).toEqual(unknown);
+      },
+    );
+
+    it.each([[[5_000, 1_500]], [[1_500, 5_000]], [[1_500, 1_500]]])(
+      "counts everything against the smaller figure: %j",
+      async (figures) => {
+        const space = spaceFor(figures);
+        expect(await space.one(1_600)).toEqual({
+          status: "insufficient",
+          freeBytes: 1_500,
+          requiredBytes: 1_600,
+        });
+        expect(await space.both(750)).toEqual({ status: "sufficient" });
+        // Each fits alone; together they do not.
+        expect(await space.both(800)).toEqual({
+          status: "insufficient",
+          freeBytes: 1_500,
+          requiredBytes: 1_600,
+        });
+      },
+    );
   });
 
   it("still reads a figure too large to be counted exactly", async () => {

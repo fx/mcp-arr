@@ -281,9 +281,9 @@ export function staleFacts(
  * space of somewhere it will never be written, or refused because of it. The
  * separator is checked in both forms because these instances run on both kinds
  * of platform, and the mount path is the instance's own rather than a caller's.
+ * That path arrives without its trailing separators, as `readMounts` keeps it.
  */
-function isUnderMount(destination: string, mount: string): boolean {
-  const root = mount.replace(/[\\/]+$/u, "");
+function isUnderMount(destination: string, root: string): boolean {
   if (root === "") {
     return true;
   }
@@ -361,9 +361,12 @@ export async function checkFreeSpace(
   };
 }
 
-/** One mount as the instance reports it: its path, and its free bytes where it says. */
+/**
+ * One mount as the instance reports it: its path without trailing separators,
+ * so two spellings of one mount are equal, and its free bytes where it says.
+ */
 interface ReportedMount {
-  readonly path: string;
+  readonly root: string;
   readonly free: number | undefined;
 }
 
@@ -372,8 +375,12 @@ interface Mount extends ReportedMount {
   readonly free: number;
 }
 
-/** A path from a root, a network share, or a drive letter. */
-const absolutePath = /^(?:[/\\]|[a-z]:)/iu;
+/**
+ * A path from `/`, from a drive's root, or from a network share named with its
+ * server. A drive letter alone, a lone backslash, and a server alone say where
+ * no mount is.
+ */
+const absolutePath = /^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/iu;
 
 /**
  * The mounts the instance reports.
@@ -395,7 +402,9 @@ async function readMounts(
     diskSpaceRoute,
   );
   const reported = mounts.flatMap(({ path, freeSpace }) =>
-    path && absolutePath.test(path) ? [{ path, free: freeBytes(freeSpace) }] : [],
+    path && absolutePath.test(path)
+      ? [{ root: path.replace(/[\\/]+$/u, ""), free: freeBytes(freeSpace) }]
+      : [],
   );
   return reported.length === mounts.length ? reported : [];
 }
@@ -414,14 +423,22 @@ function freeBytes(value: number | null | undefined): number | undefined {
  * The mount a destination sits on: the longest reported path it is under, by
  * path component, which is how a nested mount is told from the root under it.
  * Nothing where that mount states no free bytes, whatever the ones above it say.
+ *
+ * Where several rows name that one mount, the first with the smallest figure
+ * answers, and one with no figure counts as smaller than any. So the order of
+ * the rows decides nothing, and every destination on the mount gets one object.
  */
 function mountOf(mounts: readonly ReportedMount[], destination: string): Mount | undefined {
   let best: ReportedMount | undefined;
   for (const mount of mounts) {
-    if (!isUnderMount(destination, mount.path)) {
+    if (!isUnderMount(destination, mount.root)) {
       continue;
     }
-    if (best === undefined || mount.path.length > best.path.length) {
+    if (
+      best === undefined ||
+      mount.root.length > best.root.length ||
+      (mount.root === best.root && (mount.free ?? -1) < (best.free ?? -1))
+    ) {
       best = mount;
     }
   }
