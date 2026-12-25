@@ -591,6 +591,7 @@ describe("arr_release_grab", () => {
     const answers = {
       accepted: () => jsonResponse({}),
       refused: () => jsonResponse({ message: "no" }, 400),
+      expired: () => jsonResponse({ message: "gone" }, 404),
       lost: () => {
         throw new Error("socket hang up");
       },
@@ -657,6 +658,9 @@ describe("arr_release_grab", () => {
       const outcome = outcomeFor(result, "sonarr");
       expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
       expect(outcome.error).toMatchObject({ code, remediation: checkFirst });
+      if (code === "partial_failure") {
+        expect(outcome.error?.message).toContain("no release was confirmed as accepted");
+      }
       const items = outcome.items ?? [];
       for (const [index, answer] of outcomes.entries()) {
         expect(items[index]?.warnings).toHaveLength(answer === "lost" ? 1 : 0);
@@ -665,6 +669,14 @@ describe("arr_release_grab", () => {
         );
       }
       expect(posts).toBe(outcomes.length);
+    });
+
+    it("says no release was accepted when each was refused for its own reason", async () => {
+      const { result } = await grabWith("refused", "expired");
+
+      const { error } = outcomeFor(result, "sonarr");
+      expect(error?.code).toBe("partial_failure");
+      expect(error?.message).toContain("no release was accepted");
     });
 
     it("still succeeds when the others were refused", async () => {
