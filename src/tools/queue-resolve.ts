@@ -31,6 +31,7 @@ import type {
   ApplySettlement,
   BeginApplyInput,
 } from "../state/apply-records.js";
+import type { DownloadWrite } from "../state/download-writes.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { queueDownloadCheck, resolveQueueReference } from "./activity-references.js";
 import {
@@ -114,11 +115,10 @@ interface QueueResolveContext {
   readonly warnings: readonly string[];
   readonly replacementSearch?: ReplacementSearch | undefined;
   /**
-   * By item reference, every history record that was already there right before
-   * the item's request was sent. Filled as each is sent; an item without an
-   * entry has no baseline, so no event can confirm it.
+   * By item reference, what its request can be confirmed against. Filled as
+   * each is sent; no event can confirm an item without an entry.
    */
-  readonly priorRecordIds: Map<string, ReadonlySet<number>>;
+  readonly baselines: Map<string, WriteBaseline>;
 }
 
 function isQueueResolveContext(value: unknown): value is QueueResolveContext {
@@ -743,7 +743,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
       ...(compiled[0]?.transition.warnings ?? []),
     ],
     ...("replacementSearch" in intent ? { replacementSearch: intent.replacementSearch } : {}),
-    priorRecordIds: new Map(),
+    baselines: new Map(),
   };
 
   return {
@@ -817,6 +817,7 @@ interface AppliedItems {
 async function sendTransition(
   invocation: OperationInvocation,
   item: ValidatedItem,
+  write: DownloadWrite,
 ): Promise<{ error?: ToolError; warnings: readonly string[]; dispatched: boolean }> {
   const { client } = invocation.adapter;
   const { transition } = item;
@@ -825,7 +826,7 @@ async function sendTransition(
     return { warnings: [manualImportNote], dispatched: false };
   }
 
-  const { clock, downloadClaims: claims } = invocation.state;
+  const { clock, downloadClaims: claims, downloadWrites } = invocation.state;
   const { application } = transition;
   let owner: string | undefined;
   if (item.download !== undefined && action.query.removeFromClient === true) {
@@ -856,6 +857,7 @@ async function sendTransition(
   }
 
   const attemptedAt = clock.now();
+  downloadWrites.record(write);
   try {
     if (action.method === "DELETE") {
       await client.delete(action.path, action.query);
@@ -868,6 +870,9 @@ async function sendTransition(
     return { warnings: [], dispatched: true };
   } catch (error) {
     const failure = toolErrorForThrown(error, application);
+    if (toolErrorProvesNoEffect(failure.code)) {
+      downloadWrites.takeBack(write);
+    }
     if (owner !== undefined) {
       const replied = hasReplacementReply(error);
       // A 404 remains a stale reference for the receipt. As in media_fix,
@@ -914,7 +919,7 @@ async function applyItems(
   const outcomes: ItemOutcome[] = [];
   let unresolved: ToolError | undefined;
   let dispatched = 0;
-  const sentDownloads = new Set<string | undefined>();
+  const { downloadWrites } = invocation.state;
 
   for (const item of context.items) {
     if (item.status === "error") {
@@ -936,39 +941,37 @@ async function applyItems(
           unresolved = replayed.unresolved;
         }
         outcomes.push(replayed.outcome);
-        // Nor does it say the earlier request's event has landed yet.
-        sentDownloads.add(item.downloadIdentity);
         continue;
       }
       record = attempt.record.reference;
     }
 
     // The write does not depend on this read: without it, a lost answer only
-    // has less to be settled from. A download already sent a request, by this
-    // call or by the one a repeated receipt stands for, gets none, nor does any
-    // after a request whose download is unknown: that request's event can land
-    // after the read and pass for this one's.
-    const identity = item.downloadIdentity;
-    const prior =
-      sentDownloads.has(identity) || sentDownloads.has(undefined)
-        ? undefined
-        : await readConfirmingHistory(
-            invocation.adapter.client,
-            context.application,
-            context.intent,
-            { mediaId: item.observed.mediaId, downloadIdentity: identity },
-          );
+    // has less to be settled from. It is not made where another write to the
+    // download already rules that out.
+    const write: DownloadWrite = {
+      application: context.application,
+      mediaId: item.observed.mediaId,
+      downloadIdentity: item.downloadIdentity,
+    };
+    const prior = downloadWrites.isOnly(write)
+      ? await readConfirmingHistory(
+          invocation.adapter.client,
+          context.application,
+          context.intent,
+          write,
+        )
+      : undefined;
     if (prior !== undefined) {
-      context.priorRecordIds.set(
-        item.reference,
-        new Set(prior.map((event) => event.historyRecordId)),
-      );
+      context.baselines.set(item.reference, {
+        recordIds: new Set(prior.map((event) => event.historyRecordId)),
+        isOnlyWrite: () => downloadWrites.isOnly(write),
+      });
     }
 
-    const sent = await sendTransition(invocation, item);
+    const sent = await sendTransition(invocation, item, write);
     if (sent.dispatched) {
       dispatched += 1;
-      sentDownloads.add(identity);
     }
 
     // A failure the instance demonstrably refused is that item's error and
@@ -1305,6 +1308,17 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
 /* Reconciliation                                                              */
 /* -------------------------------------------------------------------------- */
 
+/** What a later history read is compared with to confirm one row's request. */
+interface WriteBaseline {
+  /**
+   * Every history record that was there before the request was sent, whatever
+   * it said: one unreadable then and readable now is still not new.
+   */
+  readonly recordIds: ReadonlySet<number>;
+  /** Whether, by now, this server has sent the download no other write. */
+  readonly isOnlyWrite: () => boolean;
+}
+
 /**
  * One row a lost apply may or may not have resolved.
  *
@@ -1332,12 +1346,8 @@ export interface QueueReconciliationTarget {
    * result, a plan, or a receipt.
    */
   readonly downloadIdentity?: string | undefined;
-  /**
-   * Every history record that was there before this row's request was sent,
-   * whatever it said: one unreadable then and readable now is still not new.
-   * Absent where they were not read, and then no event confirms the request.
-   */
-  readonly priorRecordIds?: ReadonlySet<number> | undefined;
+  /** Absent where the history was not read, and then no event confirms the request. */
+  readonly baseline?: WriteBaseline | undefined;
 }
 
 export interface QueueReconciliationOptions {
@@ -1497,7 +1507,9 @@ async function readConfirmingHistory(
  * whether this mutation did it.
  *
  * Only an event that was not there before the request was sent counts: a
- * download can carry an older one of the same type.
+ * download can carry an older one of the same type. And only where this server
+ * sent the download no other write, whose event it could be; that is asked
+ * after the history read, so a write that started meanwhile counts too.
  *
  * Only history is consulted, and only by download identity. The other two
  * authoritative sources were considered and are deliberately not read here,
@@ -1520,9 +1532,9 @@ async function corroborate(
   options: QueueReconciliationOptions,
   target: QueueReconciliationTarget,
 ): Promise<TargetVerdict> {
-  const prior = target.priorRecordIds;
+  const { baseline } = target;
   const events = confirmingEvents[options.intent];
-  if (prior === undefined || events === undefined) {
+  if (baseline === undefined || events === undefined) {
     return "indeterminate";
   }
   const history = await readConfirmingHistory(
@@ -1531,14 +1543,13 @@ async function corroborate(
     options.intent,
     target,
   );
-  return history?.some(
+  const confirmed = history?.some(
     (event) =>
-      !prior.has(event.historyRecordId) &&
+      !baseline.recordIds.has(event.historyRecordId) &&
       event.downloadIdentity === target.downloadIdentity &&
       events.includes(event.eventType),
-  )
-    ? "succeeded"
-    : "indeterminate";
+  );
+  return confirmed && baseline.isOnlyWrite() ? "succeeded" : "indeterminate";
 }
 
 /**
@@ -1738,7 +1749,7 @@ function reconciliationTarget(
     observedStatus: item.observed.status,
     observedTrackedState: item.observed.trackedState,
     downloadIdentity: item.downloadIdentity,
-    priorRecordIds: context.priorRecordIds.get(item.reference),
+    baseline: context.baselines.get(item.reference),
   };
 }
 
