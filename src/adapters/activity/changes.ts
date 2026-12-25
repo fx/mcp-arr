@@ -8,6 +8,7 @@ import { defaultScanLimit } from "../library/paging.js";
 import {
   count,
   flag,
+  optionalUpstreamId,
   pagedEnvelope,
   upstreamFlag,
   upstreamId,
@@ -214,6 +215,11 @@ const downloadEventSchema = historyRecordSchema
   .pick({ eventType: true, downloadId: true })
   .extend({ id: upstreamId.min(1) });
 
+/** The same for a grab, whose artist and album decide what failing it acts on. */
+const downloadGrabSchema = downloadEventSchema.extend(
+  historyRecordSchema.pick({ artistId: true, albumId: true }).shape,
+);
+
 /**
  * The event of every record in one series' or movie's own history, which both
  * applications answer in full and unpaged. Two of these reads are compared by
@@ -246,9 +252,16 @@ function foundHistory(
   };
 }
 
+/** A page read for {@link holdsWhole} alone, so no other member can fail the read. */
+const wholePage = <TRecord>(record: z.ZodType<TRecord>) =>
+  z.object({ totalRecords: optionalUpstreamId, records: z.array(record) });
+
 /**
- * Whether one page the size of the scan bound holds its whole collection: its
- * total is a count the page could hold, and it holds that many distinct records.
+ * Whether one page the size of the scan bound holds its whole collection: it
+ * holds as many distinct records as its total, and fewer than it asked for. The
+ * applications query the records and the total apart, so a record deleted in
+ * between can make the total of a page that was cut equal to its records; only
+ * a page that is not full cannot have been cut.
  */
 function holdsWhole(
   page: {
@@ -260,7 +273,7 @@ function holdsWhole(
   const total = count(page.totalRecords);
   return (
     total !== undefined &&
-    total <= scanLimit &&
+    total < scanLimit &&
     page.records.length === total &&
     new Set(page.records.map((record) => record.id)).size === total
   );
@@ -287,8 +300,8 @@ export type DownloadHistory =
  * when it {@link holdsWhole}. Pages read one after another are not one history,
  * and are never read. A record naming another download, compared exactly as the
  * instance wrote it, or another event type, is not taken on the filter's word.
- * An id below 1 names no record, and fails the read.
- * The identifier is the one the record just re-read carried.
+ * The identifier is the one the record just re-read carried. Only a grab's
+ * artist and album are read beside the event, so the records say nothing else.
  */
 export async function readDownloadHistory(
   client: UpstreamClient,
@@ -307,7 +320,9 @@ export async function readDownloadHistory(
     sortDirection: "descending",
   });
   const envelope = parseActivity(
-    pagedEnvelope(historyRecordSchema.extend({ id: upstreamId.min(1) })),
+    wholePage<HistoryUpstream>(
+      eventType.name === "grabbed" ? downloadGrabSchema : downloadEventSchema,
+    ),
     body,
     profile.application,
     route,
@@ -424,12 +439,7 @@ export async function reconcileBlocklistRemoval(
     sortKey: "date",
     sortDirection: "descending",
   });
-  const envelope = parseActivity(
-    pagedEnvelope(blocklistIdSchema),
-    body,
-    profile.application,
-    route,
-  );
+  const envelope = parseActivity(wholePage(blocklistIdSchema), body, profile.application, route);
   return holdsWhole(envelope, scanLimit) &&
     envelope.records.every((record) => record.id !== blocklistRecordId)
     ? { status: "confirmed" }

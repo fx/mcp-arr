@@ -12,6 +12,7 @@ import {
   maxRecordScanPages,
   readBlocklistRecord,
   readDownloadFailures,
+  readDownloadHistory,
   readFailureHandlingPolicy,
   readHistoryRecord,
   reconcileBlocklistRemoval,
@@ -256,6 +257,21 @@ describe.each(["sonarr", "radarr", "lidarr"] as const)(
       });
     });
 
+    it("are read whole only from a page that is not full", async () => {
+      const { client } = answering(page(failure(6), failure(5)));
+      const read = (scanLimit: number) =>
+        readDownloadHistory(
+          client,
+          profile,
+          download,
+          { number: 4, name: "download_failed" },
+          scanLimit,
+        );
+
+      await expect(read(3)).resolves.toMatchObject({ status: "complete" });
+      await expect(read(2)).resolves.toEqual({ status: "incomplete" });
+    });
+
     it("confirm a lost write only where one was not there before it", async () => {
       const settle = (prior: readonly number[], ...records: readonly unknown[]) =>
         reconcileDownloadFailure(answering(page(...records)).client, profile, download, prior);
@@ -371,9 +387,11 @@ describe("blocklist removal reconciliation", () => {
     await expect(settle(body).settled).resolves.toEqual({ status: "unconfirmed" });
   });
 
-  it("confirms nothing when the total is larger than the scan bound", async () => {
+  it("confirms only from a page that is not full, which cannot have been cut", async () => {
     const body = { totalRecords: 2, records: [{ id: 6 }, { id: 7 }] };
 
+    await expect(settle(body, 3).settled).resolves.toEqual({ status: "confirmed" });
+    await expect(settle(body, 2).settled).resolves.toEqual({ status: "unconfirmed" });
     await expect(settle(body, 1).settled).resolves.toEqual({ status: "unconfirmed" });
   });
 

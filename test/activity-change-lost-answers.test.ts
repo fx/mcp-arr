@@ -28,6 +28,14 @@ const cutTotal = 5001;
 /** The distinct ids of a full page, none of them a record these tests act on. */
 const fullPage = Array.from({ length: cutTotal - 1 }, (_unused, index) => ({ id: 10_000 + index }));
 
+/** An answer whose every member that decides nothing has a shape no application sends. */
+const oddlyTyped = (records: readonly Record<string, unknown>[]) => ({
+  page: "one",
+  pageSize: {},
+  totalRecords: records.length,
+  records: records.map((record) => ({ ...record, sourceTitle: 7, date: [], quality: "high" })),
+});
+
 const started: FixtureInstance[] = [];
 
 afterEach(async () => {
@@ -128,6 +136,7 @@ describe("a blocklist removal whose answer was lost", () => {
           ["reports a null total", { records: [], totalRecords: null }],
           ["reports more records than it holds", { records: [], totalRecords: 1 }],
           ["is cut at the scan bound", { records: fullPage, totalRecords: cutTotal }],
+          ["is full, whatever its total", { records: fullPage, totalRecords: fullPage.length }],
           ["names a record with no id", { records: [{}], totalRecords: 1 }],
           ["names a record with a zero id", { records: [{ id: 0 }], totalRecords: 1 }],
         ] as const
@@ -145,6 +154,21 @@ describe("a blocklist removal whose answer was lost", () => {
     expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
     expect(requests.log.slice(-2)).toEqual(evidence(application));
   });
+
+  it.each(applications)(
+    "succeeds on %s whatever the shape of what the read does not use",
+    async (application) => {
+      const { context } = await upstream(application, {
+        read: (route, _query, sent) =>
+          route === "blocklist" && sent > 0 ? oddlyTyped([{ id: 6 }]) : undefined,
+      });
+      const reference = await referenceOf(context, "blocklist", blocked[application], application);
+
+      const result = await call(activityChange, context, removal([reference]));
+
+      expect(result.mutation?.receipt?.state).toBe("succeeded");
+    },
+  );
 
   it("stays unknown where the read fails", async () => {
     const { context, requests } = await upstream("sonarr", {
@@ -295,6 +319,10 @@ describe("a mark-failed whose answer was lost", () => {
           records: fullPage.map((row) => ({ ...failure, ...row })),
         }),
       ],
+      [
+        "is full, whatever its total",
+        () => page(...fullPage.map((row) => ({ ...failure, ...row }))),
+      ],
       ["names a record with no id", () => page({ ...failure, id: undefined })],
       ["names a record with a zero id", () => page({ ...failure, id: 0 })],
       ["names another download", () => page({ ...failure, downloadId: "another-download" })],
@@ -328,6 +356,32 @@ describe("a mark-failed whose answer was lost", () => {
       expect(instance.failedHistory).toEqual([1]);
       expect(onlyOutcome(result).items?.[0]?.status).toBe("error");
       expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+    });
+
+    it("succeeds whatever the shape of what the reads do not use", async () => {
+      // A failure's media decide nothing; the artist and album of a Lidarr grab do.
+      const older = {
+        ...failure,
+        seriesId: "a",
+        movieId: "b",
+        artistId: "c",
+        albumId: "d",
+      };
+      const { markFailed, reference, requests } = await one(application, {
+        read: (_route, query, sent) => {
+          if (!query.has("downloadId")) {
+            return undefined;
+          }
+          return query.get("eventType") === "4"
+            ? oddlyTyped(sent === 0 ? [older] : [{ ...older, id: 6 }, older])
+            : oddlyTyped([event(application, 1, "grabbed")]);
+        },
+      });
+
+      const result = await markFailed([await reference(1)]);
+
+      expect(result.mutation?.receipt?.state).toBe("succeeded");
+      expect(requests.log.slice(-3)).toEqual(evidence);
     });
 
     it("stays unknown where only an older failure is there, wherever it is listed", async () => {
