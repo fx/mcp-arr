@@ -201,42 +201,76 @@ const maxRejectionReasonLength = 300;
 const minimumRedactableSecretLength = 8;
 
 /**
+ * The parts of a text outside its hidden spans, in order and never empty. They
+ * are made one at a time, because a long message can have very many.
+ */
+function* shownParts(length: number, hidden: Span[]): Generator<Span> {
+  let from = 0;
+  for (const { start, end } of hidden.sort((one, other) => one.start - other.start)) {
+    if (start > from) {
+      yield { start: from, end: start };
+    }
+    from = Math.max(from, end);
+  }
+  if (length > from) {
+    yield { start: from, end: length };
+  }
+}
+
+/**
  * A text with every run of it that is protected written as one `[redacted]`.
  *
  * Each secret is looked for twice. In the text as it was written, because a
  * pattern stops at a space and can take only the first part of a secret that
- * has one. And in what the patterns left, because where occurrences of one
- * secret overlap, a pattern that takes the first uncovers the next. Overlapping
- * occurrences are not looked for otherwise: each search goes on from the end of
- * the one it found.
+ * has one. And in each part still shown, because where occurrences of one
+ * secret overlap, hiding the first by another rule uncovers the next.
+ * Overlapping occurrences are not looked for otherwise: each search goes on
+ * from the end of the one it found.
  */
 function redactProtected(value: string, secrets: readonly string[]): string {
-  const hidden: boolean[] = new Array(value.length).fill(false);
-  // Hidden characters are overwritten one for one, which keeps every position,
-  // with one that ends a path as the marker's own bracket does.
-  const hide = (source: string, sought: string | RegExp): string =>
-    source.replaceAll(sought, (match: string, start: number) => {
-      hidden.fill(true, start, start + match.length);
-      return "]".repeat(match.length);
-    });
-  let rest = protectedPatterns.reduce(hide, value);
+  const hidden: Span[] = [];
+  // Each pattern reads what the ones before it left. What they took is
+  // overwritten one for one, which keeps every position, with a character that
+  // ends a path as the marker's own bracket does.
+  protectedPatterns.reduce(
+    (rest, pattern) =>
+      rest.replaceAll(pattern, (match: string, start: number) => {
+        hidden.push({ start, end: start + match.length });
+        return "]".repeat(match.length);
+      }),
+    value,
+  );
   for (const secret of secrets) {
-    if (secret.length >= minimumRedactableSecretLength) {
-      // Literal search, so nothing a caller or an instance supplied is ever
-      // compiled as a pattern.
-      hide(value, secret);
-      rest = hide(rest, secret);
+    if (secret.length < minimumRedactableSecretLength) {
+      continue;
+    }
+    const found: Span[] = [];
+    // Literal search, so nothing a caller or an instance supplied is ever
+    // compiled as a pattern.
+    const find = (part: string, offset: number) => {
+      let at = part.indexOf(secret);
+      while (at >= 0) {
+        found.push({ start: offset + at, end: offset + at + secret.length });
+        at = part.indexOf(secret, at + secret.length);
+      }
+    };
+    find(value, 0);
+    if (hidden.length > 0) {
+      for (const { start, end } of shownParts(value.length, hidden)) {
+        find(value.slice(start, end), start);
+      }
+    }
+    for (const span of found) {
+      hidden.push(span);
     }
   }
   let shown = "";
-  for (let index = 0; index < value.length; index += 1) {
-    if (!hidden[index]) {
-      shown += value.charAt(index);
-    } else if (!hidden[index - 1]) {
-      shown += "[redacted]";
-    }
+  let from = 0;
+  for (const { start, end } of shownParts(value.length, hidden)) {
+    shown += (start > from ? "[redacted]" : "") + value.slice(start, end);
+    from = end;
   }
-  return shown;
+  return from < value.length ? `${shown}[redacted]` : shown;
 }
 
 /**

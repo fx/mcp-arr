@@ -489,6 +489,22 @@ for (const application of ["sonarr", "radarr"] as const) {
       });
     }
 
+    it("keeps a word that only begins like a known name before a hidden path", async () => {
+      row = {
+        ...row,
+        folderName: "Example ]",
+        rejections: [
+          { reason: "Not found in Example /downloads/Other today", type: "permanent" },
+          { reason: "Not found in Example ] today", type: "permanent" },
+        ],
+      };
+      const candidate = await scanned(ordinary);
+      expect(candidate.decision?.rejections.map(({ reason }) => reason)).toEqual([
+        "Not found in Example [redacted] today",
+        "Not found in [redacted] today",
+      ]);
+    });
+
     it("quotes an undefined name a caller wrote as written", async () => {
       const candidate = await scanned(ordinary);
       for (const [mapping, reason] of [
