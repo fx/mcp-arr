@@ -947,3 +947,104 @@ describe("what a music find and add rest on", () => {
     },
   );
 });
+
+/** Lidarr's profiles are plain lists, never pages, so no case here has a cut page. */
+describe("a music add over profiles it cannot read whole", () => {
+  const kinds = [
+    ["artist", newArtist],
+    ["album", newAlbum],
+  ] as const;
+  const standard = { id: 1, name: "Standard" };
+  const reserved = { id: 2, name: "None" };
+
+  /** What the created artist was sent with, whichever kind created it. */
+  function sentArtist(kind: "artist" | "album"): Row {
+    const body = bodyOf(sent("POST", kind)[0]);
+    return kind === "artist" ? body : (body.artist as Row);
+  }
+
+  it.each(kinds)(
+    "refuses an %s when the only readable quality profile is not the only one",
+    async (kind, id) => {
+      for (const row of [{ name: "Example" }, { id: null }, { id: "9" }, { id: 0 }, null]) {
+        lidarr.replaceConfiguration("qualityprofile", [{ id: 1, name: "Any" }, row]);
+        const unset = await add(kind, id, mediaContext({ ...defaults, [kind]: {} }));
+        expect(codes(unset), JSON.stringify(row)).toEqual(["unexpected_response"]);
+        const absent = { ...defaults, [kind]: { qualityProfile: "Example" } };
+        expect(codes(await add(kind, id, mediaContext(absent))), JSON.stringify(row)).toEqual([
+          "unexpected_response",
+        ]);
+      }
+      expect(writesSince(0)).toEqual([]);
+
+      // The configured one was read, so the row beside it decides nothing.
+      expect((await add(kind, id)).outcome).toBe("added");
+      expect(sentArtist(kind).qualityProfileId).toBe(1);
+    },
+  );
+
+  it.each([
+    ["artist", "one with no name", [{ id: 1 }]],
+    ["artist", "one with a null name", [{ id: 1, name: null }]],
+    ["artist", "one with a blank name", [{ id: 1, name: " " }]],
+    ["artist", "one with no name beside the reserved one", [{ id: 1, name: null }, reserved]],
+    ["artist", "one whose name is no text", [{ id: 1, name: 5 }, reserved]],
+    ["artist", "one with no id", [{ name: "Standard" }, reserved]],
+    ["artist", "one with a null id", [{ id: null, name: "Standard" }, reserved]],
+    ["artist", "one with an id of zero", [{ id: 0, name: "Standard" }, reserved]],
+    ["artist", "one with a negative id", [{ id: -1, name: "Standard" }, reserved]],
+    ["artist", "a row that is no profile", [standard, reserved, null]],
+    ["album", "a named one and one with no name", [standard, { id: 2 }]],
+    ["album", "a named one and one with a null name", [standard, { id: 2, name: null }]],
+    ["album", "the reserved one with an id of zero", [standard, { id: 0, name: "None" }]],
+    ["album", "the reserved one with no id", [standard, { name: "None" }]],
+    ["album", "a row that is no profile", [standard, reserved, null]],
+  ] as const)("refuses an %s when its metadata profiles are %s", async (kind, _state, profiles) => {
+    lidarr.replaceConfiguration("metadataprofile", profiles);
+    const id = kind === "artist" ? newArtist : newAlbum;
+    expect(codes(await add(kind, id))).toEqual(["unexpected_response"]);
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it.each(kinds)("refuses an %s when its metadata profiles cannot be read", async (kind, id) => {
+    lidarr.fail({ method: "GET", route: "metadataprofile", status: 500, body: {}, times: 1 });
+    expect(codes(await add(kind, id))).toEqual(["unexpected_response"]);
+    lidarr.fail({ method: "GET", route: "qualityprofile", status: 500, body: {}, times: 1 });
+    expect(codes(await add(kind, id))).toEqual(["unexpected_response"]);
+    expect(writesSince(0)).toEqual([]);
+  });
+
+  it.each(kinds)(
+    "does not say an %s's configured metadata profile is gone while one has no name",
+    async (kind, id) => {
+      const on = (metadataProfile: string) =>
+        mediaContext({ ...defaults, [kind]: { qualityProfile: "Any", metadataProfile } });
+      lidarr.replaceConfiguration("metadataprofile", [standard, reserved, { id: 3 }]);
+      expect(codes(await add(kind, id, on("Gone")))).toEqual(["unexpected_response"]);
+      expect(writesSince(0)).toEqual([]);
+
+      expect((await add(kind, id, on("Standard"))).outcome).toBe("added");
+      expect(sentArtist(kind).metadataProfileId).toBe(1);
+    },
+  );
+
+  it("keeps the answers that do not rest on the profile with no name", async () => {
+    // Two that could be the artist's are refused whatever the second is called.
+    lidarr.replaceConfiguration("metadataprofile", [standard, reserved, { id: 3 }]);
+    expect(codes(await add("artist", newArtist))).toEqual(["deployment_configuration"]);
+    expect(writesSince(0)).toEqual([]);
+    // The reserved one was found, and an album's artist takes no other.
+    expect((await add("album", newAlbum)).outcome).toBe("added");
+    expect(sentArtist("album").metadataProfileId).toBe(2);
+  });
+
+  it("does not take a root folder with no path for the only one", async () => {
+    for (const path of [undefined, null, " "]) {
+      lidarr.replaceConfiguration("rootfolder", [{ id: 1, name: "Example", path }]);
+      for (const [kind, id] of kinds) {
+        expect(codes(await add(kind, id)), `${kind} ${path}`).toEqual(["unexpected_response"]);
+      }
+    }
+    expect(writesSince(0)).toEqual([]);
+  });
+});

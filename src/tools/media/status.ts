@@ -879,7 +879,7 @@ async function titleStatus(
         return undefined;
       }
       try {
-        const profiles = await readQualityProfiles(adapter.client, application);
+        const { profiles } = await readQualityProfiles(adapter.client, application);
         const profile = profiles.find((candidate) => candidate.id === record.qualityProfileId);
         if (profile === undefined) {
           warnings.push(unreadProfileWarning);

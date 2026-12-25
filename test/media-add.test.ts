@@ -950,3 +950,160 @@ describe("media_add redaction across token boundaries", () => {
     });
   }
 });
+
+/**
+ * An add chooses its quality profile and root folder from two lists, each a
+ * plain list and never a page, so no case here has a cut page.
+ */
+describe("media_add over profiles and folders it cannot read whole", () => {
+  const kinds = [
+    ["movie", "radarr", newMovie, "/media/example/movies"],
+    ["series", "sonarr", newSeries, "/media/example/series"],
+  ] as const;
+  const hd = qualityProfileBody(1, "Example HD", 720);
+  const uhd = qualityProfileBody(2, "Example UHD", 2160);
+  const { id: _id, ...noId } = qualityProfileBody(9, "Example Lost", 1080);
+  const unreadable = [
+    ["no id", noId],
+    ["a null id", { ...noId, id: null }],
+    ["a text id", { ...noId, id: "9" }],
+    ["an id of zero", { ...noId, id: 0 }],
+    ["a negative id", { ...noId, id: -9 }],
+    ["nothing at all", null],
+  ] as const;
+
+  function configured(
+    kind: "movie" | "series",
+    folder: string,
+    qualityProfile?: string,
+  ): MediaDefaults {
+    return {
+      ...noMediaDefaults,
+      [kind]: { rootFolder: folder, ...(qualityProfile === undefined ? {} : { qualityProfile }) },
+    };
+  }
+
+  describe.each(kinds)("for a %s", (kind, application, id, folder) => {
+    const plural = kind === "movie" ? "movies" : "TV series";
+    const notKnown = [
+      {
+        code: "unexpected_response",
+        message: `the source of ${plural} answered in a way this server cannot use`,
+        recoverable: false,
+        remediation: `Ask this server's operator to check the version of the source of ${plural}.`,
+      },
+    ];
+
+    it.each(unreadable)(
+      "does not take the one readable profile for the only one beside a row with %s",
+      async (_state, row) => {
+        for (const profiles of [[hd, row], [row]]) {
+          instances.serve(application, "qualityprofile", profiles);
+          const { content } = await add({ kind, id }, configured(kind, folder));
+          expect(content.errors).toEqual(notKnown);
+        }
+        expect(instances.writes()).toEqual([]);
+      },
+    );
+
+    it.each(unreadable)(
+      "does not choose by resolution, nor call a name unknown, beside a row with %s",
+      async (_state, row) => {
+        instances.serve(application, "qualityprofile", [hd, uhd, row]);
+        for (const [resolution, name] of [
+          ["1080p", undefined],
+          ["2160p", undefined],
+          ["2160p", "Example HD"],
+          ["2160p", "Example Lost"],
+          [undefined, "Example Lost"],
+        ] as const) {
+          const { content } = await add(
+            { kind, id, ...(resolution === undefined ? {} : { resolution }) },
+            configured(kind, folder, name),
+          );
+          expect(content.errors, `${resolution} ${name}`).toEqual(notKnown);
+        }
+        expect(instances.writes()).toEqual([]);
+      },
+    );
+
+    it("uses a readable configured profile whatever the row beside it says", async () => {
+      for (const resolution of [undefined, "2160p"] as const) {
+        instances = await createMediaInstances();
+        instances.serve(application, "qualityprofile", [null, hd, uhd]);
+        const { content } = await add(
+          { kind, id, ...(resolution === undefined ? {} : { resolution }) },
+          configured(kind, folder, "Example UHD"),
+        );
+        expect(content.outcome).toBe("added");
+        expect(onlyCreate().qualityProfileId).toBe(2);
+      }
+    });
+
+    it("still asks the operator to choose among several readable profiles, or to create one", async () => {
+      for (const [profiles, message] of [
+        [[hd, uhd, null], "several quality profiles"],
+        [[], "has no quality profile"],
+      ] as const) {
+        instances.serve(application, "qualityprofile", profiles);
+        const { content } = await add({ kind, id }, configured(kind, folder));
+        expect(content.errors.map((error) => error.code)).toEqual(["deployment_configuration"]);
+        expect(content.errors[0]?.message).toContain(message);
+      }
+      expect(instances.writes()).toEqual([]);
+    });
+
+    it("uses the only profile, even one that reports nothing but its id", async () => {
+      instances.serve(application, "qualityprofile", [{ id: 4 }]);
+      const { content } = await add({ kind, id }, configured(kind, folder));
+      expect(content.outcome).toBe("added");
+      expect(onlyCreate().qualityProfileId).toBe(4);
+    });
+
+    it("adds nothing when the profiles cannot be read, or are not a list", async () => {
+      instances.serve(application, "qualityprofile", { records: [hd] });
+      expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
+      instances.failRoute(application, "qualityprofile", 500);
+      expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
+      expect(instances.writes()).toEqual([]);
+    });
+
+    it("does not take a folder it cannot read for a choice", async () => {
+      instances.serve(application, "qualityprofile", [hd]);
+      for (const folders of [
+        [{ id: 1 }],
+        [{ id: 1, path: null }],
+        [{ id: 1, path: " " }],
+        [{ id: 1, path: 5 }],
+        [{ path: folder }],
+        [{ id: null, path: folder }],
+        [null],
+        [{ id: 1, path: folder }, null],
+      ]) {
+        instances.serve(application, "rootfolder", folders);
+        const { content } = await add({ kind, id });
+        expect(content.errors, JSON.stringify(folders)).toEqual(notKnown);
+      }
+      // A configured path is not called absent while a folder reports none.
+      instances.serve(application, "rootfolder", [{ id: 1 }, { id: 2, path: "/media/example/a" }]);
+      expect((await add({ kind, id }, configured(kind, folder))).content.errors).toEqual(notKnown);
+      expect(instances.writes()).toEqual([]);
+    });
+
+    it("reports an unreadable folder and profile once", async () => {
+      instances.serve(application, "rootfolder", [{ id: 1 }]);
+      instances.serve(application, "qualityprofile", [null]);
+      expect((await add({ kind, id })).content.errors).toEqual(notKnown);
+    });
+
+    it("reports the operator's own problem beside an answer that is not known", async () => {
+      instances.serve(application, "rootfolder", []);
+      instances.serve(application, "qualityprofile", [null]);
+      expect((await add({ kind, id })).content.errors.map((error) => error.code)).toEqual([
+        "deployment_configuration",
+        "unexpected_response",
+      ]);
+      expect(instances.writes()).toEqual([]);
+    });
+  });
+});
