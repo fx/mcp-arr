@@ -28,29 +28,30 @@ export interface ReleaseGrabs {
   settle(release: ReleaseCacheIdentity, lost: boolean): void;
 }
 
-function keyOf(release: ReleaseCacheIdentity): string {
+/** One release's identity as a comparable string, whichever reference names it. */
+export function releaseKey(release: ReleaseCacheIdentity): string {
   return JSON.stringify([release.application, release.indexerId ?? null, release.guid]);
 }
 
 export function createReleaseGrabs(): ReleaseGrabs {
   const lostGrabs = new Map<string, number>();
   const sending = new Set<string>();
-  const losses = (release: ReleaseCacheIdentity) => lostGrabs.get(keyOf(release)) ?? 0;
+  const losses = (release: ReleaseCacheIdentity) => lostGrabs.get(releaseKey(release)) ?? 0;
   return {
     losses,
     heldBy(release, knownLosses) {
       if (losses(release) > knownLosses) {
         return "lost";
       }
-      return sending.has(keyOf(release)) ? "in_flight" : undefined;
+      return sending.has(releaseKey(release)) ? "in_flight" : undefined;
     },
     claim(release) {
-      sending.add(keyOf(release));
+      sending.add(releaseKey(release));
     },
     settle(release, lost) {
-      sending.delete(keyOf(release));
+      sending.delete(releaseKey(release));
       if (lost) {
-        lostGrabs.set(keyOf(release), losses(release) + 1);
+        lostGrabs.set(releaseKey(release), losses(release) + 1);
       }
     },
   };

@@ -35,7 +35,8 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Bulk Prowlarr grabs MUST report an outcome for each selected release.
 - Grab results MUST expose the created queue or job reference when available.
 - Whichever selection names it, a release MUST NOT be sent while another grab of it is still being sent, or where the outcome of an earlier grab is unknown and its reference is older than that loss. The other selected releases MUST still be sent.
-- The outcome of a release held back for an unknown earlier grab MUST say that the earlier answer was lost, that nothing was sent, what to check, and how to grab the release again on purpose. A plan MUST leave a held-back release out of its predicted effects and say why.
+- A selection that names one release through several references MUST send it once at most, and MUST report the references it did not send.
+- The outcome of a release held back for an unknown earlier grab MUST say that the earlier answer was lost, that nothing was sent, what to check, and how to grab the release again on purpose. A plan MUST leave a held-back release out of its predicted effects and say why, and applying it MUST fail as stale, with nothing sent, once which releases are held back has changed.
 - A release search made after the loss MUST return a reference that can grab the release again, and MUST warn that it may already have been grabbed.
 - A release whose earlier grab was refused or never sent MUST stay grabbable.
 
