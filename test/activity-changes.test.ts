@@ -13,6 +13,7 @@ import {
   readBlocklistRecord,
   readFailureHandlingPolicy,
   readHistoryRecord,
+  reconcileBlocklistRemoval,
   reconcileHistoryFailure,
   removeBlocklistRecord,
 } from "../src/adapters/activity/changes.js";
@@ -328,6 +329,77 @@ describe("blocklist record reads", () => {
     await expect(readBlocklistRecord(harness.client, profileFor("radarr"), 7999)).resolves.toEqual({
       status: "absent",
     });
+  });
+});
+
+describe("blocklist removal reconciliation", () => {
+  const settle = (body: unknown, scanLimit?: number, status = 200) => {
+    const harness = harnessFor("sonarr", () => jsonResponse(body, status));
+    return {
+      harness,
+      settled: reconcileBlocklistRemoval(harness.client, profileFor("sonarr"), 5, scanLimit),
+    };
+  };
+
+  it("confirms from one whole read that does not list the record, reading only ids", async () => {
+    // Nothing but the id is read, so an unreadable title cannot fail it.
+    const { harness, settled } = settle({
+      totalRecords: 2,
+      records: [{ id: 6, sourceTitle: 1, date: 2 }, { id: 7 }],
+    });
+
+    await expect(settled).resolves.toEqual({ status: "confirmed" });
+    expect(harness.calls).toHaveLength(1);
+    expect(harness.calls[0]?.url.pathname).toBe("/api/v3/blocklist");
+    expect(Object.fromEntries(harness.calls[0]?.url.searchParams ?? [])).toEqual({
+      page: "1",
+      pageSize: "5000",
+      sortKey: "date",
+      sortDirection: "descending",
+    });
+  });
+
+  it("confirms from an empty blocklist", async () => {
+    await expect(settle({ totalRecords: 0, records: [] }).settled).resolves.toEqual({
+      status: "confirmed",
+    });
+  });
+
+  it.each([
+    ["the record is still listed", { totalRecords: 2, records: [{ id: 6 }, { id: 5 }] }],
+    ["the total is missing", { records: [{ id: 6 }] }],
+    ["the total is null", { totalRecords: null, records: [{ id: 6 }] }],
+    ["the total is larger than the rows held", { totalRecords: 2, records: [{ id: 6 }] }],
+    [
+      "the total is smaller than the rows held",
+      { totalRecords: 1, records: [{ id: 6 }, { id: 7 }] },
+    ],
+    ["a row is listed twice", { totalRecords: 2, records: [{ id: 6 }, { id: 6 }] }],
+  ])("confirms nothing when %s", async (_case, body) => {
+    await expect(settle(body).settled).resolves.toEqual({ status: "unconfirmed" });
+  });
+
+  it("confirms nothing when the total is larger than the scan bound", async () => {
+    const body = { totalRecords: 2, records: [{ id: 6 }, { id: 7 }] };
+
+    await expect(settle(body, 1).settled).resolves.toEqual({ status: "unconfirmed" });
+  });
+
+  it.each([
+    ["missing", {}],
+    ["null", { id: null }],
+    ["zero", { id: 0 }],
+    ["not a number", { id: "six" }],
+  ])("fails rather than confirms when an id is %s", async (_case, record) => {
+    await expect(settle({ totalRecords: 1, records: [record] }).settled).rejects.toBeInstanceOf(
+      UpstreamError,
+    );
+  });
+
+  it("fails rather than confirms when the read fails", async () => {
+    await expect(settle({ message: "busy" }, undefined, 500).settled).rejects.toBeInstanceOf(
+      UpstreamError,
+    );
   });
 });
 

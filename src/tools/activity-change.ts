@@ -717,11 +717,10 @@ interface AppliedItems {
    * Whether this server can show that the call as a whole had no effect.
    *
    * True only when nothing succeeded and every failure is one it can show did
-   * nothing — a selection that failed validation before a request went out, an
-   * upstream refusal that proves the instance did not act, or a lost answer a
-   * re-read established did not apply. One item succeeding is enough to make it
-   * false, because settling the receipt as retryable would then licence
-   * re-sending the write that did land.
+   * nothing — a selection that failed validation before a request went out, or
+   * an upstream refusal that proves the instance did not act. One item
+   * succeeding is enough to make it false, because settling the receipt as
+   * retryable would then licence re-sending the write that did land.
    */
   readonly provenNoEffect: boolean;
 }
@@ -733,9 +732,8 @@ interface AppliedItems {
  * against upstream state before it is reported, because a lost answer is not a
  * failure: the record is re-read, and only what that read establishes is
  * reported. Where it confirms the mutation, the item succeeds with a note
- * saying how that was established; where it shows the mutation did not apply,
- * the item fails and stays retryable; where it establishes neither, the call's
- * outcome is left unknown so the receipt stays reconcilable.
+ * saying how that was established; otherwise the call's outcome is left unknown
+ * so the receipt stays reconcilable.
  */
 async function applyItems(
   invocation: OperationInvocation,
@@ -814,7 +812,6 @@ async function applyEach<TItem extends { readonly reference: string }>(
   let unresolved: ToolError | undefined;
   let succeeded = 0;
   let dispatched = 0;
-  let notApplied = 0;
   // Counted rather than inferred from the outcomes: a failure this server
   // cannot show had no effect is what keeps the whole call from being reported
   // as one that never happened.
@@ -854,26 +851,6 @@ async function applyEach<TItem extends { readonly reference: string }>(
         );
         continue;
       }
-      if (settled.status === "not_applied") {
-        notApplied += 1;
-        // The original failure is the symptom that made the answer unknown, and
-        // it stopped being the finding the moment the re-read settled the
-        // question. What the caller is owed is what reconciliation established;
-        // the transport failure survives only as the reason a re-read was
-        // needed at all.
-        outcomes.push(
-          itemOutcome(
-            item.reference,
-            createToolError({
-              code: "conflict",
-              message: `${application}: this write was sent, its answer was lost (${failure.code}), and re-reading the instance established that it did not apply`,
-              application,
-            }),
-            ["this record is unchanged, so this item may be retried"],
-          ),
-        );
-        continue;
-      }
       outcomes.push(itemOutcome(item.reference, failure));
       unproven += 1;
       unresolved ??= failure;
@@ -886,7 +863,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
-      ? { noEffect: describeNoEffect(application, dispatched, notApplied, outcomes.length) }
+      ? { noEffect: describeNoEffect(application, dispatched, outcomes.length) }
       : {}),
   };
 }
@@ -895,23 +872,20 @@ async function applyEach<TItem extends { readonly reference: string }>(
  * States which showing established that the call had no effect.
  *
  * The two are different facts and a caller acts on them differently: nothing
- * was sent, or everything was sent and re-reading the instance found none of it
- * applied. Both are safe to retry, which is why they settle the same way — but
- * saying which one happened is the difference between a receipt a caller can
- * reason about and one that merely asserts.
+ * was sent, or the instance refused every write that was. Both are safe to
+ * retry, which is why they settle the same way — but saying which one happened
+ * is the difference between a receipt a caller can reason about and one that
+ * merely asserts.
  */
 function describeNoEffect(
   application: MediaApplication,
   dispatched: number,
-  notApplied: number,
   total: number,
 ): ToolError {
   const detail =
     dispatched === 0
       ? `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`
-      : notApplied === dispatched
-        ? `all ${dispatched} write(s) were sent and re-reading the instance established that none of them applied`
-        : `nothing was applied: ${dispatched} write(s) were sent, of which ${notApplied} were shown by a re-read not to have applied, and the rest were refused`;
+      : `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`;
   return createToolError({
     code: "conflict",
     message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
@@ -974,11 +948,10 @@ export const activityChangeHandler: OperationHandler = async (invocation) => {
   // A mutation may be recorded as having had no effect only where this server
   // can show that of every selection: nothing succeeded, and each failure is
   // one it observed rather than inferred — a selection refused before a request
-  // went out, an upstream refusal that proves the instance did not act, or a
-  // lost answer a re-read established did not apply. "Every item errored" alone
-  // never qualifies, because that is equally true of a single write that timed
-  // out, and recording that would turn "we may have written and do not know"
-  // into "we definitely did not".
+  // went out, or an upstream refusal that proves the instance did not act.
+  // "Every item errored" alone never qualifies, because that is equally true of
+  // a single write that timed out, and recording that would turn "we may have
+  // written and do not know" into "we definitely did not".
   const unattempted = applied.noEffect;
 
   return {

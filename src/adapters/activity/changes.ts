@@ -292,6 +292,26 @@ function foundHistory(
 }
 
 /**
+ * Whether one page the size of the scan bound holds its whole collection: its
+ * total is a count the page could hold, and it holds that many distinct records.
+ */
+function holdsWhole(
+  page: {
+    readonly totalRecords?: number | null | undefined;
+    readonly records: readonly PagedRecord[];
+  },
+  scanLimit: number,
+): boolean {
+  const total = count(page.totalRecords);
+  return (
+    total !== undefined &&
+    total <= scanLimit &&
+    page.records.length === total &&
+    new Set(page.records.map((record) => record.id)).size === total
+  );
+}
+
+/**
  * What reading one download's history of one event type established.
  * `incomplete` is a read that cannot show it holds every such record, and
  * `mismatched` one that answered a record of another download or event type.
@@ -337,8 +357,7 @@ export async function readDownloadHistory(
     profile.application,
     route,
   );
-  const total = count(envelope.totalRecords);
-  if (total === undefined || total > scanLimit || envelope.records.length !== total) {
+  if (!holdsWhole(envelope, scanLimit)) {
     return { status: "incomplete" };
   }
   const records = envelope.records.map((record) => ({
@@ -425,17 +444,13 @@ function mapLookup<TUpstream, TRecord>(
 /**
  * What re-reading upstream state after a lost answer established.
  *
- * Only `confirmed` and `not_applied` are conclusions. `unconfirmed` is the
- * honest third answer and the default: a read that did not find the evidence it
- * was looking for has not shown the mutation failed, because it may simply have
- * arrived before the instance finished. Rounding that to "it did not happen"
- * would licence a retry of a mutation that already applied, which is the
- * direction a receipt must never round in.
+ * Only `confirmed` is a conclusion. A read that did not find the evidence it
+ * was looking for has not shown the mutation failed, because the request may
+ * still be in flight. Rounding that to "it did not happen" would licence a
+ * retry of a mutation that already applied, which is the direction a receipt
+ * must never round in.
  */
-export type Reconciliation =
-  | { readonly status: "confirmed" }
-  | { readonly status: "not_applied" }
-  | { readonly status: "unconfirmed" };
+export type Reconciliation = { readonly status: "confirmed" } | { readonly status: "unconfirmed" };
 
 /**
  * Reconciles a mark-failed whose answer was lost.
@@ -492,29 +507,38 @@ export async function reconcileHistoryFailure(
   return appeared ? { status: "confirmed" } : { status: "unconfirmed" };
 }
 
+/** Only the id, so no other field of any record can fail the read. */
+const blocklistIdSchema = z.object({ id: upstreamId.min(1) });
+
 /**
  * Reconciles a blocklist removal whose answer was lost.
  *
- * This one is decidable both ways, which is why it is worth doing: the record
- * either is still there or it is not. A record that is gone confirms the
- * removal; one that is still present shows it did not apply, and that is the
- * rare case where a retry is provably safe rather than merely plausible. A scan
- * that ran past its bound establishes neither.
+ * Only a blocklist read whole that does not list the record confirms it. One
+ * still listed settles nothing: the removal may still be in flight.
  */
 export async function reconcileBlocklistRemoval(
   client: UpstreamClient,
   profile: MediaProfile,
   blocklistRecordId: number,
+  scanLimit = defaultScanLimit,
 ): Promise<Reconciliation> {
-  const lookup = await readBlocklistRecord(client, profile, blocklistRecordId);
-  switch (lookup.status) {
-    case "absent":
-      return { status: "confirmed" };
-    case "found":
-      return { status: "not_applied" };
-    default:
-      return { status: "unconfirmed" };
-  }
+  const route = activityChangeRoutes.blocklist;
+  const body = await client.get(route, {
+    page: 1,
+    pageSize: scanLimit,
+    sortKey: "date",
+    sortDirection: "descending",
+  });
+  const envelope = parseActivity(
+    pagedEnvelope(blocklistIdSchema),
+    body,
+    profile.application,
+    route,
+  );
+  return holdsWhole(envelope, scanLimit) &&
+    envelope.records.every((record) => record.id !== blocklistRecordId)
+    ? { status: "confirmed" }
+    : { status: "unconfirmed" };
 }
 
 /**
