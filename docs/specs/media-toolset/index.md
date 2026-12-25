@@ -415,18 +415,18 @@ The five states are this toolset's own vocabulary over the applications' queue e
 
 The first two lines settle the whole download. Otherwise, a download listed in several queue rows takes the most pressing state among them: `stuck`, then `importing`, `downloading`, `queued`, and `waiting`.
 
-The remedy for a `stuck` download is decided by the first line below that matches any of its stuck rows. A row counts as failed only where the state table's line "Failed in the client, or tracked as failed or failed pending" decided its state. It counts as stalled only where the warning or error line did, while the application tracks it as downloading and the client's status is known.
+The remedy for a `stuck` download is `none` while a replacement this process sent for it is unanswered, because it is already being fixed. Otherwise the first line below that matches any of its stuck rows decides. Each line names the line of the state table that decided the row: "failed" is "Failed in the client, or tracked as failed or failed pending", and "stalled" is the warning or error line where the application tracks the download as downloading and the client's status is known.
 
 | Stuck because | Remedy |
 |---|---|
-| A replacement this process sent for it went unanswered | `none`, because it is already being fixed |
 | The download client is unavailable | `none`, because no change can reach the client |
 | The download failed or stalled, but the queue does not say which download it is | `none`, with the reason |
 | The download failed or stalled | `replace` |
-| The queue does not say enough to tell what is wrong: any other warning or error outside an import, a client failure that does not count as failed, or anything else the state table does not name | `none`, with the reason |
+| The queue does not say enough to tell what is wrong: the warning or error line where the download is not stalled, the line for a failure in the client beside missing or unreadable evidence, or the last line | `none`, with the reason |
 | Import failed | `none`, with the reason |
-| Import blocked, a scan finds every file importable with no correction, and the library's records show no file for any movie, episode, or track the files map to — for an album, into its selected release and as its whole album group | `import` |
-| Import blocked or failed for any other reason, including that the library already has a file for a mapped movie, episode, or track or its records cannot say | `none`, with the reason |
+| Import blocked, or pending with a warning or error, but the queue does not say which download it is | `none`, with the reason |
+| Import blocked, or pending with a warning or error, a scan finds every file importable with no correction, and the library's records show no file for any movie, episode, or track the files map to — for an album, into its selected release and as its whole album group | `import` |
+| Import blocked, or pending with a warning or error, for any other reason, including that the library already has a file for a mapped movie, episode, or track or its records cannot say | `none`, with the reason |
 
 What the queue leaves out is not read as a "no". Another download whose rows do not rule out an import into the same movie, episode, or album holds an `import` back, and a queue row that belongs to a download without saying which does not show that a replaced or imported download has left the queue.
 
