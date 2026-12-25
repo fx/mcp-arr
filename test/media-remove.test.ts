@@ -177,6 +177,7 @@ describe("media_remove", () => {
           { id: 0, [metadataField]: undefined },
           { id: 0, [metadataField]: null },
           { id: 0, [metadataField]: 0 },
+          { id: 0, [metadataField]: 299_999 },
         ] as const
       ).map((fields) => [kind, id, application, recordId, fields] as const),
     ),
@@ -198,21 +199,6 @@ describe("media_remove", () => {
       expect(content.errors.map((error) => error.code)).toEqual(["unavailable_application"]);
     },
   );
-
-  it("confirms a lost removal beside a record without an id that names another title", async () => {
-    instances.intercept((request) => {
-      if (request.method === "DELETE") {
-        const { titles } = instances.state("radarr");
-        titles.splice(0, titles.length, { id: 0, tmdbId: 299_999 });
-        throw new TypeError("fetch failed");
-      }
-      return undefined;
-    });
-
-    const { content } = await remove({ kind: "movie", id: 200_001 });
-
-    expect(content.outcome).toBe("removed");
-  });
 
   it("does not confirm a lost removal when reading the library again fails", async () => {
     let lost = false;
