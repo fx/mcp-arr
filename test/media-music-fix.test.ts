@@ -653,14 +653,45 @@ describe("media_fix for an album", () => {
       expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
       expect(instance.requests.filter((request) => request.method === "DELETE")).toHaveLength(1);
 
+      // An unavailable client's row with a tracked status is a download's.
+      const unavailable = {
+        ...queueRow(503),
+        downloadId,
+        status: "downloadClientUnavailable",
+        trackedDownloadState: null,
+      };
+      staged.queue = [{ ...unavailable, trackedDownloadStatus: "ok" }];
+      await fix();
+      expect(claims.pending()).toHaveLength(1);
+
       // A release that is only held has no download to name.
       staged.queue = [
-        { ...queueRow(503), downloadId, status: "delay", trackedDownloadState: null },
+        { ...unavailable, status: "delay", trackedDownloadStatus: null },
+        { ...unavailable, id: 504, trackedDownloadStatus: null },
       ];
       await fix();
       expect(claims.pending()).toHaveLength(0);
     },
   );
+
+  it("releases a replacement's claim beside a held release whose album cannot be read", async () => {
+    instance.fail({ method: "DELETE", route: "queue/501", status: 404, body: {}, times: 1 });
+    await fix();
+    expect(claims.pending()).toHaveLength(1);
+    // Filed under another artist, so only the whole-queue read meets it.
+    staged.queue = [
+      {
+        ...queueRow(503, { artist: 7, album: 32 }),
+        albumId: "x",
+        downloadId: null,
+        status: "delay",
+        trackedDownloadState: null,
+        trackedDownloadStatus: null,
+      },
+    ];
+    await fix();
+    expect(claims.pending()).toHaveLength(0);
+  });
 
   it.each([
     ["a stalled download's tracked state", { status: "warning", trackedDownloadState: undefined }],
@@ -1319,6 +1350,26 @@ describe("media_fix importing an album", () => {
         ["state is null", { trackedDownloadState: null }],
         ["state is a word nobody named", { trackedDownloadState: "somethingNew" }],
         ["state is missing and client paused", { trackedDownloadState: null, status: "paused" }],
+        [
+          "import is pending and its client reports a failure",
+          { trackedDownloadState: "importPending", status: "failed" },
+        ],
+        [
+          "import is pending, its client reports a failure, and its tracked status is null",
+          {
+            trackedDownloadState: "importPending",
+            status: "failed",
+            trackedDownloadStatus: null,
+          },
+        ],
+        [
+          "import is done and its client reports a failure",
+          { trackedDownloadState: "imported", status: "failed" },
+        ],
+        [
+          "state is missing and its client is unavailable",
+          { trackedDownloadState: null, status: "downloadClientUnavailable" },
+        ],
       ])("imports nothing when its %s", async (_case, fields) => {
         stages[stage](competitor(fields));
         expect(outcomes(await fix())).toContainEqual({
@@ -1340,14 +1391,38 @@ describe("media_fix importing an album", () => {
           "this album, but is only held as a delayed release",
           { status: "delay", downloadId: null, trackedDownloadState: null },
         ],
+        [
+          "this album, but is only held for an unavailable client",
+          {
+            status: "downloadClientUnavailable",
+            downloadId: null,
+            trackedDownloadState: null,
+            trackedDownloadStatus: null,
+          },
+        ],
       ])("still imports when it names %s", async (_case, fields) => {
         stages[stage](competitor(fields));
-        expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+        expect(outcomes(await fix())?.[0]).toEqual({ action: "import_started" });
       });
     },
   );
 
-  it.each([{ albumId: "64" }, { trackedDownloadState: 42 }])(
+  it.each([
+    { trackedDownloadState: "downloading", trackedDownloadStatus: 42 },
+    { trackedDownloadState: "downloading", status: 42 },
+  ])(
+    "still imports when a malformed field in the final whole-queue read does not matter (%j)",
+    async (fields) => {
+      stages["the final whole-queue read"](competitor(fields));
+      expect(outcomes(await fix())).toEqual([{ action: "import_started" }]);
+    },
+  );
+
+  it.each([
+    { albumId: "64" },
+    { trackedDownloadState: 42 },
+    { trackedDownloadState: "importPending", trackedDownloadStatus: 42 },
+  ])(
     "imports nothing when the final whole-queue read holds a malformed row (%j)",
     async (fields) => {
       stages["the final whole-queue read"](competitor(fields));

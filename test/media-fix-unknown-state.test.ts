@@ -183,7 +183,8 @@ describe.each(applications)(
         action: "none",
         reason: downloadReasons.targetImporting,
       });
-      expect(writes()).toEqual([]);
+      // A failure its client reports is still the other download's own to fix.
+      expect(writes()).toEqual(fields.status === "failed" ? ["DELETE queue/950"] : []);
     }
 
     it.each(unread)(
@@ -201,6 +202,34 @@ describe.each(applications)(
       for (const status of ["completed", "paused", "warning"]) {
         await refuses({ status, trackedDownloadState: "importing" });
       }
+    });
+
+    it.each([
+      ["ok", "failed"],
+      [null, "failed"],
+      ["somethingNew", "failed"],
+      ["ok", "downloadClientUnavailable"],
+    ])(
+      "imports nothing while the other's import is pending with tracked status %s and client status %s",
+      async (trackedDownloadStatus, status) => {
+        await refuses({ status, trackedDownloadState: "importPending", trackedDownloadStatus });
+      },
+    );
+
+    it("imports nothing while the other is imported, though its client reports a failure", async () => {
+      await refuses({ status: "failed", trackedDownloadState: "imported" });
+    });
+
+    it.each([
+      ["a download id and a tracked status", { trackedDownloadStatus: "ok" }],
+      ["a download id", { trackedDownloadStatus: null }],
+      ["a tracked status", { trackedDownloadStatus: "ok", downloadId: null }],
+    ])("imports nothing beside an unavailable client's row that has %s", async (_case, fields) => {
+      await refuses({
+        status: "downloadClientUnavailable",
+        trackedDownloadState: null,
+        ...fields,
+      });
     });
 
     it("imports nothing when only one of the other's rows is known not to be importing", async () => {
@@ -234,6 +263,14 @@ describe.each(applications)(
       [
         "is downloading under a status nobody named",
         { status: "x", trackedDownloadState: "downloading" },
+      ],
+      [
+        "has a pending import that is blocked, though its client is unavailable",
+        {
+          status: "downloadClientUnavailable",
+          trackedDownloadState: "importPending",
+          trackedDownloadStatus: "warning",
+        },
       ],
       ["is only held as a delayed release", { status: "delay", downloadId: null }],
       [
@@ -391,6 +428,25 @@ describe.each(applications)("media_fix on a row that names no download (%s)", (a
     await fix(application);
     expect(claims.size).toBe(1);
     expect(writes()).toHaveLength(1);
+  });
+
+  it("keeps the claim beside an unavailable client's row that has a tracked status", async () => {
+    loseDelete();
+    const listed = row(application, failed);
+    instances.state(application).queue = [listed];
+    await fix(application);
+    const unnamed = {
+      ...listed,
+      id: 950,
+      downloadId: null,
+      status: "downloadClientUnavailable",
+      trackedDownloadState: null,
+    };
+    for (const trackedDownloadStatus of ["ok", "somethingNew"]) {
+      instances.state(application).queue = [{ ...unnamed, trackedDownloadStatus }];
+      await fix(application);
+      expect(claims.size).toBe(1);
+    }
   });
 
   it("settles beside a release that is only held, which has no download id to name", async () => {

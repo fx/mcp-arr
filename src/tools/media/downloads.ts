@@ -319,14 +319,19 @@ function rowVerdict(item: QueueItem): RowVerdict {
 /**
  * Whether a row can be a release the application only holds and has not sent
  * to a client. `PendingReleaseService` in all three applications lists one as
- * delayed, fallback, or client unavailable, with no tracked state and no
- * download identifier, so only there is their absence a real "no".
+ * delayed, fallback, or client unavailable, with no tracked state, tracked
+ * status, or download identifier, so only there is their absence a real "no".
+ * A tracked download can have an unavailable client too, so that status says
+ * so only where all three are absent.
  */
 function isPendingRelease(row: QueueItem): boolean {
-  const { status, trackedState } = row.evidence;
+  const { status, trackedState, trackedStatus } = row.evidence;
   return (
     row.kind === "pending_release" ||
-    (status === "download_client_unavailable" && trackedState === undefined)
+    (status === "download_client_unavailable" &&
+      trackedState === undefined &&
+      trackedStatus === undefined &&
+      row.origin?.downloadIdentity === undefined)
   );
 }
 
@@ -335,18 +340,22 @@ function isPendingRelease(row: QueueItem): boolean {
  *
  * The tracked state decides, whatever the client's status says:
  * `TrackedDownloadService` in all three applications keeps a state that has
- * left `downloading` while the client's status goes on changing.
+ * left `downloading` while the client's status goes on changing. A pending
+ * import is ruled out only by the warning or error that blocks it.
  */
 function mayBeImporting(row: QueueItem): boolean {
-  const { trackedState } = row.evidence;
+  const { trackedState, trackedStatus } = row.evidence;
   if (isPendingRelease(row)) {
     return false;
+  }
+  if (trackedState === "import_pending") {
+    return trackedStatus !== "warning" && trackedStatus !== "error";
   }
   return (
     trackedState === undefined ||
     trackedState === "unknown" ||
     trackedState === "importing" ||
-    rowVerdict(row).state === "importing"
+    trackedState === "imported"
   );
 }
 
@@ -1903,7 +1912,7 @@ async function downloadGone(
       !whole.rows.some(
         (row) =>
           row.queueItemId === claimed.queueItemId ||
-          (row.downloadIdentity === undefined && namesNoDownload(row.item())) ||
+          namesNoDownload(row.state()) ||
           keyOf(activity.application, row.downloadIdentity, row.queueItemId).key === key,
       )
     );

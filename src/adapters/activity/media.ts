@@ -149,12 +149,16 @@ type QueueUpstream = z.infer<typeof queueRecordSchema>;
  */
 const queueIdentitySchema = queueRecordSchema.pick({ id: true, downloadId: true });
 
-/** A row's state alone, whatever its associations read as. */
-const queueStateSchema = queueRecordSchema.pick({
-  id: true,
-  status: true,
-  trackedDownloadStatus: true,
-  trackedDownloadState: true,
+/** Text whose malformed value reads as a word nobody named, never as absent. */
+const lenientText = upstreamText.catch("unknown");
+
+/** A row's state and whether it names a download, each field read on its own. */
+const queueStateSchema = z.object({
+  id: upstreamId,
+  status: lenientText,
+  trackedDownloadStatus: lenientText,
+  trackedDownloadState: lenientText,
+  downloadId: lenientText,
 });
 
 /** The record and album a row is filed under, read only for a row acted on. */
@@ -163,7 +167,11 @@ const queueAssociationSchema = queueRecordSchema.pick({ artistId: true, albumId:
 /** What a row the resolution acts on is also read for: its associations and its state. */
 const queueRowSchema = queueIdentitySchema.extend({
   ...queueAssociationSchema.shape,
-  ...queueStateSchema.shape,
+  ...queueRecordSchema.pick({
+    status: true,
+    trackedDownloadStatus: true,
+    trackedDownloadState: true,
+  }).shape,
 });
 
 /** The queue entry an unattended scan must still find before following it. */
@@ -217,11 +225,20 @@ export function competingAlbumImport(
   } else if (String(album) !== expected.row.album?.id) {
     return false;
   }
-  const state = queueStateSchema.safeParse(record);
-  return (
-    !state.success ||
-    expected.mayBeImporting(mapQueueItem(profile, state.data, "summary", withhold))
-  );
+  return expected.mayBeImporting(queueRowState(profile, record, withhold));
+}
+
+/**
+ * A row's state alone, for a decision nothing else on the row changes. The
+ * digest of a malformed download identifier says only that there is one.
+ */
+function queueRowState(
+  profile: MediaProfile,
+  record: unknown,
+  withhold: ConfiguredKeyCheck,
+): QueueItem {
+  const state = parseActivity(queueStateSchema, record, profile.application, mediaRoutes.queue);
+  return mapQueueItem(profile, state, "summary", withhold);
 }
 
 /** Checks a scan's raw queue entry against the one its remedy was decided from. */
@@ -665,6 +682,8 @@ export interface QueueSnapshotRow {
    * resolution acts on: a malformed state refuses this row, not the read.
    */
   readonly item: () => QueueItem;
+  /** The row's state alone: a malformed field is unknown, and refuses nothing. */
+  readonly state: () => QueueItem;
   /** Check a competing import without reading unrelated albums' states. */
   readonly competesWith: (expected: JudgedDownload) => boolean;
 }
@@ -747,6 +766,7 @@ export async function readQueueSnapshot(
             profile,
             parseActivity(queueAssociationSchema, record, profile.application, route),
           ),
+        state: () => queueRowState(profile, record, client.carriesConfiguredKey),
         competesWith: (expected) =>
           competingAlbumImport(profile, record, expected, client.carriesConfiguredKey),
         item: () =>
