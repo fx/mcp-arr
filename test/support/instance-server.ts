@@ -264,12 +264,13 @@ export interface FixtureInstanceOptions {
    */
   readonly loseQueueAnswers?: boolean;
   /**
-   * Answers the paged `history` from these records, taken as the instance's
+   * Answers the `history` routes from these records, taken as the instance's
    * whole history — a state no recorded instance is known to hold, since the
-   * recorded page is part of a longer history. A read is filtered by the
-   * download, the event type, and the artists it names, as Lidarr's is, and
-   * reports the count it matched, or {@link historyTotal}'s. Without them the
-   * recorded page answers every read unfiltered, its total the recorded one.
+   * recorded page is part of a longer history. A paged read
+   * is filtered by the download and the event type it names, and Lidarr's by
+   * the artists too, and reports the count it matched, or
+   * {@link historyTotal}'s. Without them the recorded page answers every read
+   * unfiltered, its total the recorded one.
    */
   readonly historyRows?: (query: URLSearchParams) => readonly Record<string, unknown>[];
   /** What a download-filtered `history` read reports as its total, as {@link queueTotal}. */
@@ -517,10 +518,10 @@ export async function startFixtureInstance(
     };
   };
 
-  /** Lidarr's `EntityHistoryEventType` numbers, for a read filtered by them. */
+  /** The event type numbers all three applications share, for a read filtered by them. */
   const historyEvents: Readonly<Record<string, string>> = { "1": "grabbed", "4": "downloadFailed" };
 
-  /** One read of the history, filtered by download and event type as Lidarr's paged route is. */
+  /** One read of the history, filtered by download and event type as the paged route is. */
   const historyPage = (query: URLSearchParams): unknown => {
     const records = options.historyRows?.(query) ?? [];
     const download = query.get("downloadId");
@@ -1024,6 +1025,15 @@ export async function startFixtureInstance(
     }
     if (route === "history" && options.historyRows !== undefined) {
       send(response, 200, historyPage(url.searchParams));
+      return;
+    }
+    if (
+      (route === "history/series" || route === "history/movie") &&
+      options.historyRows !== undefined &&
+      answers(route)
+    ) {
+      const rows = options.historyRows(url.searchParams);
+      send(response, 200, filtered(rows, route, url.searchParams));
       return;
     }
 
