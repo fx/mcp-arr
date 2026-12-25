@@ -144,7 +144,9 @@ export type UpstreamRelease = z.infer<typeof releaseSchema>;
  * written that way and its value ends at the space *inside* it; without that a
  * `cookie=a=b; c=secret` reason would publish everything after the first space.
  * The continuation has to look like a pair, so ordinary prose after a semicolon
- * is left alone.
+ * is left alone. A value that is itself a credential's name, as in
+ * `password: token: value`, is not where the credential ends: the run goes on
+ * to the value after the last name.
  */
 
 /**
@@ -172,8 +174,18 @@ const protectedPathPattern = new RegExp(
 
 const linkPattern = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bmagnet:\?)\S+/giu;
 
-const credentialPattern =
-  /(?<![\w-])(?:api[\s_-]?key|rss[\s_-]?key|passkey|auth(?:orization)?|token|secret|password|passwd|session|cookie)\s*[=:]\s*[^\s;]+(?:\s*;\s*[^\s;=]+\s*=\s*[^\s;]+)*/giu;
+/** A credential's name and the sign after it, up to where its value begins. */
+const credentialName =
+  String.raw`(?<![\w-])(?:api[\s_-]?key|rss[\s_-]?key|passkey|auth(?:orization)?|token|secret|password|passwd|session|cookie)` +
+  String.raw`\s*[=:]\s*`;
+
+/** A credential's value, past every further name written before it. */
+const credentialValue = String.raw`(?:[^\s;]*?${credentialName})*[^\s;]+`;
+
+const credentialPattern = new RegExp(
+  String.raw`${credentialName}${credentialValue}(?:\s*;\s*[^\s;=]+\s*=\s*${credentialValue})*`,
+  "giu",
+);
 
 const protectedPatterns: readonly RegExp[] = [linkPattern, credentialPattern, protectedPathPattern];
 

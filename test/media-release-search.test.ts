@@ -646,6 +646,31 @@ describe("protected release data", () => {
     }
   });
 
+  it("takes a value whose credential word is repeated before it", async () => {
+    const [record] = releases.sonarr;
+    const cases = [
+      ["Refused password: password: value now", "Refused [redacted] now"],
+      ["Refused password: token: value now", "Refused [redacted] now"],
+      ["Refused token= token = token: value now", "Refused [redacted] now"],
+      ["Refused api key: apikey=value now", "Refused [redacted] now"],
+      ["Refused cookie=a=b; c=token: token: value now", "Refused [redacted] now"],
+      ["Refused password: password: (token: abc) x", "Refused [redacted] x"],
+      ["Refused password: value now", "Refused [redacted] now"],
+      ["Refused password: value token: other now", "Refused [redacted] [redacted] now"],
+      ["Refused password: password:", "Refused [redacted]"],
+      ["The password and session token are wrong", "The password and session token are wrong"],
+      ["No secret: 1080p", "No [redacted]"],
+      ["Wanted: Example Secret Session, 3 of 4", "Wanted: Example Secret Session, 3 of 4"],
+    ] as const;
+    const { items } = await run("sonarr", episodeSearch, [
+      { ...record, approved: false, rejections: cases.map(([reason]) => reason) },
+    ]);
+
+    expect(items[0]?.release.decision?.rejections.map((entry) => entry.reason)).toEqual(
+      cases.map(([, published]) => published),
+    );
+  });
+
   it("does not offer a release the instance only rejected temporarily", async () => {
     const [record] = releases.sonarr;
     const { items } = await run("sonarr", episodeSearch, [
