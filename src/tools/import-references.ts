@@ -383,13 +383,17 @@ export function fingerprintFor(detail: CandidateDetail): string {
     detail.importable,
     // The selected mapping's text fields, in a fixed order. Every field a
     // caller may correct is now covered: the media, the season and the episodes
-    // by the identifiers above, and these three by name.
-    detail.selected?.quality,
-    // Sorted, and sorted the same way the validation compares them: a digest
-    // and a comparison that disagreed about what "the same languages" means
-    // would expire plans the other called equal.
-    ...[...(detail.selected?.languages ?? [])].sort(),
-    detail.selected?.releaseGroup,
+    // by the identifiers above, and these three by name. One structured part,
+    // because the application's own text may hold any character, the digest's
+    // separator included.
+    JSON.stringify([
+      detail.selected?.quality ?? null,
+      // Sorted, and sorted the same way the validation compares them: a digest
+      // and a comparison that disagreed about what "the same languages" means
+      // would expire plans the other called equal.
+      detail.selected?.languages === undefined ? null : [...detail.selected.languages].sort(),
+      detail.selected?.releaseGroup ?? null,
+    ]),
     // The album mapping, its tracks in order because an import carries them in
     // that order, and the group a reprocess sends, each part tagged so two
     // lists cannot run into each other. Only where the application imports by

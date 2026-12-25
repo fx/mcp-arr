@@ -1359,6 +1359,11 @@ describe("two candidates whose mapping text is shown alike", () => {
     };
   }
 
+  it("tells one language from two, whatever characters its name holds", () => {
+    const named = (...names: string[]) => minted({ languages: names.map((name) => ({ name })) });
+    expect(named("A\u0000string:B").fingerprint).not.toBe(named("A", "B").fingerprint);
+  });
+
   for (const [name, fieldOf] of [
     ["quality", (text: string) => ({ quality: { quality: { name: text } } })],
     ["languages", (text: string) => ({ languages: [{ name: text }] })],
