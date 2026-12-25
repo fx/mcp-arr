@@ -34,12 +34,24 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Apply MUST recheck reference expiry and relevant upstream cache state immediately before grab.
 - Bulk Prowlarr grabs MUST report an outcome for each selected release.
 - Grab results MUST expose the created queue or job reference when available.
+- Whichever selection names it, a release MUST NOT be sent while another grab of it is still being sent, or where the outcome of an earlier grab is unknown and its reference is older than that loss. The other selected releases MUST still be sent.
+- A selection that names one release through several references MUST send it once at most, and MUST report the references it did not send.
+- What is held back when a grab is validated MUST stay so for that whole call. A release that has to be held back only after that, while the call is sending, MUST be reported on its own item.
+- The outcome of a release held back for an unknown earlier grab MUST say that the earlier answer was lost, that nothing was sent, what to check, and how to grab the release again on purpose. A plan MUST leave a held-back release out of its predicted effects and say why, and applying it MUST fail as stale, with nothing sent, when the releases held back at validation differ from the plan's.
+- A release search made after the loss MUST return a reference that can grab the release again, and MUST warn that it may already have been grabbed.
+- A release whose earlier grab was refused or never sent MUST stay grabbable, and a grab that accepted nothing and lost no answer MUST settle as failed, whatever the reasons.
 
 #### Scenario: Grab a fresh release
 
 - **GIVEN** a caller selects a non-expired release reference
 - **WHEN** direct apply succeeds
 - **THEN** the result identifies the accepted download/job without exposing its protected download URL
+
+#### Scenario: Name a lost release again
+
+- **GIVEN** a grab of two releases lost the answer for one of them
+- **WHEN** a later grab names that release alone or beside others
+- **THEN** it is not sent and its outcome says what to check first, the other releases are sent, and a reference from a new release search can grab it again
 
 ### Automatic Search
 
@@ -94,6 +106,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_import_execute` MUST accept only validated candidate references and an explicit import mode.
 - Immediately before execution, the server MUST rerun upstream candidate reprocessing with the exact selected mapping.
 - Execution MUST stop when any blocking rejection remains or file/media/queue fingerprints changed.
+- Matching, staleness checks, plan read sets, and requests MUST use the quality, language, and release-group values the application reported; a blank value names none and MAY compare equal to an absent one. Sanitization MUST apply only to text a result shows.
 - Execution MUST submit the allowlisted `ManualImport` workflow rather than expose arbitrary command names.
 - Every tracked-download import MUST be presented as potentially source-consuming unless the adapter can prove otherwise from current state.
 - Import results MUST preserve per-file success, failure, and outcome-unknown state.
@@ -172,3 +185,4 @@ None.
 | 2026-08-25 | Guarded manual-import implementation planned | [0007-manual-import](../../changes/0007-manual-import.md) |
 | 2026-11-07 | Requirements scoped to the `arr` toolset | [0031-media-toolset-library](../../changes/0031-media-toolset-library.md) |
 | 2026-12-18 | Lidarr album and artist search, monitored-only search refusal, album-group import grouped by album across inspections with one source per group, the explicit non-destructive replace value, the mapping equality guard, and the import side-effect disclosures added | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
+| 2026-12-25 | A release that another grab is still sending, or whose earlier grab lost its answer, held back whichever selection names it; after a loss, a new search returns a reference that can grab it, with a warning | [Tasks](../../tasks.md) |

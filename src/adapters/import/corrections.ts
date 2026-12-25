@@ -17,7 +17,7 @@ import {
   type UpstreamMappingPatch,
 } from "./candidates.js";
 import type { ImportCandidate, ImportCandidateContext, ImportRejection } from "./model.js";
-import { isRecordIdentifier } from "./model.js";
+import { isRecordIdentifier, unshowableName } from "./model.js";
 
 /**
  * Manual-import corrections and the validation an import runs before it starts.
@@ -61,9 +61,37 @@ import { isRecordIdentifier } from "./model.js";
 export interface MappingCorrections {
   readonly mediaId?: number | undefined;
   readonly episodeIds?: readonly number[] | undefined;
-  readonly quality?: string | undefined;
-  readonly languages?: readonly string[] | undefined;
+  readonly quality?: MappingName | undefined;
+  readonly languages?: readonly MappingName[] | undefined;
   readonly releaseGroup?: string | undefined;
+}
+
+/** A name the application reported, and the sanitized or withheld form a refusal shows. */
+export interface RetainedName {
+  readonly original: string;
+  readonly shown: string;
+}
+
+/** A quality or language: the caller's own text, or a retained name. */
+export type MappingName = string | RetainedName;
+
+/** The labels a reference retains, as corrections that send them unchanged. */
+export function retainedLabels(
+  retained: ImportCandidateContext,
+): Pick<MappingCorrections, "quality" | "languages" | "releaseGroup"> {
+  const { selected, shownNames } = retained;
+  const named = (original: string, shown: string | undefined): RetainedName => ({
+    original,
+    shown: shown ?? unshowableName,
+  });
+  return {
+    quality:
+      selected?.quality === undefined ? undefined : named(selected.quality, shownNames?.quality),
+    languages: selected?.languages?.map((name, index) =>
+      named(name, shownNames?.languages?.[index]),
+    ),
+    releaseGroup: selected?.releaseGroup,
+  };
 }
 
 /** The corrected fields, once each has been resolved against the instance. */
@@ -76,6 +104,15 @@ export interface CompiledCorrections {
 export type CompileResult =
   | { readonly status: "ok"; readonly compiled: CompiledCorrections }
   | { readonly status: "invalid"; readonly reason: string };
+
+function matchName(options: readonly NamedOption[], name: MappingName): NamedOption | undefined {
+  return matchOption(options, typeof name === "string" ? name : name.original);
+}
+
+/** The name a refusal quotes, never a retained name's original. */
+function quotedName(name: MappingName, client: UpstreamClient): string {
+  return shownAsWritten(typeof name === "string" ? name : name.shown, client.carriesConfiguredKey);
+}
 
 /**
  * Turns the caller's corrections into the payload fields they stand for.
@@ -126,11 +163,11 @@ export async function compileCorrections(
   }
 
   if (corrections.quality !== undefined) {
-    const matched = matchOption(await readQualityOptions(client, application), corrections.quality);
+    const matched = matchName(await readQualityOptions(client, application), corrections.quality);
     if (matched === undefined) {
       return {
         status: "invalid",
-        reason: `this instance defines no quality named “${shownAsWritten(corrections.quality, client.carriesConfiguredKey)}”`,
+        reason: `this instance defines no quality named “${quotedName(corrections.quality, client)}”`,
       };
     }
     patch.quality = matched.resource;
@@ -141,11 +178,11 @@ export async function compileCorrections(
     const options = await readLanguageOptions(client, application);
     const resolved: NamedOption[] = [];
     for (const name of corrections.languages) {
-      const matched = matchOption(options, name);
+      const matched = matchName(options, name);
       if (matched === undefined) {
         return {
           status: "invalid",
-          reason: `this instance knows no language named “${shownAsWritten(name, client.carriesConfiguredKey)}”`,
+          reason: `this instance knows no language named “${quotedName(name, client)}”`,
         };
       }
       resolved.push(matched);

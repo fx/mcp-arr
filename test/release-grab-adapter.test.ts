@@ -211,6 +211,42 @@ describe("release grab outcomes", () => {
     }
   });
 
+  it("reports each request's own ending at once, and none for one it did not send", async () => {
+    const [first, second, third] = requestsFor(
+      ["example-1", "example-2", "example-3"].map((guid) => ({
+        application: "sonarr" as const,
+        guid,
+        indexerId: 1,
+      })),
+    ) as [ReleaseGrabRequest, ReleaseGrabRequest, ReleaseGrabRequest];
+    const endings: (string | undefined)[][] = [];
+    const watched = (request: ReleaseGrabRequest): ReleaseGrabRequest => ({
+      ...request,
+      onAnswer: (error) => endings.push([request.reference, error?.code]),
+    });
+    const expired = createToolError({ code: "stale_reference", message: "expired" });
+    let finish: (response: Response) => void = () => undefined;
+    const harness = searchHarness("sonarr", (call) =>
+      String(call.init.body).includes("example-1")
+        ? new Promise<Response>((resolve) => {
+            finish = resolve;
+          })
+        : jsonResponse({ message: "no" }, 400),
+    );
+
+    const running = runReleaseGrab("sonarr", harness.client, [
+      watched(first),
+      watched(second),
+      { ...watched(third), recheck: () => expired },
+    ]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(endings).toEqual([[second.reference, "upstream_rejection"]]);
+
+    finish(jsonResponse({}));
+    await running;
+    expect(endings.slice(1)).toEqual([[first.reference, undefined]]);
+  });
+
   it("keeps one call within the declared concurrency bound", async () => {
     const requests = requestsFor(
       Array.from({ length: grabConcurrency * 2 + 1 }, (_, index) => ({

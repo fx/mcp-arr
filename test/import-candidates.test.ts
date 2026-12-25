@@ -378,6 +378,10 @@ describe("candidate mapping", () => {
 });
 
 describe("candidate disclosure", () => {
+  /** What a caller is shown: every candidate without the context its reference is minted from. */
+  const publishedText = (candidates: readonly ImportCandidate[]): string =>
+    JSON.stringify(candidates.map(({ context: _context, ...shown }) => shown));
+
   it("returns nothing a caller could locate the file with", async () => {
     const sonarr = candidatesOf(await scanTracked("sonarr", trackedRequest));
     const radarr = candidatesOf(await scanLibrary("radarr", libraryRequest));
@@ -466,7 +470,7 @@ describe("candidate disclosure", () => {
     if (scanned.status !== "ok") {
       throw new Error(`Expected a scan, got ${scanned.status}`);
     }
-    const serialized = JSON.stringify(scanned.scan.items);
+    const serialized = publishedText(scanned.scan.items);
 
     // A control, so the assertions below cannot pass for the wrong reason.
     // The control reads the laced values back off the payload itself rather
@@ -482,6 +486,12 @@ describe("candidate disclosure", () => {
     expect(serialized).not.toContain(JSON.stringify(canaryWindows).slice(1, -1));
     expect(serialized).not.toContain("Secret");
     expect(serialized).not.toContain("/media/private");
+    // The context keeps the name as reported, which is what an import sends, and
+    // the form a refusal shows for it is sanitized like the rest.
+    const { selected, shownNames } = scanned.scan.items[0]?.context ?? {};
+    expect(selected?.languages).toEqual([canaryWindows]);
+    expect(shownNames?.languages).toHaveLength(1);
+    expect(JSON.stringify(shownNames)).not.toContain("Secret");
     // What was not a path survives, so the scrubbing is not simply dropping the
     // fields.
     expect(scanned.scan.items[0]?.customFormats).toEqual(["Example Format"]);
@@ -604,9 +614,17 @@ describe("candidate disclosure", () => {
     expect(safeLabel(shortDownload)).toBe(shortDownload);
     expect(safeLabel("example-series")).toBe("example-series");
 
-    const serialized = JSON.stringify(scanned.scan.items);
+    const serialized = publishedText(scanned.scan.items);
     expect(serialized).not.toContain(shortDownload);
     expect(serialized).not.toContain("example-series");
+    // Nor do the names a refusal shows, though the context keeps the originals.
+    const { selected, shownNames } = scanned.scan.items[0]?.context ?? {};
+    expect(selected).toEqual({
+      quality: "example-series",
+      languages: ["example-series"],
+      releaseGroup: shortDownload,
+    });
+    expect(shownNames).toEqual({ quality: "[redacted]", languages: ["[redacted]"] });
   });
 
   it("removes a folder name a rejection mentions in prose", async () => {
@@ -915,6 +933,29 @@ describe("candidate references", () => {
     for (const [label, overrides] of cases) {
       corrupt(references, reference, detail, overrides);
       expect(resolveCandidateReference(references, reference, "sonarr").ok, label).toBe(false);
+    }
+  });
+
+  it("refuses stored shown languages that do not line up with the retained ones", async () => {
+    const references = store();
+    const candidate = await firstCandidate();
+    const reference = mintCandidateReference(references, candidate) as string;
+
+    for (const [languages, accepted] of [
+      [["Example One", "[redacted]"], true],
+      [["Example One"], false],
+    ] as const) {
+      corrupt(references, reference, {
+        kind: "import_candidate",
+        sourceKind: "tracked_download",
+        candidateId: 3001,
+        queueItemId: 502,
+        fileIdentity: candidate.fileIdentity,
+        importable: true,
+        selected: { languages: ["Example One", "Example/Two"] },
+        shownNames: { languages },
+      });
+      expect(resolveCandidateReference(references, reference, "sonarr").ok).toBe(accepted);
     }
   });
 

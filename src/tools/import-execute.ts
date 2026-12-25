@@ -5,6 +5,7 @@ import {
   checkFreeSpace,
   compileCorrections,
   type ImportRefusal,
+  retainedLabels,
   validateForImport,
 } from "../adapters/import/corrections.js";
 import {
@@ -166,9 +167,8 @@ function refusalError(invocation: OperationInvocation, refusal: ImportRefusal): 
  * the mapping it would be imported under — and nothing else. Free space is
  * deliberately absent: it is checked at apply, and observing it would expire a
  * valid plan every time an unrelated download landed on the same disk. The
- * mapping's text is the retained one, since what is shown of it may be withheld
- * and would then read the same whatever it changed to. Only its digest is
- * published.
+ * mapping's text is the retained one, exactly as the application reported it,
+ * since two different texts may be shown alike. Only its digest is published.
  */
 function observationsFor(files: readonly ValidatedFile[]): readonly ReadSetObservation[] {
   return files.map((file) => ({
@@ -282,9 +282,7 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
     const compiled = await compileCorrections(invocation.adapter.client, application, {
       mediaId: retained.mediaId,
       episodeIds: retained.episodeIds,
-      quality: retained.selected?.quality,
-      languages: retained.selected?.languages,
-      releaseGroup: retained.selected?.releaseGroup,
+      ...retainedLabels(retained),
     });
     if (compiled.status !== "ok") {
       return blocked(fail(invocation, "invalid_input", compiled.reason));

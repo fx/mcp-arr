@@ -149,6 +149,18 @@ type QueueUpstream = z.infer<typeof queueRecordSchema>;
  */
 const queueIdentitySchema = queueRecordSchema.pick({ id: true, downloadId: true });
 
+/** Text whose malformed value reads as a word nobody named, never as absent. */
+const lenientText = upstreamText.catch("unknown");
+
+/** A row's state and whether it names a download, each field read on its own. */
+const queueStateSchema = z.object({
+  id: upstreamId,
+  status: lenientText,
+  trackedDownloadStatus: lenientText,
+  trackedDownloadState: lenientText,
+  downloadId: lenientText,
+});
+
 /** The record and album a row is filed under, read only for a row acted on. */
 const queueAssociationSchema = queueRecordSchema.pick({ artistId: true, albumId: true });
 
@@ -166,8 +178,8 @@ const queueRowSchema = queueIdentitySchema.extend({
 export interface JudgedDownload {
   readonly row: QueueItem;
   readonly verbatimIdentity: string;
-  /** The caller's import-state rule, applied to fresh siblings of this album. */
-  readonly isImporting: (item: QueueItem) => boolean;
+  /** The caller's import-state rule, applied to fresh rows that may be for this album. */
+  readonly mayBeImporting: (item: QueueItem) => boolean;
 }
 
 /** Unknown states cannot establish that the state stayed the same. */
@@ -182,24 +194,51 @@ export function sameQueueState(row: QueueItem, current: QueueItem): boolean {
   return compared.every(([was, is]) => was === is && was !== "unknown");
 }
 
-const siblingAlbumSchema = queueRowSchema.pick({ albumId: true });
+/** The record a row names in one field, or `undefined` where it names none that can be read. */
+function namedId(record: unknown, field: "albumId" | "artistId" | "seriesId" | "movieId") {
+  const fields = z.record(z.string(), z.unknown()).safeParse(record);
+  const id = optionalUpstreamId.safeParse(fields.data?.[field]).data;
+  return typeof id === "number" && id > 0 ? id : undefined;
+}
 
-/** Only a sibling of this album can block an import by its state. */
+/**
+ * Whether a row is, or may be, importing into the album being imported.
+ *
+ * Lidarr 3.1.6.5079's `QueueService.MapQueue` lists a download it matched to
+ * no album with no album id, and `CompletedDownloadService.Import` imports it
+ * all the same, into the artist it names. So such a row competes too, unless
+ * it names another artist. An album's own row competes by its state, and a
+ * state that cannot be read may be an import.
+ */
 export function competingAlbumImport(
   profile: MediaProfile,
   record: unknown,
   expected: JudgedDownload,
   withhold: ConfiguredKeyCheck,
 ): boolean {
-  const album = siblingAlbumSchema.safeParse(record);
-  if (!album.success || String(album.data.albumId) !== expected.row.album?.id) {
+  const album = namedId(record, "albumId");
+  if (album === undefined) {
+    const parent = namedId(record, profile.record.field);
+    if (parent !== undefined && parent !== expected.row.context.mediaId) {
+      return false;
+    }
+  } else if (String(album) !== expected.row.album?.id) {
     return false;
   }
-  const sibling = queueRowSchema.safeParse(record);
-  return (
-    !sibling.success ||
-    expected.isImporting(mapQueueItem(profile, sibling.data, "summary", withhold))
-  );
+  return expected.mayBeImporting(queueRowState(profile, record, withhold));
+}
+
+/**
+ * A row's state alone, for a decision nothing else on the row changes. The
+ * digest of a malformed download identifier says only that there is one.
+ */
+function queueRowState(
+  profile: MediaProfile,
+  record: unknown,
+  withhold: ConfiguredKeyCheck,
+): QueueItem {
+  const state = parseActivity(queueStateSchema, record, profile.application, mediaRoutes.queue);
+  return mapQueueItem(profile, state, "summary", withhold);
 }
 
 /** Checks a scan's raw queue entry against the one its remedy was decided from. */
@@ -643,6 +682,8 @@ export interface QueueSnapshotRow {
    * resolution acts on: a malformed state refuses this row, not the read.
    */
   readonly item: () => QueueItem;
+  /** The row's state alone: a malformed field is unknown, and refuses nothing. */
+  readonly state: () => QueueItem;
   /** Check a competing import without reading unrelated albums' states. */
   readonly competesWith: (expected: JudgedDownload) => boolean;
 }
@@ -725,6 +766,7 @@ export async function readQueueSnapshot(
             profile,
             parseActivity(queueAssociationSchema, record, profile.application, route),
           ),
+        state: () => queueRowState(profile, record, client.carriesConfiguredKey),
         competesWith: (expected) =>
           competingAlbumImport(profile, record, expected, client.carriesConfiguredKey),
         item: () =>

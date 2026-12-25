@@ -35,7 +35,8 @@ export const upstreamFlag = z.boolean().nullish();
 
 /**
  * An upstream string exactly as written, or `undefined` where it is blank: for
- * a path, where a trailing space is a different name on disk.
+ * a path, where a trailing space is a different name on disk, or a label that
+ * is compared and sent back.
  */
 export function verbatim(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
