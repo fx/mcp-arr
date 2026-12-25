@@ -915,6 +915,7 @@ async function applyItems(
   const outcomes: ItemOutcome[] = [];
   let unresolved: ToolError | undefined;
   let dispatched = 0;
+  const sentDownloads = new Set<string>();
 
   for (const item of context.items) {
     if (item.status === "error") {
@@ -942,13 +943,19 @@ async function applyItems(
     }
 
     // The write does not depend on this read: without it, a lost answer only
-    // has less to be settled from.
-    const prior = await readConfirmingHistory(
-      invocation.adapter.client,
-      context.application,
-      context.intent,
-      { mediaId: item.observed.mediaId, downloadIdentity: item.downloadIdentity },
-    );
+    // has less to be settled from. A download this call already sent a request
+    // for gets none: that request's event can land after the read and pass for
+    // this one's.
+    const identity = item.downloadIdentity;
+    const prior =
+      identity !== undefined && sentDownloads.has(identity)
+        ? undefined
+        : await readConfirmingHistory(
+            invocation.adapter.client,
+            context.application,
+            context.intent,
+            { mediaId: item.observed.mediaId, downloadIdentity: identity },
+          );
     if (prior !== undefined) {
       context.priorRecordIds.set(
         item.reference,
@@ -959,6 +966,9 @@ async function applyItems(
     const sent = await sendTransition(invocation, item);
     if (sent.dispatched) {
       dispatched += 1;
+      if (identity !== undefined) {
+        sentDownloads.add(identity);
+      }
     }
 
     // A failure the instance demonstrably refused is that item's error and

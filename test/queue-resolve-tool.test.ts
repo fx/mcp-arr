@@ -70,6 +70,8 @@ interface Instance {
   deleteBehavior: "accept" | "lose" | "lose_after_applying" | "refuse";
   /** Ids whose delete applies and then loses its answer, whatever the mode. */
   loseFor: Set<number>;
+  /** Ids whose delete is accepted even under `lose`. */
+  acceptFor: Set<number>;
   /** Ids whose delete is refused, whatever the mode. */
   refuseFor: Set<number>;
   /** The version this instance reports, so a plan can be aged by an upgrade. */
@@ -108,6 +110,7 @@ async function createInstance(): Promise<Instance> {
     commands: [],
     deleteBehavior: "accept",
     loseFor: new Set<number>(),
+    acceptFor: new Set<number>(),
     refuseFor: new Set<number>(),
     version: "4.0.19.2979",
     unreachable: false,
@@ -138,7 +141,7 @@ async function createInstance(): Promise<Instance> {
           instance.rows = instance.rows.filter((row) => row.id !== id);
           throw new Error("socket hang up");
         }
-        if (instance.deleteBehavior === "lose") {
+        if (instance.deleteBehavior === "lose" && !instance.acceptFor.has(id)) {
           instance.onLoss?.();
           throw new Error("socket hang up");
         }
@@ -836,6 +839,30 @@ describe("a lost answer whose row is still queued in another state", () => {
       );
     },
   );
+
+  it.each([
+    ["the same download", canary, "outcome_unknown"],
+    ["another download", "another-download", "succeeded"],
+  ])("settles a row after one of %s in the same call", async (_case, downloadId, expected) => {
+    const first = instance.rows.find((row) => row.id === blockedImport) as QueueRow;
+    const second = instance.rows.find((row) => row.id === importPending) as QueueRow;
+    first.downloadId = downloadId;
+    second.seriesId = first.seriesId;
+    const items = [await referenceFor(blockedImport), await referenceFor(importPending)];
+    instance.acceptFor.add(blockedImport);
+    instance.deleteBehavior = "lose";
+    instance.onLoss = () => {
+      second.trackedDownloadState = "importing";
+      // Where both rows are of one download, this is the first request's event.
+      instance.history = [event(9001, "downloadIgnored", { seriesId: second.seriesId })];
+    };
+
+    const result = await run(resolveTool, { ...ignore, mode: "apply", items });
+
+    expect(outcomeOf(result).items?.[0]?.status).toBe("ok");
+    expect(outcomeOf(result).items?.[1]?.status).toBe(expected === "succeeded" ? "ok" : "error");
+    expect(result.mutation?.receipt?.state).toBe(expected);
+  });
 
   it("does not report a failed history read where the write is answered", async () => {
     const reference = await referenceFor(blockedImport);

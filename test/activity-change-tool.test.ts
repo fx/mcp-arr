@@ -383,7 +383,8 @@ describe("arr_activity_change apply mode", () => {
 interface StubOptions {
   /** Applies the write to the stub's own copy before dropping the answer. */
   readonly applyThenDrop?: boolean;
-  readonly dropWrites?: boolean;
+  /** Drops every answer to a write, or only those of the named routes. */
+  readonly dropWrites?: boolean | readonly string[];
   /** Answers a read in place of the recorded body, told how many writes were sent before it. */
   readonly read?: (route: string, sent: number, body: unknown) => unknown;
 }
@@ -416,7 +417,11 @@ async function stubContext(options: StubOptions = {}): Promise<ToolContext> {
       if (options.applyThenDrop === true && blocklistId !== null) {
         removed.add(Number(blocklistId[1]));
       }
-      if (options.dropWrites === true || options.applyThenDrop === true) {
+      const { dropWrites } = options;
+      if (
+        options.applyThenDrop === true ||
+        (typeof dropWrites === "object" ? dropWrites.includes(route) : dropWrites === true)
+      ) {
         throw new Error("connection reset");
       }
       return new Response(null, { status: 200 });
@@ -611,6 +616,51 @@ describe("arr_activity_change reconciliation", () => {
       expect(outcomeFor(result, "sonarr").items?.[0]?.status).toBe("ok");
       expect(mutation(result).receipt?.state).toBe("succeeded");
     });
+  });
+
+  it.each([
+    ["the same download", "a1b2", "outcome_unknown"],
+    ["another download", "c3d4", "succeeded"],
+  ])("settles a lost mark-failed after one of %s in the same call", async (_case, first, state) => {
+    const grab = (id: number, downloadId: string) => ({
+      id,
+      seriesId: 12,
+      eventType: "grabbed",
+      downloadId,
+    });
+    const failure = (id: number, downloadId: string) => ({
+      ...grab(id, downloadId),
+      eventType: "downloadFailed",
+    });
+    const grabs = [grab(9001, first), grab(9002, "a1b2")];
+    const context = await stubContext({
+      dropWrites: ["history/failed/9002"],
+      read: (route, sent) => {
+        if (route === "history") {
+          return { records: grabs, totalRecords: 2 };
+        }
+        // Where both grabs are of one download, the failure is the first write's.
+        return route === "history/series"
+          ? [...grabs, ...(sent > 1 ? [failure(9500, "a1b2")] : [])]
+          : undefined;
+      },
+    });
+    const records = [
+      await referenceFor(context, "sonarr", "history", 9001),
+      await referenceFor(context, "sonarr", "history", 9002),
+    ];
+
+    const result = await call(changeTool, context, {
+      intent: "mark_history_failed",
+      mode: "apply",
+      records,
+    });
+
+    expect(outcomeFor(result, "sonarr").items?.[0]?.status).toBe("ok");
+    expect(outcomeFor(result, "sonarr").items?.[1]?.status).toBe(
+      state === "succeeded" ? "ok" : "error",
+    );
+    expect(mutation(result).receipt?.state).toBe(state);
   });
 
   it("leaves a mark-failed whose answer was lost as outcome-unknown", async () => {
