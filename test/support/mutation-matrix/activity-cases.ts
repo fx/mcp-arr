@@ -66,8 +66,11 @@ export async function referenceOf(
   id: number,
   application: MediaApplication = "lidarr",
 ): Promise<string> {
-  const read = onlyOutcome(await call(activity, context, { view, applications: [application] }))
-    .data as ActivityViewResult;
+  const result = await call(activity, context, { view, applications: [application] });
+  if (result.status !== "ok") {
+    throw new Error(`Expected the ${view} read to answer ok, not ${result.status}`);
+  }
+  const read = onlyOutcome(result).data as ActivityViewResult;
   const items = "items" in read ? (read.items as readonly { id: string; reference: string }[]) : [];
   const found = items.find((item) => item.id === String(id));
   if (found === undefined) {
@@ -110,14 +113,14 @@ const viewOf = (change: ActivityChange) =>
 const writeOf = ({ intent, id }: Pick<ActivityChange, "intent" | "id">) =>
   intent === "mark_history_failed" ? `POST history/failed/${id}` : `DELETE blocklist/${id}`;
 
-/** Asserts how a call ended, and each record it answers for. */
+/** Asserts how a call ended, and each record it answers for by its reference, in order. */
 function expectEnded(
   result: ToolResult<unknown>,
   status: ToolResult<unknown>["status"],
-  items: readonly string[],
+  items: readonly (readonly [reference: string, status: string])[],
 ): void {
   expect(result.status).toBe(status);
-  expect(onlyOutcome(result).items?.map((item) => item.status)).toEqual(items);
+  expect(onlyOutcome(result).items?.map((item) => [item.reference, item.status])).toEqual(items);
 }
 
 /** The receipt an apply answered with, which has to be there. */
@@ -138,6 +141,17 @@ interface CaseContext {
   readonly attempts: readonly string[];
   /** Drops the grab from every later read of Lidarr's history. */
   lose(): void;
+}
+
+/** The reference of a record a case acts on, read before the case writes and sending no write. */
+async function readReference(
+  { context, attempts }: Pick<CaseContext, "context" | "attempts">,
+  change: ActivityChange,
+  id: number,
+): Promise<string> {
+  const reference = await referenceOf(context, viewOf(change), id, change.application);
+  expect(attempts).toEqual([]);
+  return reference;
 }
 
 /**
@@ -180,8 +194,7 @@ async function withChange(
         return Promise.resolve(jsonResponse({ message: `refused for ${instance.apiKey}` }, 400));
       },
     });
-    const reference = await referenceOf(context, viewOf(change), id, application);
-    expect(attempts).toEqual([]);
+    const reference = await readReference({ context, attempts }, change, id);
     await run({
       context,
       reference,
@@ -205,7 +218,7 @@ async function planOf({ context, reference, attempts }: CaseContext, { intent }:
     mode: "plan",
     records: [reference],
   });
-  expectEnded(planned, "ok", ["ok"]);
+  expectEnded(planned, "ok", [[reference, "ok"]]);
   expect(attempts).toEqual([]);
   const plan = planned.mutation?.plan;
   expect(plan).toMatch(new RegExp(referencePattern("plan"), "u"));
@@ -214,18 +227,18 @@ async function planOf({ context, reference, attempts }: CaseContext, { intent }:
 
 /** Applies once, then answers the repeat from the first receipt. */
 async function appliesOnce(
-  { context, written, attempts }: CaseContext,
+  { context, reference, written, attempts }: CaseContext,
   change: ActivityChange,
   args: Record<string, unknown>,
 ): Promise<void> {
   const applied = await call(activityChange, context, args);
-  expectEnded(applied, "ok", ["ok"]);
+  expectEnded(applied, "ok", [[reference, "ok"]]);
   expect(attempts).toEqual([writeOf(change)]);
   expect(written()).toEqual([change.id]);
   const receipt = receiptOf(applied);
 
   const repeated = await call(activityChange, context, args);
-  expectEnded(repeated, "ok", ["ok"]);
+  expectEnded(repeated, "ok", [[reference, "ok"]]);
   expect(receiptOf(repeated)).toBe(receipt);
   expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already applied");
   expect(attempts).toEqual([writeOf(change)]);
@@ -241,7 +254,7 @@ export function directApply(id: number): CaseFunction {
         mode: "apply",
         records: [reference],
       });
-      expectEnded(applied, "ok", ["ok"]);
+      expectEnded(applied, "ok", [[reference, "ok"]]);
       expect(attempts).toEqual([writeOf(change)]);
       expect(written()).toEqual([change.id]);
     });
@@ -297,11 +310,16 @@ export function staleLidarrGrabPlan(id: number): CaseFunction {
 
 /** The record removed since the plan by a call naming another beside it. */
 export function staleRemovalPlan(id: number, other: number): CaseFunction {
-  return refusesPlanAfter(id, async ({ context, reference }, { application, intent }) => {
-    const beside = await referenceOf(context, "blocklist", other, application);
+  return refusesPlanAfter(id, async (given, change) => {
+    const { context, reference } = given;
+    const { intent } = change;
+    const beside = await readReference(given, change, other);
     const records = [reference, beside];
     const removed = await call(activityChange, context, { intent, mode: "apply", records });
-    expectEnded(removed, "ok", ["ok", "ok"]);
+    expectEnded(removed, "ok", [
+      [reference, "ok"],
+      [beside, "ok"],
+    ]);
     return [id, other];
   });
 }
@@ -324,15 +342,16 @@ export function retry(id: number): CaseFunction {
 export function partialRemoval(id: number, other: number): CaseFunction {
   return (pair) => {
     const change = changeOf(pair, id);
-    const { application, intent } = change;
-    return withChange(change, async ({ context, reference, written, attempts }) => {
-      const gone = await referenceOf(context, "blocklist", other, application);
+    const { intent } = change;
+    return withChange(change, async (given) => {
+      const { context, reference, written, attempts } = given;
+      const gone = await readReference(given, change, other);
       const removed = await call(activityChange, context, {
         intent,
         mode: "apply",
         records: [gone],
       });
-      expectEnded(removed, "ok", ["ok"]);
+      expectEnded(removed, "ok", [[gone, "ok"]]);
       expect(attempts).toEqual([writeOf({ intent, id: other })]);
       expect(written()).toEqual([other]);
 
@@ -341,7 +360,10 @@ export function partialRemoval(id: number, other: number): CaseFunction {
         mode: "apply",
         records: [reference, gone],
       });
-      expectEnded(result, "partial", ["ok", "error"]);
+      expectEnded(result, "partial", [
+        [reference, "ok"],
+        [gone, "error"],
+      ]);
       expect(attempts).toEqual([other, id].map((id) => writeOf({ intent, id })));
       expect(written()).toEqual([other, id]);
     });
@@ -363,9 +385,9 @@ export async function refusesTwoLidarrGrabs(pair: ServedPair): Promise<void> {
   const other = { ...own, id: 9002, downloadId: "example-download-9" };
   await withChange(
     change,
-    async ({ context, reference, written, attempts }) => {
-      const second = await referenceOf(context, "history", other.id);
-      expect(attempts).toEqual([]);
+    async (given) => {
+      const { context, reference, written, attempts } = given;
+      const second = await readReference(given, change, other.id);
       const result = await call(activityChange, context, {
         intent,
         mode: "apply",
@@ -396,7 +418,7 @@ export function redaction(id: number): CaseFunction {
         // The refusal quoting the key really answered this write, once.
         expect(attempts).toEqual([writeOf(change)]);
         expect(written()).toEqual([]);
-        expectEnded(result, "error", ["error"]);
+        expectEnded(result, "error", [[reference, "error"]]);
         expect(onlyOutcome(result).items?.[0]?.error?.code).toBe("upstream_rejection");
         expect(JSON.stringify(result)).not.toContain(key);
       },
