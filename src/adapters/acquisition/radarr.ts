@@ -1,8 +1,8 @@
 import { z } from "zod";
 import type { UpstreamClient } from "../../http/client.js";
-import type { ConfiguredKeyCheck } from "../../http/secrets.js";
+import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { type AdapterPage, type PageWindow, projectPage } from "../library/paging.js";
-import { count, parseUpstream, textList, upstreamNumber, upstreamText } from "../library/parse.js";
+import { count, parseUpstream, text, upstreamNumber, upstreamText } from "../library/parse.js";
 import type { ReleaseCandidate, ReleaseSearchItem } from "./model.js";
 import { cacheIdentity, mapReleaseBase, releaseSchema, scrubShownLabel } from "./parse.js";
 import type { ReleaseDetailLevel, ReleaseRequestFor } from "./requests.js";
@@ -33,8 +33,14 @@ const radarrReleaseSchema = releaseSchema.extend({
 
 type RadarrRelease = z.infer<typeof radarrReleaseSchema>;
 
-function movieTitles(record: RadarrRelease): readonly string[] | undefined {
-  return textList([...(record.movieTitles ?? []), record.movieTitle]);
+function movieTitles(
+  record: RadarrRelease,
+  withhold: ConfiguredKeyCheck,
+): readonly string[] | undefined {
+  const titles = [...(record.movieTitles ?? []), record.movieTitle]
+    .map((title) => publishableText(title, withhold, text))
+    .filter((title) => title !== undefined);
+  return titles.length === 0 ? undefined : titles;
 }
 
 function mapRelease(
@@ -46,12 +52,12 @@ function mapRelease(
     ...mapReleaseBase(record, { detail, decided: true, withhold }),
     application,
     radarr: {
-      // The matched movie's titles are Radarr's own library metadata and are
-      // passed through as every other adapter passes an application's title. The
-      // edition is not: Radarr parsed it out of the indexer's release name, so
-      // it is a label of the same provenance as the release group and is
-      // scrubbed with it.
-      movieTitles: movieTitles(record),
+      // The matched movie's titles take the key check a release's title takes and
+      // are otherwise published as they stand. The edition takes the label rules
+      // too: Radarr parsed it out of the indexer's release name, so it is a
+      // label of the same provenance as the release group and is scrubbed with
+      // it.
+      movieTitles: movieTitles(record, withhold),
       year: count(record.year),
       edition: scrubShownLabel(record.edition, [record.guid], withhold),
     },
@@ -74,6 +80,7 @@ export async function searchMovie(
     map: (record): ReleaseSearchItem => ({
       release: mapRelease(record, request.detail, client.carriesConfiguredKey),
       identity: cacheIdentity(application, record),
+      originalTitle: record.title,
     }),
   });
 }

@@ -5,7 +5,7 @@ import { runReleaseSearch } from "../src/adapters/acquisition/service.js";
 import { maxMessageLength, safeUpstreamText } from "../src/adapters/activity/parse.js";
 import type { ActivityQueryRequest } from "../src/adapters/activity/requests.js";
 import { type ActivityViewData, runActivityQuery } from "../src/adapters/activity/service.js";
-import { mapCandidate } from "../src/adapters/import/candidates.js";
+import { contextRows, mapCandidate } from "../src/adapters/import/candidates.js";
 import type { ApplicationId } from "../src/applications.js";
 import { createUpstreamClient } from "../src/http/client.js";
 import {
@@ -483,7 +483,10 @@ describe("display-only labels", () => {
     return expectActivityOk(outcome).data;
   }
 
-  /** The search's data, after asserting the key appears nowhere in the answer. */
+  /**
+   * The search's data, after asserting the key appears nowhere in what of it is
+   * published: a release's cache identity and original title never are.
+   */
   async function releasesOf(
     application: ApplicationId,
     request: ReleaseSearchRequest,
@@ -492,10 +495,14 @@ describe("display-only labels", () => {
   ) {
     const harness = libraryHarness(application, await respondWith(application, routes, plant));
     const outcome = await runReleaseSearch(application, harness.client, request);
-    expect(JSON.stringify(outcome)).not.toContain(testApiKeys[application]);
     if (outcome.status !== "ok") {
       throw new Error(`Expected an ok search, got ${outcome.error.code}`);
     }
+    const published = {
+      ...outcome,
+      data: { ...outcome.data, items: outcome.data.items.map((item) => item.release) },
+    };
+    expect(JSON.stringify(published)).not.toContain(testApiKeys[application]);
     expect(outcome.data.items.length).toBeGreaterThan(0);
     return outcome.data;
   }
@@ -799,6 +806,318 @@ describe("display-only labels", () => {
     for (const outcome of some(data.completeness?.indexers ?? [])) {
       expect(outcome.indexer.name).toBe(marker);
     }
+  });
+
+  /** One full search per application, the routes it reads, and the one its releases are on. */
+  const searches: Readonly<
+    Record<
+      ApplicationId,
+      { request: ReleaseSearchRequest; routes: readonly string[]; releases: string }
+    >
+  > = {
+    sonarr: {
+      request: { target: "sonarr_episode", detail: "full", episodeId: 42, paging: page },
+      routes: ["release"],
+      releases: "release",
+    },
+    radarr: {
+      request: { target: "radarr_movie", detail: "full", movieId: 8, paging: page },
+      routes: ["release"],
+      releases: "release",
+    },
+    lidarr: {
+      request: { target: "lidarr_album", detail: "full", albumId: 64, paging: page },
+      routes: ["release", "indexerflag"],
+      releases: "release",
+    },
+    prowlarr: {
+      request: { target: "prowlarr_aggregate", detail: "full", term: "example", paging: page },
+      routes: ["indexer", "indexerstatus", "search"],
+      releases: "search",
+    },
+  };
+
+  /**
+   * The releases an application's search publishes, with `fields` written over
+   * every one of them, and `flags` naming every indexer flag of Lidarr's.
+   */
+  async function releasesWith(
+    application: ApplicationId,
+    fields: Record<string, unknown>,
+    flags?: string,
+  ) {
+    const { request, routes, releases } = searches[application];
+    const data = await releasesOf(application, request, routes, (route, body) => {
+      if (route === releases) {
+        return eachRecord(body, (record) => ({ ...record, ...fields }));
+      }
+      return route === "indexerflag" && flags !== undefined
+        ? eachRecord(body, (record) => ({ ...record, name: flags }))
+        : body;
+    });
+    return some(data.items).map((item) => item.release);
+  }
+
+  for (const application of Object.keys(searches) as ApplicationId[]) {
+    const configured = testApiKeys[application];
+    /** Lidarr sets its flags as bits its own route names; the others name them. */
+    const flagged = (name: string) =>
+      application === "lidarr" ? { indexerFlags: 1 } : { indexerFlags: [name] };
+
+    it(`withholds the title of a ${application} release`, async () => {
+      for (const release of await releasesWith(application, { title: `Release ${configured}` })) {
+        expect(release.title).toBe(marker);
+      }
+    });
+
+    it(`withholds the release group and quality of a ${application} release`, async () => {
+      const releases = await releasesWith(application, {
+        releaseGroup: `Group ${configured}`,
+        quality: { quality: { name: `Name ${configured}`, source: `Source ${configured}` } },
+      });
+      for (const release of releases) {
+        expect(release.releaseGroup).toBe(marker);
+        expect(release.quality).toMatchObject({ name: marker, source: marker });
+      }
+    });
+
+    it(`withholds a language, custom format, and indexer flag of a ${application} release`, async () => {
+      const flag = `Flag ${configured}`;
+      const releases = await releasesWith(
+        application,
+        {
+          languages: [{ name: "English" }, { name: `Language ${configured}` }],
+          customFormats: [{ name: `Format ${configured}` }, { name: "Repack/Proper" }],
+          ...flagged(flag),
+        },
+        flag,
+      );
+      for (const release of releases) {
+        expect(release.languages).toEqual(["English", marker]);
+        expect(release.detail?.customFormats).toEqual([marker, "Repack/Proper"]);
+        expect(some(release.detail?.indexerFlags ?? []).every((name) => name === marker)).toBe(
+          true,
+        );
+      }
+    });
+
+    it(`publishes the ordinary text of a ${application} release exactly as it is written`, async () => {
+      for (const title of [
+        "Artist-Album_Name-WEB-FLAC-2020-EXAMPLEGROUP",
+        "Example/Zero (2021) S01E01 [WEBDL-1080p] - ExampleGroup",
+        ` ${"Example Release ".repeat(20)}`,
+      ]) {
+        const releases = await releasesWith(
+          application,
+          {
+            title,
+            releaseGroup: "Example-Group [v2]",
+            quality: { quality: { name: "WEBDL-1080p", source: "webdl" } },
+            languages: [{ name: "English" }, { name: "Portuguese (Brazil)" }],
+            customFormats: [{ name: "Repack/Proper" }, { name: "Example Format" }],
+            ...flagged("Freeleech"),
+          },
+          "Freeleech",
+        );
+        for (const release of releases) {
+          expect(release).toMatchObject({
+            title,
+            releaseGroup: "Example-Group [v2]",
+            quality: { name: "WEBDL-1080p", source: "webdl" },
+            languages: ["English", "Portuguese (Brazil)"],
+            detail: { customFormats: ["Repack/Proper", "Example Format"] },
+          });
+          expect(some(release.detail?.indexerFlags ?? [])).toContain("Freeleech");
+        }
+      }
+    });
+  }
+
+  it("withholds a Prowlarr release's category, and publishes an ordinary one as it is written", async () => {
+    const releases = await releasesWith("prowlarr", {
+      categories: [{ name: "TV/HD" }, { name: `TV/${testApiKeys.prowlarr}` }],
+    });
+    for (const release of releases) {
+      expect(release.detail?.categories).toEqual(["TV/HD", marker]);
+    }
+  });
+
+  it("withholds a Sonarr release's series title, and publishes an ordinary one as it is written", async () => {
+    for (const [seriesTitle, published] of [
+      [`Series ${sonarrKey}`, marker],
+      ["Example/Zero", "Example/Zero"],
+      ["Example_Series_With_One_Long_Unbroken_Name", "Example_Series_With_One_Long_Unbroken_Name"],
+    ]) {
+      for (const release of await releasesWith("sonarr", { seriesTitle })) {
+        expect(release.application === "sonarr" && release.sonarr.seriesTitle).toBe(published);
+      }
+    }
+  });
+
+  it("withholds each of a Radarr release's movie titles on its own", async () => {
+    const releases = await releasesWith("radarr", {
+      movieTitles: ["Example/Zero", `Movie ${testApiKeys.radarr}`, " "],
+      movieTitle: `Other ${testApiKeys.radarr}`,
+    });
+    for (const release of releases) {
+      expect(release.application === "radarr" && release.radarr.movieTitles).toEqual([
+        "Example/Zero",
+        marker,
+        marker,
+      ]);
+    }
+  });
+
+  it("keeps a withheld title and list member even where no marker can be published", () => {
+    const mapped = mapReleaseBase(
+      {
+        guid: "example-guid",
+        title: "Release configured credential",
+        languages: [{ name: "Language withheld" }],
+      },
+      {
+        detail: "summary",
+        decided: true,
+        withhold: (text) => carriesSecret(text, ["configured credential", "withheld"]),
+      },
+    );
+    expect(mapped.title).toBe("");
+    expect(mapped.languages).toEqual([""]);
+  });
+});
+
+/**
+ * The text of an import candidate, and of the context rows beside one: each
+ * field planted with a short made-up key, and the mapping a candidate retains
+ * for matching left as it was read.
+ */
+describe("the text of an import candidate", () => {
+  const shortKey = "made-up-7";
+  const withhold = (text: string) => carriesSecret(text, [shortKey]);
+  const scan = { application: "sonarr", sourceKind: "tracked_download" } as const;
+  type Row = Parameters<typeof mapCandidate>[1];
+
+  /** The recorded clean candidate, with `fields` written over it, as mapped. */
+  async function candidateWith(fields: Partial<Row>) {
+    const [row] = await activityFixture<Row[]>("sonarr", "manualimport");
+    const mapped = row && mapCandidate(scan, { ...row, ...fields }, withhold);
+    if (mapped === undefined) {
+      throw new Error("Expected the recorded candidate to map");
+    }
+    const { context, ...published } = mapped;
+    expect(JSON.stringify(published)).not.toContain(shortKey);
+    return { published, context };
+  }
+
+  /** Where a file name is read from, and what of it is published. */
+  const names: readonly (readonly [string, Partial<Row>, string])[] = [
+    [
+      "a relative path whose name quotes a key",
+      { relativePath: `Example ${shortKey}.mkv` },
+      withheldTextMarker,
+    ],
+    [
+      "a relative path whose folder quotes one",
+      { relativePath: `${shortKey}/Example.mkv` },
+      withheldTextMarker,
+    ],
+    [
+      "a path whose folder quotes one",
+      { relativePath: null, path: `/media/${shortKey}/Example.mkv` },
+      withheldTextMarker,
+    ],
+    [
+      "a name that quotes one, where its path gives none",
+      { relativePath: null, path: "/media/example/", name: `Example ${shortKey}` },
+      withheldTextMarker,
+    ],
+    [
+      "an ordinary relative path",
+      { relativePath: "Season 01/Example Series - S01E01 [WEBDL-1080p].mkv" },
+      "Example Series - S01E01 [WEBDL-1080p].mkv",
+    ],
+  ];
+
+  for (const [where, fields, published] of names) {
+    it(`publishes the file name of a candidate and a context row read from ${where}`, async () => {
+      expect((await candidateWith(fields)).published.fileName).toBe(published);
+
+      const rows = contextRows(
+        { application: "lidarr", sourceKind: "library_context" },
+        [{ ...fields, additionalFile: true } as Row],
+        withhold,
+      );
+      expect(rows.map((row) => row.fileName)).toEqual([published]);
+    });
+  }
+
+  it("withholds a candidate's release group and type", async () => {
+    const { published } = await candidateWith({
+      releaseGroup: `Group ${shortKey}`,
+      releaseType: `Type ${shortKey}`,
+    });
+    expect(published.releaseGroup).toBe(withheldTextMarker);
+    expect(published.releaseType).toBe(withheldTextMarker);
+  });
+
+  it("withholds a candidate's quality name and source", async () => {
+    const { published } = await candidateWith({
+      quality: { quality: { name: `Name ${shortKey}`, source: `Source ${shortKey}` } },
+    });
+    expect(published.quality).toMatchObject({
+      name: withheldTextMarker,
+      source: withheldTextMarker,
+    });
+  });
+
+  it("withholds a candidate's language, custom format, and indexer flag, each on its own", async () => {
+    const { published } = await candidateWith({
+      languages: [{ name: "English" }, { name: `Language ${shortKey}` }],
+      customFormats: [{ name: "Repack/Proper" }, { name: `Format ${shortKey}` }],
+      indexerFlags: ["Freeleech", `Flag ${shortKey}`],
+    });
+    expect(published.languages).toEqual(["English", withheldTextMarker]);
+    expect(published.customFormats).toEqual(["Repack/Proper", withheldTextMarker]);
+    expect(published.indexerFlags).toEqual(["Freeleech", withheldTextMarker]);
+  });
+
+  it("retains the quality, languages, and release group it was read with", async () => {
+    const { context } = await candidateWith({
+      quality: { quality: { name: `Name ${shortKey}` } },
+      languages: [{ name: `Language ${shortKey}` }],
+      releaseGroup: `Group ${shortKey}`,
+    });
+    expect(context.selected).toEqual({
+      quality: `Name ${shortKey}`,
+      languages: [`Language ${shortKey}`],
+      releaseGroup: `Group ${shortKey}`,
+    });
+  });
+
+  it("publishes a candidate's ordinary text exactly as it is written", async () => {
+    const { published, context } = await candidateWith({
+      relativePath: "Example Series - S01E01 (2021) [Bluray-1080p].mkv",
+      releaseGroup: "Example-Group [v2]",
+      releaseType: "singleEpisode",
+      quality: { quality: { name: "Bluray-1080p", source: "bluray" } },
+      languages: [{ name: "Portuguese (Brazil)" }],
+      customFormats: [{ name: "Repack/Proper" }],
+      indexerFlags: ["Freeleech"],
+    });
+    expect(published).toMatchObject({
+      fileName: "Example Series - S01E01 (2021) [Bluray-1080p].mkv",
+      releaseGroup: "Example-Group [v2]",
+      releaseType: "singleEpisode",
+      quality: { name: "Bluray-1080p", source: "bluray" },
+      languages: ["Portuguese (Brazil)"],
+      customFormats: ["Repack/Proper"],
+      indexerFlags: ["Freeleech"],
+    });
+    expect(context.selected).toEqual({
+      quality: "Bluray-1080p",
+      languages: ["Portuguese (Brazil)"],
+      releaseGroup: "Example-Group [v2]",
+    });
   });
 });
 

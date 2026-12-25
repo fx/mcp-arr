@@ -4,7 +4,14 @@ import type { UpstreamBody, UpstreamClient, UpstreamQuery } from "../../http/cli
 import { isUpstreamError } from "../../http/errors.js";
 import { type ConfiguredKeyCheck, publishableText } from "../../http/secrets.js";
 import { createToolError, type ToolError } from "../../tools/errors.js";
-import { safeLabelList, safeReason, safeTaxonomyList, scrubLabel } from "../acquisition/parse.js";
+import {
+  safeLabelList,
+  safeReason,
+  safeTaxonomyList,
+  scrubLabel,
+  scrubShownLabel,
+  shownLabelList,
+} from "../acquisition/parse.js";
 import {
   competingAlbumImport,
   type JudgedDownload,
@@ -104,18 +111,32 @@ export function fileIdentity(path: string): string {
  * run on a different platform than this server does, and a Windows path read on
  * Linux would otherwise keep its whole directory chain as part of the "name".
  * What survives goes through the sanitizer afterwards, so a name that still
- * carries a separator is redacted rather than disclosed.
+ * carries a separator is redacted rather than disclosed. The name is withheld
+ * whole where the path it is read from carries a configured API key anywhere,
+ * as a volume's label is: the key is looked for before the path is cut.
  */
 export function fileNameOf(
   path: string | null | undefined,
-  known: readonly string[] = [],
+  known: readonly string[],
+  withhold: ConfiguredKeyCheck,
 ): string | undefined {
-  const raw = text(path);
-  if (raw === undefined) {
-    return undefined;
-  }
-  const cut = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
-  return scrubLabel(cut < 0 ? raw : raw.slice(cut + 1), known);
+  return publishableText(path, withhold, (whole) => {
+    const cut = Math.max(whole.lastIndexOf("/"), whole.lastIndexOf("\\"));
+    return scrubLabel(whole.slice(cut + 1), known);
+  });
+}
+
+/** The name a row's file is shown by: its path's, or the row's own where that gives none. */
+function shownFileName(
+  record: UpstreamCandidate,
+  known: readonly string[],
+  withhold: ConfiguredKeyCheck,
+): string | undefined {
+  return (
+    fileNameOf(record.relativePath, known, withhold) ??
+    fileNameOf(record.path, known, withhold) ??
+    scrubShownLabel(record.name, known, withhold)
+  );
 }
 
 const rejectionSchema = z.object({
@@ -542,12 +563,13 @@ function proper(version: number | undefined): boolean | undefined {
 function candidateQuality(
   record: UpstreamCandidate,
   known: readonly string[],
+  withhold: ConfiguredKeyCheck,
 ): ImportQuality | undefined {
   const quality = record.quality?.quality;
   const revision = record.quality?.revision;
   return present({
-    name: scrubLabel(quality?.name, known),
-    source: scrubLabel(quality?.source, known),
+    name: scrubShownLabel(quality?.name, known, withhold),
+    source: scrubShownLabel(quality?.source, known, withhold),
     resolution: count(quality?.resolution),
     // A revision above the first is what both applications call a proper. The
     // count is read once and tested for absence rather than for falsiness,
@@ -637,24 +659,17 @@ export function mapCandidate(
   const known = knownLiterals(context, record);
   const rejections = candidateRejections(context, record, withhold);
   const importable = rejections.length === 0;
-  // Derived once and used by both the candidate and its context, for the reason
-  // every other value here is: two derivations of one fact are two things that
-  // can disagree, and a context disagreeing with what was displayed would bind
-  // a reference to a mapping nobody was shown.
-  const quality = candidateQuality(record, known);
-  const languages = safeLabelList(
-    (record.languages ?? []).map((language) => language.name),
-    known,
-  );
-  const releaseGroup = scrubLabel(record.releaseGroup, known);
+  // The mapping's names are read twice: as they are shown, and as the context
+  // retains them. The retained copy is never withheld but still goes through
+  // the label cleaning it always has, so what an import compares and sends does
+  // not depend on how it is shown.
+  const languageNames = (record.languages ?? []).map((language) => language.name);
+  const retainedLanguages = safeLabelList(languageNames, known);
 
   return {
     application,
     sourceKind: context.sourceKind,
-    fileName:
-      fileNameOf(record.relativePath, known) ??
-      fileNameOf(record.path, known) ??
-      scrubLabel(record.name, known),
+    fileName: shownFileName(record, known, withhold),
     fileIdentity: identity,
     sizeBytes,
     media: mediaId === undefined ? undefined : mediaRef(application, profile.record.kind, mediaId),
@@ -666,10 +681,10 @@ export function mapCandidate(
     album: music.albumId === undefined ? undefined : mediaRef(application, "album", music.albumId),
     release: music.releaseId,
     tracks: music.trackIds?.map((id) => mediaRef(application, "track", id)),
-    quality,
-    languages,
-    releaseGroup,
-    releaseType: scrubLabel(record.releaseType, known),
+    quality: candidateQuality(record, known, withhold),
+    languages: shownLabelList(languageNames, known, withhold),
+    releaseGroup: scrubShownLabel(record.releaseGroup, known, withhold),
+    releaseType: scrubShownLabel(record.releaseType, known, withhold),
     // The same concept the acquisition surface publishes, and held to the same
     // rule: a custom format is the one operator-authored name whose values carry
     // a separator by design, so scrubbing it strictly here while publishing it
@@ -677,9 +692,10 @@ export function mapCandidate(
     customFormats: safeTaxonomyList(
       (record.customFormats ?? []).map((format) => format.name),
       known,
+      withhold,
     ),
     customFormatScore: count(record.customFormatScore),
-    indexerFlags: safeLabelList(indexerFlagStrings(record.indexerFlags), known),
+    indexerFlags: shownLabelList(indexerFlagStrings(record.indexerFlags), known, withhold),
     decision: { importable, rejections },
     // A candidate the instance already associates with a library file is a file
     // the library holds, not a new import, and a positive file identifier on
@@ -727,12 +743,9 @@ export function mapCandidate(
       // mappers above already turn a blank upstream string into absence; this
       // is what makes that a stated rule rather than a coincidence.
       selected: present({
-        quality: retained(quality?.name, isRetainedLabel),
-        languages:
-          languages === undefined
-            ? undefined
-            : languages.filter((language) => isRetainedLabel(language)),
-        releaseGroup: retained(releaseGroup, isRetainedLabel),
+        quality: retained(scrubLabel(record.quality?.quality?.name, known), isRetainedLabel),
+        languages: retainedLanguages?.filter((language) => isRetainedLabel(language)),
+        releaseGroup: retained(scrubLabel(record.releaseGroup, known), isRetainedLabel),
       }),
     },
   };
@@ -792,15 +805,13 @@ export function isContextRow(record: UpstreamCandidate): boolean {
 export function contextRows(
   context: ImportScanContext,
   records: readonly UpstreamCandidate[],
+  withhold: ConfiguredKeyCheck,
 ): readonly ImportContextRow[] {
   return records.filter(isContextRow).map((record) => {
     const known = knownLiterals(context, record);
     const resource = mediaApplicationProfiles[context.application].record.resource;
     return {
-      fileName:
-        fileNameOf(record.relativePath, known) ??
-        fileNameOf(record.path, known) ??
-        scrubLabel(record.name, known),
+      fileName: shownFileName(record, known, withhold),
       mediaId: recordId(count(record[resource]?.id)),
       ...albumMapping(context.application, record),
     };
@@ -1022,7 +1033,8 @@ async function readCandidates(
       )
     : undefined;
   const cut = byAlbum && examined.length < records.length;
-  const held = grouped === undefined ? [] : contextRows(context, examined);
+  const held =
+    grouped === undefined ? [] : contextRows(context, examined, client.carriesConfiguredKey);
   const groups = grouped === undefined ? [] : summarizeAlbumGroups(grouped, held);
   const page: AdapterPage<ImportCandidate> & {
     readonly albums?: readonly ImportAlbumGroup[];

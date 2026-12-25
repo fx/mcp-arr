@@ -115,6 +115,7 @@ function mapRelease(
       categories: safeTaxonomyList(
         (record.categories ?? []).map((category) => category.name),
         [record.guid],
+        withhold,
       ),
     }),
     application,
@@ -250,6 +251,7 @@ async function searchIndexer(
     items: releases.map((record) => ({
       release: mapRelease(record, request.detail, client.carriesConfiguredKey),
       identity: cacheIdentity(application, record),
+      originalTitle: record.title,
     })),
   };
 }
@@ -307,6 +309,7 @@ function publishedAtMs(item: ReleaseSearchItem): number {
  * indexer happened to answer first, and paging would return overlapping or
  * skipped releases. Newest first is the useful order; the remaining keys exist
  * only to make it total, so the same upstream data always pages identically.
+ * The title among them is the original one, since withheld titles all read alike.
  */
 function compareReleases(left: ReleaseSearchItem, right: ReleaseSearchItem): number {
   const leftPublished = publishedAtMs(left);
@@ -315,7 +318,7 @@ function compareReleases(left: ReleaseSearchItem, right: ReleaseSearchItem): num
     return rightPublished - leftPublished;
   }
   return (
-    compareText(left.release.title, right.release.title) ||
+    compareText(left.originalTitle, right.originalTitle) ||
     (left.identity.indexerId ?? 0) - (right.identity.indexerId ?? 0) ||
     compareText(left.identity.guid, right.identity.guid)
   );

@@ -1,3 +1,4 @@
+import * as acquisition from "./acquisition-cases.js";
 import * as activity from "./activity-cases.js";
 import { knownGap, type MutationRow } from "./model.js";
 
@@ -174,7 +175,7 @@ export const mutationRows: readonly MutationRow[] = [
       stalePlan: knownGap,
       retry: knownGap,
       partialFailure: knownGap,
-      redaction: knownGap,
+      redaction: acquisition.redaction,
     },
   },
   {
@@ -186,7 +187,7 @@ export const mutationRows: readonly MutationRow[] = [
       stalePlan: knownGap,
       retry: knownGap,
       partialFailure: knownGap,
-      redaction: knownGap,
+      redaction: acquisition.redaction,
     },
   },
   {
@@ -198,7 +199,7 @@ export const mutationRows: readonly MutationRow[] = [
       stalePlan: knownGap,
       retry: knownGap,
       partialFailure: knownGap,
-      redaction: knownGap,
+      redaction: acquisition.redaction,
     },
   },
   {
@@ -210,7 +211,7 @@ export const mutationRows: readonly MutationRow[] = [
       stalePlan: knownGap,
       retry: knownGap,
       partialFailure: knownGap,
-      redaction: knownGap,
+      redaction: acquisition.redaction,
     },
   },
   {

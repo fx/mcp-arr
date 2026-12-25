@@ -265,10 +265,10 @@ function detailFor(candidate: ImportCandidate): Record<string, unknown> | undefi
     seasonNumber: candidate.seasonNumber,
     episodeIds: candidate.episodes === undefined ? undefined : episodeIds,
     fileIdentity: candidate.fileIdentity,
-    // Read off the candidate rather than off its context, for the same reason
-    // the mapping identifiers above are: what is stored has to be what was
-    // displayed, or a reference would bind a mapping nobody was shown.
-    selected: presentSelection(candidate),
+    // Read off the context rather than off the candidate, unlike the mapping
+    // identifiers above: a text the candidate shows may be withheld, and what
+    // is stored is compared later and named back to the instance.
+    selected: retainedSelection(candidate),
     sizeBytes: candidate.sizeBytes,
     // The boolean the caller saw decides whether the identifier is stored at
     // all, so a candidate presented as a new import cannot be bound to a
@@ -432,17 +432,18 @@ function storableDetail(candidate: ImportCandidate): CandidateDetail | undefined
 }
 
 /**
- * The corrected mapping fields worth storing, or nothing where none were shown.
+ * The corrected mapping fields worth storing, or nothing where there are none.
  *
  * An object with every member absent is not stored at all: it would fingerprint
  * identically to its absence, and a field that cannot change a digest is
  * decoration in a structure whose whole point is that every part of it can.
  */
-function presentSelection(candidate: ImportCandidate): Record<string, unknown> | undefined {
+function retainedSelection(candidate: ImportCandidate): Record<string, unknown> | undefined {
+  const { quality, languages, releaseGroup } = candidate.context.selected ?? {};
   const selection = {
-    ...(candidate.quality?.name === undefined ? {} : { quality: candidate.quality.name }),
-    ...(candidate.languages === undefined ? {} : { languages: [...candidate.languages] }),
-    ...(candidate.releaseGroup === undefined ? {} : { releaseGroup: candidate.releaseGroup }),
+    ...(quality === undefined ? {} : { quality }),
+    ...(languages === undefined ? {} : { languages: [...languages] }),
+    ...(releaseGroup === undefined ? {} : { releaseGroup }),
   };
   return Object.keys(selection).length === 0 ? undefined : selection;
 }
