@@ -502,7 +502,9 @@ function rejectionType(value: string | null | undefined): ImportRejectionType {
  * A rejection is the field most likely to quote the very thing this module
  * refuses to disclose — "file already exists at …" names a path, and an
  * existing-file rejection names it every time — so each reason goes through the
- * activity sanitizer, which redacts anything carrying a path separator. A
+ * activity sanitizer, which redacts anything carrying a path separator.
+ * `safeReason` runs before it with the values this scan knows, and hides each
+ * whole, also where a path rule would stop at a space inside a folder name. A
  * rejection whose reason is entirely redacted is kept with a stated placeholder
  * rather than dropped: that a file was rejected is itself the evidence, and a
  * silently shorter list would understate why a candidate cannot be imported.

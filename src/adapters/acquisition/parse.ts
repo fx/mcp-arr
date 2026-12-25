@@ -200,29 +200,59 @@ const maxRejectionReasonLength = 300;
  */
 const minimumRedactableSecretLength = 8;
 
+/**
+ * A text with every run of it that is protected written as one `[redacted]`.
+ *
+ * Each secret is looked for twice. In the text as it was written, because a
+ * pattern stops at a space and can take only the first part of a secret that
+ * has one. And in what the patterns left, because where occurrences of one
+ * secret overlap, a pattern that takes the first uncovers the next. Overlapping
+ * occurrences are not looked for otherwise: each search goes on from the end of
+ * the one it found.
+ */
+function redactProtected(value: string, secrets: readonly string[]): string {
+  const hidden: boolean[] = new Array(value.length).fill(false);
+  // Hidden characters are overwritten one for one, which keeps every position,
+  // with one that ends a path as the marker's own bracket does.
+  const hide = (source: string, sought: string | RegExp): string =>
+    source.replaceAll(sought, (match: string, start: number) => {
+      hidden.fill(true, start, start + match.length);
+      return "]".repeat(match.length);
+    });
+  let rest = protectedPatterns.reduce(hide, value);
+  for (const secret of secrets) {
+    if (secret.length >= minimumRedactableSecretLength) {
+      // Literal search, so nothing a caller or an instance supplied is ever
+      // compiled as a pattern.
+      hide(value, secret);
+      rest = hide(rest, secret);
+    }
+  }
+  let shown = "";
+  for (let index = 0; index < value.length; index += 1) {
+    if (!hidden[index]) {
+      shown += value.charAt(index);
+    } else if (!hidden[index - 1]) {
+      shown += "[redacted]";
+    }
+  }
+  return shown;
+}
+
+/**
+ * An upstream sentence without what {@link protectedPatterns} describe and
+ * without the `secrets` this server holds, each hidden whole from
+ * {@link minimumRedactableSecretLength} characters on, bounded in length.
+ */
 export function safeReason(
   value: string | null | undefined,
   secrets: readonly string[] = [],
 ): string | undefined {
-  const trimmed = text(value);
-  if (trimmed === undefined) {
+  if (!value?.trim()) {
     return undefined;
   }
-  const patterned = protectedPatterns.reduce(
-    (reason, pattern) => reason.replaceAll(pattern, "[redacted]"),
-    trimmed,
-  );
-  // Literal replacement, so nothing a caller or an instance supplied is ever
-  // compiled as a pattern.
-  const scrubbed = text(
-    secrets.reduce(
-      (reason, secret) =>
-        secret.length < minimumRedactableSecretLength
-          ? reason
-          : reason.replaceAll(secret, "[redacted]"),
-      patterned,
-    ),
-  );
+  // Trimmed only afterwards, because a secret may begin or end with a space.
+  const scrubbed = text(redactProtected(value, secrets));
   if (scrubbed === undefined) {
     return undefined;
   }
