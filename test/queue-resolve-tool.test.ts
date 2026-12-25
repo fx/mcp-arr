@@ -628,6 +628,10 @@ describe("queue resolution apply mode", () => {
       (rows: readonly QueueRow[]) => rows.map((row) => ({ ...row, id: null })),
     ],
     [
+      "gives the row a zero id",
+      (rows: readonly QueueRow[]) => rows.map((row) => ({ ...row, id: 0 })),
+    ],
+    [
       "fails",
       () => {
         throw new Error("connection refused");
@@ -832,8 +836,10 @@ describe("a lost answer whose row is still queued in another state", () => {
   it.each([
     ["before", undefined],
     ["before", null],
+    ["before", 0],
     ["after", undefined],
     ["after", null],
+    ["after", 0],
   ])("does not settle from an event whose id %s the write was %s", async (when, id) => {
     const readable = event(9001, "downloadIgnored");
     const unreadable = { ...readable, id };

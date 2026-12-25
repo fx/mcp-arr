@@ -543,11 +543,12 @@ export async function readQueueDetails(
 export type QueueRowLookup =
   | { readonly status: "found"; readonly item: QueueItem }
   | { readonly status: "absent" }
-  | { readonly status: "beyond_scan" };
+  | { readonly status: "incomplete" };
 
 /**
  * One row of a `queue/details` answer, telling a row the answer does not hold
- * from one the projection's scan bound stopped before.
+ * from one it cannot be shown not to hold: the projection's scan bound stopped
+ * before the end, or a record's id is below 1 and so names no row.
  */
 export async function readQueueRow(
   client: UpstreamClient,
@@ -575,7 +576,8 @@ export async function readQueueRow(
     return { status: "found", item };
   }
   // The projection warns only where it stopped before the end of the answer.
-  return { status: page.warnings === undefined ? "absent" : "beyond_scan" };
+  const complete = page.warnings === undefined && records.every((record) => record.id >= 1);
+  return { status: complete ? "absent" : "incomplete" };
 }
 
 /**

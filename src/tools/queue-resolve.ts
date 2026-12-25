@@ -1359,8 +1359,8 @@ type TargetVerdict = "succeeded" | "failed" | "indeterminate";
  * transition that sends anything asks for the row to leave the queue. It is not
  * by itself proof that *this* request removed it — {@link reconcileTarget}
  * reasons about what absence does and does not establish, and this function
- * only reports what it read. A row the scan bound stopped before was not
- * looked at, so it is `unreadable` rather than absent.
+ * only reports what it read. A row the answer cannot be shown not to hold is
+ * `unreadable` rather than absent.
  */
 async function readTargetRow(
   options: QueueReconciliationOptions,
@@ -1385,7 +1385,7 @@ async function readTargetRow(
         return { status: "present", item: row.item };
       case "absent":
         return { status: "absent" };
-      case "beyond_scan":
+      case "incomplete":
         return { status: "unreadable" };
     }
   } catch {

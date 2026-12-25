@@ -5,7 +5,14 @@ import type { Effect } from "../../tools/results.js";
 import { maxPageSize } from "../../tools/schemas/common.js";
 import type { MediaApplication } from "../library/model.js";
 import { defaultScanLimit } from "../library/paging.js";
-import { count, flag, pagedEnvelope, upstreamFlag, verbatim } from "../library/parse.js";
+import {
+  count,
+  flag,
+  pagedEnvelope,
+  upstreamFlag,
+  upstreamId,
+  verbatim,
+} from "../library/parse.js";
 import { recordHistoryRoute } from "../media-application.js";
 import {
   type BlocklistUpstream,
@@ -226,19 +233,28 @@ async function readScopedHistory(
   client: UpstreamClient,
   profile: MediaProfile,
   mediaId: number,
+  schema: z.ZodType<HistoryUpstream> = historyRecordSchema,
 ): Promise<readonly HistoryUpstream[]> {
   const { route, parameter } = recordHistoryRoute(profile);
   const body = await client.get(route, { [parameter]: mediaId });
-  return parseActivity(z.array(historyRecordSchema), body, profile.application, route);
+  return parseActivity(z.array(schema), body, profile.application, route);
 }
 
-/** Every record of one series' or movie's own history, mapped. */
+/** A history record whose id tells it apart from every other one. */
+const identifiedHistorySchema = historyRecordSchema.extend({ id: upstreamId.min(1) });
+
+/**
+ * Every record of one series' or movie's own history, mapped.
+ *
+ * Two of these reads are compared by record id to settle a lost write, so a
+ * record whose id is below 1, and so names no record, fails the read.
+ */
 export async function readWholeHistory(
   client: UpstreamClient,
   profile: MediaProfile,
   mediaId: number,
 ): Promise<readonly HistoryRecord[]> {
-  const records = await readScopedHistory(client, profile, mediaId);
+  const records = await readScopedHistory(client, profile, mediaId, identifiedHistorySchema);
   return records.map((record) =>
     mapMediaHistoryRecord(profile, record, "summary", client.carriesConfiguredKey),
   );

@@ -213,7 +213,10 @@ export function readLibraryTitles(
  *
  * `previousId` is the library id a caller already knows the title by. A record
  * still listed under it is returned even where it no longer names a readable
- * metadata identifier, since that does not show the title is gone.
+ * metadata identifier, since that does not show the title is gone. For the
+ * same reason a record with neither a library id of at least 1 nor a readable
+ * metadata identifier fails the read where nothing else matched: it could be
+ * that title.
  */
 export async function readRecordTitleByExternalId(
   client: UpstreamClient,
@@ -223,10 +226,20 @@ export async function readRecordTitleByExternalId(
 ): Promise<LibraryTitle | undefined> {
   const wanted = metadataIdOf(externalId);
   const titles = await readRecordTitles(client, kind);
-  return (
+  const match =
     titles.find((title) => wanted !== undefined && title.externalId === wanted) ??
-    titles.find((title) => title.id === previousId)
-  );
+    titles.find((title) => title.id === previousId);
+  if (
+    match === undefined &&
+    previousId !== undefined &&
+    titles.some((title) => title.id < 1 && title.externalId === undefined)
+  ) {
+    throw new UpstreamError("unexpected-response", {
+      application: recordApplications[kind],
+      operation: recordRoutes[kind],
+    });
+  }
+  return match;
 }
 
 /** The same, among the application's own top-level records. */
