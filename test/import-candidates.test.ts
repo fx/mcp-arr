@@ -689,11 +689,13 @@ describe("candidate references", () => {
     const candidate = await firstCandidate();
     const reference = mintCandidateReference(references, candidate);
 
-    expect(reference).toMatch(/^imp_/u);
-    expect(reference).not.toContain("media");
+    // The whole minted shape, which leaves no room for a path: its alphabet has
+    // neither a slash nor a dot.
+    expect(reference).toMatch(new RegExp(`^imp_${references.lifetimeId}[A-Za-z0-9_-]{22}$`, "u"));
     // Nothing in the stored entry either: the reference is resolved by lookup,
     // and what it looks up must be as free of locations as what it answers.
     const entry = references.resolve(reference as string, "import_candidate");
+    expect(entry.ok).toBe(true);
     expect(JSON.stringify(entry)).not.toContain("/media/example");
     expect(JSON.stringify(entry)).not.toContain(recordedDownloadId);
   });

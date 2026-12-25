@@ -376,16 +376,20 @@ describe("activity references retain what a transition needs", () => {
 
   it("retains the media association a history mutation re-reads through", () => {
     const { store, advance } = storeAt();
+    // Long enough that a random tail cannot spell it by coincidence, so finding
+    // it in the token would mean it leaked.
+    const mediaId = 900_000_000_000_012;
     const associated = mintHistoryReference(store, {
       ...historyRecord(),
       application: "sonarr",
-      context: { application: "sonarr", historyRecordId: 9001, mediaId: 12 },
+      context: { application: "sonarr", historyRecordId: 9001, mediaId },
     });
 
-    expect(associated).not.toContain("12");
+    expect(tokenParts(store, associated).prefix).toBe("his");
+    expect(associated).not.toContain(String(mediaId));
     expect(resolveHistoryReference(store, associated, "sonarr")).toEqual({
       ok: true,
-      value: { application: "sonarr", historyRecordId: 9001, mediaId: 12 },
+      value: { application: "sonarr", historyRecordId: 9001, mediaId },
     });
 
     // A reference outlives its query but not by much: once it has expired the
