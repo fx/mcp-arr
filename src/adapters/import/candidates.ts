@@ -659,10 +659,10 @@ export function mapCandidate(
   const known = knownLiterals(context, record);
   const rejections = candidateRejections(context, record, withhold);
   const importable = rejections.length === 0;
-  // The one mapping read twice: as it is shown, where a text quoting a
-  // configured API key is withheld, and as the context retains it, where it is
-  // not. What is retained is compared, fingerprinted, and named back to the
-  // instance, and a withheld text would match every other and name nothing.
+  // The mapping's names are read twice: as they are shown, and as the context
+  // retains them. The retained copy is never withheld but still goes through
+  // the label cleaning it always has, so what an import compares and sends does
+  // not depend on how it is shown.
   const languageNames = (record.languages ?? []).map((language) => language.name);
   const retainedLanguages = safeLabelList(languageNames, known);
 
