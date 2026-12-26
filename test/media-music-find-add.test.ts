@@ -1482,10 +1482,10 @@ describe("a music create answered 409", () => {
     album: {
       code: "conflict",
       message:
-        "the source of albums reported a conflict; this call did not add the album, but it may have added its artist",
+        "the source of albums reported a conflict; this call did not add the album, but it may have added its artist or removed an import-list exclusion",
       recoverable: true,
       remediation:
-        "Find the album and its artist again to check whether they are in the library before retrying.",
+        "Find the album and its artist again to check whether they are in the library, then retry only if the album is not.",
     },
   } as const;
   const cases = [

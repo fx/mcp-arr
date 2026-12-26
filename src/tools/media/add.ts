@@ -588,7 +588,7 @@ function folderConflict(kind: TitleKind): AddResult {
 /**
  * Why a create failed. A 409 is a record the database refused: a title's proves
  * that nothing was added, an album's only that the album was not, since its
- * artist may have been added first.
+ * artist may have been added, or an import-list exclusion removed, first.
  */
 function createFailure(kind: TitleKind, error: unknown): MediaError {
   if (!isUpstreamError(error) || error.status !== 409) return mediaErrorFor(kind, error);
@@ -598,9 +598,9 @@ function createFailure(kind: TitleKind, error: unknown): MediaError {
     ...mediaError(kind, "conflict"),
     ...(add.as === "child"
       ? {
-          message: `${refused}; this call did not add the album, but it may have added its artist`,
+          message: `${refused}; this call did not add the album, but it may have added its artist or removed an import-list exclusion`,
           remediation:
-            "Find the album and its artist again to check whether they are in the library before retrying.",
+            "Find the album and its artist again to check whether they are in the library, then retry only if the album is not.",
         }
       : {
           message: `${refused}, and this call added nothing`,
