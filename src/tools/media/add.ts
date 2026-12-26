@@ -69,6 +69,10 @@ function requestedResolution(request: AddRequest): Resolution | undefined {
 const unmonitoredParentWarning =
   "its artist is not monitored, so no search for it runs until the artist is, and it has to be searched for again then";
 
+/** Warned when an album create was refused as a conflict, yet the library holds the album now. */
+const refusedAlbumWarning =
+  "this call may have added the album's artist or removed an import-list exclusion";
+
 /** Warned when a record was monitored but the search for it could not be started. */
 const searchNotStartedWarning = "it is now monitored, but the search for it could not be started";
 
@@ -131,6 +135,18 @@ function readCandidate(
   const route = profileForKind(kind);
   return attempt(kind, () =>
     readLookupCandidate(adapter.client, route.application, route.lookup, id),
+  );
+}
+
+/** The title the library holds under this id, where the application can be asked for one. */
+function readHeldTitle(
+  adapter: ApplicationAdapter,
+  kind: TitleKind,
+  id: TitleId,
+): Promise<Read<UpstreamResource | undefined>> {
+  const { application } = profileForKind(kind);
+  return attempt(kind, async () =>
+    mediaApplicationProfiles[application].findTitle?.(adapter.client, application, id),
   );
 }
 
@@ -476,10 +492,14 @@ const noFolders: Read<readonly ConfigurationRecord[]> = { ok: true, value: [] };
  *
  * The candidate is read again: if it is now a library record, the outcome is
  * decided by whether the create can have acted. A refusal that proves nothing
- * happened means another call added the title in the meantime, so it was
- * already in the library; anything else — an answer that never arrived, or one
- * that confirmed nothing — leaves this call as the likeliest author, so it is
- * reported as added.
+ * happened, a conflict among them, means the title was added by something else,
+ * so it was already in the library; anything else — an answer that never
+ * arrived, or one that confirmed nothing — leaves this call as the likeliest
+ * author, so it is reported as added.
+ *
+ * The lookup misses a title the library holds under another id than the one
+ * asked for, as it does a merged artist. After a conflict the library itself is
+ * asked too, and the title is described by the candidate this call sent.
  *
  * Either way the resolution is read from the record the re-read found, never
  * taken from the profile this call chose: with the create unconfirmed, nothing
@@ -489,11 +509,16 @@ const noFolders: Read<readonly ConfigurationRecord[]> = { ok: true, value: [] };
 async function settleUnconfirmed(
   adapter: ApplicationAdapter,
   request: AddRequest,
+  sent: LookupCandidate,
   profiles: readonly QualityProfileRecord[] | undefined,
   failure: MediaError | undefined,
 ): Promise<AddResult> {
   const reread = await readCandidate(adapter, request.kind, request.id);
-  const candidate = reread.ok ? reread.value : undefined;
+  let candidate = reread.ok ? reread.value : undefined;
+  if (candidate?.existingId === undefined && failure?.code === "conflict") {
+    const held = await readHeldTitle(adapter, request.kind, request.id);
+    candidate = held.ok && held.value ? { ...sent, existingId: held.value.id } : undefined;
+  }
   if (candidate?.existingId === undefined) {
     return failed(failure ?? mediaError(request.kind, "unexpected_response"));
   }
@@ -586,6 +611,31 @@ function folderConflict(kind: TitleKind): AddResult {
 }
 
 /**
+ * Why a create failed. A 409 is a record the database refused: a title's proves
+ * that nothing was added, an album's only that the album was not, since its
+ * artist may have been added, or an import-list exclusion removed, first.
+ */
+function createFailure(kind: TitleKind, error: unknown): MediaError {
+  if (!isUpstreamError(error) || error.status !== 409) return mediaErrorFor(kind, error);
+  const { add, plural } = profileForKind(kind);
+  const refused = `the source of ${plural} reported a conflict`;
+  return {
+    ...mediaError(kind, "conflict"),
+    ...(add.as === "child"
+      ? {
+          message: `${refused}; this call did not add the album, but it may have added its artist or removed an import-list exclusion`,
+          remediation:
+            "Find the album and its artist again, and retry only if the album is not in the library. If the retry is refused as well, ask this server's operator to refresh the artist.",
+        }
+      : {
+          message: `${refused}, and this call added nothing`,
+          remediation:
+            "Find the title again to check whether it is already in the library, then retry if it is not.",
+        }),
+  };
+}
+
+/**
  * Adds a title that is a title record of its own.
  *
  * The duplicate check runs first and on its own: a title already present is
@@ -613,11 +663,8 @@ async function addTitleRecord(
   if (candidate === undefined) {
     return failed(mediaError(kind, "not_found"));
   }
-  const findTitle = mediaApplicationProfiles[route.application].findTitle;
   const found =
-    candidate.existingId !== undefined || findTitle === undefined
-      ? undefined
-      : await attempt(kind, () => findTitle(adapter.client, route.application, request.id));
+    candidate.existingId !== undefined ? undefined : await readHeldTitle(adapter, kind, request.id);
   if (found !== undefined && !found.ok) {
     return failed(found.error);
   }
@@ -668,12 +715,12 @@ async function addTitleRecord(
   try {
     created = await createRecord(adapter.client, record, payload);
   } catch (error) {
-    const failure = mediaErrorFor(kind, error);
+    const failure = createFailure(kind, error);
     if (toolErrorProvesNoEffect(failure.code)) write?.cancelAdd();
-    return settleUnconfirmed(adapter, request, profiles, failure);
+    return settleUnconfirmed(adapter, request, candidate, profiles, failure);
   }
   if (created === undefined) {
-    return settleUnconfirmed(adapter, request, profiles, undefined);
+    return settleUnconfirmed(adapter, request, candidate, profiles, undefined);
   }
   write?.confirmAdd(
     confirmedAddTitleId(mediaApplicationProfiles[route.application], created, candidate),
@@ -1010,8 +1057,10 @@ async function createChild(
     }
     return settleChild(adapter, request, candidate, undefined, warnings);
   } catch (error) {
-    const failure = mediaErrorFor(kind, error);
-    if (toolErrorProvesNoEffect(failure.code)) write.cancelAdd();
+    const failure = createFailure(kind, error);
+    // A conflict leaves open whether the artist was added, so the destination
+    // stays reserved.
+    if (failure.code !== "conflict" && toolErrorProvesNoEffect(failure.code)) write.cancelAdd();
     return settleChild(adapter, request, candidate, failure, warnings);
   }
 }
@@ -1019,7 +1068,9 @@ async function createChild(
 /**
  * What became of a create of a record below a title that the instance did not
  * confirm, decided as {@link settleUnconfirmed} decides a title's: by whether
- * the library holds the record now.
+ * the library holds the record now. A conflict proves that this call did not
+ * create the record, though not that it left the title alone, which the result
+ * warns of.
  */
 async function settleChild(
   adapter: ApplicationAdapter,
@@ -1033,9 +1084,16 @@ async function settleChild(
   if (!held) {
     return failed(failure ?? mediaError(request.kind, "unexpected_response"));
   }
-  const outcome =
-    failure !== undefined && toolErrorProvesNoEffect(failure.code) ? "already_in_library" : "added";
-  return succeeded(request, candidate, outcome, undefined, outcome === "added" ? warnings : []);
+  if (failure === undefined || !toolErrorProvesNoEffect(failure.code)) {
+    return succeeded(request, candidate, "added", undefined, warnings);
+  }
+  return succeeded(
+    request,
+    candidate,
+    "already_in_library",
+    undefined,
+    failure.code === "conflict" ? [refusedAlbumWarning] : [],
+  );
 }
 
 /**

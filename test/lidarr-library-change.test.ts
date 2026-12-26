@@ -1805,6 +1805,103 @@ describe("a Lidarr record change the instance refuses", () => {
     expect(sent("POST", "artist")).toHaveLength(2);
   });
 
+  it("settles an artist add answered 409 failed as a conflict, and sends it again on retry", async () => {
+    const args = await addArgs(newArtist, "artist");
+    lidarr.fail({
+      method: "POST",
+      route: "artist",
+      status: 409,
+      body: { message: "constraint failed at http://user:secret-token@lidarr.example.invalid" },
+      times: 1,
+    });
+
+    const refused = await change(args);
+    expect(outcome(refused).error).toMatchObject({
+      code: "conflict",
+      message: "lidarr: the application reported a conflict, and this request added nothing",
+      recoverable: true,
+      remediation:
+        "Check whether the title is already in the library, and retry only if it is not.",
+    });
+    expect(JSON.stringify(refused)).not.toMatch(/constraint|secret-token/u);
+    expect(refused.mutation?.receipt?.state).toBe("failed");
+
+    const retried = await change(args);
+    expect(retried.status).toBe("ok");
+    expect(retried.mutation?.receipt?.state).toBe("succeeded");
+    expect(sent("POST", "artist")).toHaveLength(2);
+  });
+
+  it.each([
+    ["a new artist", newAlbum],
+    ["an artist the library holds", "00000000-0000-4000-8000-000000000014"],
+  ])(
+    "leaves an album add under %s answered 409 unknown, and sends nothing on a repeat",
+    async (_, id) => {
+      const args = await addArgs(id, "album");
+      lidarr.fail({
+        method: "POST",
+        route: "album",
+        status: 409,
+        body: { message: "constraint failed at http://user:secret-token@lidarr.example.invalid" },
+        times: 1,
+      });
+
+      const refused = await change(args);
+      expect(refused.status).toBe("error");
+      expect(outcome(refused).error).toMatchObject({
+        code: "conflict",
+        message:
+          "lidarr: the application reported a conflict; this request did not add the album, but it may have added its artist or removed an import-list exclusion",
+        remediation:
+          "Check the library for the album and its artist before retrying. If only the artist is there, refresh it in Lidarr first. If the album is missing, look it up again and add it from the new result; repeating this exact call sends nothing.",
+      });
+      expect(JSON.stringify(refused)).not.toMatch(/constraint|secret-token/u);
+      // Nothing was added under the artist, so nothing says that it was.
+      expect(outcome(refused).warnings).toEqual([]);
+      expect(summaries(refused)).not.toEqual([]);
+      expect(refused.mutation?.receipt?.state).toBe("outcome_unknown");
+
+      const repeated = await change(args);
+      expect(repeated.mutation?.receipt).toEqual(refused.mutation?.receipt);
+      expect(sent("POST", "album")).toHaveLength(1);
+
+      // The recovery the remediation names: a new lookup's result is a new request.
+      const again = await change(await addArgs(id, "album"));
+      expect(again.status).toBe("ok");
+      expect(sent("POST", "album")).toHaveLength(2);
+    },
+  );
+
+  it("adds an album refused after its artist was added once that artist is refreshed, and not before", async () => {
+    const args = await addArgs(newAlbum, "album");
+    lidarr.refuseNextAlbum();
+
+    const refused = await change(args);
+    expect(errorCode(refused)).toBe("conflict");
+    expect(refused.mutation?.receipt?.state).toBe("outcome_unknown");
+    const artist = heldBy(newAlbumArtist);
+    expect(artist.addOptions).toBeDefined();
+
+    const before = lidarr.requests.length;
+    const repeated = await change(args);
+    expect(repeated.mutation?.receipt).toEqual(refused.mutation?.receipt);
+    const pending = await change(await addArgs(newAlbum, "album"));
+    expect(errorCode(pending)).toBe("conflict");
+    expect(outcome(pending).error?.message).toContain("still applying");
+    expect(writesSince(before)).toEqual([]);
+
+    // The artist's refresh applies its add options and clears them.
+    lidarr.settle(Number(artist.id));
+    const added = await change(await addArgs(newAlbum, "album"));
+    expect(added.status).toBe("ok");
+    expect(added.mutation?.receipt?.state).toBe("succeeded");
+    expect(sent("POST", "album")).toHaveLength(2);
+    expect(lidarr.albums()).toContainEqual(
+      expect.objectContaining({ foreignAlbumId: newAlbum, artistId: artist.id }),
+    );
+  });
+
   it("settles a rename failed, and sends it again on retry", async () => {
     const artist = await artistRecord();
     const file = lidarr.trackFiles().find((row) => String(row.artistId) === recordedArtist);
@@ -5132,11 +5229,14 @@ describe("artist folder reuse by a different artist", () => {
       },
     );
 
-    it(`releases a failed ${toolset} add during deletion validation`, async () => {
+    it.each([
+      [400, "upstream_rejection"],
+      [409, "conflict"],
+    ])(`releases a failed ${toolset} add during deletion validation (%i)`, async (status, code) => {
       const args = await addArgs(newArtist, "artist");
       const remove = await deletion();
       heldArtist().path = "/media/example/example-1/example-2/private";
-      lidarr.fail({ method: "POST", route: "artist", status: 400, body: {} });
+      lidarr.fail({ method: "POST", route: "artist", status, body: {} });
       let failure: string | undefined;
       let reads = 0;
       lidarr.onRequest(async ({ route }) => {
@@ -5149,7 +5249,7 @@ describe("artist folder reuse by a different artist", () => {
         failure = error?.code;
       });
       const result = await change(remove);
-      expect(failure).toBe("upstream_rejection");
+      expect(failure).toBe(code);
       expect(result.status).toBe("ok");
     });
   }
@@ -5427,7 +5527,7 @@ describe("the files of a deleted album", () => {
       },
     );
 
-    it.each(["accepted", "refused", "lost", "malformed", "empty"] as const)(
+    it.each(["accepted", "refused", "conflict", "lost", "malformed", "empty"] as const)(
       `accounts for the ${toolset} add across a deletion claim retry (%s)`,
       async (reply) => {
         const remove = await deletion();
@@ -5440,11 +5540,11 @@ describe("the files of a deleted album", () => {
           // The deletion must repeat its validation under the new artist.
           // That read cannot see a different artist created under a shared root.
           if (reply === "lost") lidarr.loseWriteAnswers(true);
-          if (reply === "refused" || reply === "malformed" || reply === "empty") {
+          if (reply !== "accepted" && reply !== "lost") {
             lidarr.fail({
               method: "POST",
               route: "album",
-              status: reply === "refused" ? 400 : 201,
+              status: { refused: 400, conflict: 409, malformed: 201, empty: 201 }[reply],
               body: reply === "empty" ? undefined : {},
             });
           }

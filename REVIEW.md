@@ -92,3 +92,9 @@ Every text an application writes that is cleaned by `safeReason` or `literalReda
 `scrubReason`, `scrubLabel`, and `scrubTaxonomyLabel` in `src/adapters/acquisition/parse.ts` apply every rule to the whole text and shorten it last. A rule applied to a text already shortened can hide a piece that it leaves readable in the whole text: the first 20 characters of `0123456789abcdef0123wxyzwxyz` look like an identifier, while the whole word does not, and is shown wherever it stands before the limit.
 
 Reporting that such a word, which no rule hides in the whole text, is now also readable at the limit is a false positive. A value the rules hide in the whole text, and that is partly shown at the limit, is a real finding.
+
+## Metadata Stored Before a Refused Add Is Not an Effect of It
+
+A series, movie, or artist add of `arr_library_change` that the application answers with a 409 settles its receipt as `failed`, although the application may have stored or refreshed that title's metadata before its database refused the add. That metadata is the application's own cache: it refreshes it itself, and no library record comes of it, so sending the add again is harmless. [Library Management](docs/specs/library-management/index.md#lookup-and-add) states the rule.
+
+Reporting that metadata as an effect that must leave the receipt unknown is a false positive. A library record that was added, or an import-list exclusion that was removed, and that the receipt hides is a real finding.

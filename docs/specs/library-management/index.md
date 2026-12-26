@@ -55,6 +55,10 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - A Lidarr lookup MUST answer by name and by MusicBrainz id, and each result MUST say whether it is an artist or an album.
 - Add operations MUST detect existing library records and MUST NOT create duplicates silently.
 - Search-on-add MUST be an explicit input rather than an implicit default.
+- An add the application answers with a 409 MUST be reported as `conflict`, because the application's database refused the record.
+  - For a series, movie, or artist, that proves the request added nothing: the error MUST say so and MUST say to check whether the title is already in the library, and the receipt MUST settle as `failed`. Metadata the application stores or refreshes for a title before it refuses the add is its own cache, not an effect of the request.
+  - For a Lidarr album, it proves only that the request did not add the album: its artist may have been added first, and an import-list exclusion of either removed. The error MUST say so, MUST say to check the library before retrying, and MUST say to refresh the artist first where the library holds only the artist, because an artist added just before the conflict is not refreshed by that add and takes no album add until its next refresh; the receipt MUST settle as `outcome_unknown`, also where the artist was already in the library.
+  - Every other failure of an add MUST keep its own error code, and MUST leave the outcome unknown unless that code proves the request had no effect.
 
 #### Scenario: Add one album of a new artist
 
@@ -67,6 +71,18 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - **GIVEN** a lookup result is not already in the target library
 - **WHEN** the caller applies an add intent with search-on-add disabled
 - **THEN** the record is added without launching an acquisition search
+
+#### Scenario: Add a title the application refuses with a conflict
+
+- **GIVEN** the application answers a movie add with a 409
+- **WHEN** the caller checks the library, finds the movie missing, and applies the same add again
+- **THEN** the first add is reported as a `conflict` that added nothing, its receipt is `failed`, and the second add is sent
+
+#### Scenario: Add an album the application refuses with a conflict
+
+- **GIVEN** Lidarr answers an album add with a 409
+- **WHEN** the caller applies the same add again
+- **THEN** the first add is reported as a `conflict` that may have added the artist, its receipt is `outcome_unknown`, and the second is answered from that receipt with nothing sent
 
 ### Monitoring and Bulk Editing
 
@@ -179,3 +195,4 @@ None.
 | 2026-12-18 | Lidarr library views, lookup by name and MusicBrainz id, bounded album and track reads, string metadata ids, and track-file metadata added | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
 | 2026-12-18 | Lidarr artist and album adds with a metadata profile, the album-stays-monitored rule, album adds under an existing artist that leave it unchanged, writes refused until an added artist's post-add actions have run, artist and album monitoring, album-refresh and queued-move disclosures, per-artist serialization including renames and track-file deletions, and single-album track-file deletion with exact path checks and per-file refusal reporting added | [0040-lidarr-library-mutations](../../changes/0040-lidarr-library-mutations.md) |
 | 2026-12-25 | A library change of any intent that had no effect settles its receipt as `failed`, so an identical retry is applied afresh rather than answered from the receipt, as file deletions already did | [Tasks](../../tasks.md) |
+| 2026-12-26 | An add answered with a 409 reported as `conflict`: a series, movie, or artist add settles as `failed`, an album add stays unknown because its artist may have been added | [Tasks](../../tasks.md) |

@@ -388,6 +388,22 @@ function folderConflict(invocation: OperationInvocation): ToolError {
   );
 }
 
+function refusedTitle(invocation: OperationInvocation): ToolError {
+  return conflict(
+    invocation,
+    "the application reported a conflict, and this request added nothing",
+    "Check whether the title is already in the library, and retry only if it is not.",
+  );
+}
+
+function refusedAlbum(invocation: OperationInvocation): ToolError {
+  return conflict(
+    invocation,
+    "the application reported a conflict; this request did not add the album, but it may have added its artist or removed an import-list exclusion",
+    "Check the library for the album and its artist before retrying. If only the artist is there, refresh it in Lidarr first. If the album is missing, look it up again and add it from the new result; repeating this exact call sends nothing.",
+  );
+}
+
 function unsupported(invocation: OperationInvocation, message: string): ToolError {
   return createToolError({
     code: "unsupported_capability",
@@ -3859,18 +3875,32 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
         };
       }
     }
-    const created =
-      child === undefined
-        ? await createMedia(
-            invocation.adapter.client,
-            application.value,
-            addMediaPayload(application.value, context.candidate, context.request),
-          )
-        : await createChildRecord(
-            invocation.adapter.client,
-            child.profile.kind,
-            child.profile.payload(context.candidate, child.parent, context.request),
-          );
+    let created: Awaited<ReturnType<typeof createMedia>>;
+    try {
+      created =
+        child === undefined
+          ? await createMedia(
+              invocation.adapter.client,
+              application.value,
+              addMediaPayload(application.value, context.candidate, context.request),
+            )
+          : await createChildRecord(
+              invocation.adapter.client,
+              child.profile.kind,
+              child.profile.payload(context.candidate, child.parent, context.request),
+            );
+    } catch (error) {
+      if (!isUpstreamError(error) || error.status !== 409) {
+        throw error;
+      }
+      // The database refused a write. Nothing after a title's insert can answer
+      // so, which proves nothing was added; an album's may follow the insert of
+      // its artist and the removal of an exclusion. The add's warnings say how
+      // it goes when it is accepted, so neither answer carries them.
+      return child === undefined
+        ? { status: "error", error: refusedTitle(invocation) }
+        : { status: "ok", effects, outcomeUnknown: refusedAlbum(invocation) };
+    }
     if (profile.pendingAddOptions && created !== undefined) {
       invocation.titleWrite?.confirmAdd(
         confirmedAddTitleId(profile, created, context.candidate, child?.parent),

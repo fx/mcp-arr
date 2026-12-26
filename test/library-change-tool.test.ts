@@ -650,6 +650,76 @@ describe("arr_library_change add_media", () => {
     expect(summarizeToolResult("arr_library_change", applied)).toContain("conflict");
   });
 
+  const adds = {
+    sonarr: { route: "series", title: "Example New Series" },
+    radarr: { route: "movie", title: "Example Unadded Movie" },
+  } as const;
+
+  async function addIntent(application: "sonarr" | "radarr") {
+    const { reference } = await lookupCandidate(application, adds[application].title);
+    const record =
+      application === "sonarr"
+        ? seriesByTitle(await seriesRecords(), "Example Series")
+        : (await movieRecords())[0];
+    return {
+      intent: "add_media",
+      mode: "apply",
+      application,
+      lookup: reference,
+      rootFolder: requireReference(record?.rootFolder?.reference, "root folder"),
+      qualityProfile: requireReference(record?.qualityProfile?.reference, "quality profile"),
+      monitor: "all",
+      searchOnAdd: false,
+    };
+  }
+
+  it.each(["sonarr", "radarr"] as const)(
+    "settles a %s add answered 409 failed as a conflict, and sends it again on retry",
+    async (application) => {
+      const { route } = adds[application];
+      const intent = await addIntent(application);
+      instances.failRoute(application, route, 409, "POST");
+
+      const refused = await change(intent);
+      expect(refused.status).toBe("error");
+      expect(outcomeFor(refused, application).error).toMatchObject({
+        code: "conflict",
+        message: `${application}: the application reported a conflict, and this request added nothing`,
+        recoverable: true,
+        remediation:
+          "Check whether the title is already in the library, and retry only if it is not.",
+      });
+      expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+
+      instances.healRoute(application, route);
+      const retried = await change(intent);
+      expect(retried.status).toBe("ok");
+      expect(retried.mutation?.receipt).toMatchObject({ state: "succeeded" });
+      expect(writes(application).map((write) => `${write.method} ${write.route}`)).toEqual([
+        `POST ${route}`,
+        `POST ${route}`,
+      ]);
+    },
+  );
+
+  it.each(["sonarr", "radarr"] as const)(
+    "leaves a %s add answered 500 unknown, and sends nothing on a repeat",
+    async (application) => {
+      const { route } = adds[application];
+      const intent = await addIntent(application);
+      instances.failRoute(application, route, 500, "POST");
+
+      const failed = await change(intent);
+      expect(outcomeFor(failed, application).error?.code).toBe("unexpected_response");
+      expect(failed.mutation?.receipt).toMatchObject({ state: "outcome_unknown" });
+
+      instances.healRoute(application, route);
+      const repeated = await change(intent);
+      expect(repeated.mutation?.receipt).toEqual(failed.mutation?.receipt);
+      expect(writes(application)).toHaveLength(1);
+    },
+  );
+
   it("refuses a plan whose candidate is no longer the one it disclosed", async () => {
     const candidate = await lookupCandidate("sonarr", "Example New Series");
     const series = seriesByTitle(await seriesRecords(), "Example Series");
