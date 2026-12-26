@@ -1094,6 +1094,25 @@ describe("input rejection messages", () => {
     ]);
   });
 
+  it("names no missing argument where the call also supplies a plan reference", () => {
+    const cases = [
+      ["arr_library_change", { intent: "delete_media" }],
+      ["arr_queue_resolve", { intent: "ignore_tracking" }],
+      ["arr_activity_change", { intent: "mark_history_failed" }],
+      ["arr_search_start", { target: "sonarr_series" }],
+    ] as const;
+    for (const [name, form] of cases) {
+      for (const mode of [undefined, "plan"]) {
+        const input = { ...form, mode, plan: sampleReferences.plan };
+        expect(rejectionMessages(name, input), `${name} ${mode}`).toEqual([noAlternativeMatched]);
+        // Without the reference, only the form named is left to mean.
+        expect(rejectionMessages(name, { ...input, plan: undefined }).join(), name).toContain(
+          " needs ",
+        );
+      }
+    }
+  });
+
   it("repeats no value supplied beside a missing argument", () => {
     const supplied = "supplied-value";
     const messages = [
@@ -1399,6 +1418,26 @@ describe("published variant merge", () => {
     expect(messages({ kind: "near" })).toEqual(['Invalid input (kind=near needs "target")']);
     expect(messages({ kind: "near", target: "x" })).toEqual(["Invalid input"]);
     expect(messages({ kind: "far" })).toEqual(["Invalid input"]);
+  });
+
+  it("names nothing missing where an argument belongs to a form without a value", () => {
+    const union = variantUnion(
+      z.union([
+        z.strictObject({ kind: z.literal("near"), target: z.string(), note: z.string() }),
+        z.strictObject({ kind: z.literal("far"), north: z.string() }),
+        z.strictObject({ token: z.string(), note: z.string() }),
+      ]),
+    );
+    const messages = (input: unknown) =>
+      union.safeParse(input).error?.issues.map((issue) => issue.message);
+
+    expect(messages({ kind: "near", token: "x" })).toEqual(["Invalid input"]);
+    // An argument the form named takes too, or one of another named form, leaves no doubt.
+    for (const added of [{ note: "x" }, { note: "x", north: "x" }]) {
+      expect(messages({ kind: "near", ...added })).toEqual([
+        'Invalid input (kind=near needs "target")',
+      ]);
+    }
   });
 
   it("reads what is missing from the input a refusal corrected", () => {

@@ -762,7 +762,9 @@ function describeMisplacedKeys(
  * missing property is reported by its type alone. The caller's discriminator
  * value picks the forms to read, and only what each of them requires is named.
  * The form is written from the schema, so no value a caller supplies reaches the
- * message, and where no form is picked the message stays as it was.
+ * message. Where no form is picked the message stays as it was, and so it does
+ * where the call also supplies an argument that only a form without a
+ * discriminator value takes: the caller may have meant that form.
  */
 function describeMissingArguments(
   issue: z.core.$ZodIssue,
@@ -777,7 +779,15 @@ function describeMissingArguments(
     discriminatorValues(branch, discriminator).some((value) => value === input[discriminator]),
   );
   const [form, ...others] = candidates;
-  if (form === undefined) {
+  const mixesForms = branches
+    .filter((branch) => discriminatorValues(branch, discriminator).length === 0)
+    .flatMap((branch) => Object.keys(propertiesOf(branch)))
+    .some(
+      (name) =>
+        input[name] !== undefined &&
+        !candidates.some((branch) => Object.hasOwn(propertiesOf(branch), name)),
+    );
+  if (form === undefined || mixesForms) {
     return issue.message;
   }
   const missing = requiredOf(form).filter(
