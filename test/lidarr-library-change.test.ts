@@ -1873,6 +1873,35 @@ describe("a Lidarr record change the instance refuses", () => {
     },
   );
 
+  it("adds an album refused after its artist was added once that artist is refreshed, and not before", async () => {
+    const args = await addArgs(newAlbum, "album");
+    lidarr.refuseNextAlbum();
+
+    const refused = await change(args);
+    expect(errorCode(refused)).toBe("conflict");
+    expect(refused.mutation?.receipt?.state).toBe("outcome_unknown");
+    const artist = heldBy(newAlbumArtist);
+    expect(artist.addOptions).toBeDefined();
+
+    const before = lidarr.requests.length;
+    const repeated = await change(args);
+    expect(repeated.mutation?.receipt).toEqual(refused.mutation?.receipt);
+    const pending = await change(await addArgs(newAlbum, "album"));
+    expect(errorCode(pending)).toBe("conflict");
+    expect(outcome(pending).error?.message).toContain("still applying");
+    expect(writesSince(before)).toEqual([]);
+
+    // The artist's refresh applies its add options and clears them.
+    lidarr.settle(Number(artist.id));
+    const added = await change(await addArgs(newAlbum, "album"));
+    expect(added.status).toBe("ok");
+    expect(added.mutation?.receipt?.state).toBe("succeeded");
+    expect(sent("POST", "album")).toHaveLength(2);
+    expect(lidarr.albums()).toContainEqual(
+      expect.objectContaining({ foreignAlbumId: newAlbum, artistId: artist.id }),
+    );
+  });
+
   it("settles a rename failed, and sends it again on retry", async () => {
     const artist = await artistRecord();
     const file = lidarr.trackFiles().find((row) => String(row.artistId) === recordedArtist);

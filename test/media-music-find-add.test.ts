@@ -1526,6 +1526,58 @@ describe("a music create answered 409", () => {
     },
   );
 
+  it.each([
+    [
+      "is already_in_library after a 409 the library explains",
+      409,
+      "holds it",
+      "already_in_library",
+      [],
+    ],
+    [
+      "stays a conflict the library cannot be asked about",
+      409,
+      "cannot be read",
+      undefined,
+      ["conflict"],
+    ],
+    ["stays a refusal after a 400", 400, "holds it", undefined, ["upstream_rejection"]],
+  ] as const)(
+    "%s where the lookup answers another id for the artist",
+    async (_, status, library, outcome, errors) => {
+      // A merged artist: the lookup answers the current id alone, while the
+      // library still finds the artist by the id asked for. An unobserved state.
+      const current = "00000000-0000-4000-8000-000000000999";
+      refuse(
+        "artist",
+        (body) => {
+          const merged = { ...(body as Row), id: 41, foreignArtistId: current };
+          lidarr.fail({ method: "GET", route: "artist/lookup", status: 200, body: [merged] });
+          lidarr.fail({
+            method: "GET",
+            route: "artist",
+            status: library === "holds it" ? 200 : 500,
+            body: [merged],
+          });
+        },
+        status,
+      );
+      const result = await add("artist", newArtist);
+      expect(result.outcome).toBe(outcome);
+      expect(codes(result)).toEqual(errors);
+      expect(result).toMatchObject(
+        outcome === undefined ? {} : { id: newArtist, title: expect.any(String), warnings: [] },
+      );
+      expect(writesSince(0)).toHaveLength(1);
+      if (status === 409) {
+        expect(lidarr.requests.at(-1)).toMatchObject({
+          route: "artist",
+          query: { mbId: newArtist },
+        });
+      }
+    },
+  );
+
   const effects = "this call may have added the album's artist or removed an import-list exclusion";
 
   it.each([

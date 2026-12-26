@@ -138,6 +138,18 @@ function readCandidate(
   );
 }
 
+/** The title the library holds under this id, where the application can be asked for one. */
+function readHeldTitle(
+  adapter: ApplicationAdapter,
+  kind: TitleKind,
+  id: TitleId,
+): Promise<Read<UpstreamResource | undefined>> {
+  const { application } = profileForKind(kind);
+  return attempt(kind, async () =>
+    mediaApplicationProfiles[application].findTitle?.(adapter.client, application, id),
+  );
+}
+
 function profileIdOf(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
@@ -485,6 +497,10 @@ const noFolders: Read<readonly ConfigurationRecord[]> = { ok: true, value: [] };
  * arrived, or one that confirmed nothing — leaves this call as the likeliest
  * author, so it is reported as added.
  *
+ * The lookup misses a title the library holds under another id than the one
+ * asked for, as it does a merged artist. After a conflict the library itself is
+ * asked too, and the title is described by the candidate this call sent.
+ *
  * Either way the resolution is read from the record the re-read found, never
  * taken from the profile this call chose: with the create unconfirmed, nothing
  * says that profile is the one the title now has, and a concurrent add may
@@ -493,11 +509,16 @@ const noFolders: Read<readonly ConfigurationRecord[]> = { ok: true, value: [] };
 async function settleUnconfirmed(
   adapter: ApplicationAdapter,
   request: AddRequest,
+  sent: LookupCandidate,
   profiles: readonly QualityProfileRecord[] | undefined,
   failure: MediaError | undefined,
 ): Promise<AddResult> {
   const reread = await readCandidate(adapter, request.kind, request.id);
-  const candidate = reread.ok ? reread.value : undefined;
+  let candidate = reread.ok ? reread.value : undefined;
+  if (candidate?.existingId === undefined && failure?.code === "conflict") {
+    const held = await readHeldTitle(adapter, request.kind, request.id);
+    candidate = held.ok && held.value ? { ...sent, existingId: held.value.id } : undefined;
+  }
   if (candidate?.existingId === undefined) {
     return failed(failure ?? mediaError(request.kind, "unexpected_response"));
   }
@@ -642,11 +663,8 @@ async function addTitleRecord(
   if (candidate === undefined) {
     return failed(mediaError(kind, "not_found"));
   }
-  const findTitle = mediaApplicationProfiles[route.application].findTitle;
   const found =
-    candidate.existingId !== undefined || findTitle === undefined
-      ? undefined
-      : await attempt(kind, () => findTitle(adapter.client, route.application, request.id));
+    candidate.existingId !== undefined ? undefined : await readHeldTitle(adapter, kind, request.id);
   if (found !== undefined && !found.ok) {
     return failed(found.error);
   }
@@ -699,10 +717,10 @@ async function addTitleRecord(
   } catch (error) {
     const failure = createFailure(kind, error);
     if (toolErrorProvesNoEffect(failure.code)) write?.cancelAdd();
-    return settleUnconfirmed(adapter, request, profiles, failure);
+    return settleUnconfirmed(adapter, request, candidate, profiles, failure);
   }
   if (created === undefined) {
-    return settleUnconfirmed(adapter, request, profiles, undefined);
+    return settleUnconfirmed(adapter, request, candidate, profiles, undefined);
   }
   write?.confirmAdd(
     confirmedAddTitleId(mediaApplicationProfiles[route.application], created, candidate),

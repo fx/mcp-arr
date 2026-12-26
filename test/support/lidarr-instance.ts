@@ -107,6 +107,12 @@ export interface LidarrInstance {
    */
   monitorOnly(ids: readonly number[] | undefined): void;
   fail(failure: LidarrFailure): void;
+  /**
+   * Answers the next album create with 409 once it has added the album's new
+   * artist, its add options pending, as a database that refuses only the album
+   * does.
+   */
+  refuseNextAlbum(): void;
   /** Applies every write and then drops the connection, as a lost answer would. */
   loseWriteAnswers(lose: boolean): void;
   /** Holds every write back this long before applying it, so two calls can overlap. */
@@ -177,6 +183,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
   let monitoredOnly: readonly number[] | undefined;
   let bulkLimit: number | undefined;
   let loseAnswers = false;
+  let refuseAlbum = false;
   let writeDelay = 0;
   let requestHook: RequestHook | undefined;
   const hookFailures: unknown[] = [];
@@ -368,6 +375,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           return;
         }
         artist = createArtist(nested);
+      }
+      if (refuseAlbum) {
+        refuseAlbum = false;
+        send(response, 409, { message: "constraint failed" });
+        return;
       }
       const { artist: _artist, addOptions: _options, ...album } = body;
       const created: Json = { ...album, foreignAlbumId, id: nextId, artistId: artist.id };
@@ -738,6 +750,9 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
     },
     fail(failure) {
       failures.push({ failure, remaining: failure.times ?? Number.POSITIVE_INFINITY });
+    },
+    refuseNextAlbum() {
+      refuseAlbum = true;
     },
     loseWriteAnswers(lose) {
       loseAnswers = lose;
