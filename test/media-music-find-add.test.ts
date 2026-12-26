@@ -1469,3 +1469,82 @@ describe("a lost music create the library does not confirm", () => {
     expect(lidarr.requests.at(-1)?.route).toBe("artist/lookup");
   });
 });
+
+describe("a music create answered 409", () => {
+  const refused = {
+    artist: {
+      code: "conflict",
+      message: "the source of artists reported a conflict, and this call added nothing",
+      recoverable: true,
+      remediation:
+        "Find the title again to check whether it is already in the library, then retry if it is not.",
+    },
+    album: {
+      code: "conflict",
+      message:
+        "the source of albums reported a conflict; this call did not add the album, but it may have added its artist",
+      recoverable: true,
+      remediation:
+        "Find the album and its artist again to check whether they are in the library before retrying.",
+    },
+  } as const;
+  const cases = [
+    ["artist", newArtist, "artist/lookup"],
+    ["album", newAlbum, "album"],
+  ] as const;
+
+  /** Refuses the create, running `act` before the library is read again. */
+  function refuse(kind: "artist" | "album", act: (body: unknown) => void = () => {}): void {
+    lidarr.fail({
+      method: "POST",
+      route: kind,
+      status: 409,
+      body: { message: "constraint failed at http://user:secret-token@lidarr.example.invalid" },
+    });
+    lidarr.onRequest(({ method, body }) => {
+      if (method === "POST") act(body);
+    });
+  }
+
+  it.each(cases)("is a conflict where the %s is not in the library", async (kind, id) => {
+    refuse(kind);
+    const result = await add(kind, id);
+    expect(result.outcome).toBeUndefined();
+    expect(result.errors).toEqual([refused[kind]]);
+    expect(writesSince(0)).toHaveLength(1);
+  });
+
+  it.each(cases)(
+    "stays that conflict where the %s cannot be read again",
+    async (kind, id, route) => {
+      refuse(kind, () => lidarr.fail({ method: "GET", route, status: 500, body: {} }));
+      expect((await add(kind, id)).errors).toEqual([refused[kind]]);
+    },
+  );
+
+  it.each(cases)(
+    "is already_in_library where the %s is found afterwards",
+    async (kind, id, route) => {
+      // The library's answer once something else has added the record.
+      refuse(kind, (body) =>
+        lidarr.fail({
+          method: "GET",
+          route,
+          status: 200,
+          body: [
+            kind === "artist"
+              ? { ...(body as Row), id: 41 }
+              : { ...(body as Row), id: 41, artistId: heldArtistId, artist: heldArtistRow() },
+          ],
+        }),
+      );
+      const result = await add(kind, id);
+      expect(result).toMatchObject({ outcome: "already_in_library", warnings: [], errors: [] });
+      expect(writesSince(0)).toHaveLength(1);
+    },
+  );
+
+  function heldArtistRow(): Row | undefined {
+    return lidarr.artists().find((artist) => artist.id === heldArtistId);
+  }
+});

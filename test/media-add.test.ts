@@ -324,6 +324,78 @@ describe("media_add", () => {
     ]);
   });
 
+  describe("a create answered 409", () => {
+    const cases = [
+      ["movie", "movies", "radarr", newMovie, movieDefaults],
+      ["series", "TV series", "sonarr", newSeries, seriesDefaults],
+    ] as const;
+    const conflict = (plural: string) => ({
+      code: "conflict",
+      message: `the source of ${plural} reported a conflict, and this call added nothing`,
+      recoverable: true,
+      remediation:
+        "Find the title again to check whether it is already in the library, then retry if it is not.",
+    });
+
+    /** Runs `act` once the create has been refused, before the title is read again. */
+    function onceRefused(act: () => void): MediaInstances {
+      return {
+        ...instances,
+        fetch: async (input, init) => {
+          const response = await instances.fetch(input, init);
+          if (init.method === "POST") act();
+          return response;
+        },
+      };
+    }
+
+    function addOver(over: MediaInstances, input: unknown, defaults: MediaDefaults) {
+      return callMediaTool<AddResult>("media_add", createMediaContext(over, defaults), input);
+    }
+
+    it.each(cases)(
+      "is a conflict that added nothing where the %s is not in the library",
+      async (kind, plural, application, id, defaults) => {
+        instances.failRoute(application, kind, 409, "POST");
+
+        const { result, content } = await add({ kind, id }, defaults);
+
+        expect(result.isError).toBe(true);
+        expect(content.outcome).toBeUndefined();
+        expect(content.errors).toEqual([conflict(plural)]);
+        expect(creates()).toHaveLength(1);
+      },
+    );
+
+    it.each(cases)(
+      "is already_in_library where the %s is found afterwards",
+      async (kind, _, application, id, defaults) => {
+        instances.failRoute(application, kind, 409, "POST");
+        const over = onceRefused(() => instances.addBehindOurBack(application, id));
+
+        const { result, content } = await addOver(over, { kind, id }, defaults);
+
+        expect(result.isError).toBe(false);
+        expect(content).toMatchObject({ outcome: "already_in_library", errors: [] });
+        expect(creates()).toHaveLength(1);
+      },
+    );
+
+    it.each(cases)(
+      "stays that conflict where the %s cannot be read again",
+      async (kind, plural, application, id, defaults) => {
+        instances.failRoute(application, kind, 409, "POST");
+        const over = onceRefused(() =>
+          instances.failRoute(application, `${kind}/lookup`, 500, "GET"),
+        );
+
+        const { content } = await addOver(over, { kind, id }, defaults);
+
+        expect(content.errors).toEqual([conflict(plural)]);
+      },
+    );
+  });
+
   it("reports added when the create went unconfirmed but the title is now in the library", async () => {
     instances.silenceCreates("radarr");
 
