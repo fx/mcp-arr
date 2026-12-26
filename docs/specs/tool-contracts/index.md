@@ -60,6 +60,7 @@ Related behavior:
 - Each tool MUST publish a closed input schema and a declared output schema.
 - Tool inputs MUST reject unknown properties.
 - When a call is refused only because the form it supplies does not take a top-level argument that another form of the same tool does, the refusal MUST say so, MUST name the discriminator values that take the argument where those identify the form, MUST say to leave the argument out otherwise, and MUST NOT repeat any argument's value. A call that combines two complete forms, such as an `apply` intent with a plan reference, supplies no single form, so its refusal MAY say only that the input is invalid.
+- When a call identifies its form by a discriminator value and is refused for leaving out top-level arguments that form requires, the refusal MUST name the missing arguments and the form by that value, and MUST NOT repeat any other value supplied. Where several forms share the value, only the arguments all of them require are named. Where the form cannot be told from the call, including one that supplies a plan reference beside an intent, the refusal MAY say only what else is wrong with the input, or only that it is invalid.
 - Domain variants MUST use typed discriminated unions rather than arbitrary operation names or argument objects.
 - A published input schema MUST be an object schema that describes every argument the tool accepts, and a tool that accepts arguments MUST NOT publish a schema declaring none.
 - Domain variants MUST be discoverable from the published input schema without invoking the tool: the discriminator MUST publish the complete set of accepted values, every variant's arguments MUST appear as properties of that object schema, and each variant's required and optional arguments — including any value set narrower than the published property allows — MUST be described in documentation generated from the same union that validates the input, so the description cannot drift from what is accepted. A published schema MUST NOT rely on a root-level `anyOf`, `oneOf`, or `allOf`, which hosts drop.
@@ -81,6 +82,12 @@ This parity is about the argument schema only. Cross-property correlations discl
 - **GIVEN** a caller asks `arr_library_change` for `edit_media` and also supplies `application`, which only `add_media` takes
 - **WHEN** the tool is invoked
 - **THEN** the call is refused before any upstream request is sent, and the message says that only `intent=add_media` takes `application` and to leave it out otherwise, without repeating the value supplied
+
+#### Scenario: Leave out an argument the intent requires
+
+- **GIVEN** a caller asks `arr_library_change` for `delete_media` and supplies everything it requires except `addImportListExclusion`
+- **WHEN** the tool is invoked
+- **THEN** the call is refused before any upstream request is sent, and the message says that `intent=delete_media` needs `addImportListExclusion`, without repeating any other value supplied
 
 #### Scenario: Discover a tool's variants without calling it
 

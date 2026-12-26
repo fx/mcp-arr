@@ -23,7 +23,7 @@ import {
   publishedPropertyNames,
   variantLines,
 } from "./support/json-schema.js";
-import { sampleReferences, sampleToolInputs } from "./support/tool-context.js";
+import { sampleBranchInputs, sampleReferences, sampleToolInputs } from "./support/tool-context.js";
 
 /**
  * One schema as the JSON Schema a host receives, converted through the mini
@@ -735,12 +735,16 @@ const unrecognizedKey = 'Unrecognized key: "unexpectedProperty"';
  * for most of what can go wrong inside the members, which is why the eight
  * mutation tools — whose intents are a discriminated union nested inside a
  * union with the plan-reference form — say this where the five read variant
- * tools name the discriminator or a missing property. An unknown property is
- * the exception: since zod 4.6 a union whose members refuse the input only for
- * keys they do not declare reports those keys, as a single `strictObject`
- * does.
+ * tools name the discriminator or a missing property. Two things say more. Since
+ * zod 4.6 a union whose members refuse the input only for keys they do not
+ * declare reports those keys, as a single `strictObject` does. And where the
+ * discriminator value picks a form, the arguments it needs are named after this.
  */
 const noAlternativeMatched = "Invalid input";
+
+/** What follows a message about arguments the form named by the call requires. */
+const needs = (form: string, ...names: readonly string[]) =>
+  ` (${form} needs ${names.map((name) => `"${name}"`).join(", ")})`;
 
 /** A `strictObject` reporting a required string that was not supplied. */
 const missingRequiredString = "Invalid input: expected string, received undefined";
@@ -941,17 +945,42 @@ describe("input rejection messages", () => {
     const cases: ReadonlyArray<
       readonly [(typeof toolNames)[number], Record<string, unknown>, readonly string[]]
     > = [
-      ["arr_library_query", { view: "seasons" }, [missingRequiredString]],
-      ["arr_activity_query", { view: "queue_details" }, [missingRequiredString]],
-      ["arr_release_search", { target: "radarr_movie" }, [missingRequiredString]],
-      ["arr_import_inspect", { source: "queue_item" }, [missingRequiredString]],
-      ["arr_search_start", { target: "sonarr_series", mode: "plan" }, [noAlternativeMatched]],
+      [
+        "arr_library_query",
+        { view: "seasons" },
+        ['Invalid input: expected string, received undefined (view=seasons needs "series")'],
+      ],
+      [
+        "arr_activity_query",
+        { view: "queue_details" },
+        [missingRequiredString + needs("view=queue_details", "queue")],
+      ],
+      [
+        "arr_release_search",
+        { target: "radarr_movie" },
+        [missingRequiredString + needs("target=radarr_movie", "movie")],
+      ],
+      [
+        "arr_import_inspect",
+        { source: "queue_item" },
+        [missingRequiredString + needs("source=queue_item", "queue")],
+      ],
+      [
+        "arr_search_start",
+        { target: "sonarr_series", mode: "plan" },
+        [noAlternativeMatched + needs("target=sonarr_series", "series")],
+      ],
+      // Three tools have no discriminator, so nothing tells their forms apart.
       ["arr_release_grab", { mode: "apply" }, [noAlternativeMatched]],
-      ["arr_queue_resolve", { intent: "ignore_tracking", mode: "plan" }, [noAlternativeMatched]],
+      [
+        "arr_queue_resolve",
+        { intent: "ignore_tracking", mode: "plan" },
+        [noAlternativeMatched + needs("intent=ignore_tracking", "items")],
+      ],
       [
         "arr_activity_change",
         { intent: "mark_history_failed", mode: "plan" },
-        [noAlternativeMatched],
+        [noAlternativeMatched + needs("intent=mark_history_failed", "records")],
       ],
       [
         "arr_import_execute",
@@ -961,13 +990,144 @@ describe("input rejection messages", () => {
       [
         "arr_library_change",
         { intent: "set_monitoring", mode: "plan", items: [sampleReferences.media] },
-        [noAlternativeMatched],
+        [noAlternativeMatched + needs("intent=set_monitoring", "monitored")],
       ],
       ["arr_job_cancel", { mode: "apply" }, [noAlternativeMatched]],
     ];
 
     for (const [name, input, expected] of cases) {
       expect(rejectionMessages(name, input), name).toEqual(expected);
+    }
+  });
+
+  const deleteMedia = {
+    intent: "delete_media",
+    mode: "plan",
+    items: [sampleReferences.media],
+    deleteFiles: false,
+  };
+
+  it("names every argument the intent supplied still needs", () => {
+    const { monitor: _monitor, ...addMedia } = sampleBranchInputs.arr_library_change[0] ?? {};
+    const { mode: _mode, ...withoutMode } = editMedia;
+    const cases: ReadonlyArray<readonly [Record<string, unknown>, string]> = [
+      [deleteMedia, 'Invalid input (intent=delete_media needs "addImportListExclusion")'],
+      [addMedia, 'Invalid input (intent=add_media needs "monitor")'],
+      [
+        { ...deleteMedia, deleteFiles: undefined },
+        'Invalid input (intent=delete_media needs "deleteFiles", "addImportListExclusion")',
+      ],
+      [withoutMode, 'Invalid input (intent=edit_media needs "mode")'],
+      // Beside another fault, what is missing is still named.
+      [
+        { ...deleteMedia, application: "radarr" },
+        'Invalid input (intent=delete_media needs "addImportListExclusion")',
+      ],
+      [
+        { ...deleteMedia, items: "not-a-list" },
+        'Invalid input (intent=delete_media needs "addImportListExclusion")',
+      ],
+      // A null was supplied, so it is not missing.
+      [{ ...deleteMedia, addImportListExclusion: null }, noAlternativeMatched],
+    ];
+    for (const [input, expected] of cases) {
+      expect(rejectionMessages("arr_library_change", input), expected).toEqual([expected]);
+    }
+  });
+
+  it("names a read tool's missing argument on its own issue only", () => {
+    const missing = missingRequiredString + needs("view=seasons", "series");
+    expect(rejectionMessages("arr_library_query", { view: "seasons", term: "x" })).toEqual([
+      missing,
+      `Unrecognized key: "term". ${takenBy("view=lookup", "term")}`,
+    ]);
+    expect(rejectionMessages("arr_library_query", { view: "seasons", series: null })).toEqual([
+      "Invalid input: expected string, received null",
+    ]);
+    expect(rejectionMessages("arr_release_search", { target: "sonarr_season" })).toEqual([
+      `Invalid input: expected number, received undefined${needs("target=sonarr_season", "seasonNumber")}`,
+      missingRequiredString + needs("target=sonarr_season", "series"),
+    ]);
+  });
+
+  it("names every single argument a form requires when only that one is left out", () => {
+    let dropped = 0;
+    for (const { name, discriminator } of toolDefinitions) {
+      if (discriminator === undefined) {
+        continue;
+      }
+      for (const sample of sampleBranchInputs[name]) {
+        const form = `${discriminator}=${sample[discriminator]}`;
+        for (const key of Object.keys(sample)) {
+          const input = { ...sample, [key]: undefined };
+          if (
+            !(discriminator in sample) ||
+            key === discriminator ||
+            parseInput(name, input).success
+          ) {
+            continue;
+          }
+          const messages = rejectionMessages(name, input);
+          expect(messages, `${name} ${form}`).toHaveLength(1);
+          expect(messages[0], `${name} ${form}`).toMatch(/^Invalid /u);
+          expect(messages[0]?.endsWith(needs(form, key)), `${messages[0]} ${key}`).toBe(true);
+          dropped += 1;
+        }
+      }
+    }
+    expect(dropped).toBeGreaterThan(50);
+  });
+
+  it("names no missing argument where the call does not tell its form", () => {
+    const { intent: _intent, ...withoutIntent } = deleteMedia;
+    expect(rejectionMessages("arr_library_change", withoutIntent)).toEqual([noAlternativeMatched]);
+    for (const intent of ["unknown", 1, null, ["delete_media"], {}, "__proto__", "toString"]) {
+      expect(
+        rejectionMessages("arr_library_change", withoutIntent, { intent }),
+        JSON.stringify(intent),
+      ).toEqual([noAlternativeMatched]);
+    }
+
+    // Beside a complete plan reference, the form refused is the plan's.
+    expect(rejectionMessages("arr_library_change", applyPlan, { intent: "delete_media" })).toEqual([
+      `Unrecognized key: "intent". ${takenBy("another form", "intent")}`,
+    ]);
+  });
+
+  it("names no missing argument where the call also supplies a plan reference", () => {
+    const cases = [
+      ["arr_library_change", { intent: "delete_media" }],
+      ["arr_queue_resolve", { intent: "ignore_tracking" }],
+      ["arr_activity_change", { intent: "mark_history_failed" }],
+      ["arr_search_start", { target: "sonarr_series" }],
+    ] as const;
+    for (const [name, form] of cases) {
+      for (const mode of [undefined, "plan"]) {
+        const input = { ...form, mode, plan: sampleReferences.plan };
+        expect(rejectionMessages(name, input), `${name} ${mode}`).toEqual([noAlternativeMatched]);
+        // Without the reference, only the form named is left to mean.
+        expect(rejectionMessages(name, { ...input, plan: undefined }).join(), name).toContain(
+          " needs ",
+        );
+      }
+    }
+  });
+
+  it("repeats no value supplied beside a missing argument", () => {
+    const supplied = "supplied-value";
+    const messages = [
+      ...rejectionMessages("arr_library_change", {
+        intent: "delete_media",
+        mode: supplied,
+        items: [supplied],
+        [supplied]: supplied,
+      }),
+      ...rejectionMessages("arr_library_query", { view: "seasons", cursor: supplied }),
+    ];
+    expect(messages).toHaveLength(2);
+    for (const message of messages) {
+      expect(message).toContain(" needs ");
+      expect(message).not.toContain(supplied);
     }
   });
 
@@ -1235,6 +1395,65 @@ describe("published variant merge", () => {
       ...own,
     ]);
     expect(asked).toHaveLength(3);
+  });
+
+  it("names only the missing arguments that every form sharing the value needs", () => {
+    const form = (kind: string, ...names: readonly string[]) =>
+      z.strictObject({
+        kind: z.literal(kind),
+        ...Object.fromEntries(names.map((name) => [name, z.string()])),
+      });
+    const messages = (input: unknown) =>
+      variantUnion(
+        z.union([
+          form("near", "target", "left"),
+          form("near", "right", "target"),
+          form("far", "north"),
+          form("far", "south"),
+        ]),
+      )
+        .safeParse(input)
+        .error?.issues.map((issue) => issue.message);
+
+    expect(messages({ kind: "near" })).toEqual(['Invalid input (kind=near needs "target")']);
+    expect(messages({ kind: "near", target: "x" })).toEqual(["Invalid input"]);
+    expect(messages({ kind: "far" })).toEqual(["Invalid input"]);
+  });
+
+  it("names nothing missing where an argument belongs to a form without a value", () => {
+    const union = variantUnion(
+      z.union([
+        z.strictObject({ kind: z.literal("near"), target: z.string(), note: z.string() }),
+        z.strictObject({ kind: z.literal("far"), north: z.string() }),
+        z.strictObject({ token: z.string(), note: z.string() }),
+      ]),
+    );
+    const messages = (input: unknown) =>
+      union.safeParse(input).error?.issues.map((issue) => issue.message);
+
+    expect(messages({ kind: "near", token: "x" })).toEqual(["Invalid input"]);
+    // An argument the form named takes too, or one of another named form, leaves no doubt.
+    for (const added of [{ note: "x" }, { note: "x", north: "x" }]) {
+      expect(messages({ kind: "near", ...added })).toEqual([
+        'Invalid input (kind=near needs "target")',
+      ]);
+    }
+  });
+
+  it("reads what is missing from the input a refusal corrected", () => {
+    const union = z.union([
+      z.strictObject({ kind: z.literal("near"), id: z.string(), target: z.string() }),
+      z.strictObject({ kind: z.literal("far"), id: z.string() }),
+    ]);
+    const reworded = variantUnion(union, {
+      refusal: (input) => ({
+        message: "id is needed",
+        corrected: { ...(input as object), id: "x" },
+      }),
+    });
+    expect(
+      reworded.safeParse({ kind: "near" }).error?.issues.map((issue) => issue.message),
+    ).toEqual(["id is needed", 'Invalid input (kind=near needs "target")']);
   });
 
   it("names the offending variant when one is not a closed object", () => {

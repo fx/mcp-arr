@@ -265,6 +265,41 @@ describe("tool protocol surface", () => {
     expect(requested).toEqual([]);
   });
 
+  it("rejects a call that leaves out a required argument, names it, and sends nothing", async () => {
+    const requested: string[] = [];
+    const client = await connect(
+      createTestToolContext({
+        environment: allApplicationsEnvironment,
+        fetch: async (url) => {
+          requested.push(url);
+          return jsonResponse(fixtureBody(applicationForUrl(url)));
+        },
+      }),
+    );
+    await client.listTools();
+
+    const cases = [
+      [
+        "arr_library_change",
+        { intent: "edit_media", mode: "apply", items: [sampleReferences.media] },
+        'Invalid input (intent=edit_media needs "changes")',
+      ],
+      [
+        "arr_library_query",
+        { view: "seasons" },
+        'Invalid input: expected string, received undefined (view=seasons needs "series")',
+      ],
+    ] as const;
+    for (const [name, input, expected] of cases) {
+      const result = (await client.callTool({ name, arguments: input })) as CallToolResult;
+      expect(result.isError).toBe(true);
+      expect(
+        result.content?.map((part) => (part.type === "text" ? part.text : "")).join(),
+      ).toContain(expected);
+    }
+    expect(requested).toEqual([]);
+  });
+
   it("rejects a plan reference this process never issued without sending anything", async () => {
     const requested: string[] = [];
     const client = await connect(
