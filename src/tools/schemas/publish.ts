@@ -755,6 +755,46 @@ function describeMisplacedKeys(
   return sentences.length === 0 ? message : [`${message}.`, ...sentences].join(" ");
 }
 
+/**
+ * The union's message for an issue about arguments left out, and which ones.
+ *
+ * A plain union whose members all refuse says only "Invalid input", and a
+ * missing property is reported by its type alone. The caller's discriminator
+ * value picks the forms to read, and only what each of them requires is named.
+ * The form is written from the schema, so no value a caller supplies reaches the
+ * message, and where no form is picked the message stays as it was.
+ */
+function describeMissingArguments(
+  issue: z.core.$ZodIssue,
+  branches: readonly JsonSchema[],
+  discriminator: string | undefined,
+  input: unknown,
+): string {
+  if (discriminator === undefined || !isRecord(input)) {
+    return issue.message;
+  }
+  const candidates = branches.filter((branch) =>
+    discriminatorValues(branch, discriminator).some((value) => value === input[discriminator]),
+  );
+  const [form, ...others] = candidates;
+  if (form === undefined) {
+    return issue.message;
+  }
+  const missing = requiredOf(form).filter(
+    (name) =>
+      input[name] === undefined && others.every((other) => requiredOf(other).includes(name)),
+  );
+  const named =
+    issue.code === "invalid_union" && issue.path.length === 0
+      ? missing
+      : missing.filter((name) => issue.path.length === 1 && issue.path[0] === name);
+  if (named.length === 0) {
+    return issue.message;
+  }
+  const label = `${discriminator}=${discriminatorValues(form, discriminator).join("|")}`;
+  return `${issue.message} (${label} needs ${named.map((name) => `"${name}"`).join(", ")})`;
+}
+
 /** One fault of a refused input, worded by the tool rather than by the union. */
 export interface Refusal {
   readonly message: string;
@@ -809,8 +849,9 @@ interface VariantOptions {
  * and the server SDK validates an incoming call against this Zod schema rather
  * than against the JSON Schema it publishes. Every accepted input and every
  * parsed result is therefore exactly the union's own, and so is every rejection
- * message except for the one fault {@link VariantOptions.refusal} words and the
- * sentences {@link describeMisplacedKeys} adds after the union's own message.
+ * message except for the one fault {@link VariantOptions.refusal} words and what
+ * {@link describeMisplacedKeys} and {@link describeMissingArguments} add after the
+ * union's own message.
  */
 export function variantUnion<TSchema extends z.ZodType>(
   union: TSchema,
@@ -837,12 +878,12 @@ export function variantUnion<TSchema extends z.ZodType>(
       if (refusal !== undefined) {
         context.issues.push({ code: "custom", message: refusal.message, input: context.value });
       }
-      const remaining =
-        refusal === undefined ? parsed.error : union.safeParse(refusal.corrected).error;
+      const input = refusal === undefined ? context.value : refusal.corrected;
+      const remaining = refusal === undefined ? parsed.error : union.safeParse(input).error;
       // Each issue is already finalized, message included, so re-raising it
       // reproduces the union's own wording; only the raw-issue input field has
-      // to be restored. Only the root is merged, so only a key refused there can
-      // belong to another form.
+      // to be restored. Only the root is merged, so only a key refused or
+      // missing there can be explained by form.
       for (const issue of remaining?.issues ?? []) {
         const message =
           issue.code === "unrecognized_keys" && issue.path.length === 0
@@ -853,7 +894,7 @@ export function variantUnion<TSchema extends z.ZodType>(
                 refusalDiscriminator,
                 context.value,
               )
-            : issue.message;
+            : describeMissingArguments(issue, branches, refusalDiscriminator, input);
         context.issues.push({ input: context.value, ...issue, message } as z.core.$ZodRawIssue);
       }
     })
