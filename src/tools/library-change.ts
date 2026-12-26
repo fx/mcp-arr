@@ -400,7 +400,7 @@ function refusedAlbum(invocation: OperationInvocation): ToolError {
   return conflict(
     invocation,
     "the application reported a conflict; this request did not add the album, but it may have added its artist or removed an import-list exclusion",
-    "Check the library for the album and its artist before retrying. If the album is missing, look it up again and add it from the new result; repeating this exact call sends nothing.",
+    "Check the library for the album and its artist before retrying. If only the artist is there, refresh it in Lidarr first. If the album is missing, look it up again and add it from the new result; repeating this exact call sends nothing.",
   );
 }
 
@@ -3895,10 +3895,11 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
       }
       // The database refused a write. Nothing after a title's insert can answer
       // so, which proves nothing was added; an album's may follow the insert of
-      // its artist and the removal of an exclusion.
+      // its artist and the removal of an exclusion. The add's warnings say how
+      // it goes when it is accepted, so neither answer carries them.
       return child === undefined
         ? { status: "error", error: refusedTitle(invocation) }
-        : { status: "ok", effects, ...warned, outcomeUnknown: refusedAlbum(invocation) };
+        : { status: "ok", effects, outcomeUnknown: refusedAlbum(invocation) };
     }
     if (profile.pendingAddOptions && created !== undefined) {
       invocation.titleWrite?.confirmAdd(

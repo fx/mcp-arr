@@ -56,8 +56,8 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Add operations MUST detect existing library records and MUST NOT create duplicates silently.
 - Search-on-add MUST be an explicit input rather than an implicit default.
 - An add the application answers with a 409 MUST be reported as `conflict`, because the application's database refused the record.
-  - For a series, movie, or artist, that proves the request added nothing: the error MUST say so and MUST say to check whether the title is already in the library, and the receipt MUST settle as `failed`.
-  - For a Lidarr album, it proves only that the request did not add the album: its artist may have been added first, and an import-list exclusion of either removed. The error MUST say so and MUST say to check the library before retrying, and the receipt MUST settle as `outcome_unknown`, also where the artist was already in the library.
+  - For a series, movie, or artist, that proves the request added nothing: the error MUST say so and MUST say to check whether the title is already in the library, and the receipt MUST settle as `failed`. Metadata the application stores or refreshes for a title before it refuses the add is its own cache, not an effect of the request.
+  - For a Lidarr album, it proves only that the request did not add the album: its artist may have been added first, and an import-list exclusion of either removed. The error MUST say so, MUST say to check the library before retrying, and MUST say to refresh the artist first where the library holds only the artist, because an artist added just before the conflict is not refreshed by that add and takes no album add until its next refresh; the receipt MUST settle as `outcome_unknown`, also where the artist was already in the library.
   - Every other failure of an add MUST keep its own error code, and MUST leave the outcome unknown unless that code proves the request had no effect.
 
 #### Scenario: Add one album of a new artist

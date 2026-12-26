@@ -69,6 +69,10 @@ function requestedResolution(request: AddRequest): Resolution | undefined {
 const unmonitoredParentWarning =
   "its artist is not monitored, so no search for it runs until the artist is, and it has to be searched for again then";
 
+/** Warned when an album create was refused as a conflict, yet the library holds the album now. */
+const refusedAlbumWarning =
+  "this call may have added the album's artist or removed an import-list exclusion";
+
 /** Warned when a record was monitored but the search for it could not be started. */
 const searchNotStartedWarning = "it is now monitored, but the search for it could not be started";
 
@@ -600,7 +604,7 @@ function createFailure(kind: TitleKind, error: unknown): MediaError {
       ? {
           message: `${refused}; this call did not add the album, but it may have added its artist or removed an import-list exclusion`,
           remediation:
-            "Find the album and its artist again to check whether they are in the library, then retry only if the album is not.",
+            "Find the album and its artist again, and retry only if the album is not in the library. If the retry is refused as well, ask this server's operator to refresh the artist.",
         }
       : {
           message: `${refused}, and this call added nothing`,
@@ -1047,7 +1051,8 @@ async function createChild(
  * What became of a create of a record below a title that the instance did not
  * confirm, decided as {@link settleUnconfirmed} decides a title's: by whether
  * the library holds the record now. A conflict proves that this call did not
- * create the record, though not that it left the title alone.
+ * create the record, though not that it left the title alone, which the result
+ * warns of.
  */
 async function settleChild(
   adapter: ApplicationAdapter,
@@ -1061,9 +1066,16 @@ async function settleChild(
   if (!held) {
     return failed(failure ?? mediaError(request.kind, "unexpected_response"));
   }
-  const outcome =
-    failure !== undefined && toolErrorProvesNoEffect(failure.code) ? "already_in_library" : "added";
-  return succeeded(request, candidate, outcome, undefined, outcome === "added" ? warnings : []);
+  if (failure === undefined || !toolErrorProvesNoEffect(failure.code)) {
+    return succeeded(request, candidate, "added", undefined, warnings);
+  }
+  return succeeded(
+    request,
+    candidate,
+    "already_in_library",
+    undefined,
+    failure.code === "conflict" ? [refusedAlbumWarning] : [],
+  );
 }
 
 /**

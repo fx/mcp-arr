@@ -1854,9 +1854,12 @@ describe("a Lidarr record change the instance refuses", () => {
         message:
           "lidarr: the application reported a conflict; this request did not add the album, but it may have added its artist or removed an import-list exclusion",
         remediation:
-          "Check the library for the album and its artist before retrying. If the album is missing, look it up again and add it from the new result; repeating this exact call sends nothing.",
+          "Check the library for the album and its artist before retrying. If only the artist is there, refresh it in Lidarr first. If the album is missing, look it up again and add it from the new result; repeating this exact call sends nothing.",
       });
       expect(JSON.stringify(refused)).not.toMatch(/constraint|secret-token/u);
+      // Nothing was added under the artist, so nothing says that it was.
+      expect(outcome(refused).warnings).toEqual([]);
+      expect(summaries(refused)).not.toEqual([]);
       expect(refused.mutation?.receipt?.state).toBe("outcome_unknown");
 
       const repeated = await change(args);
