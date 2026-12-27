@@ -897,6 +897,10 @@ function refuseMultiApplicationMutation(targets: readonly ApplicationId[]): Tool
   });
 }
 
+/** For a caller that holds only the plan, whose recorded reference no longer resolves. */
+const plannedReferenceRemediation =
+  "Repeat the query that produced the reference, then make a new plan with the fresh one and apply it. If this plan was applied before, go by the result of that call instead.";
+
 /**
  * The single path every domain tool takes to reach an adapter.
  *
@@ -929,7 +933,12 @@ export async function dispatchOperation(
     // handler that would resolve it against nothing.
     const replayed = checkReferences(context.state.references, request.tool, planned.input);
     if (!replayed.ok) {
-      return errorResult(replayed.error);
+      // No query returns a job reference, so a cancellation keeps its own hint.
+      return errorResult(
+        replayed.error.code === "stale_reference" && request.tool !== "arr_job_cancel"
+          ? { ...replayed.error, remediation: plannedReferenceRemediation }
+          : replayed.error,
+      );
     }
   }
 

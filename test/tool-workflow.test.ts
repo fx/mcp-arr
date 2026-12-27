@@ -431,9 +431,33 @@ describe("plan and apply", () => {
       }),
     );
 
-    expect(codes(result)).toEqual(["stale_reference"]);
+    expect(result.errors).toMatchObject([
+      {
+        code: "stale_reference",
+        recoverable: true,
+        remediation:
+          "Repeat the query that produced the reference, then make a new plan with the fresh one and apply it. If this plan was applied before, go by the result of that call instead.",
+      },
+    ]);
     expect(handled).toEqual([]);
     expect(onlyProbes(harness.requested)).toBe(true);
+
+    const fresh = harness.mediaReference();
+    const renewed = mutationOf(await plan(fresh)).plan ?? "";
+    const applied = await dispatchOperation(
+      harness.context,
+      requestFor({
+        tool: "arr_library_change",
+        mode: "apply",
+        planReference: renewed,
+        input: { mode: "apply", plan: renewed },
+      }),
+    );
+    expect(mutationOf(applied).receipt?.state).toBe("succeeded");
+    expect(handled.map(({ mode, input }) => [mode, input])).toEqual([
+      ["plan", expect.objectContaining({ items: [fresh] })],
+      ["apply", expect.objectContaining({ items: [fresh] })],
+    ]);
   });
 
   it("rejects an expired plan reference without reinterpreting it", async () => {
