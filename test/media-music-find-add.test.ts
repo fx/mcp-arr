@@ -364,7 +364,13 @@ describe("adding an album", () => {
       ]);
       const before = lidarr.requests.length;
       const refused = await add("album", otherNewAlbum);
-      expect(codes(refused), status).toEqual(["conflict"]);
+      expect(refused.errors, status).toMatchObject([
+        {
+          code: "conflict",
+          recoverable: true,
+          remediation: "An earlier change is still running. Wait for it to finish, then retry.",
+        },
+      ]);
       expect(writesSince(before), status).toEqual([]);
     }
 
@@ -1467,6 +1473,51 @@ describe("a lost music create the library does not confirm", () => {
     expect(codes(result)).toEqual(["unavailable_application"]);
     expect(writesSince(0).map(({ route }) => route)).toEqual(["artist"]);
     expect(lidarr.requests.at(-1)?.route).toBe("artist/lookup");
+  });
+});
+
+describe("a failing metadata service", () => {
+  const later = {
+    code: "metadata_unavailable",
+    recoverable: true,
+    remediation:
+      "Retry later; if it persists, ask this server's operator to check the source of albums.",
+  };
+  const outage = () =>
+    lidarr.fail({
+      method: "GET",
+      route: "album/lookup",
+      status: 503,
+      body: { message: "LidarrAPI down" },
+      times: 1,
+    });
+  const find = (text: string) => findTitles(context, { kind: "album", text });
+
+  it("offers the id after a search by name, which works while names still fail", async () => {
+    const name = "Example Album";
+    lidarr.onRequest(({ route, query }) => {
+      if (route === "album/lookup" && query.term === name) outage();
+    });
+    const byName = {
+      ...later,
+      remediation: "Retry later, or use media_find with the MusicBrainz id as text.",
+    };
+    expect((await find(name)).errors).toMatchObject([byName]);
+    expect(await find(heldAlbum)).toMatchObject({ titles: [{ id: heldAlbum }], errors: [] });
+    expect((await find(name)).errors).toMatchObject([byName]);
+    lidarr.onRequest(undefined);
+    const found = await find(name);
+    expect(found.errors).toEqual([]);
+    expect(found.titles).not.toEqual([]);
+  });
+
+  it("does not offer the id where the id was looked up", async () => {
+    outage();
+    expect((await find(newAlbum)).errors).toMatchObject([later]);
+    expect(await find(newAlbum)).toMatchObject({ titles: [{ id: newAlbum }], errors: [] });
+    outage();
+    expect((await add("album", newAlbum)).errors).toMatchObject([later]);
+    expect((await add("album", newAlbum)).outcome).toBe("added");
   });
 });
 
