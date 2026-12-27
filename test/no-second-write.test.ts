@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { importable, type Upstream, upstream } from "./support/held-writes.js";
+import { describe, expect, it, vi } from "vitest";
+import type { ToolResult } from "../src/tools/results.js";
+import {
+  type Fate,
+  importable,
+  queued,
+  series,
+  type Upstream,
+  upstream,
+} from "./support/held-writes.js";
+import { jsonResponse } from "./support/library.js";
 import { onlyOutcome } from "./support/mutation-matrix/activity-cases.js";
 
 /**
@@ -38,6 +47,335 @@ describe("an import whose scan failed before its command", () => {
     const retried = await given.run("arr_import_execute", args);
 
     expect(retried.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toEqual(["POST command"]);
+  });
+});
+
+describe("a call that overlaps the same call still being sent", () => {
+  async function overlapping(fate: Fate) {
+    const given = await upstream();
+    const args = {
+      target: "sonarr_series",
+      mode: "apply",
+      series: (await series(given)).reference,
+    };
+    let arrive = () => {};
+    let release = () => {};
+    const arrived = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    given.wire.answer = (route, method) =>
+      route === "command" && method === "POST"
+        ? (async () => {
+            arrive();
+            await released;
+            if (fate === "vanished") {
+              throw new Error("connection reset");
+            }
+            return jsonResponse({ id: 77, name: "SeriesSearch", status: "queued" }, 201);
+          })()
+        : undefined;
+    const running = given.run("arr_search_start", args);
+    await arrived;
+    const overlapped = await given.run("arr_search_start", args);
+    release();
+    return { given, args, first: await running, overlapped };
+  }
+
+  it.each([
+    ["answered", "succeeded"],
+    ["vanished", "outcome_unknown"],
+  ] as const)(
+    "says the outcome is not known yet, and learns it later where it is %s",
+    async (fate, state) => {
+      const { given, args, first: sent, overlapped } = await overlapping(fate);
+
+      expect(overlapped.status).toBe("error");
+      expect(overlapped.mutation?.receipt).toEqual({
+        reference: sent.mutation?.receipt?.reference,
+        state: "applying",
+      });
+      expect(onlyOutcome(overlapped)).toMatchObject({
+        warnings: [
+          "this exact mutation is still being sent by another call, so its outcome is not known yet; nothing was sent again",
+        ],
+        error: {
+          code: "conflict",
+          recoverable: true,
+          remediation:
+            "Wait for the other call to finish, then repeat this call: it reports what is known of the other, or sends the change if that is known to have had no effect.",
+        },
+      });
+
+      const repeated = await given.run("arr_search_start", args);
+      expect(sent.mutation?.receipt?.state).toBe(state);
+      expect(repeated.mutation?.receipt).toEqual(sent.mutation?.receipt);
+      expect(given.wire.writes).toEqual(["POST command"]);
+    },
+  );
+});
+
+describe("a queue item an earlier call sent, named again beside another", () => {
+  const ignoring = async (given: Upstream, ...ids: string[]) => ({
+    intent: "ignore_tracking",
+    mode: "apply",
+    items: await Promise.all(ids.map(async (id) => (await queued(given, id)).reference)),
+  });
+  const inFlight =
+    "Once that other call has finished, resolve this item alone: that reports what is known of the other call, or sends the item if that call is known to have had no effect.";
+  const itemsOf = (result: ToolResult<unknown>) => onlyOutcome(result).items ?? [];
+
+  it("reports no outcome while that call is still sending it", async () => {
+    const given = await upstream();
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const alone = await ignoring(given, "502");
+    const both = { ...alone, items: [...alone.items, ...(await ignoring(given, "501")).items] };
+    const arrived = new Promise<void>((resolve) => {
+      given.wire.waits = (route, method) => {
+        if (method !== "DELETE" || route !== "queue/502") {
+          return undefined;
+        }
+        resolve();
+        return released;
+      };
+    });
+    const running = given.run("arr_queue_resolve", alone);
+    await arrived;
+
+    const overlapped = await given.run("arr_queue_resolve", both);
+
+    expect(overlapped.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(onlyOutcome(overlapped).error?.remediation).toBe(
+      `${inFlight} Repeating this call sends nothing.`,
+    );
+    expect(itemsOf(overlapped)).toMatchObject([
+      {
+        status: "error",
+        warnings: [
+          "this item was still being sent by another call when this call ran, so its outcome was not known yet; nothing was sent again",
+        ],
+        error: {
+          code: "conflict",
+          message:
+            "sonarr: another apply of this exact queue item was still being sent when this call ran; nothing was sent for it",
+          remediation: inFlight,
+        },
+      },
+      { status: "ok" },
+    ]);
+    release();
+    expect((await running).mutation?.receipt?.state).toBe("succeeded");
+    const sent = given.wire.writes.length;
+    const replayed = await given.run("arr_queue_resolve", both);
+    // Told from the receipt after that call has ended, so in the past tense.
+    expect(itemsOf(replayed)).toEqual(itemsOf(overlapped));
+    expect(JSON.stringify(itemsOf(replayed))).not.toMatch(/\bis still\b|\bWait for\b/u);
+    const read = await given.run("arr_queue_resolve", alone);
+    expect(read.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toHaveLength(sent);
+  });
+
+  it("settles failed where every item is still being sent, so a repeat reads them again", async () => {
+    const given = await upstream();
+    const applied = await ignoring(given, "502");
+    const refused = await ignoring(given, "501");
+    const both = { ...applied, items: [...applied.items, ...refused.items] };
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refusing = true;
+    given.wire.waits = (_route, method) => (method === "DELETE" ? released : undefined);
+    given.wire.answer = (route, method) =>
+      refusing && method === "DELETE" && route === "queue/501"
+        ? Promise.resolve(jsonResponse({ message: "refused" }, 400))
+        : undefined;
+    const running = [applied, refused].map((args) => given.run("arr_queue_resolve", args));
+    await vi.waitFor(() => expect(given.wire.writes).toHaveLength(2));
+
+    const overlapped = await given.run("arr_queue_resolve", both);
+
+    expect(overlapped.mutation?.receipt?.state).toBe("failed");
+    expect(itemsOf(overlapped)).toMatchObject([
+      { status: "error", error: { remediation: inFlight } },
+      { status: "error", error: { remediation: inFlight } },
+    ]);
+    expect(given.wire.writes).toHaveLength(2);
+    release();
+    expect((await Promise.all(running)).map((run) => run.mutation?.receipt?.state)).toEqual([
+      "succeeded",
+      "failed",
+    ]);
+    refusing = false;
+
+    const repeated = await given.run("arr_queue_resolve", both);
+
+    expect(itemsOf(repeated)).toMatchObject([
+      { status: "ok", warnings: [expect.stringContaining("already applied")] },
+      { status: "ok", warnings: [] },
+    ]);
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501", "DELETE queue/501"]);
+  });
+
+  it("settles failed where one item could not be read and the other was refused", async () => {
+    const given = await upstream();
+    const both = await ignoring(given, "502", "501");
+    let reads = 0;
+    given.wire.answer = (route, method) => {
+      if (method === "DELETE") {
+        return Promise.resolve(jsonResponse({ message: "refused" }, 400));
+      }
+      if (!route.startsWith("queue")) {
+        return undefined;
+      }
+      reads += 1;
+      return reads === 1 ? Promise.reject(new Error("connection reset")) : undefined;
+    };
+
+    const failed = await given.run("arr_queue_resolve", both);
+
+    expect(itemsOf(failed).map((item) => item.error?.code)).toEqual([
+      "unavailable_application",
+      "upstream_rejection",
+    ]);
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(failed.mutation?.requestedEffects).toEqual([]);
+    expect(JSON.stringify(failed)).not.toContain("Repeating this call sends nothing");
+    given.wire.answer = undefined;
+    const retried = await given.run("arr_queue_resolve", both);
+    expect(retried.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toHaveLength(3);
+  });
+
+  it("stays unknown where it sent nothing but names an item whose outcome is unknown", async () => {
+    const given = await upstream();
+    const alone = await ignoring(given, "502");
+    given.wire.fate = "vanished";
+    await given.run("arr_queue_resolve", alone);
+    given.wire.fate = "answered";
+
+    // The other item is a pending release, which this intent refuses.
+    const both = { ...alone, items: [...alone.items, ...(await ignoring(given, "503")).items] };
+    const repeated = await given.run("arr_queue_resolve", both);
+
+    expect(itemsOf(repeated).map((item) => item.status)).toEqual(["error", "error"]);
+    expect(repeated.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(given.wire.writes).toHaveLength(1);
+  });
+
+  it("reports the current state of an item that was only routed to an import before", async () => {
+    const given = await upstream();
+    const items = [(await queued(given, "502")).reference, (await queued(given, "501")).reference];
+    const routing = { intent: "route_to_manual_import", mode: "apply" };
+    const routed = await given.run("arr_queue_resolve", { ...routing, items: items.slice(0, 1) });
+    expect(itemsOf(routed)).toMatchObject([{ status: "ok" }]);
+    const ignored = { ...(await ignoring(given, "502")), items: items.slice(0, 1) };
+    await given.run("arr_queue_resolve", ignored);
+
+    const result = await given.run("arr_queue_resolve", { ...routing, items });
+
+    expect(itemsOf(result)[0]).toMatchObject({
+      status: "error",
+      warnings: [],
+      error: { code: "stale_reference" },
+    });
+  });
+
+  it("repeats that its outcome is not known once its answer was lost", async () => {
+    const given = await upstream();
+    const alone = await ignoring(given, "502");
+    const both = { ...alone, items: [...alone.items, ...(await ignoring(given, "501")).items] };
+    given.wire.fate = "vanished";
+    await given.run("arr_queue_resolve", alone);
+    given.wire.fate = "answered";
+
+    const repeated = await given.run("arr_queue_resolve", both);
+
+    expect(itemsOf(repeated)).toMatchObject([
+      {
+        status: "error",
+        warnings: [
+          expect.stringContaining("could not establish what it did"),
+          "the outcome of this exact item is not known; its existing receipt is repeated and nothing was sent again",
+        ],
+      },
+      { status: "ok" },
+    ]);
+    expect(given.wire.writes).toHaveLength(2);
+  });
+});
+
+describe("a call whose twin applies while it is still being validated", () => {
+  it.each(["direct", "planned"])("is answered from the receipt where it is %s", async (how) => {
+    const given = await upstream();
+    const direct = {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [(await queued(given, "502")).reference],
+    };
+    const planned = await given.run("arr_queue_resolve", { ...direct, mode: "plan" });
+    const args = how === "direct" ? direct : { mode: "apply", plan: planned.mutation?.plan };
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    given.wire.waits = (route) => {
+      if (held || !route.startsWith("queue")) {
+        return undefined;
+      }
+      held = true;
+      return released;
+    };
+    const validating = given.run("arr_queue_resolve", args);
+    await vi.waitFor(() => expect(held).toBe(true));
+
+    const applied = await given.run("arr_queue_resolve", args);
+    release();
+    const late = await validating;
+
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    expect(late.status).toBe("ok");
+    expect(late.mutation?.receipt).toEqual(applied.mutation?.receipt);
+    expect(given.wire.writes).toHaveLength(1);
+  });
+
+  it("is answered from the receipt where its own validation is refused", async () => {
+    const given = await upstream();
+    const args = await importing(given);
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    given.wire.waits = (route) => {
+      if (held || route !== "manualimport") {
+        return undefined;
+      }
+      held = true;
+      return released;
+    };
+    // An imported file is no longer in the folder that is scanned.
+    given.wire.answer = (route, method) =>
+      route === "manualimport" && method === "GET" && given.wire.writes.length > 0
+        ? Promise.resolve(jsonResponse([]))
+        : undefined;
+    const validating = given.run("arr_import_execute", args);
+    await vi.waitFor(() => expect(held).toBe(true));
+
+    const applied = await given.run("arr_import_execute", args);
+    release();
+    const late = await validating;
+
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    expect(late.mutation?.receipt).toEqual(applied.mutation?.receipt);
     expect(given.wire.writes).toEqual(["POST command"]);
   });
 });
