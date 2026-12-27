@@ -334,7 +334,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - It MUST NOT search for media the library already has or choose or download a specific release itself.
 - When nothing in scope is missing, it MUST start no search.
 - A title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
-- When the search was sent and its failure does not prove that it did not start, the error MUST NOT be recoverable, and its remediation MUST say that the search may have started, not to search again, and to ask the operator to check what became of it. It MAY name `media_status` for what the title is downloading, which does not show whether a search started or is running.
+- When the search was sent and its failure does not prove that it did not start, the error MUST NOT be recoverable, and its remediation MUST say that the search may have started, not to search again, and to ask the operator to check what became of it.
 - The result MUST carry only the title, the scope, and how many units were searched for. [Status](#status) shows what the title is downloading.
 
 #### Scenario: Search one season again
