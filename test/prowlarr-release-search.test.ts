@@ -186,7 +186,7 @@ describe("prowlarr aggregate search", () => {
     expect(outcomes.map((entry) => entry.state)).toEqual(["succeeded", "failed", "blocked"]);
     expect(ok.data.completeness).toMatchObject({ complete: false, queried: 3, succeeded: 1 });
     // The failure reason names the route and status, never a response body.
-    expect(outcomes[1]?.reason).toContain("unexpected response");
+    expect(outcomes[1]?.reason).toContain("answered as unavailable (status 502)");
     expect(outcomes[1]?.reason).not.toContain("indexer unavailable");
   });
 

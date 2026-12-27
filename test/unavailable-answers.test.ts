@@ -1,0 +1,164 @@
+import { describe, expect, it } from "vitest";
+import type { MediaToolName } from "../src/tools/names.js";
+import { type Args, library, upstream } from "./support/held-writes.js";
+import { jsonResponse } from "./support/library.js";
+import { callMediaTool, createMediaContext, createMediaInstances } from "./support/media.js";
+import { createActivityInstances } from "./support/media-activity.js";
+import { onlyOutcome } from "./support/mutation-matrix/activity-cases.js";
+
+/**
+ * What a caller is told where 502, 503 or 504 answered a request. A read can be
+ * repeated once the application is back; whether a write took effect is unknown.
+ */
+
+const statuses = [502, 503, 504] as const;
+
+interface MediaAnswer {
+  readonly errors: readonly unknown[];
+}
+
+const unavailable = (plural: string) => ({
+  code: "unavailable_application",
+  message: `the source of ${plural} is unavailable`,
+  recoverable: true,
+  remediation: `Retry later; if it persists, ask this server's operator to check the source of ${plural}.`,
+});
+const unusable = (plural: string) => ({
+  code: "unexpected_response",
+  message: `the source of ${plural} answered in a way this server cannot use`,
+  recoverable: false,
+});
+
+describe("a read answered as unavailable", () => {
+  it.each(
+    statuses.flatMap((status) => [["series", status] as const, ["system/status", status] as const]),
+  )("can be repeated by an arr tool once it clears (%s, %d)", async (failing, status) => {
+    const given = await upstream();
+    const args = { view: "series", applications: ["sonarr"] };
+    given.wire.answer = (route) =>
+      route === failing ? Promise.resolve(jsonResponse({ message: "example" }, status)) : undefined;
+
+    const failed = onlyOutcome(await given.run("arr_library_query", args));
+
+    expect(failed.error).toEqual({
+      code: "unavailable_application",
+      message: `sonarr: the request to ${failing} was answered as unavailable (status ${status})`,
+      application: "sonarr",
+      recoverable: true,
+      remediation:
+        "Confirm the instance is running and reachable, then retry; other applications are unaffected.",
+    });
+
+    given.wire.answer = undefined;
+    expect(await library(given, { view: "series" })).not.toEqual([]);
+  });
+
+  it.each(
+    statuses.flatMap((status) => [["movie", status] as const, ["system/status", status] as const]),
+  )("can be repeated by a media tool once it clears (%s, %d)", async (failing, status) => {
+    const instances = await createActivityInstances();
+    let served = 0;
+    let down = true;
+    instances.intercept(({ application, route }) => {
+      if (!down || application !== "radarr" || route !== failing) return undefined;
+      served += 1;
+      return jsonResponse({ message: "example" }, status);
+    });
+    const read = () =>
+      callMediaTool("media_status", createMediaContext(instances), { kind: "movie", id: 200_001 });
+
+    expect((await read()).content.errors).toEqual([unavailable("movies")]);
+    expect(served).toBe(1);
+
+    down = false;
+    expect((await read()).content).toMatchObject({ in_library: true, errors: [] });
+  });
+
+  it.each([500, 501])("is told from an answer of %d", async (status) => {
+    const given = await upstream();
+    given.wire.answer = (route) =>
+      route === "series" ? Promise.resolve(jsonResponse({}, status)) : undefined;
+
+    const failed = onlyOutcome(
+      await given.run("arr_library_query", { view: "series", applications: ["sonarr"] }),
+    );
+
+    expect(failed.error).toMatchObject({ code: "unexpected_response", recoverable: false });
+  });
+});
+
+describe("a media write answered as unavailable", () => {
+  it.each(statuses)("leaves an add to the operator (%d)", async (status) => {
+    const instances = await createMediaInstances();
+    instances.failRoute("radarr", "movie", status, "POST");
+    const defaults = {
+      movie: { qualityProfile: "Example Bluray" },
+      series: {},
+      artist: {},
+      album: {},
+    };
+
+    const { content } = await callMediaTool<MediaAnswer>(
+      "media_add",
+      createMediaContext(instances, defaults),
+      { kind: "movie", id: 200_004 },
+    );
+
+    expect(content.errors).toEqual([
+      {
+        ...unusable("movies"),
+        remediation: "Ask this server's operator to check the version of the source of movies.",
+      },
+    ]);
+    expect(instances.writes()).toHaveLength(1);
+  });
+
+  const removal =
+    "What this removal did is unknown. Do not repeat it: ask this server's operator to check what it did.";
+  const search =
+    "The search may have started, so do not search again. Ask this server's operator to check what became of it.";
+  const fix =
+    "The outcome of a fix is unknown. Do not call media_fix for this title again until this server's operator has checked what became of it.";
+  const writes: readonly (readonly [MediaToolName, string, Args, string])[] = [
+    ["media_remove", "DELETE series/12", {}, removal],
+    ["media_search_again", "POST command", { season: 2, episode: 1 }, search],
+    ["media_fix", "DELETE queue/502", {}, fix],
+    ["media_fix", "POST command", {}, fix],
+  ];
+
+  it.each(writes.flatMap((write) => statuses.map((status) => [...write, status] as const)))(
+    "leaves %s to the operator (%s, %o, %s, %d)",
+    async (tool, sent, args, remediation, status) => {
+      const instances = await createActivityInstances();
+      const sonarr = instances.state("sonarr");
+      const blocked = sonarr.queue.find(({ id }) => id === 502);
+      sonarr.queue =
+        sent === "DELETE queue/502"
+          ? [{ ...blocked, status: "failed", trackedDownloadState: "failed" }]
+          : [{ ...blocked }];
+      sonarr.manualimport = [
+        {
+          ...sonarr.manualimport[0],
+          path: "/media/example/downloads/complete/example-series/Example Series - S02E01.mkv",
+          relativePath: "Example Series - S02E01.mkv",
+          seasonNumber: 2,
+          episodes: [{ id: 1003, seasonNumber: 2, episodeNumber: 1 }],
+          rejections: [],
+        },
+      ];
+      const route = ({ method, route }: { method: string; route: string }) => `${method} ${route}`;
+      instances.intercept((request) =>
+        route(request) === sent ? jsonResponse({ message: "example" }, status) : undefined,
+      );
+
+      const { content } = await callMediaTool<MediaAnswer>(tool, createMediaContext(instances), {
+        kind: "series",
+        id: 100_001,
+        ...args,
+      });
+
+      expect(content.errors).toEqual([{ ...unusable("TV series"), remediation }]);
+      expect(instances.mutations().map(route)).toEqual([sent]);
+    },
+  );
+});

@@ -178,7 +178,7 @@ describe("media_find", () => {
         kind: "series",
         error: {
           code: "unavailable_application",
-          message: "the source of TV series could not be reached",
+          message: "the source of TV series is unavailable",
           recoverable: true,
           remediation:
             "Retry later; if it persists, ask this server's operator to check the source of TV series.",

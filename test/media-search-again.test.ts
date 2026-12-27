@@ -244,12 +244,7 @@ describe("media_search_again", () => {
 
   it.each<[UpstreamErrorKind, number | undefined, string, string]>([
     ["timeout", undefined, "timeout", "the source of movies did not answer in time"],
-    [
-      "unavailable",
-      undefined,
-      "unavailable_application",
-      "the source of movies could not be reached",
-    ],
+    ["unavailable", undefined, "unavailable_application", "the source of movies is unavailable"],
     [
       "unexpected-response",
       500,

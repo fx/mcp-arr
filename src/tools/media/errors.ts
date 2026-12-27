@@ -58,7 +58,7 @@ const messages: Readonly<Record<ToolErrorCode, (noun: string) => string>> = {
   invalid_input: () => "the arguments were not accepted",
   unconfigured_application: (noun) => `${noun} are not available on this server`,
   unsupported_capability: (noun) => `the source of ${noun} runs a version this server cannot use`,
-  unavailable_application: (noun) => `the source of ${noun} could not be reached`,
+  unavailable_application: (noun) => `the source of ${noun} is unavailable`,
   upstream_authentication: (noun) => `the source of ${noun} refused this server's credentials`,
   upstream_rejection: (noun) => `the source of ${noun} refused the request`,
   rate_limit: (noun) => `the source of ${noun} is limiting requests`,

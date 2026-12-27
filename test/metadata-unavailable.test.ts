@@ -86,35 +86,36 @@ describe("a failing Lidarr metadata service", () => {
     );
   });
 
-  it("keeps the code every 503 has today when the body does not name the service", async () => {
+  it("reports any other 503 as an unavailable application, and another status by its own code", async () => {
     const answers: readonly (() => Response)[] = [
       () => new Response(null, { status: 503 }),
       () => new Response("<html>Service Unavailable</html>", { status: 503 }),
       () => jsonResponse({ message: "Database is locked", description: trace }, 503),
       () => jsonResponse({ description: "LidarrAPI" }, 503),
       () => jsonResponse(["LidarrAPI"], 503),
-      // The same body behind another status is not this answer either.
-      () => jsonResponse({ message: qualifying[0], description: trace }, 500),
     ];
     for (const [index, answer] of answers.entries()) {
       const thrown = await failureFrom("lidarr", answer);
       expect(isUpstreamError(thrown) ? thrown.kind : undefined, `answer ${index}`).toBe(
-        "unexpected-response",
+        "unavailable",
       );
-      expect(toolErrorForThrown(thrown).code, `answer ${index}`).toBe("unexpected_response");
+      expect(toolErrorForThrown(thrown).code, `answer ${index}`).toBe("unavailable_application");
     }
+    // The same body behind another status is not this answer either.
+    const other = await failureFrom("lidarr", () =>
+      jsonResponse({ message: qualifying[0], description: trace }, 500),
+    );
+    expect(toolErrorForThrown(other).code).toBe("unexpected_response");
   });
 
-  it("is read only for Lidarr: the same answer from Sonarr or Radarr is reported as today", async () => {
+  it("is read only for Lidarr: the same answer from Sonarr or Radarr is reported as unavailable", async () => {
     for (const application of ["sonarr", "radarr"] as const) {
       const thrown = await failureFrom(application, () => lidarrError(qualifying[0]));
-      expect(isUpstreamError(thrown) ? thrown.kind : undefined, application).toBe(
-        "unexpected-response",
-      );
+      expect(isUpstreamError(thrown) ? thrown.kind : undefined, application).toBe("unavailable");
       const error = toolErrorForThrown(thrown);
-      expect(error.code, application).toBe("unexpected_response");
+      expect(error.code, application).toBe("unavailable_application");
       expect(error.message, application).toBe(
-        `${application}: the request to artist/lookup returned an unexpected response (status 503)`,
+        `${application}: the request to artist/lookup was answered as unavailable (status 503)`,
       );
     }
   });

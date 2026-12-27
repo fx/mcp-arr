@@ -1282,6 +1282,26 @@ describe("album removal", () => {
     expect(failed.errors).toMatchObject([{ code: "unexpected_response" }]);
   });
 
+  it("removes nothing twice once an unavailable application answers again after the change", async () => {
+    lidarr.onRequest(({ route }) => {
+      if (route === "album/monitor")
+        lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 1 });
+    });
+    expect((await removeAlbum(false)).errors).toEqual([
+      {
+        code: "unavailable_application",
+        message: "the source of albums is unavailable",
+        recoverable: true,
+        remediation:
+          "Retry later; if it persists, ask this server's operator to check the source of albums.",
+      },
+    ]);
+
+    expect((await removeAlbum(false)).outcome).toBe("not_in_library");
+    expect(monitored()).toBe(false);
+    expect(writes().map(({ route }) => route)).toEqual(["album/monitor"]);
+  });
+
   it.each([true, false])(
     "retries once the reading after an answered monitoring change works again (files deleted: %s)",
     async (deleteFiles) => {

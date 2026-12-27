@@ -89,7 +89,9 @@ function formatMessage(kind: UpstreamErrorKind, details: UpstreamErrorDetails): 
           : describeUpstreamPathProblem(details.pathProblem)
       }`;
     case "unavailable":
-      return `${subject} could not reach the instance`;
+      return details.status === undefined
+        ? `${subject} could not reach the instance`
+        : `${subject} was answered as unavailable${describeStatus(details.status)}`;
     case "timeout":
       return details.timeoutMs === undefined
         ? `${subject} timed out`
@@ -151,7 +153,14 @@ export function isUpstreamError(value: unknown): value is UpstreamError {
   return value instanceof UpstreamError;
 }
 
-export function upstreamErrorKindForStatus(status: number): UpstreamErrorKind {
+/**
+ * The kind a failing status is reported as.
+ *
+ * A 502, 503 or 504 says that the application, or something in front of it, is
+ * unavailable for now, so a read can be repeated later. Any other request may
+ * still have been passed on, so its answer is not reported as one to wait out.
+ */
+export function upstreamErrorKindForStatus(status: number, method: string): UpstreamErrorKind {
   switch (status) {
     case 400:
     case 422:
@@ -163,6 +172,10 @@ export function upstreamErrorKindForStatus(status: number): UpstreamErrorKind {
       return "not-found";
     case 429:
       return "rate-limit";
+    case 502:
+    case 503:
+    case 504:
+      return method === "GET" ? "unavailable" : "unexpected-response";
     default:
       return "unexpected-response";
   }
