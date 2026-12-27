@@ -349,11 +349,13 @@ describe("media_status for an album", () => {
     staged.queue.push(
       queueRow(502, { download: "example-download-2" }),
       queueRow(503, { download: "example-download-3", state: "importBlocked" }),
+      queueRow(504, { download: "example-download-4", state: "importFailed" }),
     );
     const reported = await status();
     const fixed = await fixTitle(context(), request);
     expect(fixed.downloads?.map((download) => download.reason)).toEqual([
       fixReasons.alreadyFixing,
+      downloadReasons.fixesUnanswered,
       downloadReasons.fixesUnanswered,
       downloadReasons.fixesUnanswered,
     ]);

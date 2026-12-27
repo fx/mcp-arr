@@ -934,7 +934,7 @@ describe("media_fix for an artist id the library does not hold", () => {
     message: "no artist in the library has that id",
     recoverable: true,
     remediation:
-      "Find the title again and make sure it is the intended one. If it is in the library, retry with the id media_find returned. If it is not, add it with media_add first.",
+      "Find the title again and make sure it is the intended one. If it is in the library, retry with the id media_find returned. If that is the id you used, ask this server's operator to check the title. If it is not in the library, add it with media_add first.",
   };
   const find = () => findTitles(context(), { kind: "artist", text: "Example Artist" });
   const artistReads = () => instance.requests.filter(({ route }) => route === "artist").length;
@@ -949,6 +949,25 @@ describe("media_fix for an artist id the library does not hold", () => {
     expect(found).toMatchObject({ id: artistMbid, in_library: true });
     const retry = await fixTitle(context(), { kind: "artist", id: String(found?.id) });
     expect(outcomes(retry)).toEqual([{ action: "replaced" }]);
+  });
+
+  it("names the operator for a lookup that still returns the id that was used", async () => {
+    // The lookup keeps the old id, which the library resolves to the merged artist.
+    const row = { ...candidate(artistId), foreignArtistId: previous };
+    instance.answerRead("artist/lookup", () => [row]);
+    instance.answerRead("artist", (query) =>
+      instance.artists().filter(({ id }) => query.get("mbId") !== previous || id === artistId),
+    );
+    const first = await fixTitle(context(), { kind: "artist", id: previous });
+    expect(first.errors).toEqual([refused]);
+
+    const [found] = (await find()).titles;
+    expect(found).toMatchObject({ id: previous, in_library: true });
+    const before = artistReads();
+    const retry = await fixTitle(context(), { kind: "artist", id: String(found?.id) });
+    expect(retry.errors).toEqual([refused]);
+    expect(artistReads()).toBeGreaterThan(before);
+    expect(writes()).toEqual([]);
   });
 
   it("leads to media_add for one that is not in the library", async () => {

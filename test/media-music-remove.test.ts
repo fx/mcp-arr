@@ -153,7 +153,7 @@ describe("artist removal", () => {
         message: "that artist may be in the library under another id",
         recoverable: true,
         remediation:
-          "Find the title again, make sure it is the intended one, and retry with the id media_find returned.",
+          "Find the title again, make sure it is the intended one, and retry with the id media_find returned. If that is the id you used, ask this server's operator to check the title.",
       },
     ]);
     expect(result.outcome).toBeUndefined();
@@ -168,6 +168,34 @@ describe("artist removal", () => {
     const [found] = (await findTitles(context, { kind: "artist", text: "Example Artist" })).titles;
     expect(found).toMatchObject({ id: artist, in_library: true });
     expect((await removeArtist(context, String(found?.id), true)).outcome).toBe("removed");
+  });
+
+  it("names the operator for a lookup that still returns a merged artist's old id", async () => {
+    const previous = "abcdefff-0000-4000-8000-000000000083";
+    const current = lidarr.artists().filter((row) => row.id === 17);
+    lidarr.answerRead("artist", (query) =>
+      query.get("mbId") === previous ? current : lidarr.artists(),
+    );
+    lidarr.answerRead("artist/lookup", () =>
+      current.map(({ id: _, ...row }) => ({ ...row, foreignArtistId: previous })),
+    );
+    const refused = {
+      code: "conflict",
+      message: "that artist may be in the library under another id",
+      recoverable: true,
+      remediation:
+        "Find the title again, make sure it is the intended one, and retry with the id media_find returned. If that is the id you used, ask this server's operator to check the title.",
+    };
+    expect((await removeArtist(context, previous, true)).errors).toEqual([refused]);
+
+    const [found] = (await findTitles(context, { kind: "artist", text: "Example Artist" })).titles;
+    expect(found).toMatchObject({ id: previous, in_library: true });
+    const before = lidarr.requests.length;
+    expect((await removeArtist(context, String(found?.id), true)).errors).toEqual([refused]);
+    expect(
+      lidarr.requests.slice(before).filter(({ query }) => query.mbId === previous),
+    ).toHaveLength(1);
+    expect(writes()).toEqual([]);
   });
 
   it("waits for an import still filing under the artist", async () => {

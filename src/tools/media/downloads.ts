@@ -618,8 +618,8 @@ export interface ImportGuard {
   readonly target?: DownloadTarget;
   readonly others: readonly Download[];
   readonly onFileCheck?: (exclusive: readonly string[], shared: readonly string[]) => void;
-  /** Where status consults the claim a fix would take before judging a stuck download. */
-  readonly claimRefusal?: ClaimRefusal | undefined;
+  /** Why the claim a fix would take is refused, where status consults it for a stuck download. */
+  readonly claimRefusal?: string | undefined;
   /** Only a read-only judgement may reuse a whole queue from this call. */
   readonly snapshot?: QueueSnapshotRead | undefined;
   /**
@@ -1018,7 +1018,7 @@ export async function judgeDownload(
   const manual = multiEntryReason(download, classified);
   if (manual !== undefined) return { state: "stuck", remedy: "none", reason: manual };
   if (classified.state === "stuck" && guard.claimRefusal !== undefined) {
-    return { state: "stuck", remedy: "none", reason: claimReasons[guard.claimRefusal] };
+    return { state: "stuck", remedy: "none", reason: guard.claimRefusal };
   }
   if (classified.state !== "stuck" || classified.remedy === "none") {
     return classified;

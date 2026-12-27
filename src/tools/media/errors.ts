@@ -306,23 +306,24 @@ export function notInLibraryError(kind: TitleKind): MediaError {
  * An id no artist in the library has. The library may hold that artist under
  * another id its own was merged into, so it is found again before it is added.
  * Several artists can share a name, so the caller confirms which one was found.
+ * The lookup can also still return the old id, which only the operator can settle.
  */
 export function unknownArtistIdError(kind: TitleKind): MediaError {
   return {
     ...notInLibraryError(kind),
     message: `no ${kindProfiles[kind].singular} in the library has that id`,
     remediation:
-      "Find the title again and make sure it is the intended one. If it is in the library, retry with the id media_find returned. If it is not, add it with media_add first.",
+      "Find the title again and make sure it is the intended one. If it is in the library, retry with the id media_find returned. If that is the id you used, ask this server's operator to check the title. If it is not in the library, add it with media_add first.",
   };
 }
 
-/** A title the library may hold under another id than the one asked for. */
+/** A title the library may hold under another id, which the lookup may not know yet. */
 export function mergedIdError(kind: TitleKind): MediaError {
   return {
     ...mediaError(kind, "conflict"),
     message: `that ${kindProfiles[kind].singular} may be in the library under another id`,
     remediation:
-      "Find the title again, make sure it is the intended one, and retry with the id media_find returned.",
+      "Find the title again, make sure it is the intended one, and retry with the id media_find returned. If that is the id you used, ask this server's operator to check the title.",
   };
 }
 

@@ -313,7 +313,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - While one call in this process is acting on a download, or has started an import for it that has not been seen to finish, no other `media_fix` call MUST act on that download; a call that meets such a download MUST report it `none` with a reason saying it is already being fixed.
 - When no more fixes can start, the reason MUST say to try again later if a slot can free itself, and MUST name the operator if only a restart frees one.
 - A download whose file paths are ambiguous MUST be reported `none` with a reason saying that a person has to import its files.
-- An artist id the library does not hold MUST fail with `conflict` and a remediation to find the title again and make sure it is the intended one, and to add it with `media_add` only if it is not in the library, because the artist may have been merged into another. Any other title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
+- An artist id the library does not hold MUST fail with `conflict` and a remediation to find the title again and make sure it is the intended one, to ask the operator to check it if the lookup returns the id that was used, and to add it with `media_add` only if it is not in the library, because the artist may have been merged into another. Any other title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
 - Calling `media_fix` again, sequentially or concurrently, MUST NOT repeat an action on a download already replaced or whose import was started and has not been seen to finish.
 
 #### Scenario: Replace a failed download
@@ -378,7 +378,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Removing a title that is not in the library, including one another call removed in the meantime, MUST succeed with the outcome `not_in_library` and change nothing.
 - The result MUST carry the title, exactly one outcome, `removed` or `not_in_library`, and whether files were deleted, except that a `removed` result of a call with `delete_files: true`, for a kind whose declaration says its application deletes a title's files only after answering the request that removes it, as Lidarr does for an artist, MUST NOT report files deleted, and MUST instead warn that their deletion was requested and is carried out by the application, unconfirmed. A call without `delete_files: true` reports no files deleted and no such warning, and a `not_in_library` result requests no deletion and claims none.
 - When the answer to an artist removal that deletes files is lost and the artist cannot be confirmed gone, the error MUST NOT be recoverable, and its remediation MUST keep the warning to wait for folder deletion to finish before re-adding the artist or reusing the folder, MUST send the caller to the operator to verify completion and check the library, and MUST NOT advise a repeat.
-- An artist id that was merged into another MUST fail with `conflict` and a remediation to find the title again, make sure it is the intended one, and use the id that returns.
+- An artist id that was merged into another MUST fail with `conflict` and a remediation to find the title again, make sure it is the intended one, and use the id that returns, or ask the operator to check it if that is the id that was used.
 
 #### Scenario: Remove and keep the files
 
