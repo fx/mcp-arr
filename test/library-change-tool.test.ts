@@ -1709,6 +1709,9 @@ describe("arr_library_change delete_media", () => {
       expect.objectContaining({ reference: gone.reference, status: "error", warnings: [] }),
     ]);
     expect(outcomeFor(applied, "sonarr").warnings).toEqual([]);
+    expect(applied.mutation?.requestedEffects.map((effect) => effect.summary)).toEqual([
+      "remove 1 record(s) from the library",
+    ]);
     expect(writes("sonarr")).toEqual([
       expect.objectContaining({ method: "DELETE", route: "series/14" }),
     ]);
@@ -2575,6 +2578,16 @@ describe("arr_library_change writes the instance refuses", () => {
     return { apply: { ...prepared.intent, mode: "apply" }, routes: prepared.routes };
   }
 
+  /** What each intent of {@link pairs} reports as requested for this many things. */
+  const pairEffects: Readonly<Record<string, (count: number) => string>> = {
+    set_monitoring: (count) => `stop monitoring ${count} record(s)`,
+    edit_media: (count) =>
+      `re-point ${count} record(s) at a different root folder without moving files`,
+    update_file_metadata: (count) => `set the recorded release group of ${count} file(s)`,
+  };
+  const requested = (result: ToolResult<unknown>) =>
+    result.mutation?.requestedEffects.map((effect) => effect.summary);
+
   const statuses = (result: ToolResult<unknown>) =>
     outcomeFor(result, "sonarr").items?.map((item) => item.status);
 
@@ -2587,6 +2600,8 @@ describe("arr_library_change writes the instance refuses", () => {
       const refused = await change(apply);
       expect(statuses(refused)).toEqual(["error", "error"]);
       expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+      expect(requested(refused)).toEqual([]);
+      expect(outcomeFor(refused, "sonarr").warnings).toEqual([]);
 
       for (const route of routes) instances.healRoute("sonarr", route);
       expect((await change(apply)).status).toBe("ok");
@@ -2609,6 +2624,7 @@ describe("arr_library_change writes the instance refuses", () => {
       expect(first.status).toBe("partial");
       expect(statuses(first)).toEqual(refused === 0 ? ["error", "ok"] : ["ok", "error"]);
       expect(first.mutation?.receipt).toMatchObject({ state: "succeeded" });
+      expect(requested(first)).toEqual([pairEffects[name]?.(1)]);
 
       instances.healRoute("sonarr", routes[refused] ?? "");
       const repeated = await change(apply);
@@ -2638,6 +2654,8 @@ describe("arr_library_change writes the instance refuses", () => {
       const otherStatus = other === "refused" ? "error" : "ok";
       expect(statuses(first)).toEqual(lost === 0 ? ["error", otherStatus] : [otherStatus, "error"]);
       expect(first.mutation?.receipt).toMatchObject({ state: "outcome_unknown" });
+      // A request whose answer was lost was still requested.
+      expect(requested(first)).toEqual([pairEffects[name]?.(other === "refused" ? 1 : 2)]);
 
       instances.healRoute("sonarr", routes[1 - lost] ?? "");
       const repeated = await change(apply);
@@ -2669,6 +2687,24 @@ describe("arr_library_change writes the instance refuses", () => {
       instances.healRoute(application, route);
       expect((await change(apply)).status).toBe("ok");
       expect(sentTo(application)).toEqual([`PUT ${route}`, `PUT ${route}`]);
+    },
+  );
+
+  it.each(Object.keys(pairs))(
+    "lists no effect of %s once every selected thing already matches",
+    async (name) => {
+      const first = await change((await pairOf(name)).apply);
+      expect(requested(first)).toEqual([pairEffects[name]?.(2)]);
+
+      // Its references are new, so this call is not answered from the first one's receipt.
+      const applied = await change((await pairOf(name)).apply);
+
+      expect(statuses(applied)).toEqual(["ok", "ok"]);
+      expect(applied.mutation?.receipt).toMatchObject({ state: "succeeded" });
+      expect(applied.mutation?.receipt?.reference).not.toBe(first.mutation?.receipt?.reference);
+      expect(requested(applied)).toEqual([]);
+      expect(outcomeFor(applied, "sonarr").warnings).toEqual([]);
+      expect(writes("sonarr")).toHaveLength(2);
     },
   );
 
