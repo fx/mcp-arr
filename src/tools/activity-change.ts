@@ -955,25 +955,21 @@ async function applyEach<TItem extends { readonly reference: string }>(
   }
 
   const provenNoEffect = outcomes.length > 0 && succeeded === 0 && unproven === 0;
-  // Where a call sent nothing and holds are part of why, one of them says what
-  // to do. A call can be repeated for any that clears by itself, so that one
-  // goes first.
-  const first =
-    dispatched === 0 ? (holds.find((error) => error.recoverable) ?? holds[0]) : undefined;
+  // One reason that holds back every record is the answer; anything else is
+  // summed up, so that no failure hides what helps for another.
+  const [first] = holds;
   const hold =
-    first === undefined || holds.length === outcomes.length
+    holds.length === outcomes.length &&
+    holds.every((error) => error.remediation === first?.remediation)
       ? first
-      : {
-          ...first,
-          message: `${application}: nothing was sent: earlier requests hold back ${holds.length} of ${outcomes.length} selected record(s), and the rest failed validation; the per-item outcomes say why each record failed`,
-        };
+      : undefined;
   return {
     outcomes,
     withheld,
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
-      ? { noEffect: hold ?? describeNoEffect(application, dispatched, outcomes) }
+      ? { noEffect: hold ?? describeNoEffect(application, dispatched, holds.length, outcomes) }
       : {}),
   };
 }
@@ -990,12 +986,16 @@ async function applyEach<TItem extends { readonly reference: string }>(
 function describeNoEffect(
   application: MediaApplication,
   dispatched: number,
+  held: number,
   outcomes: readonly ItemOutcome[],
 ): ToolError {
+  const total = outcomes.length;
   const detail =
-    dispatched === 0
-      ? `no upstream request was sent: all ${outcomes.length} selected record(s) failed validation before one could be`
-      : `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`;
+    dispatched > 0
+      ? `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`
+      : held > 0
+        ? `nothing was sent: earlier requests hold back ${held} of ${total} selected record(s)${held < total ? ", and the rest failed validation" : ""}`
+        : `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`;
   return createSummaryError(
     {
       code: "conflict",
