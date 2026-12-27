@@ -168,7 +168,7 @@ export async function albumImportPreconditions(
   const warnings: string[] = [];
   const unique = [...new Set(tokens)];
   if (unique.length !== tokens.length) {
-    warnings.push("a candidate was named more than once and is imported once");
+    warnings.push("a candidate was named more than once and counts once");
   }
 
   const selected: Mapped[] = [];
