@@ -49,6 +49,7 @@ import {
   mediaError,
   mediaErrorFor,
   stillRunningError,
+  unconfirmedSearch,
   waitForChange,
 } from "./errors.js";
 import { type KindProfile, profileForKind, type TitleKind } from "./kinds.js";
@@ -62,6 +63,7 @@ import {
   resolutions,
 } from "./resolution.js";
 import type { AddInput, AddOutcome, AddResult } from "./schemas.js";
+import { isSearchedAgain } from "./search-again.js";
 import { canPublishTitleId } from "./titles.js";
 import type { TitleId } from "./units.js";
 
@@ -74,8 +76,9 @@ function requestedResolution(request: AddRequest): Resolution | undefined {
 }
 
 /** Warned when an existing-title add sends a record under a title the application does not monitor. */
-const unmonitoredParentWarning =
-  "its artist is not monitored, so no search for it runs until the artist is, and it has to be searched for again then";
+const unsearchedParentWarning =
+  "its artist is not monitored, so no search for it runs until the artist is";
+const unmonitoredParentWarning = `${unsearchedParentWarning}, and it has to be searched for again then`;
 
 /** Warned when an album create was refused as a conflict, yet the library holds the album now. */
 const refusedAlbumWarning =
@@ -88,9 +91,9 @@ const searchNotStartedWarning = "it is now monitored, but the search for it coul
 const unconfirmedSearchWarning =
   "it is now monitored, but the search for it could not be confirmed";
 
-/** A repeated add starts no search once the album is monitored. */
-const albumSearchRecovery =
-  "Use media_search_again only if the album is released, track files are confirmed missing, and both the album and its artist are monitored. Otherwise, start an album search directly in the application.";
+/** A repeated add starts no search once the album is monitored, and media_search_again skips some. */
+const operatorSearch =
+  "Ask this server's operator to check the album and start a search for it in the application if it needs one.";
 
 /** After a monitoring request that failed without proving it did nothing, and was not seen to work. */
 const unknownMonitoring = {
@@ -667,6 +670,23 @@ function searchLater(
   };
 }
 
+/** What to do where the application refused the search, which proves that none was started. */
+function refusedSearch(
+  refusal: MediaError,
+  found: boolean,
+): Pick<MediaError, "recoverable" | "remediation"> {
+  // A rate limit is the one refusal that ends by itself.
+  if (refusal.code !== "rate_limit") {
+    return { recoverable: false, remediation: `${refusal.remediation} ${operatorSearch}` };
+  }
+  return found
+    ? {
+        recoverable: true,
+        remediation: "Wait before retrying, then use media_search_again to start the search.",
+      }
+    : { recoverable: false, remediation: operatorSearch };
+}
+
 function albumFileConflict(kind: TitleKind): AddResult {
   return failed({
     ...mediaError(kind, "conflict"),
@@ -1168,11 +1188,22 @@ async function settleChild(
   );
 }
 
+/** Whether media_search_again would search for a record as it was just read. */
+async function reachedAgain(
+  { clock }: MediaContext,
+  { client }: ApplicationAdapter,
+  kind: TitleKind,
+  record: LibraryTitle,
+): Promise<boolean> {
+  const units = await attempt(kind, () => profileForKind(kind).units.read(client, record));
+  return units.ok && units.value.some((unit) => isSearchedAgain(unit, clock.now(), false));
+}
+
 /**
  * Monitors a record the application holds unmonitored and searches for it,
  * changing nothing else. Once it is monitored it is in the library, so a
- * search that could not be started fails the call partly, and the warning
- * says how to start it.
+ * search that could not be started fails the call partly, and the error says
+ * whether it can be started again.
  */
 async function monitorChild(
   context: MediaContext,
@@ -1260,20 +1291,23 @@ async function monitorChild(
   try {
     await startSearchCommand(adapter.client, route.application, search, name);
   } catch (error) {
-    const refused = toolErrorProvesNoEffect(mediaErrorFor(kind, error).code);
+    const refusal = mediaErrorFor(kind, error);
+    const refused = toolErrorProvesNoEffect(refusal.code);
+    const advice = refused
+      ? refusedSearch(refusal, await reachedAgain(context, adapter, kind, current))
+      : unconfirmedSearch;
+    // A search that may have started is the operator's to check, so nothing asks for another one.
+    const shown = refused
+      ? [...warnings, searchNotStartedWarning]
+      : [
+          ...warnings.map((warning) =>
+            warning === unmonitoredParentWarning ? unsearchedParentWarning : warning,
+          ),
+          unconfirmedSearchWarning,
+        ];
     return {
-      ...succeeded(request, candidate, "added", undefined, [
-        ...warnings,
-        refused ? searchNotStartedWarning : unconfirmedSearchWarning,
-      ]),
-      errors: [
-        {
-          ...mediaError(kind, "partial_failure"),
-          remediation: refused
-            ? albumSearchRecovery
-            : `Check whether the search started before trying again. ${albumSearchRecovery}`,
-        },
-      ],
+      ...succeeded(request, candidate, "added", undefined, shown),
+      errors: [{ ...mediaError(kind, "partial_failure"), ...advice }],
     };
   }
   return succeeded(request, candidate, "added", undefined, warnings);
