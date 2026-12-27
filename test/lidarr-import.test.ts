@@ -1494,6 +1494,36 @@ describe("Lidarr album import", () => {
     expect((await readStatus(media, album)).warnings.join(" ")).toMatch(advice);
     expect(target.commands).toEqual([]);
   });
+  it("names every write a restart would forget, not only the import that blocks", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      command: "lost",
+    });
+    const tokens = references(await inspectDownload(target, 501));
+    const first = await importAll(target, tokens);
+    expect(target.commands).toHaveLength(1);
+    // An unanswered removal of another album is held beside the import.
+    const media = mediaContext(target);
+    const adapter = media.registry.adapter("lidarr");
+    if (!adapter) throw new Error("Expected adapter");
+    const other = await reserveAlbumRemoval(
+      media,
+      adapter,
+      "00000000-0000-4000-8000-000000000099",
+      { id: albumId + 1000, parent: { id: artistId, externalId: "example-artist" } },
+      false,
+    );
+    if (!other.ok) throw new Error("Expected album reservation");
+    other.retain();
+    expect(media.claims.pending()).toHaveLength(2);
+
+    expect(onlyOutcome(first).error).toMatchObject({
+      recoverable: false,
+      remediation: expect.stringContaining(
+        "Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.",
+      ),
+    });
+  });
+
   async function recordDeletion(
     target: Stub,
     kind: string,
@@ -1933,13 +1963,13 @@ describe("Lidarr album import", () => {
         if (deleteStatus === 500) {
           // Reconciliation confirms the queue effect but cannot rule out a late client delete.
           expect(onlyOutcome(deleted).items?.[0]?.warnings.join(" ")).toMatch(
-            /outstanding replacement or queue deletion.*before restarting/i,
+            /replacement or queue deletion.*no outstanding writes.*before restarting/i,
           );
           expect(onlyOutcome(await importAll(target, files)).error).toMatchObject({
             code: "conflict",
             recoverable: false,
             remediation: expect.stringMatching(
-              /outstanding replacement or queue deletion.*before restarting/i,
+              /replacement or queue deletion.*no outstanding writes.*before restarting/i,
             ),
           });
           return;
