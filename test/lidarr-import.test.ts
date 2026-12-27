@@ -4008,6 +4008,9 @@ describe("Lidarr album import", () => {
     const [repeated] = references(scanned);
 
     const failed = await importAll(target, [...references(scanned), repeated]);
+    expect(target.reprocessed).toHaveLength(2);
+    expect(target.requests.at(-1)).toBe("POST manualimport");
+    expect(onlyOutcome(failed).error?.code).toBe("unexpected_response");
     expect(failed.mutation?.receipt?.state).toBe("failed");
     expect(failed.mutation?.requestedEffects).toEqual([]);
     // It does not say that anything was imported.

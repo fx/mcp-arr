@@ -601,8 +601,8 @@ export async function refusesTwoLidarrGrabs(pair: ServedPair): Promise<void> {
 
 /**
  * Withholds whole a record's title that quotes the configured key, from the
- * plan's effects and those of an accepted apply, and keeps the key out of the refusal of the
- * write.
+ * plan's effects and those of an accepted apply, and keeps the key out of the
+ * refusal of the write.
  */
 export function redaction(id: number): CaseFunction {
   return (pair) => {
@@ -621,6 +621,7 @@ export function redaction(id: number): CaseFunction {
 
         accept();
         const applied = await call(activityChange, context, args);
+        expect(attempts).toEqual([writeOf(change), writeOf(change)]);
         expect(written()).toEqual([id]);
         expectEnded(applied, change, "apply", [[reference, id]]);
       },

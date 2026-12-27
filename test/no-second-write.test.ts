@@ -319,6 +319,11 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     expect(given.wire.writes).toEqual(["DELETE queue/502"]);
   });
 
+  const ignored = [
+    expect.objectContaining({
+      summary: "stop tracking this download, leaving it and its data in the download client",
+    }),
+  ];
   const resolved = (count: number) =>
     `${String(count)} queue item(s) will be resolved, each independently`;
 
@@ -334,7 +339,8 @@ describe("a queue item an earlier call sent, named again beside another", () => 
 
     expect(codesOf(result)).toEqual(["upstream_rejection", undefined]);
     expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
-    expect(result.mutation?.requestedEffects).toHaveLength(1);
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
+    expect(result.mutation?.requestedEffects).toEqual(ignored);
     expect(onlyOutcome(result).warnings).toContain(resolved(1));
   });
 
@@ -354,6 +360,8 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       { status: "ok", warnings: [] },
     ]);
     expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
+    expect(result.mutation?.requestedEffects).toEqual(ignored);
     expect(onlyOutcome(result).warnings).toContain(resolved(1));
   });
 
@@ -448,7 +456,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(codesOf(result)).toEqual(["conflict", "unavailable_application"]);
       expect(onlyOutcome(result).error?.code).toBe("unavailable_application");
       // A request whose answer was lost was still requested.
-      expect(result.mutation?.requestedEffects).toHaveLength(1);
+      expect(result.mutation?.requestedEffects).toEqual(ignored);
       expect(onlyOutcome(result).warnings).toContain(resolved(1));
       expect(repeated.mutation?.receipt).toEqual(result.mutation?.receipt);
       expect(writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);

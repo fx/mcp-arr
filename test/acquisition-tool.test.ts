@@ -647,10 +647,14 @@ describe("arr_release_grab", () => {
         releases: releases.slice(0, outcomes.length).map((release) => release.reference),
       };
       const result = await call(grabTool, context, args);
-      const posts = () => instance.requests.filter((request) => request.method === "POST").length;
-      expect(posts()).toBe(outcomes.length);
+      const posts = () => instance.requests.filter((request) => request.method === "POST");
+      const sent = posts().map(({ route, body }) => [route, (body as { guid: string }).guid]);
+      // Each release was sent once, and so got the answer meant for it.
+      expect(sent).toEqual(
+        fixture.slice(0, outcomes.length).map((release) => ["release", release.guid]),
+      );
       const repeated = await call(grabTool, context, args);
-      return { result, repeated, posts: posts() };
+      return { result, repeated, posts: posts().length };
     }
 
     const codes = {
@@ -762,6 +766,10 @@ describe("arr_release_grab", () => {
 
       const { result } = await grabWith(...outcomes);
 
+      expect(outcomeFor(result, "sonarr").items?.map((item) => item.error?.code)).toEqual(
+        outcomes.map((answer) => codes[answer]),
+      );
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
       expect(result.mutation?.requestedEffects.map((effect) => effect.summary)).toEqual(
         outcomes.flatMap((answer, index) =>
           answer === "accepted" || answer === "lost"
