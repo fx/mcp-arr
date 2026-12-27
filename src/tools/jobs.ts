@@ -47,9 +47,9 @@ function readJobReference(input: unknown): string | undefined {
 
 const exactReference =
   "Use the job reference exactly as it was returned. Do not start the work again to get a new one.";
-const lookForWork = `Do not start the work again to get a new reference. Check arr_activity_query, view commands, for it. A command that has finished may no longer be listed. For a search or an import, also check view history for recent grabs or imports. ${newer} ${commandTarget}`;
-const personCancels =
-  "This server cannot cancel a job without its reference. If the job has not finished, someone has to cancel it in the application.";
+const startNothing = "Do not start the work again to get a new reference.";
+const lookForWork = `${startNothing} Check arr_activity_query, view commands, for it. A command that has finished may no longer be listed. For a search or an import, also check view history for recent grabs or imports. ${newer} ${commandTarget}`;
+const personCancels = `This server cannot cancel a job without its reference. Someone has to identify it in the application and cancel it there, if the application allows that. ${startNothing}`;
 
 /**
  * Explains why a job reference did not resolve.
@@ -68,7 +68,7 @@ export function toolErrorForJobReference(
     return { ...error, remediation: exactReference };
   }
   return tool === "arr_job_cancel"
-    ? { ...error, remediation: `${personCancels} ${lookForWork}`, recoverable: false }
+    ? { ...error, remediation: personCancels, recoverable: false }
     : { ...error, remediation: lookForWork };
 }
 

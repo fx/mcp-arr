@@ -296,7 +296,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 - `arr_job_get` MUST expose normalized status, progress when known, upstream command identity, terminal result, and per-item outcomes.
 - `arr_job_cancel` MUST distinguish cancelled, cancellation requested, uncancellable, completed, and unknown outcomes.
 - Job state MUST be process-local and MUST degrade safely when the upstream command record expires or the server restarts.
-- The error for a job reference from a previous process lifetime, or one the server no longer holds, MUST tell the caller not to start the work again and MUST name the reads to look for it in. For `arr_job_cancel` it MUST also say that a person has to cancel the job in the application, and MUST NOT be recoverable.
+- The error for a job reference from a previous process lifetime, or one the server no longer holds, MUST tell the caller not to start the work again. For `arr_job_get` it MUST name the reads to look for the work in. For `arr_job_cancel` it MUST say that a person has to identify the job in the application and cancel it there, if the application allows that, and MUST NOT be recoverable.
 - Reading a job that has not reached a terminal state MUST refresh its projection from the upstream command record, so a projection never reports a state the command has already left.
 - A terminal status and result, once observed, MUST NOT be replaced by a later, less definite reading of the same command.
 

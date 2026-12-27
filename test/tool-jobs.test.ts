@@ -3,8 +3,15 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer } from "../src/server.js";
-import { createManualClock } from "../src/state/clock.js";
-import type { CancellationAcknowledgement, JobCancellationSupport } from "../src/state/jobs.js";
+import { createApplyRecordStore } from "../src/state/apply-records.js";
+import { createManualClock, systemClock } from "../src/state/clock.js";
+import {
+  type CancellationAcknowledgement,
+  createJobStore,
+  type JobCancellationSupport,
+} from "../src/state/jobs.js";
+import { createPlanStore } from "../src/state/plans.js";
+import { createReferenceStore } from "../src/state/references.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
@@ -937,23 +944,67 @@ describe("the advice for a job reference that does not resolve", () => {
   const checks =
     "Do not start the work again to get a new reference. Check arr_activity_query, view commands, for it. A command that has finished may no longer be listed. For a search or an import, also check view history for recent grabs or imports. Only an entry newer than the request counts, and it does not show which request made it. A command names no target, so go by when it was queued or started. Entries can move between pages while you read, so read every page twice before taking something as not listed.";
   const person =
-    "This server cannot cancel a job without its reference. If the job has not finished, someone has to cancel it in the application.";
+    "This server cannot cancel a job without its reference. Someone has to identify it in the application and cancel it there, if the application allows that. Do not start the work again to get a new reference.";
   const exact =
     "Use the job reference exactly as it was returned. Do not start the work again to get a new one.";
 
   const calls = [
     ["arr_job_get", {}, checks, true],
-    ["arr_job_cancel", { mode: "plan" }, `${person} ${checks}`, false],
-    ["arr_job_cancel", { mode: "apply" }, `${person} ${checks}`, false],
+    ["arr_job_cancel", { mode: "plan" }, person, false],
+    ["arr_job_cancel", { mode: "apply" }, person, false],
   ] as const;
 
-  /** An instance on which this server started one search, and the job it returned. */
+  const earlier = "2026-01-01T00:00:00Z";
+  const searchId = 90077;
+
+  /**
+   * An instance on which this server started one search, and the job it
+   * returned. The instance lists that search and what it led to beside an
+   * older search of the same name and an older grab.
+   */
   async function searched() {
     const given = await upstream();
+    // Small enough for a test to have the search's job evicted.
+    const clock = systemClock;
+    const references = createReferenceStore({ clock, maxDurableEntries: 3 });
+    const state: WorkflowState = {
+      ...createWorkflowState({ clock }),
+      references,
+      plans: createPlanStore(references, clock),
+      applies: createApplyRecordStore(references, clock),
+      jobs: createJobStore(references, clock),
+    };
+    Object.assign(given.context, { state });
     const target = (await series(given)).reference;
-    expect((await activity(given, { view: "commands" })).map((row) => row.name)).not.toContain(
-      "SeriesSearch",
-    );
+
+    const requestedAt = Date.now();
+    const queued = new Date(requestedAt + 1_000).toISOString();
+    const found = new Date(requestedAt + 2_000).toISOString();
+    const search = (id: number, at: string) =>
+      commandRecord({ id, name: "SeriesSearch", commandName: "Series Search", queued: at });
+    const { page, row } = await recordedPages("sonarr", "history");
+    const history = page([
+      row({
+        eventType: "downloadFolderImported",
+        id: 9003,
+        sourceTitle: "Example.New",
+        date: found,
+      }),
+      row({ eventType: "grabbed", id: 9002, sourceTitle: "Example.New", date: found }),
+      row({ eventType: "grabbed", id: 9001, sourceTitle: "Example.Old", date: earlier }),
+    ]);
+    given.wire.answer = (route, method) => {
+      const body =
+        route === "history"
+          ? history
+          : route === `command/${searchId}` || (route === "command" && method === "POST")
+            ? search(searchId, queued)
+            : route === "command"
+              ? [search(90001, earlier), search(searchId, queued)]
+              : undefined;
+      return body === undefined ? undefined : Promise.resolve(jsonResponse(body));
+    };
+
     const result = await given.run("arr_search_start", {
       target: "sonarr_series",
       mode: "apply",
@@ -964,67 +1015,80 @@ describe("the advice for a job reference that does not resolve", () => {
     if (job === undefined) {
       throw new Error("The search returned no job reference");
     }
-    return { given, job };
+    return { given, state, job, requestedAt, queued, found };
   }
 
-  it.each(calls)(
-    "has %s %o look for the work after a restart",
-    async (tool, args, remediation, recoverable) => {
-      const { given, job } = await searched();
+  const losses = [
+    [
+      "a restart",
+      "that job reference was issued before this server process started",
       // The instance keeps its state, and this server loses all of its own.
-      Object.assign(given.context, { state: createWorkflowState() });
+      ({ given }: Awaited<ReturnType<typeof searched>>) =>
+        Object.assign(given.context, { state: createWorkflowState() }),
+    ],
+    [
+      "its eviction",
+      "this server no longer holds that job reference",
+      ({ state, job }: Awaited<ReturnType<typeof searched>>) => {
+        expect(state.jobs.resolve(job).ok).toBe(true);
+        for (const upstreamId of ["78", "79"]) {
+          state.jobs.project({
+            application: "sonarr",
+            command: { name: command.name, upstreamId },
+            observation: { state: "started" },
+            cancellation: { supported: false },
+          });
+        }
+      },
+    ],
+  ] as const;
+
+  it.each(
+    losses.flatMap(([loss, message, lose]) =>
+      calls.map(
+        ([tool, args, remediation, recoverable]) =>
+          [tool, args, loss, { message, lose, remediation, recoverable }] as const,
+      ),
+    ),
+  )(
+    "has %s %o start nothing again after %s",
+    async (tool, args, _loss, { message, lose, remediation, recoverable }) => {
+      const before = await searched();
+      const { given, job, requestedAt, queued, found } = before;
+      lose(before);
 
       const result = await callTool(given.context, tool, { ...args, job });
 
       expect(result.errors).toEqual([
-        {
-          code: "stale_reference",
-          message: "that job reference was issued before this server process started",
-          recoverable,
-          remediation,
-        },
+        { code: "stale_reference", message, recoverable, remediation },
       ]);
       expect(result.mutation?.receipt).toBeUndefined();
-
-      expect((await activity(given, { view: "commands" })).map((row) => row.name)).toContain(
-        "SeriesSearch",
-      );
-      const { page, row } = await recordedPages("sonarr", "history");
-      const date = new Date().toISOString();
-      const events = ["grabbed", "downloadFolderImported"];
-      const published = ["grabbed", "download_folder_imported"];
-      given.wire.answer = (route) =>
-        route === "history"
-          ? Promise.resolve(
-              jsonResponse(
-                page(events.map((eventType, index) => row({ eventType, id: 9001 + index, date }))),
-              ),
-            )
-          : undefined;
-      expect(
-        (await activity(given, { view: "history" })).map((entry) => [entry.eventType, entry.date]),
-      ).toEqual(published.map((eventType) => [eventType, date]));
+      if (recoverable) {
+        // Read as the advice says, by time, the views single out this search.
+        const since = (at: unknown) => Date.parse(String(at)) >= requestedAt;
+        const commands = await activity(given, { view: "commands" });
+        expect(commands.map((row) => row.name)).toEqual(["SeriesSearch", "SeriesSearch"]);
+        expect(commands.filter((row) => since(row.queued))).toEqual([
+          expect.objectContaining({ id: String(searchId), status: "started", queued }),
+        ]);
+        const history = await activity(given, { view: "history" });
+        expect(history).toHaveLength(3);
+        expect(history.filter((row) => since(row.date))).toEqual([
+          expect.objectContaining({
+            id: "9003",
+            eventType: "download_folder_imported",
+            title: "Example.New",
+            date: found,
+          }),
+          expect.objectContaining({
+            id: "9002",
+            eventType: "grabbed",
+            title: "Example.New",
+            date: found,
+          }),
+        ]);
+      }
       expect(given.wire.writes).toEqual(["POST command"]);
-    },
-  );
-
-  it.each(calls)(
-    "gives %s %o the same advice for a job this server no longer holds",
-    async (tool, args, remediation, recoverable) => {
-      const { context, state, requested } = harness();
-      const job = `job_${state.references.lifetimeId}${"a".repeat(22)}`;
-
-      const result = await callTool(context, tool, { ...args, job });
-
-      expect(result.errors).toEqual([
-        {
-          code: "stale_reference",
-          message: "this server no longer holds that job reference",
-          recoverable,
-          remediation,
-        },
-      ]);
-      expect(requested).toEqual([]);
     },
   );
 
