@@ -483,44 +483,47 @@ describe("media_add", () => {
       expect(summary).not.toContain("\n");
     });
 
-    it("lets a resolution choose the profile where no default is configured", async () => {
-      // The highest one has no id this server can use, so asking for it fails.
-      instances.serve("sonarr", "qualityprofile", [
-        qualityProfileBody(1, "Example HD", 720),
-        qualityProfileBody(2, "Example Full HD", 1080),
-        { ...qualityProfileBody(3, "Example Ultra HD", 2160), id: null },
-      ]);
-      const folderOnly: MediaDefaults = {
-        ...noMediaDefaults,
-        movie: {},
-        series: { rootFolder: "/media/example/archive" },
-      };
+    it.each([
+      ["720p", 1],
+      ["1080p", 2],
+    ])(
+      "lets a resolution choose the profile where no default is configured (%s)",
+      async (resolution, qualityProfileId) => {
+        // The highest one has no id this server can use, so asking for it fails.
+        instances.serve("sonarr", "qualityprofile", [
+          qualityProfileBody(1, "Example HD", 720),
+          qualityProfileBody(2, "Example Full HD", 1080),
+          { ...qualityProfileBody(3, "Example Ultra HD", 2160), id: null },
+        ]);
+        const folderOnly: MediaDefaults = {
+          ...noMediaDefaults,
+          movie: {},
+          series: { rootFolder: "/media/example/archive" },
+        };
 
-      const without = await add({ kind: "series", id: newSeries }, folderOnly);
-      expect(without.content.errors).toMatchObject([
-        {
-          code: "deployment_configuration",
-          recoverable: true,
-          remediation:
-            "Ask this server's operator to set ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE to the quality profile new TV series should use. Or add it again with resolution 720p or 1080p, which does not need this.",
-        },
-      ]);
-      const unusable = { kind: "series", id: newSeries, resolution: "2160p" };
-      expect((await add(unusable, folderOnly)).content).toMatchObject({
-        errors: [{ code: "unexpected_response" }],
-      });
-      expect(instances.writes()).toEqual([]);
+        const without = await add({ kind: "series", id: newSeries }, folderOnly);
+        expect(without.content.errors).toMatchObject([
+          {
+            code: "deployment_configuration",
+            recoverable: true,
+            remediation:
+              "Ask this server's operator to set ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE to the quality profile new TV series should use. Or add it again with resolution 720p or 1080p, which does not need this.",
+          },
+        ]);
+        const unusable = { kind: "series", id: newSeries, resolution: "2160p" };
+        expect((await add(unusable, folderOnly)).content).toMatchObject({
+          errors: [{ code: "unexpected_response" }],
+        });
+        expect(instances.writes()).toEqual([]);
 
-      const withResolution = await add(
-        { kind: "series", id: newSeries, resolution: "1080p" },
-        folderOnly,
-      );
-      expect(withResolution.content).toMatchObject({ outcome: "added", resolution: "1080p" });
-      expect(onlyCreate()).toMatchObject({
-        rootFolderPath: "/media/example/archive",
-        qualityProfileId: 2,
-      });
-    });
+        const withResolution = await add({ kind: "series", id: newSeries, resolution }, folderOnly);
+        expect(withResolution.content).toMatchObject({ outcome: "added", resolution });
+        expect(onlyCreate()).toMatchObject({
+          rootFolderPath: "/media/example/archive",
+          qualityProfileId,
+        });
+      },
+    );
 
     it("offers neither form of the add where the other one fails as well", async () => {
       // Two recorded profiles, neither with a resolution, and none configured.
