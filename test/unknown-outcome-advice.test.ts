@@ -6,6 +6,7 @@ import { type ToolErrorCode, toolErrorPolicy } from "../src/tools/errors.js";
 import { operationDefinitions } from "../src/tools/operations.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
+import { recordedPages } from "./support/activity.js";
 import {
   type FixtureInstance,
   instanceEnvironment,
@@ -608,6 +609,33 @@ describe("the advice of a write whose answer was lost", () => {
       }
     },
   );
+
+  it("has a pending item left alone whose release the history shows grabbed", async () => {
+    const given = await upstream();
+    const args = await resolving(given, "force_pending_grab", "503", {});
+    const { title } = await queued(given, "503");
+    given.wire.fate = "vanished";
+    const lost = await given.run("arr_queue_resolve", args);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    const { page, row } = await recordedPages("sonarr", "history");
+    const grabbed = row({
+      eventType: "grabbed",
+      sourceTitle: title,
+      date: new Date().toISOString(),
+    });
+    given.wire.answer = (route) =>
+      route === "history" ? Promise.resolve(jsonResponse(page([grabbed]))) : undefined;
+
+    // Still queued and grabbed all the same, so the text names no second call.
+    expect(await namedElsewhere(given, "force_pending_grab", "503")).toBe(true);
+    for (const { tool, variant } of operationDefinitions) {
+      if (tool === "arr_queue_resolve" && unknownOutcomeAdvice(tool, variant) !== undefined) {
+        expect(unknownOutcomeAdvice(tool, variant)).toMatch(
+          / If an item is still listed after a few minutes and nothing named here shows that the request arrived, resolve it with its new reference\.$/u,
+        );
+      }
+    }
+  });
 
   it.each(
     cases.flatMap((each) =>

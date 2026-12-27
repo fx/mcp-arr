@@ -23,7 +23,7 @@ const wantedSearch = (list: "missing" | "cutoff_unmet") =>
 
 /** A queue item also leaves the queue by itself, so its absence shows only that. */
 const queue = (gone: string) =>
-  `Read arr_activity_query, view queue, again. ${gone} ${repeat} If an item is still listed unchanged after a few minutes, resolve it with its new reference.`;
+  `Read arr_activity_query, view queue, again. ${gone} ${repeat} If an item is still listed after a few minutes and nothing named here shows that the request arrived, resolve it with its new reference.`;
 const left = "An item no longer listed has left the queue, by this request or by itself.";
 const dataUnknown = "That does not show whether its data was deleted from the download client.";
 const blocklisted = "View blocklist shows whether its release was blocklisted.";
@@ -76,7 +76,7 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
       "Check arr_activity_query, view history, for a download_failed event of this release newer than the request. While it runs, this server does not mark it failed again. If there is none after a few minutes, someone has to mark it failed in the application itself.",
     remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${repeat} If it is still listed after a few minutes, remove it with its new reference.`,
   },
-  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${commandTarget} ${repeat} If neither shows it after a few minutes, inspect the files again and import the new candidates, applying any corrected mapping again first.`,
+  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${commandTarget} ${repeat} If neither shows it after a few minutes and every listed command has ended, inspect the files again and import the new candidates, applying any corrected mapping again first.`,
   arr_library_change: {
     add_media: `Look the title up again with arr_library_query, view lookup, by the metadata id it was added with: tvdb:<id> for Sonarr, tmdb:<id> for Radarr, or lidarr:<id> for Lidarr. A result that names an existing record is in the library. ${repeat} If it names none after a few minutes, add the title from the new result.`,
     set_monitoring: changedTitles,
