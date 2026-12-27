@@ -219,6 +219,7 @@ The requirements in this section, and in [Opaque References](#opaque-references)
 - Apply mode MAY accept either a complete direct intent or a compatible plan reference.
 - Applying a plan reference MUST re-read every effect-relevant precondition and MUST fail with `stale_plan` when material state changed.
 - Direct apply MUST validate current state immediately before sending the mutation upstream.
+- Where an apply reports per-item outcomes, its requested effects MUST NOT list a change to an item it sent nothing for, or whose request was refused without effect. A change whose answer was lost MUST stay listed.
 - The server MUST NOT interpret plan mode as authorization or require a user-interface confirmation.
 - A mutation MUST target exactly one application, because the mutation envelope carries one plan reference, one job reference, and one receipt.
 - Where a mutation tool's input names the applications it targets, its published schema MUST NOT admit a selection the server refuses for naming more than one, and a schema whose default resolves to more than one MUST NOT publish that default as accepted.
@@ -375,3 +376,4 @@ None.
 | 2026-12-27 | A `deployment_configuration` error names another form of the call that avoids the missing choice, and is then recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | A failure between the apply record and the first mutating request settled as failed, and so a queue call whose items all failed, also beside one still in progress in another call; a call overlapping its own twin barred from reporting it as applied | [0046-no-second-write](../../changes/0046-no-second-write.md) |
 | 2026-12-27 | An unknown outcome required to say what to check, that a repeat sends nothing, and when a new call may follow or a person has to check | [0047-unknown-outcome-advice](../../changes/0047-unknown-outcome-advice.md) |
+| 2026-12-27 | An apply's requested effects required to leave out a change to an item it sent nothing for, or whose request was refused without effect | [Tasks](../../tasks.md) |
