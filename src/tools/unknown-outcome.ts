@@ -29,6 +29,8 @@ const dataUnknown = "That does not show whether its data was deleted from the do
 const blocklisted = "View blocklist shows whether its release was blocklisted.";
 
 const changedRecords = `Read the records again with arr_library_query. ${repeat} If a record is still unchanged after a few minutes, make the change again with its new reference.`;
+// Every write of a Lidarr artist queues a move, also where nothing else changes.
+const changedTitles = `${changedRecords} Before writing a Lidarr artist again, check arr_activity_query, view commands, for a move the first write may have queued. ${commandTarget}`;
 const readDeleted = "Read the library again with arr_library_query.";
 const deleteAgain = `${repeat} If it is still listed after a few minutes, delete it with its new reference.`;
 
@@ -71,19 +73,19 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
   arr_activity_change: {
     // Held back from then on, so no call of this server sends it again.
     mark_history_failed:
-      "Check arr_activity_query, view history, for a download_failed event of this release newer than the request. This server does not mark it failed again. If there is none after a few minutes, someone has to mark it failed in the application itself.",
+      "Check arr_activity_query, view history, for a download_failed event of this release newer than the request. While it runs, this server does not mark it failed again. If there is none after a few minutes, someone has to mark it failed in the application itself.",
     remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${repeat} If it is still listed after a few minutes, remove it with its new reference.`,
   },
   arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${commandTarget} ${repeat} If neither shows it after a few minutes, inspect the files again and import the new candidates, applying any corrected mapping again first.`,
   arr_library_change: {
-    add_media: `Look the title up again with arr_library_query and check whether it is in the library. ${repeat} If it is still missing after a few minutes, add it from a new lookup result.`,
-    set_monitoring: changedRecords,
-    edit_media: changedRecords,
+    add_media: `Look the title up again with arr_library_query, view lookup, by the metadata id it was added with: tvdb:<id> for Sonarr, tmdb:<id> for Radarr, or lidarr:<id> for Lidarr. A result that names an existing record is in the library. ${repeat} If it names none after a few minutes, add the title from the new result.`,
+    set_monitoring: changedTitles,
+    edit_media: changedTitles,
     update_file_metadata: changedRecords,
     delete_media: `${readDeleted} A record no longer listed is gone, which does not show that its files are: if you asked for that, someone has to check its folder on disk. ${deleteAgain}`,
     delete_file: `${readDeleted} A file no longer listed is gone from the library, which does not show that it was deleted from disk: someone has to check its folder for that. ${deleteAgain}`,
     rename: `The rename may have started. Check arr_activity_query, view commands, for it. ${commandTarget} ${repeat} If none is running after a few minutes, plan it again with a new reference, which lists what is left to rename.`,
-    move_media: `The move may have started. Check arr_activity_query, view commands, for it. ${commandTarget} ${repeat} If no such command ran after a few minutes and the files are still in the old folder, move the record again with its new reference.`,
+    move_media: `The move may have started. Check arr_activity_query, view commands, for it. ${commandTarget} ${repeat} If no such command is listed after a few minutes and the files are still in the old folder, move the record again with its new reference.`,
   },
   arr_job_cancel: `Read the job with arr_job_get to see whether it was cancelled. ${repeat}`,
 };

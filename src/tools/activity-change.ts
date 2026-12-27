@@ -161,7 +161,7 @@ function heldError(application: MediaApplication, hold: HistoryFailureHold): Too
         message: `${application}: another call is marking this grab's download failed; nothing was sent for it`,
         application,
         remediation:
-          "Wait for the other call to finish, then read arr_activity_query, view history: if it shows no new failure of the download, mark the grab failed with its new reference.",
+          "Wait for the other call to finish, then read arr_activity_query, view history, to see whether the download was marked failed.",
       });
 }
 

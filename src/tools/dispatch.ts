@@ -467,7 +467,7 @@ function replayNote(state: ApplyRecordState): string {
     case "applying":
       return "this exact mutation is still being sent by another call, so its outcome is not known yet; nothing was sent again";
     default:
-      return "this exact mutation was already sent by this server and its outcome is not known; its existing receipt is returned and nothing was sent again";
+      return "the outcome of this exact mutation is not known; its existing receipt is returned and nothing was sent again";
   }
 }
 
@@ -502,7 +502,7 @@ function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun
               message: `${options.application}: another call is still sending this exact mutation`,
               application: options.application,
               remediation:
-                "Wait for the other call to finish, then repeat this call: it reports what the other did, or sends the change if that was refused.",
+                "Wait for the other call to finish, then repeat this call: it reports what the other did, or sends the change if that had no effect.",
             })
           : existing.error,
     }),

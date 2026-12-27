@@ -604,7 +604,7 @@ describe("a mark-failed whose answer was lost", () => {
         code: "conflict",
         recoverable: true,
         remediation: expect.stringMatching(
-          /^Wait for the other call to finish, then read arr_activity_query, view history: if it shows no new failure of the download, mark the grab failed with its new reference\.$/,
+          /^Wait for the other call to finish, then read arr_activity_query, view history, to see whether the download was marked failed\.$/,
         ),
       });
       const read = await call(activity, context, {

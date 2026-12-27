@@ -1162,7 +1162,7 @@ function replayedNote(state: ApplyRecord["state"]): string {
     case "applying":
       return "this item is still being sent by another call, so its outcome is not known yet; nothing was sent again";
     default:
-      return "this item was already sent by this server and its outcome is not known; its existing receipt is repeated and nothing was sent again";
+      return "the outcome of this exact item is not known; its existing receipt is repeated and nothing was sent again";
   }
 }
 
@@ -1219,7 +1219,7 @@ function replayedItemOutcome(
       // Named alone, the item reaches the other call's receipt whatever this
       // one settles as.
       remediation:
-        "Wait for the other call to finish, then resolve this item alone: that reports what the other call did, and sends it again only if it was refused.",
+        "Wait for the other call to finish, then resolve this item alone: that reports what the other call did, or sends the item if that had no effect.",
     });
   return {
     outcome: itemOutcome(reference, error, replayWarnings),

@@ -33,6 +33,10 @@ interface Listed {
   readonly id: number;
 }
 
+interface Title extends Partial<Listed> {
+  readonly tvdbId: number;
+}
+
 const schemaOf = (name: string) => {
   const definition = findToolDefinition(name as Tool);
   if (definition === undefined) {
@@ -91,6 +95,20 @@ async function upstream(application: MediaApplication = "sonarr") {
       }
       if (!write) {
         const answer = await fetch(input, init);
+        const sought = /^tvdb:(\d+)$/u.exec(url.searchParams.get("term") ?? "")?.[1];
+        if (route === "series/lookup" && sought !== undefined) {
+          // The stand-in answers every term alike, and names no series it holds.
+          const read = async (from: Response) => (await from.json()) as readonly Title[];
+          const held = await read(await fetch(new URL(`${prefix}series`, url), init));
+          return jsonResponse(
+            (await read(answer))
+              .filter(({ tvdbId }) => tvdbId === Number(sought))
+              .map((title) => ({
+                ...title,
+                id: held.find(({ tvdbId }) => tvdbId === title.tvdbId)?.id,
+              })),
+          );
+        }
         // The stand-in keeps a started command apart from the ones it lists.
         return route === "command"
           ? jsonResponse([...((await answer.json()) as unknown[]), ...commands])
@@ -369,8 +387,14 @@ const cases: readonly Case[] = [
         searchOnAdd: false,
       };
     },
-    async (given) =>
-      (await library(given, { view: "series" })).some((row) => row.title === "Example New Series"),
+    async (given) => {
+      const { sonarr } = await candidate(given);
+      const term = `tvdb:${String((sonarr as { tvdbId: number }).tvdbId)}`;
+      expect(unknownOutcomeAdvice("arr_library_change", "add_media")).toContain("tvdb:<id>");
+      const [found, ...others] = await library(given, { view: "lookup", term });
+      expect(others).toEqual([]);
+      return found?.existing !== undefined;
+    },
   ),
   change(
     "set_monitoring",
@@ -475,7 +499,7 @@ describe("the advice of a write whose answer was lost", () => {
       expect(repeated.mutation?.receipt).toEqual(lost.mutation?.receipt);
       expect(hintsOf(repeated)).toEqual(hintsOf(lost));
       expect(onlyOutcome(repeated).warnings).toEqual([
-        "this exact mutation was already sent by this server and its outcome is not known; its existing receipt is returned and nothing was sent again",
+        "the outcome of this exact mutation is not known; its existing receipt is returned and nothing was sent again",
       ]);
 
       for (const { tool, view } of namedViews(advice)) {
@@ -546,6 +570,11 @@ describe("the advice of a write whose answer was lost", () => {
         advice.includes("A command names no target, so go by when it was queued or started."),
         keyOf({ tool, variant }),
       ).toBe(advice.includes("view commands"));
+    }
+    for (const intent of ["set_monitoring", "edit_media"]) {
+      expect(unknownOutcomeAdvice("arr_library_change", intent)).toContain(
+        "Before writing a Lidarr artist again, check arr_activity_query, view commands, for a move the first write may have queued.",
+      );
     }
     expect(unknownOutcomeAdvice("arr_import_execute", undefined)).toMatch(
       /import the new candidates, applying any corrected mapping again first\.$/u,
@@ -669,7 +698,7 @@ describe("a call that overlaps the same call still being sent", () => {
           code: "conflict",
           recoverable: true,
           remediation:
-            "Wait for the other call to finish, then repeat this call: it reports what the other did, or sends the change if that was refused.",
+            "Wait for the other call to finish, then repeat this call: it reports what the other did, or sends the change if that had no effect.",
         },
       });
 
@@ -688,7 +717,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     items: await Promise.all(ids.map(async (id) => (await queued(given, id)).reference)),
   });
   const inFlight =
-    "Wait for the other call to finish, then resolve this item alone: that reports what the other call did, and sends it again only if it was refused.";
+    "Wait for the other call to finish, then resolve this item alone: that reports what the other call did, or sends the item if that had no effect.";
   const itemsOf = (result: ToolResult<unknown>) => onlyOutcome(result).items ?? [];
 
   it("reports no outcome while that call is still sending it", async () => {
@@ -859,7 +888,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
         status: "error",
         warnings: [
           expect.stringContaining("could not establish what it did"),
-          "this item was already sent by this server and its outcome is not known; its existing receipt is repeated and nothing was sent again",
+          "the outcome of this exact item is not known; its existing receipt is repeated and nothing was sent again",
         ],
         error: { remediation: unknownOutcomeAdvice("arr_queue_resolve", "ignore_tracking") },
       },

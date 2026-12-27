@@ -2,7 +2,7 @@
 
 ## Summary
 
-When the answer to a write is lost, say what to check instead of advising a retry, and never send a lost `mark_history_failed` a second time. An import that failed before its command settles as failed, and a call that overlaps its own twin no longer reads as already applied.
+When the answer to a write is lost, say what to check instead of advising a retry, and never send a lost `mark_history_failed` a second time. An import whose last scan fails before its command settles as failed, and a call that overlaps its own twin no longer reads as already applied.
 
 **Spec:** [Tool Contracts](../specs/tool-contracts/)
 **Status:** complete
@@ -30,7 +30,7 @@ Skipping or weakening any of these rules to land the PR MUST be treated as a bug
 
 ### Functional requirements
 
-- [Mutation Receipts and Retry](../specs/tool-contracts/#mutation-receipts-and-retry) owns what a result says about an unknown outcome, about a call that overlaps the same one, and how a call that sent nothing settles.
+- [Mutation Receipts and Retry](../specs/tool-contracts/#mutation-receipts-and-retry) owns what a result says about an unknown outcome, about a call that overlaps the same one, and how a call settles that fails before its first write.
 - [History and Blocklist](../specs/activity-management/#history-and-blocklist) owns when a grab is held back from being marked failed.
 - [Manual Import Execution](../specs/acquisition-and-import/#manual-import-execution) owns how an import settles whose last scan fails.
 
@@ -60,7 +60,7 @@ One table holds the advice for each operation that writes. The dispatcher applie
 
 ## Tasks
 
-- [x] Settle an import that sent nothing as failed
+- [x] Settle an import as failed whose last scan fails before its command
 - [x] Hold back a grab whose mark-failed request is unfinished or lost its answer
 - [x] Say what fits an unknown outcome
   - [x] Give each operation that writes its own advice
