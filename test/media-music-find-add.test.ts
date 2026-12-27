@@ -1519,7 +1519,7 @@ describe("a failing metadata service", () => {
     lidarr.onRequest(({ route }) => {
       if (route === "album/lookup") outage();
     });
-    expect((await find(newAlbum)).errors).toEqual([later]);
+    expect((await find(heldAlbum)).errors).toEqual([later]);
     const before = lidarr.requests.length;
     expect(await readStatus(context, { kind: "album", id: heldAlbum })).toMatchObject({
       id: heldAlbum,
