@@ -431,7 +431,14 @@ describe("plan and apply", () => {
       }),
     );
 
-    expect(codes(result)).toEqual(["stale_reference"]);
+    expect(result.errors).toMatchObject([
+      {
+        code: "stale_reference",
+        recoverable: true,
+        remediation:
+          "If no earlier call made this change, because it was never sent or was refused, repeat all the queries that produced the plan's references, then make and apply a new plan with the fresh ones. Where the outcome of an earlier call is unknown, do the checks its result names first.",
+      },
+    ]);
     expect(handled).toEqual([]);
     expect(onlyProbes(harness.requested)).toBe(true);
   });

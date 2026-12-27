@@ -414,11 +414,11 @@ function collectErrors(result: ToolResult<unknown>): readonly string[] {
  *
  * A host commonly surfaces only the text when a call reports failure, so a
  * summary that says `error` and stops hides the one thing the caller needs to
- * act on. Beside the references and applications the envelope carries, both
- * values restated here are drawn from the closed vocabulary in `errors.ts` — the
- * code is an enum member, and the remediation is a static string chosen by that
- * code and never interpolated with upstream content — so neither can carry an
- * upstream body, URL, header, or API key.
+ * act on. Beside the references and applications the envelope carries, the
+ * code is an enum member from `errors.ts`, and the remediation is text this
+ * project wrote, which may name a reference this server minted and never holds
+ * upstream content, so neither can carry an upstream body, URL, header, or API
+ * key.
  *
  * The error's `message` is deliberately left out. It is the only field an
  * upstream failure contributes text to, and the structured result already
@@ -433,7 +433,7 @@ function describeError(error: ToolError, of: readonly string[] = []): string {
 /**
  * The concise text summary that accompanies every structured result. It repeats
  * only values already present in the envelope — and, for a failure, only the
- * stable code and the static remediation hint — so it cannot become a second,
+ * stable code and the remediation hint — so it cannot become a second,
  * unredacted channel.
  */
 export function summarizeToolResult(

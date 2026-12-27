@@ -488,10 +488,13 @@ async function runPlan(
 }
 
 /** What a repeat is told, by what is known of the mutation it repeats. */
-function replayNote(state: ApplyRecordState): string {
+function replayNote(state: ApplyRecordState, sendsNothing: boolean): string {
   switch (state) {
     case "succeeded":
-      return "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again";
+      if (sendsNothing) {
+        return "this exact request already settled as succeeded in an earlier call; its receipt is returned, and this operation sends nothing";
+      }
+      return "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again";
     case "applying":
       return "this exact mutation is still in progress in another call, so its outcome is not known yet; this call sent nothing";
     default:
@@ -521,7 +524,7 @@ function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun
       // as one: the caller has to reconcile it, and a cheerful `ok` would
       // suggest there is nothing left to do.
       status: existing.state === "succeeded" ? "ok" : "error",
-      warnings: [replayNote(existing.state)],
+      warnings: [replayNote(existing.state, options.operation.sideEffect === "read")],
       // Replayed rather than recomputed: a bulk mutation that partly failed
       // must repeat as the partial result it was, not as a clean success.
       items: existing.items,
@@ -926,6 +929,10 @@ function refuseMultiApplicationMutation(targets: readonly ApplicationId[]): Tool
   });
 }
 
+/** For a caller that holds only the plan, whose recorded reference no longer resolves. */
+const plannedReferenceRemediation =
+  "If no earlier call made this change, because it was never sent or was refused, repeat all the queries that produced the plan's references, then make and apply a new plan with the fresh ones. Where the outcome of an earlier call is unknown, do the checks its result names first.";
+
 /**
  * The single path every domain tool takes to reach an adapter.
  *
@@ -958,7 +965,12 @@ export async function dispatchOperation(
     // handler that would resolve it against nothing.
     const replayed = checkReferences(context.state.references, request.tool, planned.input);
     if (!replayed.ok) {
-      return errorResult(replayed.error);
+      // No query returns a job reference, so a cancellation keeps its own hint.
+      return errorResult(
+        replayed.error.code === "stale_reference" && request.tool !== "arr_job_cancel"
+          ? { ...replayed.error, remediation: plannedReferenceRemediation }
+          : replayed.error,
+      );
     }
   }
 

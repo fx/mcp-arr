@@ -8,7 +8,6 @@ import {
   toolErrorCodes,
   toolErrorPolicy,
 } from "../src/tools/errors.js";
-import { unansweredReplacement } from "../src/tools/media/downloads.js";
 import { operationDefinitions } from "../src/tools/operations.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import { unknownOutcomeAdvice, withUnknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
@@ -565,7 +564,7 @@ describe("the advice of a write whose answer was lost", () => {
         expect(error).toMatchObject({
           code: "metadata_unavailable",
           recoverable: false,
-          remediation: `${metadataFailedText} ${unansweredReplacement.remediation}`,
+          remediation: `${metadataFailedText} An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.`,
         });
       }
     },

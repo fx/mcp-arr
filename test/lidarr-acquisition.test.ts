@@ -343,7 +343,7 @@ describe("arr_release_grab for Lidarr", () => {
     const args = { mode: "apply", releases: [second?.reference] };
     await call(releaseGrab, context, args);
     const repeated = await call(releaseGrab, context, args);
-    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already applied");
+    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already settled as succeeded");
     expect(lidarr.grabs).toHaveLength(2);
   });
 
