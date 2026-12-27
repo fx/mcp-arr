@@ -5,7 +5,7 @@ import { referenceLifetimes } from "../src/state/references.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
-import { toolErrorPolicy } from "../src/tools/errors.js";
+import { defaultRemediation, toolErrorPolicy } from "../src/tools/errors.js";
 import { reserveQueueRemoval } from "../src/tools/media/downloads.js";
 import {
   type OperationDefinition,
@@ -498,7 +498,7 @@ describe("Lidarr downloads of several albums", () => {
     expect(onlyOutcome(failed).error).toMatchObject({
       code: "metadata_unavailable",
       recoverable: true,
-      remediation: `${toolErrorPolicy("metadata_unavailable").remediation} ${failedItems}`,
+      remediation: `${defaultRemediation("metadata_unavailable", "lidarr")} ${failedItems}`,
     });
     expect(queueWrites(lidarr)).toEqual(["queue/501"]);
     failing = false;
