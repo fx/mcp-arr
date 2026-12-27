@@ -1071,26 +1071,29 @@ describe("fixture capture procedure", () => {
     expect(stderr).toContain("Set SONARR_URL and SONARR_API_KEY");
   });
 
-  it("reports an instance failing as its own failure, not a missing route", async () => {
-    // Every status the client does not name individually arrives as
-    // `unexpected-response`, the same kind a non-JSON body raises. An operator
-    // refreshing a fixture through a reverse proxy that answers 502 must not be
-    // told to correct an approved route that is perfectly valid.
-    const url = await startStub({
-      "/api/v3/system/status": sonarrStatus,
-      "/api/v3/tag": { status: 502, contentType: "text/html", body: "<html></html>" },
-    });
+  it.each([500, 502])(
+    "reports an instance failing (%d) as its own failure, not a missing route",
+    async (status) => {
+      // Neither the client's `unavailable` nor its `unexpected-response`, the kind
+      // a non-JSON body raises too, says that the route is wrong. An operator
+      // refreshing a fixture through a reverse proxy that answers 502 must not be
+      // told to correct an approved route that is perfectly valid.
+      const url = await startStub({
+        "/api/v3/system/status": sonarrStatus,
+        "/api/v3/tag": { status, contentType: "text/html", body: "<html></html>" },
+      });
 
-    const stderr = await expectRefusal(
-      url,
-      ["--application", "sonarr", "--route", "tag"],
-      "sonarr/v3/4.0.19.2979/tag.json",
-    );
+      const stderr = await expectRefusal(
+        url,
+        ["--application", "sonarr", "--route", "tag"],
+        "sonarr/v3/4.0.19.2979/tag.json",
+      );
 
-    expect(stderr).toContain("answered tag with status 502");
-    expect(stderr).toContain("do not change the approved route");
-    expect(stderr).not.toContain("does not resolve on this application");
-  });
+      expect(stderr).toContain(`answered tag with status ${status}`);
+      expect(stderr).toContain("do not change the approved route");
+      expect(stderr).not.toContain("does not resolve on this application");
+    },
+  );
 });
 
 /**

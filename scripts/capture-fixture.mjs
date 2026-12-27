@@ -145,10 +145,11 @@ function parseQuery(pairs) {
  *
  * Which is why the "this route does not exist" reading is taken only from a
  * *successful* status. `unexpected-response` is the client's catch-all: every
- * status it does not name individually arrives under it, a 502 from a reverse
- * proxy included. Telling an operator to correct a perfectly valid approved
- * route because their proxy was restarting would be worse than saying nothing,
- * and failing for the right reason is the whole point of failing here.
+ * status it does not name individually arrives under it, a 500 included, while
+ * a 502 from a reverse proxy arrives as `unavailable`. Telling an operator to
+ * correct a perfectly valid approved route because their proxy was restarting
+ * would be worse than saying nothing, and failing for the right reason is the
+ * whole point of failing here.
  */
 async function readRoute(client, route, query = {}) {
   try {
@@ -163,7 +164,11 @@ async function readRoute(client, route, query = {}) {
           "Correct the approved route rather than recording a body for it.",
       );
     }
-    if (kind === "unexpected-response" && typeof status === "number" && status >= 500) {
+    if (
+      (kind === "unexpected-response" || kind === "unavailable") &&
+      typeof status === "number" &&
+      status >= 500
+    ) {
       fail(
         `${client.application} answered ${route} with status ${status}. That is the ` +
           "instance, or something in front of it, reporting its own failure rather " +

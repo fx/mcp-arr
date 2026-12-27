@@ -176,7 +176,7 @@ const unconfirmedSearch = {
 /** An add over a source of this name whose create got no answer and was not found afterwards. */
 const unansweredAdd = (source: "artists" | "albums") => ({
   code: "unavailable_application",
-  message: `the source of ${source} could not be reached`,
+  message: `the source of ${source} is unavailable`,
   recoverable: false,
   remediation:
     "What this add did is unknown. Do not repeat it: ask this server's operator to check what it did.",
@@ -874,7 +874,7 @@ describe("a music find whose membership read fails", () => {
     // The album route, which the membership read uses, failing once or
     // answering a record it cannot read: unobserved states.
     for (const failure of [
-      { status: 503, body: {}, code: "unexpected_response" },
+      { status: 503, body: {}, code: "unavailable_application" },
       { status: 200, body: [{ id: "not-an-id" }], code: "unexpected_response" },
     ]) {
       // A fresh instance each time, so no read still in flight from the
@@ -1263,7 +1263,7 @@ describe("what a music find and add rest on", () => {
         unreadable: limited,
         unmonitored: {
           code: "unavailable_application",
-          message: "the source of albums could not be reached",
+          message: "the source of albums is unavailable",
         },
         gone: conflicting,
       }[then] ?? {

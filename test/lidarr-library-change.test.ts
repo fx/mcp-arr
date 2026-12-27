@@ -26,6 +26,7 @@ import { removeTitle } from "../src/tools/media/remove.js";
 import { searchAgain } from "../src/tools/media/search-again.js";
 import { readStatus } from "../src/tools/media/status.js";
 import type { ToolResult } from "../src/tools/results.js";
+import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
   type LidarrInstance,
@@ -1038,6 +1039,48 @@ describe("Lidarr monitoring", () => {
     expect(sent("PUT", "album/monitor")).toHaveLength(1);
   });
 
+  it("leaves an accepted request unknown where its re-read is answered 503, and the read it names then shows it", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const albums = { view: "albums", artist: artist.reference, applications: ["lidarr"] };
+    const args = {
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [album.reference],
+      monitored: false,
+    };
+    const shown = async () =>
+      (await view(albums)).find(({ id }) => id === String(albumOne)) as unknown;
+    expect(await shown()).toMatchObject({ monitoring: { monitored: true } });
+    // It answers the re-read, and the read made while the outage lasts.
+    lidarr.onRequest(({ method }) => {
+      if (method === "PUT")
+        lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 2 });
+    });
+
+    const unknown = await change(args);
+
+    expect(unknown.mutation?.receipt?.state).toBe("outcome_unknown");
+    const error = outcome(unknown).error;
+    expect(error).toMatchObject({
+      code: "unavailable_application",
+      recoverable: true,
+      remediation: unknownOutcomeAdvice("arr_library_change", "set_monitoring"),
+    });
+    expect(error?.remediation).toContain("Read the records again with arr_library_query");
+    expect(outcome(unknown).items).toMatchObject([{ status: "error", error }]);
+
+    expect(outcome(await call(queryTool, albums)).error).toMatchObject({
+      code: "unavailable_application",
+      recoverable: true,
+    });
+    expect(await shown()).toMatchObject({ monitoring: { monitored: false } });
+
+    const repeated = await change(args);
+    expect(repeated.mutation?.receipt).toEqual(unknown.mutation?.receipt);
+    expect(sent("PUT", "album/monitor")).toHaveLength(1);
+  });
+
   it("confirms only the albums it asked about, whatever else the re-read returns", async () => {
     const artist = await artistRecord();
     const one = await albumRecord(albumOne, artist.reference);
@@ -1693,7 +1736,7 @@ describe("Lidarr deletions", () => {
         addImportListExclusion: true,
       });
       expect(result.status, route).toBe("error");
-      expect(errorCode(result), route).toBe("unexpected_response");
+      expect(errorCode(result), route).toBe("unavailable_application");
       expect(result.applications[0]?.items, route).toBeUndefined();
     }
     expect(writesSince(before)).toEqual([]);
@@ -2354,7 +2397,7 @@ describe("Lidarr renames and moves", () => {
       },
       {
         name: "an artist that cannot be read",
-        code: "unexpected_response",
+        code: "unavailable_application",
         set: () =>
           lidarr.fail({ method: "GET", route: `artist/${recordedArtist}`, status: 503, body: {} }),
       },
@@ -2860,7 +2903,7 @@ describe("the Lidarr deletion matrix", () => {
     });
     const unavailable = await change(args);
     // The read's own failure, not the overlap the selection would otherwise be.
-    expect(outcome(unavailable).error?.code).toBe("unexpected_response");
+    expect(outcome(unavailable).error?.code).toBe("unavailable_application");
     expect(outcome(unavailable).error?.message).not.toContain("name one or the other");
 
     // A client whose deadline the artist's read outlasts, on the same workflow
@@ -4885,8 +4928,8 @@ describe("artist folder reuse by a different artist", () => {
     ["malformed album", "unexpected_response"],
     ["missing parent identity", "unexpected_response"],
     ["malformed artist", "unexpected_response"],
-    ["unreadable album", "unexpected_response"],
-    ["unreadable artist", "unexpected_response"],
+    ["unreadable album", "unavailable_application"],
+    ["unreadable artist", "unavailable_application"],
   ] as const)(
     "skips the search and retains the monitoring reservation after a change (%s)",
     async (changeAfterPut, code) => {
@@ -4996,20 +5039,23 @@ describe("artist folder reuse by a different artist", () => {
                 true,
                 `No search was started. Wait until the application has finished setting up the artist, then ${checkStatus}`,
               ]
-            : [
-                true,
-                `The album or its artist changed, and no search was started, so ${checkStatus}`,
-              ];
-      const message =
-        code === "conflict"
-          ? "the source of albums reported a conflicting change"
-          : "the source of albums answered in a way this server cannot use";
+            : code === "unavailable_application"
+              ? [true, `No search was started. Wait, then ${checkStatus}`]
+              : [
+                  true,
+                  `The album or its artist changed, and no search was started, so ${checkStatus}`,
+                ];
+      const message = {
+        conflict: "the source of albums reported a conflicting change",
+        unavailable_application: "the source of albums is unavailable",
+        unexpected_response: "the source of albums answered in a way this server cannot use",
+      }[code];
       expect(added?.errors).toEqual([{ code, message, recoverable, remediation }]);
       expect(added?.warnings).toEqual(["Monitoring may have changed, but no search was started."]);
       expect(JSON.stringify(added)).not.toContain("/music/");
       expect(outcome(result).items).toMatchObject([{ error: { code: "conflict" } }]);
       expect(sent("DELETE", /./u)).toEqual([]);
-      if (unknown || code !== "conflict" || changeAfterPut === "pending artist") return;
+      if (unknown || code === "unexpected_response" || changeAfterPut === "pending artist") return;
 
       // Follow the advice where the change is still in place.
       Object.assign(old, changed);

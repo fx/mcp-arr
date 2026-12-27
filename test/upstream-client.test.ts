@@ -152,7 +152,10 @@ describe("createUpstreamClient", () => {
       [404, "not-found"],
       [429, "rate-limit"],
       [500, "unexpected-response"],
-      [502, "unexpected-response"],
+      [501, "unexpected-response"],
+      [502, "unavailable"],
+      [503, "unavailable"],
+      [504, "unavailable"],
     ];
 
     for (const [status, kind] of expectations) {
@@ -160,9 +163,33 @@ describe("createUpstreamClient", () => {
       const error = await captureError(client.get("system/status"));
       expect(error.kind).toBe(kind);
       expect(error.status).toBe(status);
-      expect(upstreamErrorKindForStatus(status)).toBe(kind);
+      expect(upstreamErrorKindForStatus(status, "GET")).toBe(kind);
     }
   });
+
+  it.each([502, 503, 504])(
+    "reports a read answered %d as unavailable, and a write as an unexpected response",
+    async (status) => {
+      const { client, calls } = harness(() => json({ message: "example" }, status));
+
+      const read = await captureError(client.get("series"));
+      expect(read.kind).toBe("unavailable");
+      expect(read.message).toBe(
+        `sonarr: the request to series was answered as unavailable (status ${status})`,
+      );
+
+      for (const write of [
+        () => client.post("series", {}),
+        () => client.put("series/12", {}),
+        () => client.delete("series/12"),
+      ]) {
+        const error = await captureError(write());
+        expect(error.kind).toBe("unexpected-response");
+        expect(error.status).toBe(status);
+      }
+      expect(calls).toHaveLength(4);
+    },
+  );
 
   it("reports a network failure as unavailable and never leaks the thrown cause", async () => {
     const { client } = harness(() => {
@@ -346,10 +373,10 @@ describe("createUpstreamClient", () => {
   it("redacts a failed write exactly as it redacts a failed read", async () => {
     const secret = "sensitive-title-value";
 
-    for (const status of [400, 401, 404, 429, 500]) {
+    for (const status of [400, 401, 404, 429, 500, 503]) {
       const { client } = harness(() => json({ message: `raw upstream body ${apiKey}` }, status));
       const error = await captureError(client.put("series/12", { title: secret }));
-      expect(error.kind).toBe(upstreamErrorKindForStatus(status));
+      expect(error.kind).toBe(upstreamErrorKindForStatus(status, "PUT"));
       expect(error.status).toBe(status);
       expect(error.operation).toBe("series/12");
       // Neither the response body nor the payload that was sent reaches the
@@ -588,10 +615,10 @@ describe("createUpstreamClient", () => {
   });
 
   it("redacts a failed delete exactly as it redacts a failed read and write", async () => {
-    for (const status of [400, 401, 404, 429, 500]) {
+    for (const status of [400, 401, 404, 429, 500, 503]) {
       const { client } = harness(() => json({ message: `raw upstream body ${apiKey}` }, status));
       const error = await captureError(client.delete("blocklist/7001"));
-      expect(error.kind).toBe(upstreamErrorKindForStatus(status));
+      expect(error.kind).toBe(upstreamErrorKindForStatus(status, "DELETE"));
       expect(error.status).toBe(status);
       expect(error.operation).toBe("blocklist/7001");
       const disclosed = `${error.message}\n${JSON.stringify(error.toJSON())}`;

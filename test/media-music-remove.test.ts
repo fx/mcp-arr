@@ -1282,6 +1282,26 @@ describe("album removal", () => {
     expect(failed.errors).toMatchObject([{ code: "unexpected_response" }]);
   });
 
+  it("removes nothing twice once an unavailable application answers again after the change", async () => {
+    lidarr.onRequest(({ route }) => {
+      if (route === "album/monitor")
+        lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 1 });
+    });
+    expect((await removeAlbum(false)).errors).toEqual([
+      {
+        code: "unavailable_application",
+        message: "the source of albums is unavailable",
+        recoverable: true,
+        remediation:
+          "Retry later; if it persists, ask this server's operator to check the source of albums.",
+      },
+    ]);
+
+    expect((await removeAlbum(false)).outcome).toBe("not_in_library");
+    expect(monitored()).toBe(false);
+    expect(writes().map(({ route }) => route)).toEqual(["album/monitor"]);
+  });
+
   it.each([true, false])(
     "retries once the reading after an answered monitoring change works again (files deleted: %s)",
     async (deleteFiles) => {
@@ -1303,6 +1323,42 @@ describe("album removal", () => {
       expect(again?.outcome).toBe("not_in_library");
       expect(monitored()).toBe(false);
       expect(writes().filter(({ route }) => route === "album/monitor")).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["before", ["album/monitor"], "removed"],
+    ["after", [], "not_in_library"],
+  ] as const)(
+    "finishes a removal once the outage that answered 503 %s the monitoring change is over",
+    async (when, followUp, outcome) => {
+      const write = when === "before" ? "trackfile/bulk" : "album/monitor";
+      lidarr.onRequest(({ method, route }) => {
+        if (method !== "GET" && route === write)
+          lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 1 });
+      });
+      const stopped = await removeAlbum();
+      const advice = { recoverable: true, remediation: waitToFinish };
+      expect(stopped.errors).toEqual([
+        { ...unconfirmedRemoval, ...advice },
+        {
+          code: "unavailable_application",
+          message: "the source of albums is unavailable",
+          ...advice,
+        },
+      ]);
+      const sent = writes().length;
+      expect(writes().at(-1)?.route).toBe(write);
+
+      const finished = await removeOnceFound(stopped);
+
+      expect(finished).toMatchObject({ outcome, errors: [] });
+      expect(
+        writes()
+          .slice(sent)
+          .map(({ route }) => route),
+      ).toEqual(followUp);
+      expect(monitored()).toBe(false);
     },
   );
 

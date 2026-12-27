@@ -42,7 +42,7 @@ describe("a music kind whose membership read fails", () => {
       "artist",
     ]);
     expect(result.unavailable).toEqual([
-      { kind: "album", error: expect.objectContaining({ code: "unexpected_response" }) },
+      { kind: "album", error: expect.objectContaining({ code: "unavailable_application" }) },
     ]);
   });
 });
