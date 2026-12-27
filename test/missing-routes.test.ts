@@ -30,7 +30,8 @@ import {
 const routeMissing = {
   code: "unexpected_response",
   recoverable: false,
-  remediation: toolErrorPolicy("unexpected_response").remediation,
+  remediation:
+    "The application's operator has to check its version and the address this server uses for it.",
 };
 const recordGone = {
   code: "stale_reference",
@@ -42,8 +43,8 @@ type Application = "sonarr" | "radarr" | "prowlarr";
 
 let instances: ActivityInstances;
 let context: ToolContext;
-/** Answers a request with a 404 as often as `times` says, and must do so. */
-let miss: (application: Application, method: string, route: string, times?: number) => void;
+/** Answers one request to a route with a 404, after `skipped` others, and must do so. */
+let miss: (application: Application, method: string, route: string, skipped?: number) => void;
 
 beforeEach(async () => {
   instances = await createActivityInstances();
@@ -53,19 +54,21 @@ beforeEach(async () => {
     state: createWorkflowState(),
   });
   const watch = watchFailures();
-  miss = (application, method, route, times = 1) => {
-    const served = watch(`${method} ${application}/${route} 404`, { times });
-    let left = times;
+  miss = (application, method, route, skipped = 0) => {
+    const served = watch(`${method} ${application}/${route} 404`);
+    let seen = 0;
     instances.intercept((request) => {
       if (
-        left === 0 ||
         request.application !== application ||
         request.method !== method ||
         request.route !== route
       ) {
         return undefined;
       }
-      left -= 1;
+      seen += 1;
+      if (seen !== skipped + 1) {
+        return undefined;
+      }
       served();
       return jsonResponse({ message: "NotFound" }, 404);
     });
@@ -234,10 +237,120 @@ describe("the reads of a queue resolution", () => {
   });
 });
 
+const sent = () => instances.mutations().map(({ method, route }) => `${method} ${route}`);
+
+/** Sets up one blocked Radarr download whose file can be imported. */
+async function importableDownload(): Promise<void> {
+  const state = instances.state("radarr");
+  state.queue = state.queue.filter((row) => row.id === 602);
+  state.diskspace = [{ path: "/media", freeSpace: 1e12, totalSpace: 2e12 }];
+  state.manualimport = state.manualimport.slice(0, 1).map((row) => ({
+    ...row,
+    path: "/media/example/downloads/complete/example-movie/Example Movie.mkv",
+    relativePath: "Example Movie.mkv",
+    rejections: [],
+    movie: { id: 9, title: "Example Movie" },
+  }));
+  const definitions = new Map<string, unknown>();
+  for (const route of ["qualitydefinition", "language"]) {
+    definitions.set(route, await fixtureBody("radarr", route));
+  }
+  instances.intercept(({ route }) =>
+    definitions.has(route) ? jsonResponse(definitions.get(route)) : undefined,
+  );
+}
+
+const downloadReference = () => referenceOf("arr_activity_query", "radarr", { view: "queue" }, 602);
+
+const inspectArguments = async () => ({
+  source: "queue_item",
+  queue: await downloadReference(),
+  applications: ["radarr"],
+});
+
+/** The candidate that inspecting the download publishes. */
+async function candidateReference(): Promise<string> {
+  const { outcome } = await call("arr_import_inspect", await inspectArguments());
+  const [candidate] = (outcome.data as { candidates: readonly { reference: string }[] }).candidates;
+  if (candidate === undefined) {
+    throw new Error("Expected a candidate");
+  }
+  return candidate.reference;
+}
+
+const importArguments = async () => ({
+  mode: "apply",
+  candidates: [await candidateReference()],
+  importMode: "auto",
+});
+
+/** `queue/details` names a record only where the queue item has one. */
+describe.each([
+  ["names no movie", undefined, routeMissing],
+  ["names a movie", 9, recordGone],
+] as const)("a queue/details 404 for an item that %s", (_case, movieId, expected) => {
+  beforeEach(async () => {
+    await importableDownload();
+    const state = instances.state("radarr");
+    state.queue = state.queue.map(({ movie: _movie, ...row }) => ({ ...row, movieId }));
+  });
+
+  it.each([
+    [
+      "arr_activity_query",
+      async () => ({ view: "queue_details", queue: await downloadReference() }),
+    ],
+    ["arr_import_inspect", inspectArguments],
+    [
+      "arr_import_inspect",
+      async () => ({
+        source: "candidate_reprocess",
+        candidate: await candidateReference(),
+        mapping: { releaseGroup: "EXAMPLEGRP" },
+      }),
+    ],
+    ["arr_import_execute", importArguments],
+  ] as const)("%s", async (tool, prepare) => {
+    const args = await prepare();
+    miss("radarr", "GET", "queue/details");
+    const { outcome, receipt } = await call(tool, args);
+    expect(outcome.error).toMatchObject(expected);
+    expect(receipt).toBeUndefined();
+    const last = instances.requests.filter(({ route }) => route === "queue/details").at(-1);
+    expect(last?.query.movieId).toBe(movieId === undefined ? undefined : String(movieId));
+    expect(sent()).toEqual([]);
+  });
+
+  it("arr_queue_resolve", async () => {
+    const items = [await downloadReference()];
+    miss("radarr", "GET", "queue/details");
+    const { outcome, receipt } = await call("arr_queue_resolve", {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items,
+    });
+    expect(outcome.items?.[0]?.error).toMatchObject(expected);
+    expect(receipt?.state).toBe("failed");
+    expect(sent()).toEqual([]);
+  });
+
+  it("arr_import_execute, once validated", async () => {
+    const args = await importArguments();
+    // The first read validates the import, the second finds its file again.
+    miss("radarr", "GET", "queue/details", 1);
+
+    const refused = await call("arr_import_execute", args);
+    expect(refused.outcome.error).toMatchObject(expected);
+    expect(refused.receipt?.state).toBe("failed");
+    expect(sent()).toEqual([]);
+
+    expect((await call("arr_import_execute", args)).receipt?.state).toBe("succeeded");
+    expect(sent()).toEqual(["POST command"]);
+  });
+});
+
 /** A command names its targets in its body, so a 404 to it says nothing of them. */
 describe("a command answered 404", () => {
-  const sent = () => instances.mutations().map(({ method, route }) => `${method} ${route}`);
-
   async function searchArguments() {
     return { target: "sonarr_series", mode: "apply", series: await seriesReference() };
   }
@@ -248,42 +361,17 @@ describe("a command answered 404", () => {
     return { intent: "rename", mode: "apply", media: await seriesReference() };
   }
 
-  async function importArguments() {
-    const state = instances.state("radarr");
-    state.queue = state.queue.filter((row) => row.id === 602);
-    state.diskspace = [{ path: "/media", freeSpace: 1e12, totalSpace: 2e12 }];
-    state.manualimport = state.manualimport.slice(0, 1).map((row) => ({
-      ...row,
-      path: "/media/example/downloads/complete/example-movie/Example Movie.mkv",
-      relativePath: "Example Movie.mkv",
-      rejections: [],
-      movie: { id: 9, title: "Example Movie" },
-    }));
-    const definitions = new Map<string, unknown>();
-    for (const route of ["qualitydefinition", "language"]) {
-      definitions.set(route, await fixtureBody("radarr", route));
-    }
-    instances.intercept(({ route }) =>
-      definitions.has(route) ? jsonResponse(definitions.get(route)) : undefined,
-    );
-    const { outcome } = await call("arr_import_inspect", {
-      source: "queue_item",
-      queue: await referenceOf("arr_activity_query", "radarr", { view: "queue" }, 602),
-      applications: ["radarr"],
-    });
-    const candidates = (outcome.data as { candidates: readonly { reference: string }[] })
-      .candidates;
-    return {
-      mode: "apply",
-      candidates: candidates.map(({ reference }) => reference),
-      importMode: "auto",
-    };
-  }
-
   it.each([
     ["arr_search_start", "sonarr", searchArguments],
     ["arr_library_change", "sonarr", renameArguments],
-    ["arr_import_execute", "radarr", importArguments],
+    [
+      "arr_import_execute",
+      "radarr",
+      async () => {
+        await importableDownload();
+        return importArguments();
+      },
+    ],
   ] as const)("%s", async (tool, application, prepare) => {
     const args = await prepare();
     miss(application, "POST", "command");

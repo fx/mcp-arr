@@ -539,10 +539,18 @@ describe("radarr library reads", () => {
     ] as const;
 
     for (const [code, respond] of failures) {
+      let served = 0;
       const { outcome } = await run(
         { view: "lookup", detail: "summary", term, paging: paging(25) },
-        respond,
+        ({ url }) => {
+          if (!url.pathname.endsWith("/api/v3/movie/lookup")) {
+            throw new Error("Unexpected route");
+          }
+          served += 1;
+          return respond();
+        },
       );
+      expect(served).toBe(1);
       const error = expectError(outcome);
       expect(error.code).toBe(code);
       expect(error.application).toBe("radarr");

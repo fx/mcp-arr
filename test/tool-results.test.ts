@@ -348,7 +348,7 @@ describe("tool result envelope", () => {
     // hint, so no field an upstream response can influence has a route into
     // the text — while the structured result still carries the full message.
     expect(summary).toBe(
-      "arr_library_change: error; sonarr error, radarr error; errors: upstream_rejection (Adjust the requested values to satisfy the application's own validation.), unexpected_response (Check the application version against arr_capabilities and report the mismatch.)",
+      "arr_library_change: error; sonarr error, radarr error; errors: upstream_rejection (Adjust the requested values to satisfy the application's own validation.), unexpected_response (The application's operator has to check its version and the address this server uses for it.)",
     );
     for (const leak of [
       secret,

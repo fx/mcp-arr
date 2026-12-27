@@ -123,7 +123,8 @@ const toolErrorPolicies: Readonly<Record<ToolErrorCode, ToolErrorPolicy>> = {
   },
   unexpected_response: {
     recoverable: false,
-    remediation: "Check the application version against arr_capabilities and report the mismatch.",
+    remediation:
+      "The application's operator has to check its version and the address this server uses for it.",
     provesNoEffect: false,
   },
   not_found: {
