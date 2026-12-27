@@ -677,14 +677,20 @@ describe("arr_release_grab", () => {
       },
     } as const;
 
-    /** Grabs one release per answer, in order, then repeats the same call. */
+    /**
+     * Grabs one release per answer, in order, then repeats the same call. Each
+     * answer has to reach the release it is meant for, and no other is sent.
+     */
     async function grabWith(...outcomes: readonly (keyof typeof answers)[]) {
       const fixture = searchBodies.get("sonarr/release") as readonly { guid: string }[];
-      const { context, instance, releases } = await searched({
+      const intended = outcomes.map((answer, index) => [fixture[index]?.guid, answer]);
+      const answered: [guid: string, answer: string][] = [];
+      const { context, releases } = await searched({
         grab: (request) => {
           const { guid } = request.body as { guid: string };
-          const index = fixture.findIndex((release) => release.guid === guid);
-          return answers[outcomes[index] ?? "refused"]();
+          const answer = outcomes[fixture.findIndex((release) => release.guid === guid)];
+          answered.push([guid, answer ?? "unexpected"]);
+          return answer === undefined ? jsonResponse({}, 500) : answers[answer]();
         },
       });
       const args = {
@@ -692,10 +698,9 @@ describe("arr_release_grab", () => {
         releases: releases.slice(0, outcomes.length).map((release) => release.reference),
       };
       const result = await call(grabTool, context, args);
-      const posts = () => instance.requests.filter((request) => request.method === "POST").length;
-      expect(posts()).toBe(outcomes.length);
+      expect(answered.splice(0)).toEqual(intended);
       const repeated = await call(grabTool, context, args);
-      return { result, repeated, posts: posts() };
+      return { result, repeated, intended, answeredAgain: answered };
     }
 
     const codes = {
@@ -716,7 +721,7 @@ describe("arr_release_grab", () => {
       [["lost", "lost"]],
       [["lost"]],
     ] as const)("keeps the outcome of %j unknown and sends nothing again", async (outcomes) => {
-      const { result, repeated, posts } = await grabWith(...outcomes);
+      const { result, repeated, answeredAgain } = await grabWith(...outcomes);
 
       const outcome = outcomeFor(result, "sonarr");
       const items = outcome.items ?? [];
@@ -745,7 +750,7 @@ describe("arr_release_grab", () => {
 
       expect(outcomeFor(repeated, "sonarr").items).toEqual(items);
       expect(repeated.mutation?.receipt).toEqual(result.mutation?.receipt);
-      expect(posts).toBe(outcomes.length);
+      expect(answeredAgain).toEqual([]);
     });
 
     it("names only places every application has to check, Prowlarr included", async () => {
@@ -770,7 +775,7 @@ describe("arr_release_grab", () => {
     });
 
     it("says no release was accepted when each was refused for its own reason", async () => {
-      const { result, posts } = await grabWith("refused", "expired");
+      const { result, intended, answeredAgain } = await grabWith("refused", "expired");
 
       const { status, error, items } = outcomeFor(result, "sonarr");
       expect(status).toBe("error");
@@ -784,7 +789,7 @@ describe("arr_release_grab", () => {
       expect(result.mutation?.requestedEffects).toEqual([]);
       // Neither had an effect, so the same call again sends both again.
       expect(result.mutation?.receipt?.state).toBe("failed");
-      expect(posts).toBe(4);
+      expect(answeredAgain).toEqual(intended);
     });
 
     it("still succeeds when the others were refused", async () => {
