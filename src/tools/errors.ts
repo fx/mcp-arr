@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { isMediaApplication } from "../adapters/library/model.js";
+import { mediaApplicationProfiles } from "../adapters/media-application.js";
 import { UnservedOperationError } from "../adapters/unserved.js";
 import type { ApplicationId } from "../applications.js";
 import { isUpstreamError, type UpstreamErrorKind } from "../http/errors.js";
@@ -39,8 +41,9 @@ interface ToolErrorPolicy {
    */
   readonly recoverable: boolean;
   /**
-   * A static hint. It is never interpolated with upstream content, so it can
-   * carry no response body, header, URL, or credential.
+   * A static hint, which {@link defaultRemediation} can extend with what the
+   * failing application's profile states. Neither holds upstream content, so a
+   * hint can carry no response body, header, URL, or credential.
    */
   readonly remediation: string;
   /**
@@ -141,14 +144,29 @@ const toolErrorPolicies: Readonly<Record<ToolErrorCode, ToolErrorPolicy>> = {
   },
   metadata_unavailable: {
     recoverable: true,
-    remediation:
-      "The application's metadata source is failing; retry later, or look the title up by its MusicBrainz id (lidarr:<id>), which Lidarr answers from its own library for a title it holds.",
+    remediation: "The application's metadata source is failing; retry later.",
     provesNoEffect: false,
   },
 };
 
 export function toolErrorPolicy(code: ToolErrorCode): ToolErrorPolicy {
   return toolErrorPolicies[code];
+}
+
+/**
+ * The hint an error of this code carries where its handler wrote none: the
+ * code's own, and for a failing metadata service also the lookup the
+ * application still answers without it, where it has one.
+ */
+export function defaultRemediation(code: ToolErrorCode, application?: ApplicationId): string {
+  const { remediation } = toolErrorPolicies[code];
+  const lookup =
+    code === "metadata_unavailable" && application !== undefined && isMediaApplication(application)
+      ? mediaApplicationProfiles[application].libraryLookup
+      : undefined;
+  return lookup === undefined
+    ? remediation
+    : `${remediation.slice(0, -1)}, or look the title up by its ${lookup.idName} (${lookup.term}), which ${lookup.applicationName} answers from its own library for a title it holds.`;
 }
 
 export function isRecoverableToolErrorCode(code: ToolErrorCode): boolean {
@@ -208,7 +226,7 @@ export function createToolError(input: ToolErrorInput): ToolError {
     message: input.message,
     ...(input.application === undefined ? {} : { application: input.application }),
     recoverable: policy.recoverable,
-    remediation: input.remediation ?? policy.remediation,
+    remediation: input.remediation ?? defaultRemediation(input.code, input.application),
   };
 }
 

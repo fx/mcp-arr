@@ -237,8 +237,8 @@ function discardBody(response: Response): void {
  * The body is read here only to classify the answer, and nothing of it leaves
  * this function but the verdict: it carries the application's exception text
  * and trace. A body that is absent, unreadable, not JSON, or whose `message`
- * does not name the service is not that failure, and keeps the code its status
- * gives.
+ * carries none of the described phrases is not that failure, and keeps the code
+ * its status gives.
  */
 async function isMetadataFailure(
   response: Response,
@@ -257,7 +257,10 @@ async function isMetadataFailure(
   const body = readJson(answered).value;
   const message =
     typeof body === "object" && body !== null ? (body as { message?: unknown }).message : undefined;
-  return typeof message === "string" && message.includes(condition.messageNames);
+  return (
+    typeof message === "string" &&
+    condition.messagePhrases.some((phrase) => message.includes(phrase))
+  );
 }
 
 /**

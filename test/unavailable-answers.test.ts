@@ -103,6 +103,53 @@ describe("a read answered as unavailable", () => {
     },
   );
 
+  it.each([
+    {
+      application: "sonarr",
+      route: "series/lookup",
+      service: "SkyHook",
+      heldTerm: "tvdb:100001",
+      advice:
+        ", or look the title up by its TVDB id (tvdb:<id>), which Sonarr answers from its own library for a title it holds.",
+    },
+    { application: "radarr", route: "movie/lookup", service: "RadarrAPI", advice: "." },
+  ] as const)(
+    "names what $application still answers while its metadata service is failing",
+    async ({ application, route, service, advice, ...answers }) => {
+      const given = await upstream(application);
+      const heldTerm = "heldTerm" in answers ? answers.heldTerm : undefined;
+      const args = { view: "lookup", term: "Example Lighthouse", applications: [application] };
+      const failed: (string | null)[] = [];
+      given.wire.answer = (asked, _method, url) => {
+        const term = url.searchParams.get("term");
+        if (asked !== route || term === heldTerm) return undefined;
+        failed.push(term);
+        const message = `Search for '${term}' failed. Unable to communicate with ${service}. example`;
+        return Promise.resolve(jsonResponse({ message, description: "example" }, 503));
+      };
+
+      const lookup = onlyOutcome(await given.run("arr_library_query", args));
+
+      expect(failed).toEqual(["Example Lighthouse"]);
+      expect(lookup.error).toEqual({
+        code: "metadata_unavailable",
+        message: `${application}: the request to ${route} failed because the instance's metadata service is unavailable (status 503)`,
+        application,
+        recoverable: true,
+        remediation: `The application's metadata source is failing; retry later${advice}`,
+      });
+
+      if (heldTerm !== undefined) {
+        const held = await library(given, { view: "lookup", term: heldTerm });
+        expect(held).toMatchObject([{ title: "Example Series", existing: { kind: "series" } }]);
+      }
+      expect(failed).toHaveLength(1);
+
+      given.wire.answer = undefined;
+      expect(await library(given, args)).not.toEqual([]);
+    },
+  );
+
   it.each(statuses)("can be repeated by media_find once it clears (%d)", async (status) => {
     const instances = await createMediaInstances();
     let served = 0;

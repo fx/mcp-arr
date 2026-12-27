@@ -18,7 +18,8 @@ export type UpstreamErrorKind = (typeof upstreamErrorKinds)[number];
 /**
  * The answer an application gives when the metadata service it depends on
  * failed, rather than the instance, the request, or something in front of it:
- * a status, and a JSON error body whose `message` names the service.
+ * a status, and a JSON error body whose `message` carries one of the phrases the
+ * application writes for such a failure.
  *
  * Stated per application by its profile, so only the application whose own
  * description identifies the answer is ever read this way, and a matching
@@ -26,8 +27,12 @@ export type UpstreamErrorKind = (typeof upstreamErrorKinds)[number];
  */
 export interface MetadataFailure {
   readonly status: number;
-  /** Text the error body's `message` carries exactly when the service failed. */
-  readonly messageNames: string;
+  /**
+   * Phrases of which the error body's `message` carries at least one when the
+   * service failed. A message can quote the caller's search term, so where it
+   * does, a phrase holds more than the service's name.
+   */
+  readonly messagePhrases: readonly string[];
 }
 
 /** Why a request body could not be sent. Currently one case, kept typed. */

@@ -349,11 +349,14 @@ const personChecks =
 
 const metadataFailedText =
   "The application's metadata source failed, so the outcome is unknown: its operator has to check what the request did. While this server runs, repeating this call sends nothing.";
-const metadataFailure = () =>
-  jsonResponse(
-    { message: "Unable to communicate with LidarrAPI. example", description: "example" },
-    503,
-  );
+/** Each application's own answer for a failed metadata service. */
+const metadataFailures: Readonly<Record<MediaApplication, string>> = {
+  sonarr: "Search for 'example' failed. Unable to communicate with SkyHook. example",
+  radarr: "Search for 'example' failed. Invalid response received from RadarrAPI. example",
+  lidarr: "Unable to communicate with LidarrAPI. example",
+};
+const metadataFailure = (application: MediaApplication) =>
+  jsonResponse({ message: metadataFailures[application], description: "example" }, 503);
 
 /** Asserts that every hint of a lost queue write leaves it to a person. */
 function expectPerson(
@@ -516,32 +519,33 @@ describe("the advice of a write whose answer was lost", () => {
     },
   );
 
-  it.each(
-    cases
-      .filter(({ application, variant }) => application === "lidarr" && variant !== undefined)
-      .map((each) => [nameOf(each), each] as const),
-  )("leaves %s to the operator where the metadata source failed", async (_name, each) => {
-    const given = await upstream("lidarr");
-    const args = await each.args(given);
-    given.wire.answer = () =>
-      given.wire.writes.length > 0 ? Promise.resolve(metadataFailure()) : undefined;
+  it.each(cases.map((each) => [nameOf(each), each] as const))(
+    "leaves %s to the operator where the metadata source failed",
+    async (_name, each) => {
+      const given = await upstream(each.application);
+      const args = await each.args(given);
+      given.wire.answer = () =>
+        given.wire.writes.length > 0
+          ? Promise.resolve(metadataFailure(given.application))
+          : undefined;
 
-    const lost = await given.run(each.tool, args);
+      const lost = await given.run(each.tool, args);
 
-    expect(given.wire.writes).toHaveLength(1);
-    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-    expect(hintsOf(lost)).not.toEqual([]);
-    for (const error of hintsOf(lost)) {
-      expect(error).toMatchObject({
-        code: "metadata_unavailable",
-        recoverable: false,
-        remediation: metadataFailedText,
-      });
-    }
-    given.wire.answer = undefined;
-    expect(hintsOf(await given.run(each.tool, args))).toEqual(hintsOf(lost));
-    expect(given.wire.writes).toHaveLength(1);
-  });
+      expect(given.wire.writes).toHaveLength(1);
+      expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(hintsOf(lost)).not.toEqual([]);
+      for (const error of hintsOf(lost)) {
+        expect(error).toMatchObject({
+          code: "metadata_unavailable",
+          recoverable: false,
+          remediation: metadataFailedText,
+        });
+      }
+      given.wire.answer = undefined;
+      expect(hintsOf(await given.run(each.tool, args))).toEqual(hintsOf(lost));
+      expect(given.wire.writes).toHaveLength(1);
+    },
+  );
 
   it.each([
     ["remove_from_client_and_delete_data", {}],
@@ -553,7 +557,7 @@ describe("the advice of a write whose answer was lost", () => {
       const { id } = first(await activity(given, { view: "queue" }));
       const args = await resolve(intent, String(id), extra).args(given);
       given.wire.answer = (_route, method) =>
-        method === "DELETE" ? Promise.resolve(metadataFailure()) : undefined;
+        method === "DELETE" ? Promise.resolve(metadataFailure("lidarr")) : undefined;
 
       const lost = await given.run("arr_queue_resolve", args);
 

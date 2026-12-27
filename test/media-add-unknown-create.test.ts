@@ -184,14 +184,18 @@ describe("a create whose outcome is unknown and whose title is not found", () =>
     },
   );
 
+  const skyHook = "Search for 'example' failed. Unable to communicate with SkyHook. example";
+  const radarrApi = "Search for 'example' failed. Unable to communicate with RadarrAPI. example";
   it.each([
-    ["artist", "the metadata source of artists is failing"],
-    ["album of a new artist", "the metadata source of albums is failing"],
-    ["album of an artist held", "the metadata source of albums is failing"],
+    ["movie", radarrApi, "the metadata source of movies is failing"],
+    ["series", skyHook, "the metadata source of TV series is failing"],
+    ["artist", "LidarrAPI down", "the metadata source of artists is failing"],
+    ["album of a new artist", "LidarrAPI down", "the metadata source of albums is failing"],
+    ["album of an artist held", "LidarrAPI down", "the metadata source of albums is failing"],
   ] as const)(
     "sends the add to the operator after a failing metadata service (%s)",
-    async (label, message) => {
-      const outage = answered({ message: "LidarrAPI down" }, 503);
+    async (label, answer, message) => {
+      const outage = answered({ message: answer }, 503);
       const { add, creates } = await overSource(label, outage);
 
       expect((await add()).content).toEqual({
