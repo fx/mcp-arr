@@ -798,7 +798,7 @@ describe("a call that overlaps the same call still being sent", () => {
           code: "conflict",
           recoverable: true,
           remediation:
-            "Wait for the other call to finish, then repeat this call: it reports what the other did, or sends the change if that had no effect.",
+            "Wait for the other call to finish, then repeat this call: it reports what is known of the other, or sends the change if that is known to have had no effect.",
         },
       });
 
@@ -817,7 +817,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     items: await Promise.all(ids.map(async (id) => (await queued(given, id)).reference)),
   });
   const inFlight =
-    "Once that other call has finished, resolve this item alone: that reports what the other call did, or sends the item if that had no effect.";
+    "Once that other call has finished, resolve this item alone: that reports what is known of the other call, or sends the item if that call is known to have had no effect.";
   const itemsOf = (result: ToolResult<unknown>) => onlyOutcome(result).items ?? [];
 
   it("reports no outcome while that call is still sending it", async () => {

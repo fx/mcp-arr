@@ -363,7 +363,7 @@ changes:
   - id: "0046"
     name: unknown-write-outcomes
     path: changes/0046-unknown-write-outcomes.md
-    description: Say what to check after a write whose answer was lost, never send a lost mark-failed twice, settle an import that sent nothing as failed, and report an overlapping call as not known yet
+    description: Say what to check after a write whose answer was lost, never send a lost mark-failed twice from one process, settle an import that sent nothing as failed, and report an overlapping call as not known yet
     spec: tool-contracts
     status: complete
     depends_on: ["0045"]

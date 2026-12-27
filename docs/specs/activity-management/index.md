@@ -80,7 +80,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_activity_query` MUST support paged history and blocklist inspection with media and event filters.
 - `arr_activity_change` MUST support typed `mark_history_failed` and `remove_blocklist_record` intents.
 - Queue failure and history failure MUST remain distinct intents because they have different effects on active download-client state.
-- A grab whose `mark_history_failed` request is still being sent, or whose answer was lost and could not be reconciled, MUST NOT be marked failed again by this process, whichever reference or selection names it, and neither MUST another grab of the same download where the download is known. A second request could start a second replacement search.
+- A grab MUST NOT be marked failed again by this process while its `mark_history_failed` request is still being sent, nor, where the answer was lost and could not be reconciled before the call settled, for as long as the process runs. This holds whichever reference or selection names the grab, and for another grab of the same download where the download is known. A second request could start a second replacement search.
 - A result about a grab held after a lost answer MUST name the history event that shows that the download was marked failed, MUST say that otherwise someone has to check it in the application and mark it failed there only once it is clear that the request had no effect, and MUST NOT be recoverable.
 - Removing a blocklist record MUST be described as re-allowing a release and MUST NOT be described as deleting media or downloads.
 - Clearing all blocklist records MUST NOT be exposed through a generic command escape hatch.

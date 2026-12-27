@@ -2,7 +2,7 @@
 
 ## Summary
 
-When the answer to a write is lost, say what to check instead of advising a retry, and never send a lost `mark_history_failed` a second time. An import whose last scan fails before its command settles as failed, and a call that overlaps its own twin no longer reads as already applied.
+When the answer to a write is lost, say what to check instead of advising a retry, and never send a lost `mark_history_failed` a second time from the same process. An import whose last scan fails before its command settles as failed, and a call that overlaps its own twin no longer reads as already applied.
 
 **Spec:** [Tool Contracts](../specs/tool-contracts/)
 **Status:** complete
@@ -56,7 +56,7 @@ One table holds the advice for each operation that writes. The dispatcher applie
 
 ### Non-Goals
 
-- Holding back a grab that was marked failed successfully, or whose failure the history shows after a lost answer.
+- Holding back a grab that was marked failed successfully, or whose failure the history already showed when the call settled.
 - Changing the shared hints of the error codes.
 - Changing the `media` toolset.
 

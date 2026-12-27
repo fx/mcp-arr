@@ -668,7 +668,7 @@ describe("a mark-failed whose answer was lost", () => {
         message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for it`,
         recoverable: true,
         remediation: expect.stringMatching(
-          /^Once that other call has finished, read every page of arr_activity_query, view history, to see whether the download was marked failed\.$/,
+          /^Once that other call has finished, read every page of arr_activity_query, view history, for a download_failed event newer than that call's request, which shows that the download was marked failed\. It does not show which request did it\.$/,
         ),
       });
       const read = await call(activity, context, {

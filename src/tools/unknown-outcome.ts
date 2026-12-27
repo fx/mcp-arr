@@ -6,7 +6,7 @@ import type { ProjectedToolName } from "./names.js";
  *
  * The hint of an error code cannot say it: the same timeout is worth a retry
  * on a read, while a repeat of the write is only answered from its receipt.
- * Each text names what shows the outcome, that a repeat sends nothing, and
+ * Each text names what to check, that a repeat sends nothing, and
  * either that a new request has to wait until this one is known to have done
  * nothing, or, where nothing it names can show that, that a person has to look.
  */
@@ -81,7 +81,7 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
     blocklist_pending: queue(`${left} ${blocklisted}`),
   },
   arr_activity_change: {
-    // Held back from then on, so no call of this server sends it again.
+    // Held back while this process runs, so none of its calls sends it again.
     mark_history_failed:
       "While it runs, this server does not mark it failed again. Check every page of arr_activity_query, view history, for a download_failed event of this release, or of another one from the same download, newer than the request, which shows that the download was marked failed. Otherwise someone has to check it in the application, and mark it failed there only once it is clear that the request had no effect.",
     remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${everyPage} ${newRequest}`,

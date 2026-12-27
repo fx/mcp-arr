@@ -163,11 +163,11 @@ function heldError(application: MediaApplication, hold: HistoryFailureHold): Too
         message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for it`,
         application,
         remediation:
-          "Once that other call has finished, read every page of arr_activity_query, view history, to see whether the download was marked failed.",
+          "Once that other call has finished, read every page of arr_activity_query, view history, for a download_failed event newer than that call's request, which shows that the download was marked failed. It does not show which request did it.",
       });
 }
 
-/** A lost mark-failed is held back from then on, so only the application can repeat it. */
+/** A lost mark-failed is held back while this process runs, so its hint leaves it to a person. */
 function lostFailure(error: ToolError): ToolError {
   return withUnknownOutcomeAdvice(error, "arr_activity_change", "mark_history_failed");
 }
