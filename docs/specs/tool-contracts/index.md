@@ -222,7 +222,7 @@ The requirements in this section, and in [Opaque References](#opaque-references)
 - Applying a plan reference MUST re-read every effect-relevant precondition and MUST fail with `stale_plan` when material state changed.
 - Direct apply MUST validate current state immediately before sending the mutation upstream.
 - Where an apply reports per-item outcomes, its requested effects MUST NOT list a change to an item it sent nothing for, or whose request was refused without effect. A change whose answer was lost MUST stay listed.
-- Where an apply sent a change, its answer was lost, and its result reports no per-item outcomes, that result MUST list the effects a plan names for that change. An apply whose receipt settles as `failed` MUST list none. A repeat answered from a receipt sends nothing and MUST list none.
+- Where an apply sent a change whose outcome it reports as unknown, and its result reports no per-item outcomes, that result MUST list the effects a plan names for that change. An apply whose receipt settles as `failed` MUST list none. A repeat answered from a receipt sends nothing and MUST list none.
 - The server MUST NOT interpret plan mode as authorization or require a user-interface confirmation.
 - A mutation MUST target exactly one application, because the mutation envelope carries one plan reference, one job reference, and one receipt.
 - Where a mutation tool's input names the applications it targets, its published schema MUST NOT admit a selection the server refuses for naming more than one, and a schema whose default resolves to more than one MUST NOT publish that default as accepted.
@@ -392,4 +392,4 @@ None.
 | 2026-12-27 | An apply's requested effects required to leave out a change to an item it sent nothing for, or whose request was refused without effect | [Tasks](../../tasks.md) |
 | 2026-12-27 | A repeat that a receipt answers required to send no request to the application, the version check included | [Tasks](../../tasks.md) |
 | 2026-12-27 | An answer of 502, 503, or 504 to a `GET` request classified as an unavailable application instead of an unexpected response | [Tasks](../../tasks.md) |
-| 2026-12-27 | An apply that reports no per-item outcomes also required to list the effects of a change whose answer was lost, and none where its receipt settles as failed | [Tasks](../../tasks.md) |
+| 2026-12-27 | An apply that reports no per-item outcomes also required to list the effects of a change whose outcome it reports as unknown, and none where its receipt settles as failed | [Tasks](../../tasks.md) |

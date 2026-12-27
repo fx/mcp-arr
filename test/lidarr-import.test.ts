@@ -4225,6 +4225,7 @@ describe("Lidarr album import", () => {
     const tokens = references(await inspectDownload(target, 501));
     const planned = await importAll(target, tokens, "plan");
     const first = await importAll(target, tokens);
+    expect(target.commands).toHaveLength(1);
     expect(onlyOutcome(first).error).toMatchObject({
       code: "unexpected_response",
       recoverable: false,

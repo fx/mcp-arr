@@ -6348,10 +6348,14 @@ describe("the Lidarr add plan-and-apply matrix", () => {
     async (kind, id) => {
       const args = await addArgs(id, kind);
       const planned = await change({ ...args, mode: "plan" });
+      const before = lidarr.requests.length;
       lidarr.loseWriteAnswers(true);
       const lost = await change(args);
       lidarr.loseWriteAnswers(false);
 
+      expect(writesSince(before).map(({ method, route }) => [method, route])).toEqual([
+        ["POST", kind],
+      ]);
       expect(errorCode(lost)).toBe("unavailable_application");
       expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
       expect(summaries(lost)).not.toEqual([]);
