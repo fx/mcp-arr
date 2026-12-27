@@ -58,6 +58,7 @@ import type {
   ReleaseSearchResult,
   SearchStartResultData,
 } from "./schemas/acquisition-results.js";
+import { heldGrabRemediation, lostGrabRemediation } from "./unknown-outcome.js";
 
 /**
  * The `arr_release_search` and `arr_release_grab` operation handlers.
@@ -596,14 +597,6 @@ function releaseBinding(release: SelectedRelease): string {
   );
 }
 
-/**
- * The advice for a lost answer, whose code's own hint says to retry, and for
- * every release held back: one hint per code reaches a call's summary, so
- * another hold beside a lost release must not replace what to check for it.
- */
-const lostGrabRemediation =
-  "Check the application's history and the download client for this release before grabbing it again. To grab it again on purpose, repeat the release search and use the new reference.";
-
 /** Why a selected release is not sent: another grab of it, or this selection's own. */
 type SelectionHold = ReleaseGrabHold | "duplicate";
 
@@ -618,7 +611,7 @@ function heldError(application: ApplicationId, hold: SelectionHold): ToolError {
     code: "conflict",
     message: `${application}: ${holdReasons[hold]}; nothing was sent for ${hold === "duplicate" ? "this one" : "it"}`,
     application,
-    remediation: lostGrabRemediation,
+    remediation: heldGrabRemediation,
   });
 }
 
@@ -780,7 +773,7 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
           "a release reference expires before the instance's own search cache does; apply this plan before it does or repeat the search",
           ...[...holds].map(
             ([reference, hold]) =>
-              `release ${reference} would not be sent: ${holdReasons[hold]}. ${lostGrabRemediation}`,
+              `release ${reference} would not be sent: ${holdReasons[hold]}. ${heldGrabRemediation}`,
           ),
         ],
       },

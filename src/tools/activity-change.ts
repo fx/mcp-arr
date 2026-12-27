@@ -38,6 +38,7 @@ import {
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
 import { type ActivityChangeIntent, activityChangeIntentSchema } from "./schemas/activity.js";
+import { checkFailure, lostHint, withUnknownOutcomeAdvice } from "./unknown-outcome.js";
 
 /**
  * The `arr_activity_change` handlers.
@@ -145,13 +146,6 @@ function conflict(invocation: OperationInvocation, message: string): ToolError {
   });
 }
 
-/** What to look for after another request to mark a grab's download failed. */
-const checkFailure =
-  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Unless such an event is certain, someone has to check in the application before it is marked failed again.";
-
-/** What to do about a grab whose mark-failed lost its answer, which is left to a person. */
-const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
-
 /**
  * Why a grab is not marked failed now: an earlier request to fail it, or its
  * download, is unfinished or lost its answer, and a second one could start a
@@ -178,11 +172,7 @@ function heldError(application: MediaApplication, hold: HistoryFailureHold): Too
 
 /** The error of the call that did send the lost request. */
 function lostFailure(error: ToolError): ToolError {
-  return {
-    ...error,
-    recoverable: false,
-    remediation: lostHint,
-  };
+  return withUnknownOutcomeAdvice(error, "arr_activity_change", "mark_history_failed");
 }
 
 function unsupported(invocation: OperationInvocation, message: string): ToolError {
@@ -863,6 +853,8 @@ async function applyItems(
     : applyEach(context.items, application, async (item) => {
         const { blocklistRecordId } = item.record.context;
         return {
+          lost: (error) =>
+            withUnknownOutcomeAdvice(error, "arr_activity_change", "remove_blocklist_record"),
           send: () => removeBlocklistRecord(client, blocklistRecordId),
           reconcile: () => reconcileBlocklistRemoval(client, profile, blocklistRecordId),
         };
@@ -875,8 +867,8 @@ interface PreparedWrite {
   readonly claim?: () => ToolError | undefined;
   /** Ends the claim, by whether the write's outcome stayed unknown. */
   readonly settle?: (lost: boolean) => void;
-  /** The failure of this write where its outcome stayed unknown, if not the one it had. */
-  readonly lost?: (failure: ToolError) => ToolError;
+  /** The failure of this write once its outcome is known to be unknown. */
+  readonly lost: (failure: ToolError) => ToolError;
   readonly send: () => Promise<void>;
   readonly reconcile: () => Promise<Reconciliation>;
 }
@@ -952,7 +944,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
         continue;
       }
       lost = true;
-      const unknown = write.lost?.(failure) ?? failure;
+      const unknown = write.lost(failure);
       outcomes.push(itemOutcome(item.reference, unknown));
       unproven += 1;
       unresolved ??= unknown;

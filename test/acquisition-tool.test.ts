@@ -653,7 +653,8 @@ describe("arr_release_grab", () => {
       return { result, repeated, posts: posts() };
     }
 
-    const checkFirst = expect.stringContaining("before grabbing it again");
+    const checkFirst =
+      "Check the application's history and the download client for this release before grabbing it again. Repeating this call sends nothing. To grab it again on purpose, repeat the release search and use the new reference.";
 
     it.each([
       [["accepted", "lost"]],

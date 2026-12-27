@@ -52,6 +52,7 @@ import {
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
 import { type QueueResolveIntentInput, queueResolveIntentSchema } from "./schemas/activity.js";
+import { repeatSendsNothing, withUnknownOutcomeAdvice } from "./unknown-outcome.js";
 
 /**
  * The `arr_queue_resolve` plan, apply, and reconciliation behavior.
@@ -1079,13 +1080,14 @@ async function reconcileLostItem(
   // Both remaining verdicts land here, including `failed`; the reason this
   // function reads that one more conservatively than the ladder writes it is
   // above, and is stated once so the two cannot drift apart.
-  const outcome = itemOutcome(item.reference, lost, [
+  const error = withUnknownOutcomeAdvice(lost, "arr_queue_resolve", context.intent);
+  const outcome = itemOutcome(item.reference, error, [
     "the answer to this request was lost and upstream state could not establish what it did",
   ]);
   return {
     outcome,
-    settlement: { status: "outcome_unknown", error: lost, items: [outcome] },
-    unresolved: lost,
+    settlement: { status: "outcome_unknown", error, items: [outcome] },
+    unresolved: error,
   };
 }
 
@@ -1319,7 +1321,7 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
     applied.unresolved ??
     (inFlight === undefined || unattempted !== undefined
       ? undefined
-      : { ...inFlight, remediation: `${inFlight.remediation} Repeating this call sends nothing.` });
+      : { ...inFlight, remediation: `${inFlight.remediation} ${repeatSendsNothing}` });
 
   return {
     status: "ok",

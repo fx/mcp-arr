@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ApplicationId } from "../applications.js";
-import { createToolError, type ToolError, type ToolErrorCode, toolErrorSchema } from "./errors.js";
+import { createToolError, type ToolError, toolErrorSchema } from "./errors.js";
 import type { ToolName } from "./names.js";
 import {
   applicationIdSchema,
@@ -358,15 +358,17 @@ function describeOutcome(outcome: ApplicationOutcome<unknown>, summary?: ToolSum
  * that went wrong and its outcome only names that something did, so leading
  * with the item is what makes the first code in the line the actionable one.
  *
- * Codes are deduplicated because several applications failing the same way is
- * the common shape, and repeating one code and one hint per application would
- * make the summary longer without making it say more.
+ * An error is named once per code and hint, because several applications
+ * failing the same way is the common shape, and repeating both per application
+ * would make the summary longer without making it say more. The hint counts,
+ * since one code can carry two: a read that timed out may be retried, while a
+ * write that did must not lose what to check to it.
  */
 function collectErrors(result: ToolResult<unknown>): readonly ToolError[] {
-  const byCode = new Map<ToolErrorCode, ToolError>();
+  const distinct = new Map<string, ToolError>();
   const record = (error: ToolError | undefined): void => {
-    if (error !== undefined && !byCode.has(error.code)) {
-      byCode.set(error.code, error);
+    if (error !== undefined && !distinct.has(describeError(error))) {
+      distinct.set(describeError(error), error);
     }
   };
 
@@ -379,7 +381,7 @@ function collectErrors(result: ToolResult<unknown>): readonly ToolError[] {
   for (const error of result.errors) {
     record(error);
   }
-  return [...byCode.values()];
+  return [...distinct.values()];
 }
 
 /**
