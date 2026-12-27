@@ -22,6 +22,7 @@ import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
+import { toolErrorPolicy } from "../src/tools/errors.js";
 import {
   albumRestartRemediation,
   type Download,
@@ -4052,8 +4053,10 @@ describe("Lidarr album import", () => {
         answer === "unreadable"
           ? {
               code: "unexpected_response",
-              recoverable: true,
-              remediation: unknownOutcomeAdvice("arr_import_execute", undefined),
+              recoverable: false,
+              remediation: `${toolErrorPolicy("unexpected_response").remediation} ${String(
+                unknownOutcomeAdvice("arr_import_execute", undefined),
+              )}`,
             }
           : answer === "metadataFailed"
             ? {

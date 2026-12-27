@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { MediaApplication } from "../src/applications.js";
 import { findToolDefinition } from "../src/tools/definitions.js";
-import { type ToolErrorCode, toolErrorPolicy } from "../src/tools/errors.js";
+import {
+  createToolError,
+  type ToolErrorCode,
+  toolErrorCodes,
+  toolErrorPolicy,
+} from "../src/tools/errors.js";
 import { unansweredReplacement } from "../src/tools/media/downloads.js";
 import { operationDefinitions } from "../src/tools/operations.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
-import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
+import { unknownOutcomeAdvice, withUnknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import { recordedPages } from "./support/activity.js";
 import {
   type Args,
@@ -358,12 +363,14 @@ function expectPerson(
   code: ToolErrorCode = "unavailable_application",
 ) {
   const advice = unknownOutcomeAdvice("arr_queue_resolve", intent) ?? "";
+  const { recoverable, remediation: own } = toolErrorPolicy(code);
+  const remediation = recoverable ? advice : `${own} ${advice}`;
   expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
   expect(advice).toMatch(personChecks);
   expect(advice).not.toContain("reference");
   expect(hintsOf(result)).not.toEqual([]);
   for (const error of hintsOf(result)) {
-    expect(error).toMatchObject({ code, remediation: advice, recoverable: false });
+    expect(error).toMatchObject({ code, remediation, recoverable: false });
   }
 }
 
@@ -563,6 +570,58 @@ describe("the advice of a write whose answer was lost", () => {
       }
     },
   );
+
+  it.each([401, 403])(
+    "sends an accepted change to the operator where the read after it answers %d",
+    async (status) => {
+      const given = await upstream("lidarr");
+      const album = first(
+        await library(given, { view: "albums", artist: (await artist(given)).reference }),
+      );
+      given.wire.answer = (_route, method) =>
+        given.wire.writes.length === 0
+          ? undefined
+          : Promise.resolve(
+              method === "PUT" ? jsonResponse([], 202) : jsonResponse({ message: "no" }, status),
+            );
+
+      const lost = await given.run("arr_library_change", {
+        intent: "set_monitoring",
+        mode: "apply",
+        items: [album.reference],
+        monitored: !monitored(album.monitoring),
+      });
+
+      expect(given.wire.writes).toEqual(["PUT album/monitor"]);
+      expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(onlyOutcome(lost).items?.[0]?.error).toMatchObject({
+        code: "upstream_authentication",
+        recoverable: false,
+        remediation: `Correct that application's API-key environment variable and restart the server. ${String(
+          unknownOutcomeAdvice("arr_library_change", "set_monitoring"),
+        )}`,
+      });
+      expect(onlyOutcome(lost).error).toEqual(onlyOutcome(lost).items?.[0]?.error);
+    },
+  );
+
+  it("keeps what only the operator can settle unrecoverable, and its hint first", () => {
+    const operators = toolErrorCodes.filter((code) => !toolErrorPolicy(code).recoverable);
+    expect(operators).toContain("upstream_authentication");
+    for (const { tool, variant } of operationDefinitions) {
+      const advice = unknownOutcomeAdvice(tool, variant);
+      for (const code of advice === undefined ? [] : operators) {
+        const error = createToolError({ code, message: "example" });
+        const advised = withUnknownOutcomeAdvice(error, tool, variant);
+        expect(advised, `${keyOf({ tool, variant })} ${code}`).toEqual({
+          ...error,
+          recoverable: false,
+          remediation: `${toolErrorPolicy(code).remediation} ${String(advice)}`,
+        });
+        expect(withUnknownOutcomeAdvice(advised, tool, variant)).toEqual(advised);
+      }
+    }
+  });
 
   it("names only views the read tools publish", () => {
     const texts = operationDefinitions.flatMap(

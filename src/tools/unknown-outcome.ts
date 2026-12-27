@@ -129,10 +129,11 @@ export function unknownOutcomeAdvice(
  * The error of a write whose outcome is unknown, advising what fits that state.
  *
  * Advice the handler wrote for the failure itself is more specific and stays;
- * only the hint of the error's code is replaced. The error is recoverable unless
- * its advice leaves the write to a person. Where the metadata source failed it
- * always does, and what the handler wrote, such as what is held until a restart,
- * follows that.
+ * only the hint of the error's code is replaced. Where only the operator can
+ * correct what the code names, that hint stays first, since the checks may need
+ * it. The error is recoverable unless that is so or its advice leaves the write
+ * to a person. Where the metadata source failed it always does, and what the
+ * handler wrote, such as what is held until a restart, follows that.
  */
 export function withUnknownOutcomeAdvice(
   error: ToolError,
@@ -154,9 +155,14 @@ export function withUnknownOutcomeAdvice(
       recoverable: false,
     };
   }
-  if (remediation === undefined || error.remediation !== toolErrorPolicy(error.code).remediation) {
+  const policy = toolErrorPolicy(error.code);
+  if (remediation === undefined || error.remediation !== policy.remediation) {
     return error;
   }
   const person = tool === "arr_queue_resolve" || variant === "mark_history_failed";
-  return { ...error, remediation, recoverable: !person };
+  return {
+    ...error,
+    remediation: policy.recoverable ? remediation : `${policy.remediation} ${remediation}`,
+    recoverable: policy.recoverable && !person,
+  };
 }
