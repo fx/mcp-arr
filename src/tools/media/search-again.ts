@@ -11,6 +11,7 @@ import {
 import { kindProfiles, type TitleKind } from "./kinds.js";
 import type { SearchAgainInput, SearchAgainResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
+import type { TitleUnit } from "./units.js";
 
 /** One kind's validated form, whose scope only its kind reads. */
 export type SearchAgainRequest = SearchAgainInput;
@@ -25,6 +26,11 @@ function searchFailure(kind: TitleKind, error: unknown): MediaError {
     return failure;
   }
   return { ...failure, ...unconfirmedSearch };
+}
+
+/** Whether a search again reaches a unit; one asked for by its own number is reached unmonitored. */
+export function isSearchedAgain(unit: TitleUnit, now: number, named: boolean): boolean {
+  return unit.hasFile === false && unit.released(now) && (named || unit.monitored);
 }
 
 /**
@@ -79,9 +85,7 @@ export async function searchAgain(
       return { ...named, searched: 0, warnings: [nothingInScopeWarning], errors: [] };
     }
     const unitIds = scoped
-      .filter(
-        (unit) => unit.hasFile === false && unit.released(now) && (scope.named || unit.monitored),
-      )
+      .filter((unit) => isSearchedAgain(unit, now, scope.named))
       .map((unit) => unit.id);
     if (unitIds.length === 0) {
       return { ...named, searched: 0, warnings: [], errors: [] };
