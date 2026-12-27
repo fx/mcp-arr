@@ -1026,7 +1026,7 @@ describe("what a music find and add rest on", () => {
           lidarr.onRequest(undefined);
           if (gone === "album" && route === "album")
             lidarr.patchAlbum(heldAlbumId, { foreignAlbumId: newAlbum });
-          else lidarr.fail({ method: "GET", route: "artist/17", status: 404, body: {}, times: 1 });
+          else lidarr.fail({ method: "GET", route: "artist/17", status: 404, body: {} });
         });
       });
       const result = await add("album", heldAlbum);
