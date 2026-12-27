@@ -58,7 +58,7 @@ import type {
   ReleaseSearchResult,
   SearchStartResultData,
 } from "./schemas/acquisition-results.js";
-import { lostGrabRemediation } from "./unknown-outcome.js";
+import { heldGrabRemediation, lostGrabRemediation } from "./unknown-outcome.js";
 
 /**
  * The `arr_release_search` and `arr_release_grab` operation handlers.
@@ -611,7 +611,7 @@ function heldError(application: ApplicationId, hold: SelectionHold): ToolError {
     code: "conflict",
     message: `${application}: ${holdReasons[hold]}; nothing was sent for ${hold === "duplicate" ? "this one" : "it"}`,
     application,
-    remediation: lostGrabRemediation,
+    remediation: heldGrabRemediation,
   });
 }
 
@@ -773,7 +773,7 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
           "a release reference expires before the instance's own search cache does; apply this plan before it does or repeat the search",
           ...[...holds].map(
             ([reference, hold]) =>
-              `release ${reference} would not be sent: ${holdReasons[hold]}. ${lostGrabRemediation}`,
+              `release ${reference} would not be sent: ${holdReasons[hold]}. ${heldGrabRemediation}`,
           ),
         ],
       },

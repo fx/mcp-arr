@@ -45,7 +45,7 @@ One table holds the advice for each operation that writes. The dispatcher applie
 - **Decision:** Replace only the hint of the error's code.
   - **Why:** Advice a handler wrote for one failure, as for a held release, is more specific.
 - **Decision:** Hold a grab by its history record and by its download.
-  - **Why:** An application fails the whole download, so another grab of it is the same write. The record holds a grab whose download is not known.
+  - **Why:** An application can fail the whole download, so another grab of it may be the same write. The record holds a grab whose download is not known.
 - **Decision:** Let nothing in this process release a lost grab.
   - **Why:** A history without a failure does not show that the request never arrived. The application itself can still mark the grab failed.
   - **Alternatives considered:** Allowing it again once the history shows no failure, rejected because the request may still be in progress.

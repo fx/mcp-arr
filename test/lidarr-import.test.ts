@@ -23,6 +23,7 @@ import { createWorkflowState, type WorkflowState } from "../src/state/workflow.j
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import {
+  albumRestartRemediation,
   type Download,
   downloadConflict,
   downloadReasons,
@@ -39,6 +40,7 @@ import { readStatus } from "../src/tools/media/status.js";
 import type { ToolResult } from "../src/tools/results.js";
 import type { ActivityViewResult } from "../src/tools/schemas/activity-results.js";
 import type { LibraryViewResult } from "../src/tools/schemas/library-results.js";
+import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import { fixtureBody } from "./support/library.js";
 import { noMediaDefaults } from "./support/media.js";
 import {
@@ -4026,6 +4028,12 @@ describe("Lidarr album import", () => {
 
       const first = await importAll(target, references(scanned));
       expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
+      // An unreadable answer is still one, so nothing is held until a restart.
+      expect(onlyOutcome(first).error?.remediation).toBe(
+        answer === "unreadable"
+          ? unknownOutcomeAdvice("arr_import_execute", undefined)
+          : albumRestartRemediation,
+      );
       const repeated = await importAll(target, references(scanned));
       expect(repeated.mutation?.receipt?.state).toBe("outcome_unknown");
       expect(target.commands).toHaveLength(1);

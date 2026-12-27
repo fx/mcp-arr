@@ -491,6 +491,10 @@ describe("the advice of a write whose answer was lost", () => {
     for (const { tool, variant } of mutating) {
       const advice = unknownOutcomeAdvice(tool, variant);
       expect(advice, keyOf({ tool, variant })).toBeDefined();
+      // A lost mark-failed is held back for good, which its advice says instead.
+      expect(advice?.includes(repeatsNothing), keyOf({ tool, variant })).toBe(
+        variant !== "mark_history_failed",
+      );
       for (const code of ["timeout", "unavailable_application", "conflict"] as ToolErrorCode[]) {
         expect(advice).not.toBe(toolErrorPolicy(code).remediation);
       }

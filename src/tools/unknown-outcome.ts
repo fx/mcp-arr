@@ -20,11 +20,20 @@ const wantedSearch = `${search} ${repeat} If neither shows it, search for the wa
 const queue = `Read arr_activity_query, view queue, again. An item no longer listed was resolved. ${repeat} If an item is still listed unchanged after a while, resolve it with its new reference.`;
 
 const changedRecords = `Read the records again with arr_library_query. ${repeat} If a record is unchanged, make the change again with its new reference.`;
-const deleted = `Read the library again with arr_library_query. What is no longer listed was deleted. ${repeat} If it is still listed, delete it with its new reference.`;
+const readDeleted = "Read the library again with arr_library_query.";
+const deleteAgain = `${repeat} If it is still listed, delete it with its new reference.`;
 
-/** The advice for a grab whose answer was lost, and for every release held back. */
-export const lostGrabRemediation =
-  "Check the application's history and the download client for this release before grabbing it again. To grab it again on purpose, repeat the release search and use the new reference.";
+const checkGrab =
+  "Check the application's history and the download client for this release before grabbing it again.";
+const grabAgain =
+  "To grab it again on purpose, repeat the release search and use the new reference.";
+/** The advice for a grab whose answer was lost. */
+export const lostGrabRemediation = `${checkGrab} ${repeat} ${grabAgain}`;
+/**
+ * The advice for a release held back, for which nothing was sent. A repeat of
+ * its call can send it once the grab that holds it was refused.
+ */
+export const heldGrabRemediation = `${checkGrab} ${grabAgain}`;
 
 type Advice = string | Readonly<Record<string, string>>;
 
@@ -61,8 +70,8 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
     set_monitoring: changedRecords,
     edit_media: changedRecords,
     update_file_metadata: changedRecords,
-    delete_media: deleted,
-    delete_file: deleted,
+    delete_media: `${readDeleted} A record no longer listed was deleted, which does not show that its files were: if you asked for that, someone has to check its folder on disk. ${deleteAgain}`,
+    delete_file: `${readDeleted} What is no longer listed was deleted. ${deleteAgain}`,
     rename: `The rename may have started. Check arr_activity_query, view commands, for it. ${repeat} Once no rename runs, plan it again with a new reference, which lists what is left to rename.`,
     move_media: `The move may have started. Check arr_activity_query, view commands, for it. ${repeat} Only if no such command ran and the files are still in the old folder, move the record again with its new reference.`,
   },

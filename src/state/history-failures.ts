@@ -17,7 +17,8 @@ export interface HistoryFailure {
  * Marking a grab failed twice can start a second replacement search, and an
  * apply receipt answers a repeat of the same selection only. This tells the
  * grab itself apart, by its record and by its download, since an application
- * fails the whole download a grab belongs to. So neither another reference,
+ * can fail the whole download a grab belongs to, which makes another grab of it
+ * possibly the same write. So neither another reference,
  * another selection, nor another grab of the same download sends it again
  * while the first is unfinished or unknown.
  *

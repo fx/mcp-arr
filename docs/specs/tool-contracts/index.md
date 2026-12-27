@@ -265,7 +265,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 - Apply records MUST distinguish applying, succeeded, failed, and outcome-unknown states.
 - Repeating the same process-local apply reference MUST return its existing record rather than blindly duplicate a non-idempotent mutation.
 - A call that fails before its first mutating request is sent MUST settle as failed, so the same call can be sent again.
-- A result that reports an unknown outcome MUST say what to check to learn what the write did. Unless the write is held back from every further call, it MUST also say that repeating the call sends nothing.
+- A result that reports an unknown outcome MUST say what to check to learn what the write did, and that repeating the call sends nothing. Where this process holds back the write, or what the write acts on, until it ends, the result MUST instead say so and what someone has to verify or do outside this server.
 - A call that overlaps the same call while that one is still being sent MUST send nothing, MUST NOT report the mutation as applied, and MUST say that its outcome is not known yet.
 - Outcome-unknown records SHOULD be reconciled against authoritative upstream queue, history, command, library, or configuration state.
 
@@ -285,7 +285,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 
 - **GIVEN** a search for "Example Movie" is still being sent
 - **WHEN** the same call arrives a second time
-- **THEN** the second sends nothing and says that the outcome is not known yet, and repeating it once the first has finished returns what the first established
+- **THEN** the second sends nothing and says that the outcome is not known yet, and repeating it once the first has finished returns what the first established, or sends the search if the first is shown to have had no effect
 
 ### Job Projection
 
