@@ -124,7 +124,8 @@ const toolErrorPolicies: Readonly<Record<ToolErrorCode, ToolErrorPolicy>> = {
   },
   unexpected_response: {
     recoverable: false,
-    remediation: "Check the application version against arr_capabilities and report the mismatch.",
+    remediation:
+      "The application's operator has to check its version and the address this server uses for it.",
     provesNoEffect: false,
   },
   not_found: {
@@ -292,6 +293,65 @@ export function toolErrorForUpstreamFailure(
     message: failure.message,
     application,
   });
+}
+
+/**
+ * Routes that name no record: lists, lookups by text, and settings.
+ *
+ * Filters on them select rows, so a 404 says that the route is missing and not
+ * that something a reference named is gone. A route asked for one record's
+ * details by a query parameter, such as `episode`, `release`, or `rename`, is
+ * not listed, because an application may answer 404 for that record.
+ */
+const recordlessRoutes: ReadonlySet<string> = new Set([
+  "artist",
+  "blocklist",
+  "calendar",
+  "collection",
+  "command",
+  "diskspace",
+  "health",
+  "history",
+  "history/since",
+  "indexer",
+  "indexerflag",
+  "indexerstats",
+  "indexerstatus",
+  "language",
+  "metadataprofile",
+  "movie",
+  "qualitydefinition",
+  "qualityprofile",
+  "queue",
+  "queue/status",
+  "rootfolder",
+  "series",
+  "tag",
+  "wanted/cutoff",
+  "wanted/missing",
+  "album/lookup",
+  "artist/lookup",
+  "movie/lookup",
+  "series/lookup",
+]);
+
+/**
+ * Normalizes a thrown value as {@link toolErrorForThrown} does, taking the
+ * origin of a request from its route.
+ *
+ * For a read, or a write whose receipt is settled without this error's code,
+ * since `unexpected_response` alone leaves a write's outcome unknown.
+ */
+export function toolErrorForRoute(error: unknown, application: ApplicationId): ToolError {
+  const recordless =
+    isUpstreamError(error) &&
+    error.operation !== undefined &&
+    recordlessRoutes.has(error.operation);
+  return toolErrorForThrown(
+    error,
+    application,
+    recordless ? "server_composed" : "caller_reference",
+  );
 }
 
 /**

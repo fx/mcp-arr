@@ -33,6 +33,7 @@ import {
   createSummaryError,
   createToolError,
   type ToolError,
+  toolErrorForRoute,
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
@@ -359,7 +360,7 @@ async function readHistoryPreconditions(
         mediaId: resolved.value.mediaId,
       });
     } catch (error) {
-      refuse(toolErrorForThrown(error, application));
+      refuse(toolErrorForRoute(error, application));
       continue;
     }
 
@@ -519,7 +520,7 @@ async function readDownload(
       name: "grabbed",
     });
   } catch (error) {
-    return { ok: false, error: toolErrorForThrown(error, invocation.application) };
+    return { ok: false, error: toolErrorForRoute(error, invocation.application) };
   }
   if (grabs.status === "incomplete") {
     return refuse(
@@ -650,7 +651,7 @@ async function readBlocklistPreconditions(
         resolved.value.blocklistRecordId,
       );
     } catch (error) {
-      items.push({ status: "error", reference, error: toolErrorForThrown(error, application) });
+      items.push({ status: "error", reference, error: toolErrorForRoute(error, application) });
       continue;
     }
 

@@ -1,5 +1,6 @@
 import type { AdapterRegistry, ApplicationCapability } from "../adapters/registry.js";
 import { type ApplicationId, applicationIds } from "../applications.js";
+import { isUpstreamError } from "../http/errors.js";
 import type { ApplyRecord, ApplySettlement, BeginApplyInput } from "../state/apply-records.js";
 import {
   compareReadSet,
@@ -22,6 +23,7 @@ import {
   createToolError,
   type ToolError,
   toolErrorForReferenceFailure,
+  toolErrorForRoute,
   toolErrorForThrown,
   toolErrorForUpstreamFailure,
   toolErrorProvesNoEffect,
@@ -334,7 +336,7 @@ async function readPreconditions(
   try {
     read = await operation.readPreconditions(invocation);
   } catch (error) {
-    return { ok: false, error: toolErrorForThrown(error, invocation.application) };
+    return { ok: false, error: toolErrorForRoute(error, invocation.application) };
   }
 
   if (read.status === "blocked") {
@@ -359,6 +361,14 @@ interface RunOptions {
   readonly plan: PlanRecord | undefined;
 }
 
+/**
+ * Runs the handler, turning what it throws into its outcome.
+ *
+ * A command names its targets in its body, so a 404 to it says that the route
+ * is missing and not that a reference is stale. One thrown here settles the
+ * receipt as failed, which the error's code alone would leave unknown. A Lidarr
+ * album import settles its own command and throws none.
+ */
 async function invokeHandler(
   operation: OperationDefinition,
   invocation: OperationInvocation,
@@ -366,6 +376,13 @@ async function invokeHandler(
   try {
     return await operation.handler(invocation);
   } catch (error) {
+    const routeError = toolErrorForRoute(error, invocation.application);
+    if (invocation.mode !== "apply") {
+      return { status: "error", error: routeError };
+    }
+    if (isUpstreamError(error) && error.kind === "not-found" && error.operation === "command") {
+      return { status: "ok", unattempted: routeError };
+    }
     return { status: "error", error: toolErrorForThrown(error, invocation.application) };
   }
 }
@@ -801,7 +818,7 @@ async function invokeOperation(
         applicationOutcome({
           application,
           status: "unavailable",
-          error: toolErrorForUpstreamFailure(support.failure, application),
+          error: toolErrorForUpstreamFailure(support.failure, application, "server_composed"),
         }),
       );
     }
