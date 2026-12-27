@@ -26,7 +26,7 @@ Related behavior:
 - The `media` toolset MUST publish `media_remove` if and only if `ARR_MCP_MEDIA_ALLOW_REMOVE` is `true`.
 - A `media` tool's name, title, description, input properties, and result fields MUST NOT name Sonarr, Radarr, Lidarr, Prowlarr, or any of their concepts that a caller would have to understand to use the tool: application, quality profile, metadata profile, root folder, indexer, download client, tag, command, plan, or opaque reference.
 - Text an upstream application wrote MAY be carried in a result only as explanatory detail, never as a value a caller must interpret to choose its next call.
-- When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying the call and be recoverable. Any other tool MUST say that the outcome is unknown and not to repeat the call, MUST point to `media_status` and the operator, and MUST NOT be recoverable.
+- When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying the call and be recoverable. Any other tool MUST say that the outcome is unknown and not to repeat the call, MUST send the caller to the operator to check what it did, MUST say that `media_status` shows the title's current state but may not show everything the call did, and MUST NOT be recoverable.
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
 #### Scenario: List the media toolset
@@ -334,8 +334,8 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - It MUST NOT search for media the library already has or choose or download a specific release itself.
 - When nothing in scope is missing, it MUST start no search.
 - A title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
-- When the search was sent and its failure does not prove that it did not start, the error MUST NOT be recoverable, and its remediation MUST say that the search may have started, that a download for the title in `media_status` a few minutes later means that it did, and that without one the operator has to check that the search is over before searching again. `media_status` shows downloads, not running searches, so the remediation MUST NOT present the absence of a download as proof that the search is over.
-- The result MUST carry only the title, the scope, and how many units were searched for; the search's outcome is observed through [Status](#status).
+- When the search was sent and its failure does not prove that it did not start, the error MUST NOT be recoverable, and its remediation MUST say that the search may have started, to check `media_status` for what the title is downloading, and to ask the operator to check what became of the search before searching again. `media_status` shows the title's downloads, not which search they came from or whether one is running, so the remediation MUST NOT present a download, or the absence of one, as proof of what became of the search.
+- The result MUST carry only the title, the scope, and how many units were searched for. [Status](#status) shows what the title is downloading.
 
 #### Scenario: Search one season again
 

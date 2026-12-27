@@ -235,22 +235,27 @@ describe("media_search_again", () => {
     expect(instances.mutations()).toEqual([]);
   });
 
-  describe.each<[UpstreamErrorKind, number | undefined, string, string]>([
-    ["timeout", undefined, "timeout", "the source of movies did not answer in time"],
+  it.each<[UpstreamErrorKind, number | undefined, string, string, "a" | "no"]>([
+    ["timeout", undefined, "timeout", "the source of movies did not answer in time", "no"],
+    // Already there before the search, so it says nothing about the search.
+    ["timeout", undefined, "timeout", "the source of movies did not answer in time", "a"],
     [
       "unavailable",
       undefined,
       "unavailable_application",
       "the source of movies could not be reached",
+      "no",
     ],
     [
       "unexpected-response",
       500,
       "unexpected_response",
       "the source of movies answered in a way this server cannot use",
+      "no",
     ],
-  ])("when the answer to the search is lost (%s)", (kind, status, code, message) => {
-    it("shows the download in media_status once the search has started one", async () => {
+  ])(
+    "sends a lost answer to a search to the operator (%s %s, %s: %s, %s earlier download)",
+    async (kind, status, code, message, earlier) => {
       const input = { kind: "movie", id: 200_002 };
       const radarr = instances.state("radarr");
       const [row] = radarr.queue.splice(0);
@@ -261,13 +266,19 @@ describe("media_search_again", () => {
         throw new Error("Expected the recorded movie, its queue row, and its source");
       }
       movie.isAvailable = true;
+      if (earlier === "a") {
+        radarr.queue.push({
+          ...row,
+          status: "downloading",
+          trackedDownloadState: "downloading",
+          trackedDownloadStatus: "ok",
+        });
+      }
       const post = client.post;
       client.post = async (path, body) => {
         await post(path, body);
         throw new UpstreamError(kind, { application: "radarr", operation: path, status });
       };
-      const downloads = async () =>
-        (await callMediaTool<StatusResult>("media_status", context, input)).content.downloads;
 
       const { content } = await search(input, context);
 
@@ -277,22 +288,16 @@ describe("media_search_again", () => {
           message,
           recoverable: false,
           remediation:
-            "The search may have started. Check media_status in a few minutes: a download for the " +
-            "title means that it did. If there is none, ask this server's operator to check that " +
-            "the search is over before searching again.",
+            "The search may have started. Check media_status to see what the title is downloading, " +
+            "and ask this server's operator to check what became of the search before searching again.",
         },
       ]);
-      // The search is still running, which media_status does not show.
-      expect(await downloads()).toEqual([]);
-
-      radarr.queue.push({
-        ...row,
-        status: "downloading",
-        trackedDownloadState: "downloading",
-        trackedDownloadStatus: "ok",
-      });
-      expect(await downloads()).toMatchObject([{ id: 200_002, state: "downloading" }]);
+      const { downloads } = (await callMediaTool<StatusResult>("media_status", context, input))
+        .content;
+      expect(downloads).toMatchObject(
+        earlier === "a" ? [{ id: 200_002, state: "downloading" }] : [],
+      );
       expect(commands()).toEqual([{ name: "MoviesSearch", movieIds: [9] }]);
-    });
-  });
+    },
+  );
 });

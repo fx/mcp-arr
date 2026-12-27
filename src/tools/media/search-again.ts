@@ -14,8 +14,9 @@ const nothingInScopeWarning =
 
 /**
  * Only a failure that proves the search did not start keeps its code's own
- * hint. After any other, a download shows that it did, but none does not show
- * that it is over, so the caller is not told to search again.
+ * hint. After any other, only the operator can settle what became of it:
+ * media_status shows the title's downloads, not which search they came from or
+ * whether one is running.
  */
 function searchFailure(kind: TitleKind, error: unknown): MediaError {
   const failure = mediaErrorFor(kind, error);
@@ -26,9 +27,8 @@ function searchFailure(kind: TitleKind, error: unknown): MediaError {
     ...failure,
     recoverable: false,
     remediation:
-      "The search may have started. Check media_status in a few minutes: a download for the " +
-      "title means that it did. If there is none, ask this server's operator to check that " +
-      "the search is over before searching again.",
+      "The search may have started. Check media_status to see what the title is downloading, " +
+      "and ask this server's operator to check what became of the search before searching again.",
   };
 }
 
@@ -45,7 +45,7 @@ function searchFailure(kind: TitleKind, error: unknown): MediaError {
  * only where its series is monitored too — so a search never reaches media
  * the user stopped wanting; one episode named by its number is asked for
  * explicitly, and is searched for monitored or not. The search's own progress
- * is not returned: it is observed through `media_status`.
+ * is not returned; `media_status` shows only what the title downloads.
  */
 export async function searchAgain(
   context: MediaContext,
