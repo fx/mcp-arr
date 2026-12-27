@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
+import { UpstreamError, type UpstreamErrorKind } from "../src/http/errors.js";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
 import { downloadReasons, targetKey, uncertainHoldMs } from "../src/tools/media/downloads.js";
@@ -984,8 +985,8 @@ describe("media_fix with an import whose answer was lost", () => {
         code: "unavailable_application",
         recoverable: false,
         remediation:
-          "The outcome of this fix is unknown. Check media_status to see the download's current state, " +
-          "and ask this server's operator to check what became of the fix.",
+          "The outcome of this fix is unknown. Do not repeat it: ask this server's operator to " +
+          "check what became of it.",
       },
     ]);
 
@@ -1173,8 +1174,8 @@ describe("media_fix with a replacement whose answer was lost", () => {
         code: "unavailable_application",
         recoverable: false,
         remediation:
-          "The outcome of this fix is unknown. Check media_status to see the download's current state, " +
-          "and ask this server's operator to check what became of the fix.",
+          "The outcome of this fix is unknown. Do not repeat it: ask this server's operator to " +
+          "check what became of it.",
       },
     ]);
     expect(first.content.downloads?.[0]).toMatchObject({
@@ -1195,6 +1196,52 @@ describe("media_fix with a replacement whose answer was lost", () => {
     }
     expect(deletes()).toBe(1);
   });
+
+  it.each([
+    ["timeout", 1],
+    ["rate-limit", 2],
+  ] as const)(
+    "advises no retry of a call that also failed to read another download (%s)",
+    async (kind, reported) => {
+      instances.state("sonarr").queue = [failedRow(502, "one"), failedRow(503, "two")];
+      const shared = context();
+      const client = shared.registry.adapter("sonarr")?.client;
+      if (client === undefined) throw new Error("Expected the source of TV series");
+      const fail = (failure: UpstreamErrorKind, path: string) =>
+        new UpstreamError(failure, { application: "sonarr", operation: path });
+      const get = client.get;
+      client.get = async (path, query) => {
+        if (path !== "queue/details" || deletes() === 0) return get(path, query);
+        client.get = get;
+        throw fail(kind, path);
+      };
+      const remove = client.delete;
+      client.delete = async (path, query) => {
+        await remove(path, query);
+        throw fail("timeout", path);
+      };
+
+      const { content } = await callMediaTool<FixResult>("media_fix", shared, {
+        kind: "series",
+        id: 100_001,
+      });
+
+      expect(content.downloads?.map(({ reason }) => reason)).toEqual([
+        fixReasons.replaceUncertain,
+        fixReasons.requestFailed,
+      ]);
+      expect(content.errors).toHaveLength(reported);
+      for (const error of content.errors) {
+        expect(error).toMatchObject({
+          recoverable: false,
+          remediation:
+            "The outcome of this fix is unknown. Do not repeat it: ask this server's operator to " +
+            "check what became of it.",
+        });
+      }
+      expect(deletes()).toBe(1);
+    },
+  );
 
   it("holds the claim across contexts that share the process's claims, as HTTP requests do", async () => {
     loseReplacementAnswer(() => new Response("not json", { status: 200 }));

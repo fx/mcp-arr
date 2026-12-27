@@ -87,6 +87,8 @@ interface FixScope extends QueueScope {
   readonly version: string;
   readonly kind: TitleKind;
   readonly errors: MediaError[];
+  /** Those of the errors above that leave the outcome of a write unknown. */
+  readonly unresolved: MediaError[];
   readonly fileHolds: FileHold[];
   readonly targets: Map<string, DownloadTarget>;
 }
@@ -96,6 +98,27 @@ type Attempt = Outcome | { readonly held: string };
 
 function none(reason: string): Outcome {
   return { action: "none", reason };
+}
+
+function leaveUnresolved(scope: FixScope, error: MediaError): void {
+  scope.errors.push(error);
+  scope.unresolved.push(error);
+}
+
+/**
+ * The call's errors, none of which asks for another call once the outcome of
+ * one of its writes is unknown. A failure of the same code then reads the same.
+ */
+function settledAdvice({ errors, unresolved }: FixScope): readonly MediaError[] {
+  const [first] = unresolved;
+  if (first === undefined) return errors;
+  return errors.map((error) => {
+    if (unresolved.includes(error)) return error;
+    const same = unresolved.find(({ code }) => code === error.code);
+    return same || error.recoverable
+      ? { ...error, recoverable: false, remediation: (same ?? first).remediation }
+      : error;
+  });
 }
 
 /**
@@ -178,15 +201,12 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
       mediaId,
       unitIds,
     });
-    if ("album" in plan && albumReplyAt === undefined) {
-      scope.errors.push({
-        ...failure,
-        recoverable: false,
-        remediation: albumRestartRemediation,
-      });
-    } else {
-      scope.errors.push({ ...failure, ...unknownFix });
-    }
+    const restart = "album" in plan && albumReplyAt === undefined;
+    leaveUnresolved(scope, {
+      ...failure,
+      ...unknownFix,
+      ...(restart && { remediation: albumRestartRemediation }),
+    });
     return none(fixReasons.importUncertain);
   }
   if (submission.status !== "ok") {
@@ -263,7 +283,10 @@ async function replace(
       },
       target ? [target.unit, target.folder] : [],
     );
-    scope.errors.push({ ...failure, ...(whole && !replied ? unansweredReplacement : unknownFix) });
+    leaveUnresolved(scope, {
+      ...failure,
+      ...(whole && !replied ? unansweredReplacement : unknownFix),
+    });
     return none(fixReasons.replaceUncertain);
   }
   context.claims.release(key);
@@ -521,6 +544,7 @@ async function fixDownloads(
     ...(queue ?? { mediaId: record.id, includes: () => false }),
     targets: new Map(),
     errors: [],
+    unresolved: [],
     fileHolds: [],
   };
   // Allow one extra batch of fresh checks for file holds discovered only
@@ -595,6 +619,6 @@ async function fixDownloads(
     downloads: outcomes,
     remaining,
     warnings,
-    errors: distinctErrors(scope.errors),
+    errors: distinctErrors(settledAdvice(scope)),
   };
 }

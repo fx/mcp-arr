@@ -196,7 +196,14 @@ describe("media_remove", () => {
       const { content } = await remove({ kind, id });
 
       expect(content.outcome).toBeUndefined();
-      expect(content.errors.map((error) => error.code)).toEqual(["unavailable_application"]);
+      expect(content.errors).toMatchObject([
+        {
+          code: "unavailable_application",
+          recoverable: false,
+          remediation:
+            "What this removal did is unknown. Do not repeat it: ask this server's operator to check what it did.",
+        },
+      ]);
     },
   );
 

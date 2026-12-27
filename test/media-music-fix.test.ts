@@ -607,8 +607,8 @@ describe("media_fix for an album", () => {
         {
           recoverable: false,
           remediation:
-            "The outcome of this fix is unknown. Check media_status to see the download's current state, " +
-            "and ask this server's operator to check what became of the fix.",
+            "The outcome of this fix is unknown. Do not repeat it: ask this server's operator to " +
+            "check what became of it.",
         },
       ]);
 
@@ -1079,6 +1079,32 @@ describe("media_fix importing an album", () => {
     expect(sent("POST", "manualimport")).toHaveLength(0);
     expect(sent("POST", "command")).toHaveLength(0);
   });
+
+  it.each([
+    ["replacement", "downloadFailed", "DELETE", "queue/501"],
+    ["import", "importBlocked", "POST", "command"],
+  ])(
+    "advises no retry of the %s the metadata service's failure answered",
+    async (_, state, method, route) => {
+      staged.queue = [queueRow(501, { state })];
+      instance.fail({
+        method,
+        route,
+        status: 503,
+        body: { message: "LidarrAPI down" },
+        times: 1,
+      });
+      expect((await fix()).errors).toMatchObject([
+        {
+          code: "metadata_unavailable",
+          recoverable: false,
+          remediation: expect.stringMatching(
+            /^An unanswered .* restarts\. Ask the operator to verify/u,
+          ),
+        },
+      ]);
+    },
+  );
 
   it.each(["\\\\example\\share\\", "/downloads/Artist: Deluxe/"])(
     "imports distinct sources under %s",
@@ -1908,8 +1934,8 @@ describe("media_fix importing an album", () => {
       {
         recoverable: false,
         remediation:
-          "The outcome of this fix is unknown. Check media_status to see the download's current state, " +
-          "and ask this server's operator to check what became of the fix.",
+          "The outcome of this fix is unknown. Do not repeat it: ask this server's operator to " +
+          "check what became of it.",
       },
     ]);
     clock.advance(uncertainCommandWindowMs - 1);

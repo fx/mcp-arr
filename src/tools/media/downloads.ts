@@ -1503,8 +1503,8 @@ export const unansweredReplacement = {
 export const unknownFix = {
   recoverable: false,
   remediation:
-    "The outcome of this fix is unknown. Check media_status to see the download's current state, " +
-    "and ask this server's operator to check what became of the fix.",
+    "The outcome of this fix is unknown. Do not repeat it: ask this server's operator to " +
+    "check what became of it.",
 } as const;
 
 function isUnansweredReplacement(claimed: PendingOutcome | undefined): boolean {
