@@ -602,7 +602,14 @@ describe("media_fix for an album", () => {
       });
       const lost = await fix();
       staged.queue = [queueRow(502, { artist: 7, album: 32 })];
-      expect(lost.errors[0]?.remediation).not.toContain("restart");
+      expect(lost.errors).toMatchObject([
+        {
+          recoverable: false,
+          remediation:
+            "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
+            "this server's operator has checked what became of it.",
+        },
+      ]);
 
       expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.replaceUncertain }]);
       expect(claims.pending()).toHaveLength(1);
@@ -1114,6 +1121,32 @@ describe("media_fix importing an album", () => {
     expect(sent("POST", "manualimport")).toHaveLength(0);
     expect(sent("POST", "command")).toHaveLength(0);
   });
+
+  it.each([
+    ["replacement", "downloadFailed", "DELETE", "queue/501"],
+    ["import", "importBlocked", "POST", "command"],
+  ])(
+    "advises no retry of the %s the metadata service's failure answered",
+    async (_, state, method, route) => {
+      staged.queue = [queueRow(501, { state })];
+      instance.fail({
+        method,
+        route,
+        status: 503,
+        body: { message: "LidarrAPI down" },
+        times: 1,
+      });
+      expect((await fix()).errors).toMatchObject([
+        {
+          code: "metadata_unavailable",
+          recoverable: false,
+          remediation: expect.stringMatching(
+            /^An unanswered .* restarts\. Ask the operator to verify/u,
+          ),
+        },
+      ]);
+    },
+  );
 
   it.each(["\\\\example\\share\\", "/downloads/Artist: Deluxe/"])(
     "imports distinct sources under %s",
@@ -1937,7 +1970,16 @@ describe("media_fix importing an album", () => {
       times: 1,
     });
     instance.replaceCommands([]);
-    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    const lost = await fix();
+    expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    expect(lost.errors).toMatchObject([
+      {
+        recoverable: false,
+        remediation:
+          "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
+          "this server's operator has checked what became of it.",
+      },
+    ]);
     clock.advance(uncertainCommandWindowMs - 1);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
     expect(sent("GET", "command")).toHaveLength(0);
