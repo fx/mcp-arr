@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { downloadIdentity } from "../src/adapters/activity/parse.js";
 import { describeApplication, type MediaApplication } from "../src/applications.js";
+import type { ToolResult } from "../src/tools/results.js";
 import { type RecordedRow, recordedPages } from "./support/activity.js";
+import { watchFailures } from "./support/injected-failures.js";
 import {
   type FixtureInstance,
   type FixtureInstanceOptions,
@@ -26,7 +28,7 @@ import { createTestToolContext } from "./support/tool-context.js";
 const applications = ["sonarr", "radarr", "lidarr"] as const;
 
 const checkFailure =
-  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab where the history gives one. It shows that the download was marked failed, not by which request. Otherwise someone has to check it in the application before it is marked failed again.";
+  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Where there is none, or the history gives no downloadIdentity, someone has to check in the application before it is marked failed again.";
 const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
 const inFlightHint = `Once that other call has finished, ${checkFailure}`;
 
@@ -73,12 +75,16 @@ interface Upstream extends FixtureInstanceOptions {
   /** Whether a write whose answer is lost reaches the instance; it does by default. */
   readonly applies?: () => boolean;
   /** Whether the answer to a write is lost; it is by default. */
-  readonly loses?: (route: string) => boolean;
+  readonly loses?: false | ((route: string) => boolean);
   /** Whether a write is refused, with nothing done. */
   readonly refuses?: () => boolean;
   /** What a request waits for before it is sent, if anything. */
-  readonly waits?: (method: string, route: string) => Promise<void> | undefined;
-  /** Answers a read in place of the instance. */
+  readonly waits?: (
+    method: string,
+    route: string,
+    query: URLSearchParams,
+  ) => Promise<void> | undefined;
+  /** Answers a read in place of the instance, and must answer at least one. */
   readonly read?: (route: string, query: URLSearchParams, sent: number) => unknown;
 }
 
@@ -95,30 +101,39 @@ async function upstream(application: MediaApplication, options: Upstream = {}) {
   started.push(instance);
   const prefix = `${describeApplication(application).apiBasePath}/`;
   const requests: Requests = { log: [], sent: 0 };
+  const watchFailure = watchFailures();
+  const served = {
+    loss: loses === false ? undefined : watchFailure("a lost answer to a write"),
+    refusal: refuses && watchFailure("a refused write"),
+    read: read && watchFailure("a read answered in place of the instance"),
+  };
   const context = createTestToolContext({
     environment: instanceEnvironment([instance]),
     fetch: async (input, init) => {
       const url = new URL(input);
       const route = url.pathname.replace(prefix, "");
       requests.log.push(`${init.method} ${route}${url.search}`);
-      await waits?.(init.method ?? "GET", route);
+      await waits?.(init.method ?? "GET", route, url.searchParams);
       if (init.method === "GET") {
         const answer = read?.(route, url.searchParams, requests.sent);
         if (answer === undefined) {
           return fetch(input, init);
         }
+        served.read?.();
         return answer instanceof Response ? answer : jsonResponse(answer);
       }
       requests.sent += 1;
       if (refuses?.() === true) {
+        served.refusal?.();
         return jsonResponse({ message: "refused" }, 400);
       }
-      if (!loses(route)) {
+      if (loses === false || !loses(route)) {
         return fetch(input, init);
       }
       if (applies()) {
         await fetch(input, init);
       }
+      served.loss?.();
       throw new Error("connection reset");
     },
   });
@@ -246,6 +261,20 @@ describe("a blocklist removal whose answer was lost", () => {
   );
 });
 
+/** The code each selected record failed with, if it did. */
+const codesOf = (result: ToolResult<unknown>) =>
+  onlyOutcome(result).items?.map((item) => item.error?.code);
+
+const heldBack = {
+  status: "error",
+  error: {
+    code: "conflict",
+    message: expect.stringContaining("nothing was sent for it"),
+    recoverable: false,
+    remediation: lostHint,
+  },
+};
+
 describe("a mark-failed whose answer was lost", () => {
   const download = "example-download";
   const noMedia = {
@@ -280,6 +309,7 @@ describe("a mark-failed whose answer was lost", () => {
           const grab = held.rows.find((row) => row.id === id);
           return {
             ...event(application, 900 + index, "downloadFailed"),
+            date: new Date().toISOString(),
             downloadId: grab?.downloadId,
             sourceTitle: grab?.sourceTitle,
           };
@@ -440,6 +470,7 @@ describe("a mark-failed whose answer was lost", () => {
       const result = await markFailed([await reference(1)]);
 
       expect(requests.sent).toBe(1);
+      expect(codesOf(result)).toEqual(["unavailable_application"]);
       expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
       // Nothing it could read would settle it, so its failures are not read.
       expect(requests.log.slice(before)).not.toContain(failuresRead);
@@ -448,8 +479,8 @@ describe("a mark-failed whose answer was lost", () => {
 
     it("stays unknown where another write to the download began during the last read", async () => {
       const given = await one(application, {
-        read: (_route, query, sent) => {
-          if (query.get("eventType") === "4" && sent > 0) {
+        waits: (_method, _route, query) => {
+          if (query.get("eventType") === "4" && given.requests.sent > 0) {
             given.context.state.downloadWrites.record({ application });
           }
           return undefined;
@@ -465,12 +496,15 @@ describe("a mark-failed whose answer was lost", () => {
     it("succeeds after a write the instance refused, which left no failure", async () => {
       let refuses = true;
       const { markFailed, reference, requests } = await one(application, {
+        loses: () => !refuses,
         refuses: () => refuses,
       });
       const records = [await reference(1)];
       const fresh = [await reference(1)];
-      expect((await markFailed(records)).mutation?.receipt?.state).toBe("failed");
-      expect((await markFailed(fresh)).mutation?.receipt?.state).toBe("failed");
+      for (const refused of [await markFailed(records), await markFailed(fresh)]) {
+        expect(codesOf(refused)).toEqual(["upstream_rejection"]);
+        expect(refused.mutation?.receipt?.state).toBe("failed");
+      }
       expect(requests.sent).toBe(2);
       refuses = false;
 
@@ -481,15 +515,6 @@ describe("a mark-failed whose answer was lost", () => {
     /** Loses the answer of marking grab 1 failed, with nothing after it to settle it. */
     const losing = (rows: readonly RecordedRow[], options: Upstream = {}) =>
       holding(application, rows, { applies: () => false, ...options });
-    const heldBack = {
-      status: "error",
-      error: {
-        code: "conflict",
-        message: expect.stringContaining("nothing was sent for it"),
-        recoverable: false,
-        remediation: lostHint,
-      },
-    };
 
     it.each([
       ["a new reference to it", 1, {}],
@@ -506,7 +531,9 @@ describe("a mark-failed whose answer was lost", () => {
       const planned = await markFailed([await reference(id)], "plan");
       const first = await markFailed([await reference(1)]);
       expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(codesOf(first)).toEqual(["unavailable_application"]);
       expect(onlyOutcome(first).error).toMatchObject({
+        code: "unavailable_application",
         recoverable: false,
         remediation: heldBack.error.remediation,
       });
@@ -520,7 +547,7 @@ describe("a mark-failed whose answer was lost", () => {
         mode: "apply",
         plan: planned.mutation?.plan,
       });
-      expect(older.status).toBe("error");
+      expect(onlyOutcome(older).error?.code).toBe("stale_plan");
       expect(requests.sent).toBe(1);
     });
 
@@ -543,7 +570,7 @@ describe("a mark-failed whose answer was lost", () => {
       const fresh = await reference(id);
       const first = await reference(1);
       held.rows = grabs.slice(0, 1);
-      await markFailed([first]);
+      expect(codesOf(await markFailed([first]))).toEqual(["unavailable_application"]);
 
       const result = await markFailed([fresh]);
 
@@ -558,7 +585,8 @@ describe("a mark-failed whose answer was lost", () => {
       const digest = downloadIdentity(download);
       let armed = false;
       const { context, held, markFailed, reference, requests } = await losing(grabs, {
-        read: (route) => {
+        loses: false,
+        waits: (_method, route) => {
           if (armed && route.startsWith(asked)) {
             context.state.historyFailures.settle(
               { application, historyRecordId: 1, downloadIdentity: digest },
@@ -587,7 +615,7 @@ describe("a mark-failed whose answer was lost", () => {
         event(application, 1, "grabbed"),
       ]);
       const fresh = await reference(1);
-      await markFailed([await reference(1)]);
+      expect(codesOf(await markFailed([await reference(1)]))).toEqual(["unavailable_application"]);
       held.rows = [event(application, 2, "grabbed"), ...held.rows];
 
       const result = await markFailed([fresh]);
@@ -604,6 +632,7 @@ describe("a mark-failed whose answer was lost", () => {
             : undefined,
       });
       const lost = await markFailed([await reference(1)]);
+      expect(codesOf(lost)).toEqual(["unavailable_application"]);
       expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
 
       const read = await call(activity, context, {
@@ -628,7 +657,7 @@ describe("a mark-failed whose answer was lost", () => {
       let armed = false;
       let waiting = 0;
       const { context, markFailed, reference, requests } = await one(application, {
-        loses: () => false,
+        loses: false,
         waits: (sent, route) => {
           const relevant =
             method === "POST"
@@ -684,6 +713,7 @@ describe("a mark-failed whose answer was lost", () => {
   it("reports a hold taken while the extent of a Lidarr download is read", async () => {
     const failure = { application: "lidarr", historyRecordId: 1 } as const;
     const given = await one("lidarr", {
+      loses: false,
       read: (_route, query) => {
         if (query.get("eventType") !== "1") {
           return undefined;
@@ -695,10 +725,7 @@ describe("a mark-failed whose answer was lost", () => {
 
     const result = await given.markFailed([await given.reference(1)]);
 
-    expect(onlyOutcome(result).items?.[0]?.error).toMatchObject({
-      recoverable: false,
-      remediation: lostHint,
-    });
+    expect(onlyOutcome(result).items).toMatchObject([heldBack]);
     expect(given.requests.sent).toBe(0);
   });
 
@@ -716,10 +743,10 @@ describe("a mark-failed whose answer was lost", () => {
       );
       const both = [await reference(1), await reference(2)];
       const first = await markFailed(both);
-      expect(onlyOutcome(first).items?.map((item) => item.status)).toEqual(["error", "ok"]);
+      expect(codesOf(first)).toEqual(["unavailable_application", undefined]);
 
       const lost = await markFailed(both.slice(0, 1));
-      expect(onlyOutcome(lost).items?.[0]?.error?.recoverable).toBe(false);
+      expect(onlyOutcome(lost).items).toMatchObject([heldBack]);
       expect(requests.sent).toBe(2);
 
       const other = await markFailed(both.slice(1));
@@ -732,12 +759,18 @@ describe("a mark-failed whose answer was lost", () => {
   it.each(["sonarr", "radarr"] as const)(
     "names the failure of the release that holds another of its download on %s",
     async (application) => {
-      const { context, markFailed, reference } = await holding(
+      const release = (id: number, eventType: string, fields: RecordedRow = {}) => ({
+        ...event(application, id, eventType),
+        sourceTitle: `Example Release ${String(id)}`,
+        ...fields,
+      });
+      const { context, held, markFailed, reference } = await holding(
         application,
-        [1, 2].map((id) => ({
-          ...event(application, id, "grabbed"),
-          sourceTitle: `Example Release ${String(id)}`,
-        })),
+        [
+          release(1, "grabbed"),
+          release(2, "grabbed"),
+          release(3, "downloadFailed", { date: "2026-01-01T00:00:00Z" }),
+        ],
         {
           read: (_route, query, sent) =>
             query.get("eventType") === "4" && sent > 0
@@ -746,26 +779,44 @@ describe("a mark-failed whose answer was lost", () => {
         },
       );
       const other = await reference(2);
-      const lost = await markFailed([await reference(1)]);
+      const records = [await reference(1)];
+      const asked = Date.now();
+      const lost = await markFailed(records);
+      expect(codesOf(lost)).toEqual(["unavailable_application"]);
       expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
 
-      const held = await markFailed([other]);
+      const refused = await markFailed([other]);
 
-      expect(onlyOutcome(held).items?.[0]?.error?.remediation).toBe(lostHint);
+      expect(onlyOutcome(refused).items).toMatchObject([heldBack]);
+      const later = { date: new Date(asked + 60_000).toISOString() };
+      held.rows = [
+        release(4, "downloadFailed", { ...later, downloadId: "another-download" }),
+        ...held.rows,
+      ];
       const read = await call(activity, context, {
         view: "history",
         applications: [application],
       });
       const { items } = onlyOutcome(read).data as {
-        items: readonly { eventType: string; title: string; downloadIdentity?: string }[];
+        items: readonly {
+          eventType: string;
+          title: string;
+          date: string;
+          downloadIdentity?: string;
+        }[];
       };
-      // The event names the other release, and the download both came from.
+      const titles = (rows: typeof items) => rows.map((row) => row.title);
       const failed = items.filter((row) => row.eventType === "download_failed");
-      expect(failed.map((row) => row.title)).toEqual(["Example Release 1"]);
-      expect(failed[0]?.downloadIdentity).toBe(downloadIdentity(download));
-      expect(items.find((row) => row.title === "Example Release 2")?.downloadIdentity).toBe(
-        failed[0]?.downloadIdentity,
+      const newer = failed.filter((row) => Date.parse(row.date) >= asked);
+      const grab = items.find(
+        (row) => row.eventType === "grabbed" && row.title === "Example Release 2",
       );
+      expect(grab?.downloadIdentity).toBe(downloadIdentity(download));
+      const same = (row: (typeof items)[number]) => row.downloadIdentity === grab?.downloadIdentity;
+      // Neither the time nor the download alone tells it apart from another failure.
+      expect(titles(newer)).toEqual(["Example Release 1", "Example Release 4"]);
+      expect(titles(failed.filter(same))).toEqual(["Example Release 1", "Example Release 3"]);
+      expect(titles(newer.filter(same))).toEqual(["Example Release 1"]);
     },
   );
 
@@ -799,6 +850,7 @@ describe("a mark-failed whose answer was lost", () => {
     const running = markFailed(both.slice(0, 1));
     await reached;
     const overlapped = await markFailed(both);
+    expect(codesOf(overlapped)).toEqual(["conflict", "unavailable_application"]);
     expect(overlapped.mutation?.receipt?.state).toBe("outcome_unknown");
     gate.open();
     expect((await running).mutation?.receipt?.state).toBe("succeeded");

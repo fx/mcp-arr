@@ -795,7 +795,7 @@ interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
   /** The failure, if any, that leaves this mutation's outcome unknown. */
   readonly unresolved?: ToolError | undefined;
-  /** The error of an item another call is still sending, which this one left alone. */
+  /** The error of an item still in progress in another call, which this one left alone. */
   readonly inFlight?: ToolError | undefined;
   /**
    * How many upstream requests were actually dispatched.
@@ -1163,7 +1163,7 @@ function replayedNote(state: ApplyRecord["state"]): string {
     case "succeeded":
       return "this item was already applied by this server; its existing receipt is repeated and nothing was sent again";
     case "applying":
-      return "this item was still being sent by another call when this call ran, so its outcome was not known yet; nothing was sent again";
+      return "this item was still in progress in another call when this call ran, so its outcome was not known yet; this call sent nothing for it";
     default:
       return "the outcome of this exact item is not known; its existing receipt is repeated and nothing was sent again";
   }
@@ -1217,7 +1217,7 @@ function replayedItemOutcome(
     record.error ??
     createToolError({
       code: "conflict",
-      message: `${record.application}: another apply of this exact queue item was still being sent when this call ran; nothing was sent for it`,
+      message: `${record.application}: another apply of this exact queue item was still in progress when this call ran; nothing was sent for it`,
       application: record.application,
       // Named alone, the item reaches the other call's receipt whatever this
       // one settles as.
@@ -1305,7 +1305,7 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   // be. Both halves are needed, because "every item errored" is equally true of
   // one write that timed out — and rounding that to "definitely did not happen"
   // is the one direction a receipt must never take.
-  // An item another call is still sending settles the same way: its own claim
+  // An item still in progress in another call settles the same way: its own claim
   // keeps it from being sent twice, and only a call that settles `failed` reads
   // that claim again when it is repeated.
   const { inFlight } = applied;

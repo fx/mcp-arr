@@ -2,7 +2,7 @@
 
 ## Summary
 
-One process does not send a `mark_history_failed` again while the first is under way, or once its answer was lost and the history did not show the failure before the call settled. An import whose last scan fails before its command settles as failed, and a call that overlaps its own twin no longer reads as already applied.
+One process does not send a `mark_history_failed` again while the first is still in progress, or once its answer was lost and the history did not show the failure before the call settled. An import whose last scan fails before its command settles as failed, and a call that overlaps its own twin no longer reads as already applied.
 
 **Spec:** [Tool Contracts](../specs/tool-contracts/)
 **Status:** complete
@@ -14,7 +14,7 @@ A receipt answers a repeat of the same call only, and some receipts said more or
 
 - `mark_history_failed` could be sent twice through a fresh reference to the same grab, or by naming one grab of an earlier bulk call. The application may then start a second replacement search.
 - An import whose scan failed before the command was reported as unknown, although nothing was sent, so repeating the call could not import.
-- A call that arrived while the same call was still being sent was told that the mutation was already applied.
+- A call that arrived while the same call was still in progress was told that the mutation was already applied.
 
 ## Requirements
 
@@ -47,7 +47,7 @@ A process-local store records each grab being marked failed, by its history reco
 - **Decision:** Let nothing in this process release a grab whose loss was not settled by its own call.
   - **Why:** A history without a failure does not show that the request never arrived. The application itself can still mark the grab failed.
   - **Alternatives considered:** Allowing it again once the history shows no failure, rejected because the request may still be in progress.
-- **Decision:** Settle a queue call as failed where all it named is still being sent by other calls.
+- **Decision:** Settle a queue call as failed where all it named is still in progress in other calls.
   - **Why:** It sent nothing, and only a failed receipt lets a repeat read those calls' receipts once they have ended.
 
 ### Non-Goals

@@ -145,7 +145,7 @@ function conflict(invocation: OperationInvocation, message: string): ToolError {
 
 /** What to look for after another request to mark a grab's download failed. */
 const checkFailure =
-  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab where the history gives one. It shows that the download was marked failed, not by which request. Otherwise someone has to check it in the application before it is marked failed again.";
+  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Where there is none, or the history gives no downloadIdentity, someone has to check in the application before it is marked failed again.";
 
 /**
  * Why a grab is not marked failed now: an earlier request to fail it, or its
