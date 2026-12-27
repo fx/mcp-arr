@@ -90,7 +90,13 @@ interface ValidatedBlocklistItem {
 
 type ItemValidation<TItem> =
   | ({ readonly status: "ok" } & TItem)
-  | { readonly status: "error"; readonly reference: string; readonly error: ToolError };
+  | {
+      readonly status: "error";
+      readonly reference: string;
+      readonly error: ToolError;
+      /** Set where the item is refused by a hold rather than by what was read. */
+      readonly held?: true;
+    };
 
 interface HistoryContext {
   readonly kind: typeof contextKind;
@@ -376,7 +382,7 @@ async function readHistoryPreconditions(
     }
     const hold = invocation.state.historyFailures.heldBy(failureOf(application, record.record));
     if (hold !== undefined) {
-      items.push({ status: "error", reference, error: heldError(application, hold) });
+      items.push({ status: "error", reference, error: heldError(application, hold), held: true });
       continue;
     }
     items.push({
@@ -860,12 +866,16 @@ async function applyEach<TItem extends { readonly reference: string }>(
   // cannot show had no effect is what keeps the whole call from being reported
   // as one that never happened.
   let unproven = 0;
+  const holds: ToolError[] = [];
 
   for (const item of items) {
     if (item.status === "error") {
       // Nothing was dispatched for a selection that failed validation, so its
       // failure is one this server can show had no effect.
       outcomes.push(itemOutcome(item.reference, item.error));
+      if (item.held) {
+        holds.push(item.error);
+      }
       continue;
     }
 
@@ -873,6 +883,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
     const held = write.claim?.();
     if (held !== undefined) {
       outcomes.push(itemOutcome(item.reference, held));
+      holds.push(held);
       continue;
     }
     dispatched += 1;
@@ -913,12 +924,18 @@ async function applyEach<TItem extends { readonly reference: string }>(
   }
 
   const provenNoEffect = outcomes.length > 0 && succeeded === 0 && unproven === 0;
+  // Where holds are all that stopped the call, one of them says what to do. A
+  // call can be repeated for any that clears by itself, so that one goes first.
+  const hold =
+    holds.length === outcomes.length
+      ? (holds.find((error) => error.recoverable) ?? holds[0])
+      : undefined;
   return {
     outcomes,
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
-      ? { noEffect: describeNoEffect(application, dispatched, outcomes.length) }
+      ? { noEffect: hold ?? describeNoEffect(application, dispatched, outcomes.length) }
       : {}),
   };
 }

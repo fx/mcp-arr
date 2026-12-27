@@ -505,6 +505,7 @@ describe("a mark-failed whose answer was lost", () => {
       const result = await markFailed([await reference(id)]);
 
       expect(onlyOutcome(result).items).toMatchObject([heldBack]);
+      expect(onlyOutcome(result).error).toEqual(onlyOutcome(result).items?.[0]?.error);
       expect(result.mutation?.receipt?.state).toBe("failed");
       const older = await call(activityChange, context, {
         mode: "apply",
@@ -584,6 +585,7 @@ describe("a mark-failed whose answer was lost", () => {
         "succeeded",
       ]);
       const held = results.find((result) => result.mutation?.receipt?.state === "failed");
+      expect(held && onlyOutcome(held).error).toEqual(held && onlyOutcome(held).items?.[0]?.error);
       expect(held && onlyOutcome(held).items?.[0]?.error).toMatchObject({
         code: "conflict",
         recoverable: true,
