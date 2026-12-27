@@ -485,11 +485,13 @@ function replayNote(state: ApplyRecordState): string {
 /**
  * Answers a repeat from the receipt an identical apply already produced.
  *
- * This runs before anything else, and that ordering is the point. A retry of a
- * mutation whose answer was lost arrives *after* that mutation may have changed
- * the very state its plan was validated against, so checking the plan first
- * would answer `stale_plan` and bury the outcome-unknown receipt — the only
- * record this server holds of a request upstream may have accepted.
+ * The first look for a receipt comes before the application is asked anything,
+ * and that ordering is the point. A retry of a mutation whose answer was lost
+ * arrives *after* that mutation may have changed the very state its plan was
+ * validated against, so checking the plan first would answer `stale_plan` and
+ * bury the outcome-unknown receipt — the only record this server holds of a
+ * request upstream may have accepted. Probing first would bury it the same way
+ * while the application cannot be reached.
  *
  * A record still `applying` belongs to another call that has not ended. Nothing
  * is known of it yet, and it can still fail, so it is no success either.
@@ -563,25 +565,31 @@ function settlementForOutcome(
   return { status: "succeeded", job: outcome.job, items: outcome.items };
 }
 
-/**
- * Runs apply mode.
- *
- * The order is the contract: answer a repeat from its existing receipt, then
- * validate current state, then claim the receipt, then send. A receipt claimed
- * after the request would be missing in the one case it exists for, and a
- * repeat of the same apply never reaches the instance a second time.
- */
-async function runApply(
-  options: RunOptions,
-  invocation: OperationInvocation,
-): Promise<OperationRun> {
-  const claim = {
+/** What identifies an apply, so that a repeat finds the receipt of the first. */
+function claimFor(options: RunOptions): BeginApplyInput {
+  return {
     tool: options.operation.tool,
     variant: options.operation.variant,
     application: options.application,
     intent: options.input,
   };
+}
 
+/**
+ * Runs apply mode.
+ *
+ * The order is the contract: answer a repeat from its existing receipt, which
+ * {@link invokeOperation} already did before its probe, then validate current
+ * state, then claim the receipt, then send. A receipt claimed after the request
+ * would be missing in the one case it exists for.
+ */
+async function runApply(
+  options: RunOptions,
+  invocation: OperationInvocation,
+): Promise<OperationRun> {
+  const claim = claimFor(options);
+
+  // Asked again: an identical call may have started during the probe.
   const existing = options.context.state.applies.find(claim);
   // A `failed` record is the one an attempt may reuse: upstream demonstrably
   // refused it, so re-running is a retry rather than a duplicate, and it goes
@@ -774,6 +782,13 @@ async function invokeOperation(
   const adapter = context.registry.adapter(application);
   if (adapter === undefined) {
     return runFor(unconfiguredOutcome(application));
+  }
+
+  if (request.mode === "apply") {
+    const existing = context.state.applies.find(claimFor(options));
+    if (existing !== undefined && existing.state !== "failed") {
+      return replayReceipt(options, existing);
+    }
   }
 
   if (operation.upstream === "required") {
