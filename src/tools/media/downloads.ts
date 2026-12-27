@@ -59,6 +59,7 @@ import {
   titleLockKey,
 } from "../../state/title-locks.js";
 import type { ToolError } from "../errors.js";
+import { operatorRemediations } from "../import-refusals.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, stillRunningError } from "./errors.js";
@@ -797,6 +798,8 @@ async function confirmImport(
 /** Why the album import adapter refused a group, as the one sentence a download is explained with. */
 export function albumRefusalReason({ code, remediation }: ToolError): string {
   if (remediation === sourcePathRemediation) return downloadReasons.unclearPaths;
+  if (remediation === operatorRemediations.tracks) return downloadReasons.tracksUnknown;
+  if (remediation === operatorRemediations.size) return downloadReasons.unverifiedSpace;
   switch (code) {
     case "upstream_rejection":
       return downloadReasons.refused;

@@ -108,6 +108,7 @@ const allowedFiles = [
   "dist/tools/import-execute.js",
   "dist/tools/import-inspect.js",
   "dist/tools/import-references.js",
+  "dist/tools/import-refusals.js",
   "dist/tools/jobs.js",
   "dist/tools/library-change.js",
   "dist/tools/library.js",

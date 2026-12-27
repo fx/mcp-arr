@@ -147,6 +147,8 @@ interface StubOptions {
   readonly held?: readonly number[];
   /** The free bytes of the one reported mount. */
   readonly free?: number;
+  /** The artist's folder, where not the recorded one. */
+  readonly artistPath?: string | null;
   /** Mounts reported beside that one. */
   readonly mounts?: readonly Row[];
   /** What a reprocess answers, where it is not each sent row re-decided. */
@@ -186,7 +188,7 @@ interface StubOptions {
   /** Each release's `monitored`, where not whether it is the selected one. */
   readonly monitored?: Readonly<Record<number, unknown>>;
   /** The releases the album lists, where not 105 and 106. */
-  readonly releases?: readonly number[];
+  readonly releases?: readonly number[] | null;
   /** Tracks a release's track read leaves out. */
   readonly unlisted?: readonly number[];
 }
@@ -326,7 +328,10 @@ function stub(
       case "artist/18":
         return jsonResponse(artists.find((artist) => artist.id === 18));
       case `artist/${String(artistId)}`:
-        return jsonResponse(artists.find((artist) => artist.id === artistId));
+        return jsonResponse({
+          ...artists.find((artist) => artist.id === artistId),
+          ...(options.artistPath === undefined ? {} : { path: options.artistPath }),
+        });
       case "album":
         await options.onValidation?.();
         return jsonResponse(albums);
@@ -338,7 +343,7 @@ function stub(
           id: albumId,
           artistId,
           ...options.albumIdentity?.(),
-          releases: (options.releases ?? [105, 106]).map((id) => ({
+          releases: (options.releases === undefined ? [105, 106] : options.releases)?.map((id) => ({
             id,
             monitored:
               options.monitored === undefined
@@ -1502,6 +1507,11 @@ describe("a Lidarr manual-import row", () => {
 });
 
 /** Every request a call sent that writes, as `METHOD route`. */
+/** The last answer a call was served, which is the one a refused call stopped at. */
+function lastSince(target: Stub, from: number): string | undefined {
+  return sentSince(target, from).at(-1);
+}
+
 function writesSince(target: Stub, from: number): readonly string[] {
   return target.requests
     .slice(from)
@@ -3836,10 +3846,53 @@ describe("Lidarr album import", () => {
       hasFile: (track) => (track === 1072 ? null : false),
     });
     const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
 
     const outcome = onlyOutcome(await importAll(target, references(scanned)));
-    expect(outcome.error?.code).toBe("conflict");
+    // Release 105 lists the track that does not say.
+    expect(lastSince(target, before)).toBe("GET track?albumReleaseId=105");
+    expect(outcome.error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: "The application's operator has to check that album in the application.",
+    });
+    expect(outcome.error?.message).toContain("do not establish");
     expect(target.commands).toEqual([]);
+  });
+
+  it("sends an album mapped to another artist's back to its mapping", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }));
+    const [candidate] = (await inspectDownload(target, 501)).candidates;
+    const wrong = await libraryReference(target.context, { view: "artists" }, 18);
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const album = await libraryReference(target.context, { view: "albums", artist }, albumId);
+    const correct = async (from: string | undefined, mapping: Record<string, unknown>) =>
+      references(
+        inspection(
+          await call(inspect, target.context, {
+            source: "candidate_reprocess",
+            candidate: from,
+            mapping,
+          }),
+        ),
+      );
+    const mapped = await correct(candidate?.reference, { media: wrong });
+
+    const before = target.requests.length;
+    const { error } = onlyOutcome(await importAll(target, mapped));
+    expect(lastSince(target, before)).toBe(`GET album/${String(albumId)}`);
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation:
+        "Reprocess a candidate with arr_import_inspect, naming an artist and an album of that artist in mapping.media and mapping.album. Then import the candidates that returns.",
+    });
+    expect(error?.message).toContain("under another artist");
+    expect(target.commands).toEqual([]);
+
+    const corrected = await correct(mapped[0], { media: artist, album });
+    expect(onlyOutcome(await importAll(target, corrected)).status).toBe("ok");
+    expect(target.commands).toHaveLength(1);
   });
 
   it("discloses every track a replaced file backs, and a plan goes stale when that changes", async () => {
@@ -4360,26 +4413,97 @@ describe("Lidarr album import", () => {
     const before = target.requests.length;
 
     const outcome = onlyOutcome(await importAll(target, references(scanned)));
-    expect(outcome.error?.code).toBe("conflict");
+    expect(outcome.error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation:
+        "The application's operator has to make enough room available at the destination.",
+    });
     expect(outcome.error?.message).toContain("room");
+    expect(lastSince(target, before)).toBe("GET diskspace");
     expect(target.commands).toEqual([]);
     expect(writesSince(target, before)).toEqual(["POST manualimport"]);
   });
 
+  it("sends an album file without a size to the operator", async () => {
+    const target = stub(
+      byDownload({ "example-download-1": [row(1), { ...row(2), size: undefined }] }),
+    );
+    const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
+    const scans = target.scans.length;
+
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: "The application's operator has to check these files in the application.",
+    });
+    expect(error?.message).toContain("no size");
+    expect(target.scans.length).toBeGreaterThan(scans);
+    expect(sentSince(target, before)).not.toContain("GET diskspace");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("sends an album file whose size is no byte count to the operator, whenever it is read", async () => {
+    for (const inspectedSize of [-1, 1_000]) {
+      const files = [{ ...row(1), size: inspectedSize }, row(2)];
+      const target = stub(byDownload({ "example-download-1": files }));
+      const scanned = await inspectDownload(target, 501);
+      files[0] = { ...row(1), size: -1 };
+      const scans = target.scans.length;
+
+      const { error } = onlyOutcome(await importAll(target, references(scanned)));
+      expect(target.scans.length, String(inspectedSize)).toBeGreaterThan(scans);
+      expect(error, String(inspectedSize)).toMatchObject({
+        code: "conflict",
+        recoverable: false,
+        remediation: "The application's operator has to check these files in the application.",
+      });
+      expect(target.commands).toEqual([]);
+    }
+  });
+
+  it("sends an artist without a folder to the operator", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      artistPath: null,
+    });
+    const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
+
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation:
+        "The application's operator has to check the folder of that title in the application.",
+    });
+    expect(error?.message).toContain("no folder");
+    expect(lastSince(target, before)).toBe(`GET artist/${String(artistId)}`);
+    expect(target.commands).toEqual([]);
+  });
+
+  const unstatedSpace = {
+    code: "conflict",
+    recoverable: false,
+    remediation: "The application's operator has to check the disk space the application reports.",
+  };
   it.each([
-    ["missing", undefined, "conflict"],
-    ["null", null, "conflict"],
-    ["not a number", "plenty", "unexpected_response"],
+    ["missing", undefined, unstatedSpace],
+    ["null", null, unstatedSpace],
+    ["not a number", "plenty", { code: "unexpected_response" }],
   ] as const)(
     "refuses, sending no command, when the free space of the album's own mount is %s",
-    async (_case, freeSpace, code) => {
+    async (_case, freeSpace, error) => {
       const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
         mounts: [{ path: "/media/example/example-1", freeSpace, totalSpace: 2e12 }],
       });
       const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
 
       const outcome = onlyOutcome(await importAll(target, references(scanned)));
-      expect(outcome.error?.code).toBe(code);
+      expect(outcome.error).toMatchObject(error);
+      expect(lastSince(target, before)).toBe("GET diskspace");
       expect(target.commands).toEqual([]);
     },
   );
@@ -4533,12 +4657,47 @@ describe("Lidarr album import", () => {
       },
     });
     const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
 
-    expect(onlyOutcome(await importAll(target, references(scanned))).error?.code).toBe(
-      "stale_reference",
-    );
+    // The reprocess names the track its release's list leaves out.
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(target.reprocessed).toHaveLength(2);
+    expect(lastSince(target, before)).toBe("GET track?albumReleaseId=105");
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: "The application's operator has to check that album in the application.",
+    });
     expect(target.commands).toEqual([]);
   });
+
+  it.each([
+    ["the validation", 1],
+    ["the last read before the command", 2],
+  ] as const)(
+    "asks for another inspection when the album does not list the mapped release at %s",
+    async (_case, reprocess) => {
+      const options: { -readonly [Key in keyof StubOptions]: StubOptions[Key] } = {
+        selectedRelease: 106,
+        answer: () => {
+          if (target.reprocessed.length === reprocess) {
+            options.releases = [106];
+          }
+          return undefined;
+        },
+      };
+      const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, options);
+      const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
+
+      const { error } = onlyOutcome(await importAll(target, references(scanned)));
+      expect(target.reprocessed).toHaveLength(reprocess);
+      expect(lastSince(target, before)).toBe(`GET album/${String(albumId)}`);
+      expect(error).toMatchObject({ code: "stale_reference", recoverable: true });
+      expect(error?.message).toContain("does not list the release");
+      expect(target.commands).toEqual([]);
+    },
+  );
 
   it("discloses a track of any release the album lists that a replaced file backs", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
@@ -4631,6 +4790,162 @@ describe("Lidarr album import", () => {
     expect(outcome.error?.code).toBe("stale_reference");
     expect(target.commands).toEqual([]);
   });
+
+  it("sends an album refiled before the command back to its mapping", async () => {
+    let filed = artistId;
+    const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, {
+      albumIdentity: () => ({ artistId: filed }),
+      answer: () => {
+        if (target.reprocessed.length === 2) {
+          filed = 18;
+        }
+        return undefined;
+      },
+    });
+    const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
+
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(target.reprocessed).toHaveLength(2);
+    expect(lastSince(target, before)).toBe(`GET album/${String(albumId)}`);
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation:
+        "Reprocess a candidate with arr_import_inspect, naming an artist and an album of that artist in mapping.media and mapping.album. Then import the candidates that returns.",
+    });
+    expect(error?.message).toContain("under another artist");
+    expect(target.commands).toEqual([]);
+  });
+
+  it.each([
+    [1, { code: "conflict", recoverable: true }, "did not say plainly"],
+    [2, { code: "stale_reference", recoverable: true }, "changed since this import was validated"],
+  ] as const)(
+    "does not call an answer about another album incomplete after reprocess %i",
+    async (reprocess, expected, message) => {
+      let id = albumId;
+      const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, {
+        albumIdentity: () => ({ id }),
+        answer: () => {
+          if (target.reprocessed.length === reprocess) {
+            id = 65;
+          }
+          return undefined;
+        },
+      });
+      const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
+
+      const { error } = onlyOutcome(await importAll(target, references(scanned)));
+      expect(target.reprocessed).toHaveLength(reprocess);
+      expect(lastSince(target, before)).toBe(`GET album/${String(albumId)}`);
+      expect(error).toMatchObject(expected);
+      expect(error?.message).toContain(message);
+      expect(target.commands).toEqual([]);
+    },
+  );
+
+  it("inspects again when the album selects another release before the command", async () => {
+    const monitored: Record<number, unknown> = { 105: true, 106: false };
+    const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, {
+      monitored,
+      answer: () => {
+        if (target.reprocessed.length === 2) {
+          Object.assign(monitored, { 105: false, 106: true });
+        }
+        return undefined;
+      },
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(target.reprocessed).toHaveLength(2);
+    expect(error).toMatchObject({ code: "stale_reference", recoverable: true });
+    expect(target.commands).toEqual([]);
+  });
+
+  it.each(["track", "file", "selection", "one selection", "releases"] as const)(
+    "sends an album to the operator when the last read before the command leaves out its %s",
+    async (omitted) => {
+      const trackFiles: Record<number, number> = { 1071: 6_000 };
+      const monitored: Record<number, unknown> = { 105: true, 106: false };
+      let holds: true | undefined = true;
+      const options: { -readonly [Key in keyof StubOptions]: StubOptions[Key] } = {
+        held: [1071],
+        trackFiles,
+        monitored,
+        hasFile: (track) => (track === 1071 ? holds : false),
+        answer: () => {
+          // The sender's own reprocess is the second; only the last check follows it.
+          if (target.reprocessed.length === 2) {
+            if (omitted === "track") {
+              holds = undefined;
+            } else if (omitted === "file") {
+              trackFiles[1071] = 0;
+            } else if (omitted === "selection") {
+              monitored[106] = undefined;
+            } else if (omitted === "one selection") {
+              monitored[106] = true;
+            } else {
+              options.releases = null;
+            }
+          }
+          return undefined;
+        },
+      };
+      const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, options);
+      const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
+
+      const result = await importAll(target, references(scanned));
+      expect(target.reprocessed).toHaveLength(2);
+      expect(lastSince(target, before)).toBe(
+        omitted === "track" || omitted === "file"
+          ? "GET track?albumReleaseId=105"
+          : `GET album/${String(albumId)}`,
+      );
+      expect(onlyOutcome(result).error).toMatchObject({
+        code: "conflict",
+        recoverable: false,
+        remediation: "The application's operator has to check that album in the application.",
+      });
+      expect(result.mutation?.receipt?.state).toBe("failed");
+      expect(target.commands).toEqual([]);
+      expect(target.context.state.downloadClaims.size).toBe(0);
+    },
+  );
+
+  it.each([
+    ["the validation", 2, undefined],
+    ["the last scan before the command", 3, "failed"],
+  ] as const)(
+    "sends an album to the operator when %s leaves out a size the inspection had",
+    async (_case, omitting, receipt) => {
+      const scan = byDownload({ "example-download-1": [row(1), row(2)] });
+      let reads = 0;
+      const target = stub((query) => {
+        reads += query.size > 0 ? 1 : 0;
+        return scan(query).map((entry, index) =>
+          query.size > 0 && reads === omitting && index === 0 ? { ...entry, size: null } : entry,
+        );
+      });
+      const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
+
+      const result = await importAll(target, references(scanned));
+      expect(reads).toBe(omitting);
+      expect(lastSince(target, before)).toMatch(/^GET manualimport/u);
+      expect(onlyOutcome(result).error).toMatchObject({
+        code: "conflict",
+        recoverable: false,
+        remediation: "The application's operator has to check these files in the application.",
+      });
+      expect(result.mutation?.receipt?.state).toBe(receipt);
+      expect(target.commands).toEqual([]);
+      expect(target.context.state.downloadClaims.size).toBe(0);
+    },
+  );
 
   it("refuses, sending nothing, a selection whose candidates carry different group corrections", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }));
