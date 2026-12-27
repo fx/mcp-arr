@@ -430,17 +430,19 @@ const changedMeanwhile: Advice = {
   remediation: `The album or its artist changed. Find ${finishRemoval}`,
 };
 
-/** What stopped a removal has to end before removing the title again can finish it. */
+/**
+ * What stopped a removal has to end before removing the title again can finish
+ * it. A cause that can end by itself advises a retry, which would come before
+ * the title is confirmed, so its own advice is left out.
+ */
 function finishAfter(cause: MediaError | undefined): Advice {
   if (cause === undefined) return { recoverable: true, remediation: `Find ${finishRemoval}` };
   const { recoverable, remediation } = cause;
-  return {
-    recoverable,
-    remediation: `${remediation} Once that no longer stops the removal, find ${finishRemoval}`,
-  };
+  const first = recoverable ? "Wait until what stopped this removal is over." : remediation;
+  return { recoverable, remediation: `${first} Then find ${finishRemoval}` };
 }
 
-/** The cause is listed too, and decides the next step where no advice is given. */
+/** The cause is listed too, with the same next step, which it decides where no advice is given. */
 function partial(
   named: Named,
   deleted: boolean,
@@ -450,14 +452,12 @@ function partial(
   const message = deleted
     ? "The files were deleted, but removal from the library could not be confirmed."
     : "Some or all requested files are gone. This call did not stop monitoring.";
+  const error = { ...mediaError(named.kind, "partial_failure"), message, ...advice };
   return {
     ...named,
     ...(deleted ? { files_deleted: true } : {}),
     warnings: [],
-    errors: [
-      { ...mediaError(named.kind, "partial_failure"), message, ...advice },
-      ...(cause ? [cause] : []),
-    ],
+    errors: [error, ...(cause ? [{ ...cause, remediation: error.remediation }] : [])],
   };
 }
 

@@ -10,6 +10,7 @@ import { mediaToolDefinitions } from "../src/tools/media/definitions.js";
 import { reserveAlbumRemoval, sourceBarriers } from "../src/tools/media/downloads.js";
 import { findTitles } from "../src/tools/media/find.js";
 import { removeTitle } from "../src/tools/media/remove.js";
+import type { RemoveResult } from "../src/tools/media/schemas.js";
 import {
   type LidarrInstance,
   lidarrInstanceEnvironment,
@@ -668,7 +669,8 @@ const retryLater =
   "Retry later; if it persists, ask this server's operator to check the source of albums.";
 const again =
   "the title again, make sure it is still the intended one, and remove it again to finish. Some or all files may already be deleted.";
-const finishRemoval = `Once that no longer stops the removal, find ${again}`;
+const thenFinish = `Then find ${again}`;
+const waitToFinish = `Wait until what stopped this removal is over. ${thenFinish}`;
 const unknownRemoval = {
   recoverable: false,
   remediation:
@@ -697,7 +699,26 @@ const limited = {
   remediation: "Wait before retrying.",
 };
 
-function expectNoFilesDeleted(result: Awaited<ReturnType<typeof removeAlbum>>) {
+/** Finds the title of a stopped removal again, and removes it only if it is still the intended one. */
+async function removeOnceFound(
+  { id, title }: RemoveResult,
+  shown = 64,
+): Promise<RemoveResult | undefined> {
+  lidarr.answerRead("album/lookup", () =>
+    lidarr
+      .albums()
+      .filter((row) => row.id === shown)
+      .map((row) => ({ ...row, artist: lidarr.artists().find(({ id }) => id === row.artistId) })),
+  );
+  const { titles } = await findTitles(context, { kind: "album", text: String(title) });
+  expect(titles).toHaveLength(1);
+  const [found] = titles;
+  if (!found || found.id !== id || found.title !== title) return undefined;
+  return removeTitle(context, { kind: "album", id: found.id, deleteFiles: true });
+}
+
+function expectNoFilesDeleted(result: RemoveResult | undefined) {
+  if (!result) throw new Error("expected a removal");
   expect(result).toMatchObject({ outcome: "removed", files_deleted: false, errors: [] });
   const tool = mediaToolDefinitions.find((tool) => tool.name === "media_remove");
   expect(tool?.summarize(result)).toBe(`media_remove: removed album ${album}, no files deleted`);
@@ -922,19 +943,21 @@ describe("album removal", () => {
     const partial = {
       ...unconfirmedRemoval,
       recoverable: true,
-      remediation: `${stillRunning("albums").remediation} ${finishRemoval}`,
+      remediation: waitToFinish,
     };
-    expect(result.errors).toEqual([
-      ...(when === "before" ? [] : [partial]),
-      stillRunning("albums"),
-    ]);
+    expect(result.errors).toEqual(
+      when === "before"
+        ? [stillRunning("albums")]
+        : [partial, { ...stillRunning("albums"), remediation: waitToFinish }],
+    );
     expect(writes().map(({ route }) => route)).toEqual(when === "before" ? [] : ["trackfile/bulk"]);
     expect(monitored()).toBe(true);
     expect(context.claims.size).toBe(0);
 
     lidarr.onRequest(undefined);
     lidarr.settle(17);
-    expect((await removeAlbum()).outcome).toBe("removed");
+    const finished = await (when === "before" ? removeAlbum() : removeOnceFound(result));
+    expect(finished?.outcome).toBe("removed");
     expect(monitored()).toBe(false);
   });
 
@@ -979,29 +1002,38 @@ describe("album removal", () => {
     ]);
     expect(monitored()).toBe(true);
 
-    lidarr.answerRead("album/lookup", () => lidarr.albums().filter((row) => row.id === 64));
-    const [found] = (await findTitles(context, { kind: "album", text: "Example Album" })).titles;
-    expect(found?.in_library).toBe(true);
-    const id = String(found?.id);
-    expect((await removeTitle(context, { kind: "album", id, deleteFiles: true })).outcome).toBe(
-      "removed",
-    );
+    // The album is still the intended one, under the id and the artist it has now.
+    const row = lidarr.albums().find((row) => row.id === 64);
+    const by = lidarr.artists().find(({ id }) => id === row?.artistId);
+    const now = {
+      id: String(row?.foreignAlbumId),
+      title: `${String(by?.artistName)} \u2013 ${String(row?.title)}`,
+    };
+    expect((await removeOnceFound({ ...result, ...now }))?.outcome).toBe("removed");
     expect(monitored()).toBe(false);
+  });
+
+  it("does not repeat a stopped removal where the lookup shows another title", async () => {
+    changeAfterDeletion(() =>
+      lidarr.fail({ method: "GET", route: "album", status: 429, body: {}, times: 1 }),
+    );
+    const stopped = await removeAlbum();
+    expect(stopped.errors[0]?.remediation).toBe(waitToFinish);
+    expect(await removeOnceFound(stopped, 65)).toBeUndefined();
+    expect(writes()).toMatchObject([{ route: "trackfile/bulk" }]);
+    expect(monitored()).toBe(true);
   });
 
   it("waits out an outage that stopped a removal after the deletion", async () => {
     changeAfterDeletion(() =>
       lidarr.fail({ method: "GET", route: "album", status: 429, body: {}, times: 1 }),
     );
-    expect((await removeAlbum()).errors).toEqual([
-      {
-        ...unconfirmedRemoval,
-        recoverable: true,
-        remediation: `Wait before retrying. ${finishRemoval}`,
-      },
-      limited,
+    const stopped = await removeAlbum();
+    expect(stopped.errors).toEqual([
+      { ...unconfirmedRemoval, recoverable: true, remediation: waitToFinish },
+      { ...limited, remediation: waitToFinish },
     ]);
-    expectNoFilesDeleted(await removeAlbum());
+    expectNoFilesDeleted(await removeOnceFound(stopped));
   });
 
   it.each([
@@ -1009,16 +1041,16 @@ describe("album removal", () => {
       401,
       "upstream_authentication",
       "the source of albums refused this server's credentials",
-      "Ask this server's operator to correct the credentials for the source of albums.",
+      `Ask this server's operator to correct the credentials for the source of albums. ${thenFinish}`,
     ],
     [
       400,
       "upstream_rejection",
       "the source of albums refused the request",
-      "Sending the same request again will not help. Ask this server's operator to check why the source of albums refused it.",
+      `Sending the same request again will not help. Ask this server's operator to check why the source of albums refused it. ${thenFinish}`,
     ],
-    [409, "conflict", conflicting.message, retryLater],
-    [429, "rate_limit", limited.message, limited.remediation],
+    [409, "conflict", conflicting.message, waitToFinish],
+    [429, "rate_limit", limited.message, waitToFinish],
   ])(
     "names what HTTP %i needs first where it stopped a removal after the deletion",
     async (status, code, message, remediation) => {
@@ -1027,16 +1059,12 @@ describe("album removal", () => {
       const stopped = await removeAlbum();
       expect(stopped.files_deleted).toBe(true);
       expect(stopped.errors).toEqual([
-        {
-          ...unconfirmedRemoval,
-          recoverable,
-          remediation: `${remediation} ${finishRemoval}`,
-        },
+        { ...unconfirmedRemoval, recoverable, remediation },
         { code, message, recoverable, remediation },
       ]);
       expect(files()).toEqual([]);
       // Once the refusal is over, removing the album again finishes.
-      expectNoFilesDeleted(await removeAlbum());
+      expectNoFilesDeleted(await removeOnceFound(stopped));
       expect(monitored()).toBe(false);
     },
   );
@@ -1098,16 +1126,12 @@ describe("album removal", () => {
     lidarr.failBulkDeletionAfter(3);
     const partial = await removeAlbum();
     expect(partial.errors).toEqual([
-      {
-        ...incompleteDeletion,
-        recoverable: true,
-        remediation: `${retryLater} ${finishRemoval}`,
-      },
+      { ...incompleteDeletion, recoverable: true, remediation: waitToFinish },
     ]);
     expect(partial.files_deleted).toBeUndefined();
     expect(monitored()).toBe(true);
     expect(files()).toEqual([407, 408, 409, 410]);
-    expect(await removeAlbum()).toMatchObject({
+    expect(await removeOnceFound(partial)).toMatchObject({
       outcome: "removed",
       files_deleted: true,
       errors: [],
@@ -1123,20 +1147,17 @@ describe("album removal", () => {
 
   it("reports confirmed deletion when unmonitoring fails and retries only the monitoring", async () => {
     lidarr.fail({ method: "PUT", route: "album/monitor", status: 409, body: {}, times: 1 });
-    expect(await removeAlbum()).toMatchObject({
+    const stopped = await removeAlbum();
+    expect(stopped).toMatchObject({
       files_deleted: true,
       errors: [
-        {
-          ...unconfirmedRemoval,
-          recoverable: true,
-          remediation: `${retryLater} ${finishRemoval}`,
-        },
-        { ...conflicting, recoverable: true, remediation: retryLater },
+        { ...unconfirmedRemoval, recoverable: true, remediation: waitToFinish },
+        { ...conflicting, recoverable: true, remediation: waitToFinish },
       ],
     });
     expect(monitored()).toBe(true);
     expect(files()).toEqual([]);
-    expectNoFilesDeleted(await removeAlbum());
+    expectNoFilesDeleted(await removeOnceFound(stopped));
     expect(writes()).toMatchObject([
       { route: "trackfile/bulk" },
       { route: "album/monitor" },
@@ -1207,20 +1228,17 @@ describe("album removal", () => {
           lidarr.fail({ method: "GET", route: "album", status: 429, body: {}, times: 1 });
       });
       const first = await removeAlbum(deleteFiles);
-      expect(first.errors).toEqual([
-        ...(deleteFiles
+      expect(first.errors).toEqual(
+        deleteFiles
           ? [
-              {
-                ...unconfirmedRemoval,
-                recoverable: true,
-                remediation: `${limited.remediation} ${finishRemoval}`,
-              },
+              { ...unconfirmedRemoval, recoverable: true, remediation: waitToFinish },
+              { ...limited, remediation: waitToFinish },
             ]
-          : []),
-        limited,
-      ]);
+          : [limited],
+      );
 
-      expect((await removeAlbum(deleteFiles)).outcome).toBe("not_in_library");
+      const again = await (deleteFiles ? removeOnceFound(first) : removeAlbum(false));
+      expect(again?.outcome).toBe("not_in_library");
       expect(monitored()).toBe(false);
       expect(writes().filter(({ route }) => route === "album/monitor")).toHaveLength(1);
     },
@@ -1261,10 +1279,7 @@ describe("album removal", () => {
       expect(writes().map((request) => request.route)).toEqual(empty ? [] : ["trackfile/bulk"]);
       const remaining = files();
       expect(remaining).toHaveLength(empty ? 7 : 1);
-      lidarr.answerRead("album/lookup", () => lidarr.albums().filter((row) => row.id === 64));
-      const { titles } = await findTitles(context, { kind: "album", text: "Example Album" });
-      expect(titles).toMatchObject([{ id: album, in_library: true }]);
-      expect(await removeAlbum()).toMatchObject({
+      expect(await removeOnceFound(failed)).toMatchObject({
         outcome: "removed",
         files_deleted: true,
         errors: [],
@@ -1304,7 +1319,10 @@ describe("album removal", () => {
       expect(writes().map((request) => request.route)).toEqual(empty ? [] : ["trackfile/bulk"]);
       const remaining = files();
       expect(remaining).toHaveLength(empty ? 7 : 1);
-      expect(await removeAlbum()).toMatchObject({ outcome: "removed", files_deleted: true });
+      expect(await removeOnceFound(result)).toMatchObject({
+        outcome: "removed",
+        files_deleted: true,
+      });
       expect(writes().slice(-2)).toMatchObject([
         { route: "trackfile/bulk", body: { trackFileIds: remaining } },
         { route: "album/monitor" },
@@ -1330,21 +1348,14 @@ describe("album removal", () => {
       const cause = {
         ...unusable,
         recoverable: false,
-        remediation: "Ask this server's operator to check the version of the source of albums.",
+        remediation: `Ask this server's operator to check the version of the source of albums. ${thenFinish}`,
       };
-      expect(failed.errors).toEqual([
-        {
-          ...cause,
-          ...incompleteDeletion,
-          remediation: `${cause.remediation} ${finishRemoval}`,
-        },
-        cause,
-      ]);
+      expect(failed.errors).toEqual([{ ...cause, ...incompleteDeletion }, cause]);
       expect(reads).toBe(listing);
       expect(monitored()).toBe(true);
       expect(files()).toEqual([]);
       expect(writes()).toMatchObject([{ route: "trackfile/bulk" }]);
-      expectNoFilesDeleted(await removeAlbum());
+      expectNoFilesDeleted(await removeOnceFound(failed));
     },
   );
 
@@ -1418,7 +1429,7 @@ describe("album removal", () => {
       {
         ...incompleteDeletion,
         recoverable: false,
-        remediation: `Ask this server's operator to check the version of the source of albums. ${finishRemoval}`,
+        remediation: `Ask this server's operator to check the version of the source of albums. ${thenFinish}`,
       },
     ]);
     expect(result.files_deleted).toBeUndefined();
@@ -1426,7 +1437,10 @@ describe("album removal", () => {
     expect(writes()).toMatchObject([{ route: "trackfile/bulk" }]);
     // Once the refusal is over, removing the album again finishes.
     lidarr.onRequest(undefined);
-    expect(await removeAlbum()).toMatchObject({ outcome: "removed", files_deleted: true });
+    expect(await removeOnceFound(result)).toMatchObject({
+      outcome: "removed",
+      files_deleted: true,
+    });
   });
 
   it.each([
