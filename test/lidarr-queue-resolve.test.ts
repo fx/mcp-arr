@@ -176,7 +176,7 @@ describe("Lidarr queue resolution against the recorded queue", () => {
 
     await call(queueResolve, context, args);
     const repeated = await call(queueResolve, context, args);
-    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already applied");
+    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already settled as succeeded");
     expect(lidarr.queueResolutions).toHaveLength(1);
 
     // One call resolves one Lidarr download, so two are refused whole.

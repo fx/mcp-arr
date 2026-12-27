@@ -262,7 +262,7 @@ describe("arr_activity_change apply mode", () => {
     expect(sonarr.failedHistory).toEqual([9001]);
     expect(mutation(first).receipt?.reference).toBe(mutation(repeat).receipt?.reference);
     expect(outcomeFor(repeat, "sonarr").warnings.join(" ")).toContain(
-      "already applied by this server",
+      "already settled as succeeded",
     );
   });
 

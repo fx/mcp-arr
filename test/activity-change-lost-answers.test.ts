@@ -142,6 +142,10 @@ async function upstream(application: MediaApplication, options: Upstream = {}) {
   return { instance, context, requests };
 }
 
+/** Said of a repeat, which names no request as the cause of what a read found. */
+const settledReplay =
+  "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again";
+
 describe("a blocklist removal whose answer was lost", () => {
   const blocked = { sonarr: 7001, radarr: 7101, lidarr: 85 } as const;
   /** The removal, then the one read that can settle it. */
@@ -172,6 +176,12 @@ describe("a blocklist removal whose answer was lost", () => {
       expect(result.mutation?.receipt?.state).toBe("succeeded");
       expect(instance.removedBlocklist).toEqual([blocked[application]]);
       expect(requests.log.slice(-2)).toEqual(evidence(application));
+
+      const sent = requests.sent;
+      const repeated = await call(activityChange, context, removal([reference]));
+      expect(onlyOutcome(repeated).warnings).toEqual([settledReplay]);
+      expect(onlyOutcome(repeated).items).toEqual(onlyOutcome(result).items);
+      expect(requests.sent).toBe(sent);
     },
   );
 
@@ -345,6 +355,12 @@ describe("a mark-failed whose answer was lost", () => {
     });
     expect(result.mutation?.receipt?.state).toBe("succeeded");
     expect(requests.log.slice(-3)).toEqual(evidence);
+
+    const sent = requests.sent;
+    const repeated = await markFailed(records);
+    expect(onlyOutcome(repeated).warnings).toEqual([settledReplay]);
+    expect(onlyOutcome(repeated).items).toEqual(onlyOutcome(result).items);
+    expect(requests.sent).toBe(sent);
   });
 
   it.each(applications)(

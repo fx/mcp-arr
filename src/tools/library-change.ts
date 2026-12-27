@@ -1057,7 +1057,7 @@ async function readAddPreconditions(
         conflict(
           invocation,
           `“${candidate.title}” is already in this library; edit the existing record instead of adding it again`,
-          "Read the record from arr_library_query and call arr_library_change with intent edit_media on its reference.",
+          "Read the record from arr_library_query. Once the application has finished adding it, call arr_library_change with intent edit_media on its reference.",
         ),
       );
     }

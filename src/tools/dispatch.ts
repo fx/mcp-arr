@@ -475,9 +475,9 @@ function replayNote(state: ApplyRecordState, sendsNothing: boolean): string {
   switch (state) {
     case "succeeded":
       if (sendsNothing) {
-        return "this server already answered this exact call, which sends nothing; its existing receipt is returned";
+        return "this exact request already settled as succeeded in an earlier call; its receipt is returned, and this operation sends nothing";
       }
-      return "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again";
+      return "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again";
     case "applying":
       return "this exact mutation is still in progress in another call, so its outcome is not known yet; this call sent nothing";
     default:
@@ -899,7 +899,7 @@ function refuseMultiApplicationMutation(targets: readonly ApplicationId[]): Tool
 
 /** For a caller that holds only the plan, whose recorded reference no longer resolves. */
 const plannedReferenceRemediation =
-  "Repeat the query that produced the reference, then make a new plan with the fresh one and apply it. If this plan was applied before, go by the result of that call instead.";
+  "First check whether this change was already sent, by this plan or by an earlier call for the same change, and go by that result. Only if it was not sent, repeat the query that produced the reference, make a new plan with the fresh one and apply it.";
 
 /**
  * The single path every domain tool takes to reach an adapter.

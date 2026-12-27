@@ -793,7 +793,7 @@ describe("arr_library_change add_media", () => {
       message: expect.stringContaining("already in this library"),
       recoverable: true,
       remediation:
-        "Read the record from arr_library_query and call arr_library_change with intent edit_media on its reference.",
+        "Read the record from arr_library_query. Once the application has finished adding it, call arr_library_change with intent edit_media on its reference.",
     });
     expect(writes("sonarr")).toEqual([]);
 
@@ -1264,7 +1264,7 @@ describe("arr_library_change set_monitoring", () => {
     expect(first.mutation?.receipt).toMatchObject({ state: "succeeded" });
     expect(second.mutation?.receipt?.reference).toBe(first.mutation?.receipt?.reference);
     expect(outcomeFor(second, "sonarr").warnings).toEqual([
-      expect.stringContaining("already applied by this server"),
+      expect.stringContaining("already settled as succeeded"),
     ]);
     expect(writes("sonarr")).toHaveLength(1);
   });

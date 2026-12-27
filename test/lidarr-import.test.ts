@@ -1458,6 +1458,10 @@ function mediaContext(target: Stub) {
   };
 }
 
+/** Waiting comes first; the operator verifies everything a restart would forget. */
+const missingCommandAdvice =
+  /Retry in a minute\. If the import command record stays missing, ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server\./;
+
 describe("Lidarr album import", () => {
   const album = { kind: "album", id: "00000000-0000-4000-8000-000000000005" } as const;
 
@@ -1495,32 +1499,37 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
   it("names every write a restart would forget, not only the import that blocks", async () => {
-    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+    // An unanswered removal of another album is held beside the import before it answers.
+    const target: Stub = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
       command: "lost",
+      onCommand: async () => {
+        const media = mediaContext(target);
+        const adapter = media.registry.adapter("lidarr");
+        if (!adapter) throw new Error("Expected adapter");
+        const other = await reserveAlbumRemoval(
+          media,
+          adapter,
+          "00000000-0000-4000-8000-000000000099",
+          { id: albumId + 1000, parent: { id: artistId, externalId: "example-artist" } },
+          false,
+        );
+        if (!other.ok) throw new Error("Expected album reservation");
+        other.retain();
+        expect(media.claims.pending()).toHaveLength(1);
+      },
     });
     const tokens = references(await inspectDownload(target, 501));
-    const first = await importAll(target, tokens);
-    expect(target.commands).toHaveLength(1);
-    // An unanswered removal of another album is held beside the import.
-    const media = mediaContext(target);
-    const adapter = media.registry.adapter("lidarr");
-    if (!adapter) throw new Error("Expected adapter");
-    const other = await reserveAlbumRemoval(
-      media,
-      adapter,
-      "00000000-0000-4000-8000-000000000099",
-      { id: albumId + 1000, parent: { id: artistId, externalId: "example-artist" } },
-      false,
-    );
-    if (!other.ok) throw new Error("Expected album reservation");
-    other.retain();
-    expect(media.claims.pending()).toHaveLength(2);
 
-    expect(onlyOutcome(first).error).toMatchObject({
+    const result = await importAll(target, tokens);
+
+    expect(target.commands).toHaveLength(1);
+    expect(target.context.state.downloadClaims.pending()).toHaveLength(2);
+    expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(onlyOutcome(result).error).toMatchObject({
+      code: "unavailable_application",
       recoverable: false,
-      remediation: expect.stringContaining(
-        "Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.",
-      ),
+      remediation:
+        "An unanswered album import holds its album and files and blocks replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.",
     });
   });
 
@@ -2516,7 +2525,7 @@ describe("Lidarr album import", () => {
         fixed.errors[0]?.remediation ?? "",
       ]) {
         if (condition === "mixed") expect(text).not.toContain("restart");
-        else expect(text).toMatch(condition === "missing" ? /missing.*restart/i : /restart/i);
+        else expect(text).toMatch(condition === "missing" ? missingCommandAdvice : /restart/i);
       }
       expect(target.commands).toHaveLength(1);
     },
@@ -2565,7 +2574,7 @@ describe("Lidarr album import", () => {
       const context = mediaContext(target);
       const status = () => readStatus(context, album);
       const fix = () => fixTitle(context, album);
-      expect((await status()).warnings.join(" ")).toMatch(/missing.*restart/i);
+      expect((await status()).warnings.join(" ")).toMatch(missingCommandAdvice);
       for (const error of [
         onlyOutcome(await importAll(target, next)).error,
         (await fix()).errors[0],
@@ -2573,7 +2582,7 @@ describe("Lidarr album import", () => {
         expect(error).toMatchObject({
           code: "conflict",
           recoverable: true,
-          remediation: expect.stringMatching(/missing.*restart/i),
+          remediation: expect.stringMatching(missingCommandAdvice),
         });
       }
       // A replacement, unlike another import, needs both holders to settle.
@@ -2718,7 +2727,7 @@ describe("Lidarr album import", () => {
       expect((await importAll(target, tokens)).status).toBe(reply === "lost" ? "error" : "ok");
       const status = await readStatus(mediaContext(target), album);
       const result = await fixTitle(mediaContext(target), album);
-      const advice = reply === "missing" ? /missing.*restart/i : /unanswered.*restart/i;
+      const advice = reply === "missing" ? missingCommandAdvice : /unanswered.*restart/i;
       expect(status.warnings.join(" ")).toMatch(advice);
       expect(result.errors).toMatchObject([
         {
@@ -2792,7 +2801,7 @@ describe("Lidarr album import", () => {
               code: "conflict",
               recoverable: reply === "missing",
               remediation: expect.stringMatching(
-                reply === "missing" ? /missing.*restart/i : /unanswered.*restart/i,
+                reply === "missing" ? missingCommandAdvice : /unanswered.*restart/i,
               ),
             },
           ]);
@@ -2914,7 +2923,7 @@ describe("Lidarr album import", () => {
         if (reply !== "missing" && reply !== "lost") expect(result.errors).toEqual([]);
         else
           expect(result.errors[0]?.remediation).toMatch(
-            reply === "lost" ? /unanswered.*restart/i : /missing.*restart/i,
+            reply === "lost" ? /unanswered.*restart/i : missingCommandAdvice,
           );
         return result;
       };
@@ -2958,7 +2967,7 @@ describe("Lidarr album import", () => {
       expect(target.reprocessed).toHaveLength(before);
       if (reply === "lost" || reply === "missing") {
         expect(status.warnings.join(" ")).toMatch(
-          reply === "lost" ? /unanswered.*restart/i : /missing.*restart/i,
+          reply === "lost" ? /unanswered.*restart/i : missingCommandAdvice,
         );
       }
       overlap = reply === "concurrent retry";
@@ -3039,7 +3048,7 @@ describe("Lidarr album import", () => {
       const fixed = await fixTitle(context, album);
       if (change === "second command missing" || change === "second request unanswered") {
         const advice =
-          change === "second command missing" ? /missing.*restart/i : /unanswered.*restart/i;
+          change === "second command missing" ? missingCommandAdvice : /unanswered.*restart/i;
         expect(status.warnings.join(" ")).toMatch(advice);
         expect(fixed.errors[0]?.remediation).toMatch(advice);
       } else {
@@ -3272,7 +3281,7 @@ describe("Lidarr album import", () => {
       const context = mediaContext(target);
       const status = () => readStatus(context, album);
       const fix = () => fixTitle(context, album);
-      const advice = command === "accepted" ? /missing.*restart/i : /restart/i;
+      const advice = command === "accepted" ? missingCommandAdvice : /restart/i;
       expect((await status()).warnings.join(" ")).toMatch(advice);
       expect((await fix()).errors[0]?.remediation).toMatch(advice);
       const retry = await importAll(target, await tokens());
@@ -3323,7 +3332,7 @@ describe("Lidarr album import", () => {
     const tokens = async () => references(await inspectDownload(target, 501));
     expect((await importAll(target, await tokens())).status).toBe("ok");
     const blocked = await importAll(target, await tokens());
-    expect(onlyOutcome(blocked).error?.remediation).toMatch(/missing.*restart/i);
+    expect(onlyOutcome(blocked).error?.remediation).toMatch(missingCommandAdvice);
     expect(target.requests.filter((route) => route.startsWith("GET command/"))).toEqual([
       "GET command/77",
       "GET command/78",
@@ -4118,7 +4127,7 @@ describe("Lidarr album import", () => {
 
     const first = await importAll(target, references(scanned));
     const repeated = await importAll(target, references(scanned));
-    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already applied");
+    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already settled as succeeded");
     expect(target.commands).toHaveLength(1);
     const job = first.mutation?.job;
     const read = await call(findToolDefinition("arr_job_get") as ToolDefinition, target.context, {

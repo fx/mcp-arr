@@ -464,7 +464,7 @@ describe("queue resolution apply mode", () => {
       items: [first],
     });
 
-    expect(alone.applications[0]?.warnings.join(" ")).toContain("already applied");
+    expect(alone.applications[0]?.warnings.join(" ")).toContain("already settled as succeeded");
     // Nothing was sent a second time for a row the bulk call had resolved.
     expect(deletes()).toHaveLength(2);
   });
@@ -495,7 +495,7 @@ describe("queue resolution apply mode", () => {
       items: [first],
     });
 
-    expect(alone.applications[0]?.warnings.join(" ")).toContain("already applied");
+    expect(alone.applications[0]?.warnings.join(" ")).toContain("already settled as succeeded");
     expect(deletes()).toHaveLength(1);
   });
 
@@ -531,7 +531,7 @@ describe("queue resolution apply mode", () => {
     const replayed = outcomeOf(alone).items?.[0];
     expect(replayed?.status).toBe("ok");
     expect(replayed?.warnings.join(" ")).toContain("upstream state confirms it was applied");
-    expect(outcomeOf(alone).warnings.join(" ")).toContain("already applied");
+    expect(outcomeOf(alone).warnings.join(" ")).toContain("already settled as succeeded");
     expect(deletes()).toHaveLength(2);
   });
 
@@ -604,7 +604,7 @@ describe("queue resolution apply mode", () => {
       mode: "apply",
       items: [first],
     });
-    expect(alone.applications[0]?.warnings.join(" ")).toContain("already applied");
+    expect(alone.applications[0]?.warnings.join(" ")).toContain("already settled as succeeded");
     expect(deletes()).toHaveLength(2);
   });
 
@@ -616,7 +616,7 @@ describe("queue resolution apply mode", () => {
     const second = await run(resolveTool, args);
 
     expect(first.mutation?.receipt?.reference).toBe(second.mutation?.receipt?.reference);
-    expect(second.applications[0]?.warnings.join(" ")).toContain("already applied");
+    expect(second.applications[0]?.warnings.join(" ")).toContain("already settled as succeeded");
     expect(deletes()).toHaveLength(1);
   });
 
@@ -743,7 +743,7 @@ describe("queue resolution apply mode", () => {
     const repeated = await run(resolveTool, args);
     expect(repeated.mutation?.receipt).toEqual(result.mutation?.receipt);
     expect(outcomeOf(repeated).warnings).toEqual([
-      "this server already answered this exact call, which sends nothing; its existing receipt is returned",
+      "this exact request already settled as succeeded in an earlier call; its receipt is returned, and this operation sends nothing",
     ]);
     expect(outcomeOf(repeated).items).toEqual(outcomeOf(result).items);
     expect(deletes()).toHaveLength(0);
