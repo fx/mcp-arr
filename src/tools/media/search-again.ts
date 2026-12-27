@@ -12,7 +12,11 @@ export type SearchAgainRequest = SearchAgainInput;
 const nothingInScopeWarning =
   "this series has no such season or episode, so nothing was searched for";
 
-/** Only a failure that proves the search did not start keeps its code's own hint. */
+/**
+ * Only a failure that proves the search did not start keeps its code's own
+ * hint. After any other, a download shows that it did, but none does not show
+ * that it is over, so the caller is not told to search again.
+ */
 function searchFailure(kind: TitleKind, error: unknown): MediaError {
   const failure = mediaErrorFor(kind, error);
   if (toolErrorProvesNoEffect(failure.code)) {
@@ -20,10 +24,11 @@ function searchFailure(kind: TitleKind, error: unknown): MediaError {
   }
   return {
     ...failure,
-    recoverable: true,
+    recoverable: false,
     remediation:
-      "The search may have started. Wait a few minutes, then check media_status, and " +
-      "search again only if nothing for the title is downloading or was imported.",
+      "The search may have started. Check media_status in a few minutes: a download for the " +
+      "title means that it did. If there is none, ask this server's operator to check that " +
+      "the search is over before searching again.",
   };
 }
 

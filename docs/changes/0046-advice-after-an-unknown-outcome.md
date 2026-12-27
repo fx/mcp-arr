@@ -29,8 +29,8 @@ Skipping or weakening any of these rules to land the PR MUST be treated as a bug
 
 Additionally:
 
-- After a lost answer to a search, `media_status` MUST be shown to report the download the search started with one search sent, and, where the search never arrived, a second call MUST be shown to send one.
-- The unexpected failure MUST be tested for every `media` tool, with a handler that throws and with a result its schema refuses.
+- After a lost answer to a search the instance accepted, `media_status` MUST be shown to report no download at first and, once the search has started one, that download, with one search sent. The advice for the operator MUST be tested by its text and `recoverable: false`.
+- The unexpected failure MUST be tested for every `media` tool, with a handler that throws and with a result its schema refuses. For a tool that only reads, the retry MUST be shown to succeed against the same stub state.
 
 ### Functional requirements
 
@@ -42,7 +42,9 @@ Additionally:
 
 - **GIVEN** "Example Movie" is in the library, released, monitored, and without a file
 - **WHEN** a caller searches it again and the connection drops before the answer arrives
-- **THEN** the error says that the search may have started and to check `media_status` before searching again
+- **THEN** the error says that the search may have started, and that a download in `media_status` a few minutes later means that it did
+- **AND** it says to ask the operator, if there is none, to check that the search is over before searching again
+- **AND** the error is not recoverable
 
 ## Design
 
@@ -52,8 +54,8 @@ The advice is set where the outcome is known to be open: around the request that
 
 ### Decisions
 
-- **Decision:** Make the search error recoverable for every code that does not prove the search did not start.
-  - **Why:** The caller can settle the outcome with `media_status`, whatever the code.
+- **Decision:** Do not make the search error recoverable for any code that does not prove the search did not start.
+  - **Why:** `media_status` shows downloads, not running searches. A download there settles that the search started, but none does not show that it is over. The caller may look, and must not repeat the call on its own.
 - **Decision:** Tell a tool that writes from one that reads by its own `readOnlyHint` annotation.
   - **Why:** Each tool already declares it, so no second list can disagree with it.
 - **Decision:** Do not make an unexpected failure of a tool that writes recoverable.

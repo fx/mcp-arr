@@ -334,7 +334,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - It MUST NOT search for media the library already has or choose or download a specific release itself.
 - When nothing in scope is missing, it MUST start no search.
 - A title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
-- When the search was sent and its failure does not prove that it did not start, the error MUST be recoverable, and its remediation MUST say that the search may have started, to wait and then check `media_status`, and to search again only if nothing for the title is downloading or was imported.
+- When the search was sent and its failure does not prove that it did not start, the error MUST NOT be recoverable, and its remediation MUST say that the search may have started, that a download for the title in `media_status` a few minutes later means that it did, and that without one the operator has to check that the search is over before searching again. `media_status` shows downloads, not running searches, so the remediation MUST NOT present the absence of a download as proof that the search is over.
 - The result MUST carry only the title, the scope, and how many units were searched for; the search's outcome is observed through [Status](#status).
 
 #### Scenario: Search one season again
@@ -493,4 +493,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-23 | A title's `id` published as a plain string for every kind, with a movie's or a series' accepted as digits beside the integer, and a refusal that names the form the kind needs | [0043-string-title-ids](../../changes/0043-string-title-ids.md) |
 | 2026-12-25 | `media_fix` leaves a download alone where the queue does not say what is wrong with it or which download it is, imports nothing beside a download that may be importing into the same place, and no longer takes a queue row or a command it cannot identify as proof that a lost action is over | [Tasks](../../tasks.md) |
 | 2026-12-26 | `media_add` reports a conflict its source answers an add with as `conflict`, and says what the call may have added | [Tasks](../../tasks.md) |
-| 2026-12-27 | After a search, an artist file deletion, or an unexpected failure whose outcome is unknown, the error says what is safe to do next, and is recoverable only where the caller can settle it | [0046-advice-after-an-unknown-outcome](../../changes/0046-advice-after-an-unknown-outcome.md) |
+| 2026-12-27 | After a search, an artist file deletion, or an unexpected failure whose outcome is unknown, the error says what is safe to do next, and is recoverable only where the call can safely be repeated | [0046-advice-after-an-unknown-outcome](../../changes/0046-advice-after-an-unknown-outcome.md) |

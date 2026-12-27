@@ -250,10 +250,8 @@ describe("media_search_again", () => {
       "the source of movies answered in a way this server cannot use",
     ],
   ])("when the answer to the search is lost (%s)", (kind, status, code, message) => {
-    const input = { kind: "movie", id: 200_002 };
-
-    /** Loses one search's answer, whether or not the instance got the search. */
-    async function loseSearch(arrives: boolean) {
+    it("shows the download in media_status once the search has started one", async () => {
+      const input = { kind: "movie", id: 200_002 };
       const radarr = instances.state("radarr");
       const [row] = radarr.queue.splice(0);
       const movie = radarr.titles.find((record) => record.id === 9);
@@ -265,47 +263,35 @@ describe("media_search_again", () => {
       movie.isAvailable = true;
       const post = client.post;
       client.post = async (path, body) => {
-        client.post = post;
-        if (arrives) {
-          await post(path, body);
-          radarr.queue.push({
-            ...row,
-            status: "downloading",
-            trackedDownloadState: "downloading",
-            trackedDownloadStatus: "ok",
-          });
-        }
+        await post(path, body);
         throw new UpstreamError(kind, { application: "radarr", operation: path, status });
       };
+      const downloads = async () =>
+        (await callMediaTool<StatusResult>("media_status", context, input)).content.downloads;
 
       const { content } = await search(input, context);
+
       expect(content.errors).toEqual([
         {
           code,
           message,
-          recoverable: true,
+          recoverable: false,
           remediation:
-            "The search may have started. Wait a few minutes, then check media_status, and " +
-            "search again only if nothing for the title is downloading or was imported.",
+            "The search may have started. Check media_status in a few minutes: a download for the " +
+            "title means that it did. If there is none, ask this server's operator to check that " +
+            "the search is over before searching again.",
         },
       ]);
-      const read = await callMediaTool<StatusResult>("media_status", context, input);
-      return { context, downloads: read.content.downloads };
-    }
+      // The search is still running, which media_status does not show.
+      expect(await downloads()).toEqual([]);
 
-    it("lets media_status show the download the search started", async () => {
-      const { downloads } = await loseSearch(true);
-
-      expect(downloads).toMatchObject([{ id: 200_002, state: "downloading" }]);
-      expect(commands()).toEqual([{ name: "MoviesSearch", movieIds: [9] }]);
-    });
-
-    it("searches once more where media_status shows nothing", async () => {
-      const { context, downloads } = await loseSearch(false);
-
-      expect(downloads).toEqual([]);
-      expect(commands()).toEqual([]);
-      expect((await search(input, context)).content).toMatchObject({ searched: 1, errors: [] });
+      radarr.queue.push({
+        ...row,
+        status: "downloading",
+        trackedDownloadState: "downloading",
+        trackedDownloadStatus: "ok",
+      });
+      expect(await downloads()).toMatchObject([{ id: 200_002, state: "downloading" }]);
       expect(commands()).toEqual([{ name: "MoviesSearch", movieIds: [9] }]);
     });
   });
