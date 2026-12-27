@@ -537,7 +537,8 @@ export function resolveHistoryReference(
       };
     }
   }
-  const { downloadIdentity } = record.value.detail;
+  // Null and undefined are both absent, as for every retained field.
+  const downloadIdentity = record.value.detail.downloadIdentity ?? undefined;
   if (downloadIdentity !== undefined && typeof downloadIdentity !== "string") {
     return {
       ok: false,
