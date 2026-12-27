@@ -450,6 +450,7 @@ export const importExecuteHandler: OperationHandler = async (invocation) => {
       {
         onDispatch: () => {
           dispatched = true;
+          invocation.onSend?.(effects);
         },
       },
     );

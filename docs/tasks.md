@@ -16,6 +16,7 @@ two needs its own change document before it is implemented.
 
 ## Completed
 
+- [x] List the effects of a write whose answer was lost — a search start, an import, or a library add, rename or move whose answer was lost listed no requested effects, although the change may have happened. The result now lists them, and still lists none where the call had no effect; the rule is in [Tool Contracts](specs/tool-contracts/index.md#plan-and-apply).
 - [x] Report a read answered 502, 503, or 504 as an unavailable application — it was an unrecoverable `unexpected_response` that sent the caller to check the application's version. `upstreamErrorKindForStatus` in `src/http/errors.ts` now tells such a read from a write, whose outcome stays unknown; the rule is in [Tool Contracts](specs/tool-contracts/index.md#error-contract).
 - [x] Report a download that left the queue as gone — when the queue entry disappeared just before `media_fix` replaced it, the 404 was reported as an error for the operator to check. `src/tools/media/fix.ts` now reports `none` with the reason that its source answered that it is no longer in the queue, and no error.
 - [x] Make smaller `arr` notes and hints fit what they report — a repeated `route_to_manual_import`, a release named twice in one grab, a lost write that a later read settled, an add of a title already held, a plan whose reference expired, and what to verify before a restart. The rules are in [Tool Contracts](specs/tool-contracts/index.md#error-contract).
