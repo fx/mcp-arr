@@ -71,17 +71,24 @@ const phrases = mediaApplicationIds.flatMap((application) =>
   applications[application].qualifying.map((message) => [application, message] as const),
 );
 
-/** A thrown failure from one application answering every request with this. */
+/**
+ * A thrown failure from one application answering its title lookup with this,
+ * once that lookup is shown to be the one request the answer was served to.
+ */
 async function failureFrom(
   application: MediaApplication,
   answer: () => Response,
 ): Promise<unknown> {
+  const { route } = applications[application];
+  const served: (readonly [string, string])[] = [];
   const registry = createAdapterRegistry(
     parseEnvironment({ ...allApplicationsEnvironment, ...lidarrEnvironment }),
     {
       fetch: async (url) => {
-        expect(applicationForUrl(url)).toBe(application);
-        return answer();
+        const answered = answer();
+        const asked = new URL(url).pathname.replace(/^.*?\/api\/v\d\//u, "");
+        served.push([applicationForUrl(url), asked]);
+        return answered;
       },
     },
   );
@@ -89,12 +96,15 @@ async function failureFrom(
   if (client === undefined) {
     throw new Error(`${application} is not configured`);
   }
-  try {
-    await client.get(applications[application].route, { term: "example" });
-  } catch (error) {
-    return error;
-  }
-  throw new Error("Expected the request to fail");
+  const thrown = await client.get(route, { term: "example" }).then(
+    () => {
+      throw new Error("Expected the request to fail");
+    },
+    (error: unknown) => error,
+  );
+  // Checked out here, since an error thrown while fetching reads as an unreachable instance.
+  expect(served).toEqual([[application, route]]);
+  return thrown;
 }
 
 const failed = (message: string) => () => jsonResponse({ message, description: trace }, 503);
@@ -148,15 +158,29 @@ describe("a failing metadata service", () => {
         expectUnavailable(await failureFrom(application, answer), application);
       }
       // The same body behind another status is not this answer either.
-      for (const [status, code] of [
-        [500, "unexpected_response"],
-        [502, "unavailable_application"],
-      ] as const) {
-        const other = await failureFrom(application, () =>
-          jsonResponse({ message, description: trace }, status),
+      const { route } = applications[application];
+      const answeredWith = async (status: number) =>
+        toolErrorForThrown(
+          await failureFrom(application, () =>
+            jsonResponse({ message, description: trace }, status),
+          ),
         );
-        expect(toolErrorForThrown(other).code).toBe(code);
-      }
+      expect(await answeredWith(500)).toEqual({
+        code: "unexpected_response",
+        message: `${application}: the request to ${route} returned an unexpected response (status 500)`,
+        application,
+        recoverable: false,
+        remediation:
+          "The application's operator has to check its version and the address this server uses for it.",
+      });
+      expect(await answeredWith(502)).toEqual({
+        code: "unavailable_application",
+        message: `${application}: the request to ${route} was answered as unavailable (status 502)`,
+        application,
+        recoverable: true,
+        remediation:
+          "Wait before retrying. If it keeps failing, the application's operator has to check it.",
+      });
     },
   );
 
