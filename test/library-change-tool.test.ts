@@ -790,6 +790,7 @@ describe("arr_library_change add_media", () => {
     expect(applied.status).toBe("error");
     expect(errorCodes(applied)).toContain("conflict");
     expect(outcomeFor(applied, "sonarr").error).toMatchObject({
+      code: "conflict",
       message: expect.stringContaining("already in this library"),
       recoverable: true,
       remediation:

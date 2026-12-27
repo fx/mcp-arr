@@ -899,7 +899,7 @@ function refuseMultiApplicationMutation(targets: readonly ApplicationId[]): Tool
 
 /** For a caller that holds only the plan, whose recorded reference no longer resolves. */
 const plannedReferenceRemediation =
-  "If no earlier call made this change, because it was never sent or was refused, repeat the query that produced the reference, then make and apply a new plan with the fresh one. Where the outcome of an earlier call is unknown, do the checks its result names first.";
+  "If no earlier call made this change, because it was never sent or was refused, repeat all the queries that produced the plan's references, then make and apply a new plan with the fresh ones. Where the outcome of an earlier call is unknown, do the checks its result names first.";
 
 /**
  * The single path every domain tool takes to reach an adapter.

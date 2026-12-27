@@ -605,15 +605,12 @@ const holdReasons: Readonly<Record<ReleaseGrabHold, string>> = {
   in_flight: "another grab of this release was still being sent",
 };
 
-const duplicateRemediation =
-  "Go by the outcome of the reference this call uses for the release, and do not also grab this one.";
-
 function describeHold(hold: SelectionHold): { readonly reason: string; readonly advice: string } {
   return typeof hold === "string"
     ? { reason: holdReasons[hold], advice: heldGrabRemediation }
     : {
         reason: `this selection uses ${hold.duplicateOf} for this release`,
-        advice: duplicateRemediation,
+        advice: `Go by the outcome of ${hold.duplicateOf}, which this call uses for the release, and do not also grab this one.`,
       };
 }
 

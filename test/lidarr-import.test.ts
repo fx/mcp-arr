@@ -2518,6 +2518,9 @@ describe("Lidarr album import", () => {
       const retry = await importAll(target, next);
       const fixed = await fixTitle(mediaContext(target), album);
       expect(onlyOutcome(retry).error?.code).toBe("conflict");
+      expect(fixed.errors.map(({ code }) => code)).toEqual(
+        condition === "mixed" ? [] : ["conflict"],
+      );
       for (const text of [
         status.warnings.join(" "),
         onlyOutcome(retry).error?.remediation ?? "",
@@ -2588,6 +2591,7 @@ describe("Lidarr album import", () => {
       queue[0] = failedDownload();
       expect((await status()).warnings.join(" ")).toMatch(/unanswered.*restart/i);
       expect((await fix()).errors[0]).toMatchObject({
+        code: "conflict",
         recoverable: false,
         remediation: expect.stringMatching(/unanswered.*restart/i),
       });
@@ -2607,6 +2611,7 @@ describe("Lidarr album import", () => {
       queue[0] = failedDownload();
       expect((await status()).warnings.join(" ")).toMatch(/unanswered.*restart/i);
       expect((await fix()).errors[0]).toMatchObject({
+        code: "conflict",
         recoverable: false,
         remediation: expect.stringMatching(/unanswered.*restart/i),
       });
@@ -2922,9 +2927,12 @@ describe("Lidarr album import", () => {
         expect(result.downloads).toHaveLength(10);
         if (reply !== "missing" && reply !== "lost") expect(result.errors).toEqual([]);
         else
-          expect(result.errors[0]?.remediation).toMatch(
-            reply === "lost" ? /unanswered.*restart/i : missingCommandAdvice,
-          );
+          expect(result.errors[0]).toMatchObject({
+            code: "conflict",
+            remediation: expect.stringMatching(
+              reply === "lost" ? /unanswered.*restart/i : missingCommandAdvice,
+            ),
+          });
         return result;
       };
       await fix(23);
@@ -3050,7 +3058,10 @@ describe("Lidarr album import", () => {
         const advice =
           change === "second command missing" ? missingCommandAdvice : /unanswered.*restart/i;
         expect(status.warnings.join(" ")).toMatch(advice);
-        expect(fixed.errors[0]?.remediation).toMatch(advice);
+        expect(fixed.errors[0]).toMatchObject({
+          code: "conflict",
+          remediation: expect.stringMatching(advice),
+        });
       } else {
         const reason =
           change === "incomplete" ? downloadReasons.extentUnread : downloadReasons.severalEntries;
@@ -3282,13 +3293,14 @@ describe("Lidarr album import", () => {
       const status = () => readStatus(context, album);
       const fix = () => fixTitle(context, album);
       const advice = command === "accepted" ? missingCommandAdvice : /restart/i;
+      const refusal = { code: "conflict", remediation: expect.stringMatching(advice) };
       expect((await status()).warnings.join(" ")).toMatch(advice);
-      expect((await fix()).errors[0]?.remediation).toMatch(advice);
+      expect((await fix()).errors[0]).toMatchObject(refusal);
       const retry = await importAll(target, await tokens());
-      expect(onlyOutcome(retry).error?.remediation).toMatch(advice);
+      expect(onlyOutcome(retry).error).toMatchObject(refusal);
       queue[0] = failedDownload();
       expect((await status()).warnings.join(" ")).toMatch(advice);
-      expect((await fix()).errors[0]?.remediation).toMatch(advice);
+      expect((await fix()).errors[0]).toMatchObject(refusal);
       expect(target.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
       expect(target.commands).toHaveLength(1);
       if (command === "accepted") {
@@ -3332,7 +3344,10 @@ describe("Lidarr album import", () => {
     const tokens = async () => references(await inspectDownload(target, 501));
     expect((await importAll(target, await tokens())).status).toBe("ok");
     const blocked = await importAll(target, await tokens());
-    expect(onlyOutcome(blocked).error?.remediation).toMatch(missingCommandAdvice);
+    expect(onlyOutcome(blocked).error).toMatchObject({
+      code: "conflict",
+      remediation: expect.stringMatching(missingCommandAdvice),
+    });
     expect(target.requests.filter((route) => route.startsWith("GET command/"))).toEqual([
       "GET command/77",
       "GET command/78",

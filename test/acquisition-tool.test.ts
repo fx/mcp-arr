@@ -818,7 +818,13 @@ describe("a release whose earlier grab lost its answer", () => {
     };
     const run = async (args: Record<string, unknown>) => {
       const result = await call(grabTool, context, args);
-      return { result, outcome: outcomeFor(result, application) };
+      return {
+        result,
+        /** Read only where the call reached the application. */
+        get outcome() {
+          return outcomeFor(result, application);
+        },
+      };
     };
     return {
       state,
@@ -877,8 +883,7 @@ describe("a release whose earlier grab lost its answer", () => {
   const duplicateOf = (used: string) => ({
     code: "conflict",
     message: `sonarr: this selection uses ${used} for this release; nothing was sent for this one`,
-    remediation:
-      "Go by the outcome of the reference this call uses for the release, and do not also grab this one.",
+    remediation: `Go by the outcome of ${used}, which this call uses for the release, and do not also grab this one.`,
   });
   /** Lets every answer already given be read. */
   const answersRead = () => new Promise((resolve) => setImmediate(resolve));
@@ -1256,6 +1261,43 @@ describe("a release whose earlier grab lost its answer", () => {
       { reference: used, status: "ok" },
       { reference: third, status: "error", error: duplicateOf(used) },
     ]);
+    // The text alone tells which outcome counts, among several references.
+    expect(summarizeToolResult("arr_release_grab", result)).toContain(
+      `conflict [${third}] (${duplicateOf(used).remediation})`,
+    );
+  });
+
+  it("is sent once from a new plan with every expired reference refreshed", async () => {
+    const clock = createManualClock(Date.now());
+    const { apply, guidOf, plan, search, sent } = acquisitionOf(
+      "sonarr",
+      createWorkflowState({ clock }),
+    );
+    const { a } = await search();
+    clock.advance(1);
+    const { b } = await search();
+    const planned = (await plan(a, b)).result.mutation?.plan;
+    clock.advance(referenceLifetimes.release - 1);
+    const { result: expired } = await apply(planned);
+    expect(expired.errors).toMatchObject([
+      {
+        code: "stale_reference",
+        remediation: expect.stringContaining(
+          "repeat all the queries that produced the plan's references",
+        ),
+      },
+    ]);
+    clock.advance(1);
+
+    const { a: freshA } = await search();
+    // Refreshing one of them is not enough.
+    expect((await plan(freshA, b)).result.errors).toMatchObject([{ code: "stale_reference" }]);
+    const { b: freshB } = await search();
+    const renewed = (await plan(freshA, freshB)).result.mutation?.plan;
+    const { result } = await apply(renewed);
+
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
+    expect(sent()).toEqual([guidOf(freshA), guidOf(freshB)]);
   });
 
   it("is sent through the newer of two references where the older is held back", async () => {
@@ -1287,7 +1329,10 @@ describe("a release whose earlier grab lost its answer", () => {
     const { outcome } = await grab(first, ...others, older.a);
 
     expect(sent()).toEqual([first, ...others].map(guidOf));
-    expect(outcome.items?.at(-1)?.error?.message).toContain(`uses ${first} for this release`);
+    expect(outcome.items?.at(-1)?.error).toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining(`uses ${first} for this release`),
+    });
   });
 
   it("is not sent through the second reference where the first runs out, but is on its own", async () => {
