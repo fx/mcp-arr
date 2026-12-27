@@ -527,7 +527,7 @@ describe("radarr library reads", () => {
     const failures = [
       ["upstream_authentication", () => jsonResponse({ message: `rejected ${apiKey}` }, 401)],
       ["upstream_rejection", () => jsonResponse({ message: "bad request" }, 422)],
-      ["stale_reference", () => jsonResponse({ message: "not found" }, 404)],
+      ["unexpected_response", () => jsonResponse({ message: "not found" }, 404)],
       ["rate_limit", () => jsonResponse({ message: "slow down" }, 429)],
       [
         "unavailable_application",

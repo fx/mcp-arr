@@ -273,6 +273,65 @@ export function toolErrorForUpstreamFailure(
 }
 
 /**
+ * Routes that name no record: lists, lookups by text, and settings.
+ *
+ * Filters on them select rows, so a 404 says that the route is missing and not
+ * that something a reference named is gone. A route asked for one record's
+ * details by a query parameter, such as `episode`, `release`, or `rename`, is
+ * not listed, because an application may answer 404 for that record.
+ */
+const recordlessRoutes: ReadonlySet<string> = new Set([
+  "artist",
+  "blocklist",
+  "calendar",
+  "collection",
+  "command",
+  "diskspace",
+  "health",
+  "history",
+  "history/since",
+  "indexer",
+  "indexerflag",
+  "indexerstats",
+  "indexerstatus",
+  "language",
+  "metadataprofile",
+  "movie",
+  "qualitydefinition",
+  "qualityprofile",
+  "queue",
+  "queue/status",
+  "rootfolder",
+  "series",
+  "tag",
+  "wanted/cutoff",
+  "wanted/missing",
+  "album/lookup",
+  "artist/lookup",
+  "movie/lookup",
+  "series/lookup",
+]);
+
+/**
+ * Normalizes a thrown value as {@link toolErrorForThrown} does, taking the
+ * origin of a request from its route.
+ *
+ * For a read, or a write whose receipt is settled without this error's code: a
+ * 404 proves that a write did nothing, which `unexpected_response` does not say.
+ */
+export function toolErrorForRoute(error: unknown, application: ApplicationId): ToolError {
+  const recordless =
+    isUpstreamError(error) &&
+    error.operation !== undefined &&
+    recordlessRoutes.has(error.operation);
+  return toolErrorForThrown(
+    error,
+    application,
+    recordless ? "server_composed" : "caller_reference",
+  );
+}
+
+/**
  * Explains why a process-local reference did not resolve.
  *
  * Every reason maps onto one of two codes, because every reason has one of two

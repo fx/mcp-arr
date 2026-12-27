@@ -37,6 +37,7 @@ import { queueDownloadCheck, resolveQueueReference } from "./activity-references
 import {
   createToolError,
   type ToolError,
+  toolErrorForRoute,
   toolErrorForThrown,
   toolErrorForUpstreamFailure,
   toolErrorProvesNoEffect,
@@ -404,7 +405,7 @@ async function readFromQueue(
       }
       snapshot = await read();
     } catch (error) {
-      return { blocked: toolErrorForThrown(error, application) };
+      return { blocked: toolErrorForRoute(error, application) };
     }
   }
   if (snapshot.status !== "complete") {
@@ -579,7 +580,7 @@ async function readItem(
       );
     }
   } catch (error) {
-    return { status: "error", reference, error: toolErrorForThrown(error, application) };
+    return { status: "error", reference, error: toolErrorForRoute(error, application) };
   }
 
   if (current === undefined) {
@@ -675,7 +676,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
     // produced "sonarr: sonarr: ...", which misrepresents where the message was
     // written. The helper also maps the failure kind onto the right code, which
     // hand-writing `unavailable_application` here quietly assumed.
-    return blocked(toolErrorForUpstreamFailure(capability.failure, application));
+    return blocked(toolErrorForUpstreamFailure(capability.failure, application, "server_composed"));
   }
 
   const profile = profileFor(application);
