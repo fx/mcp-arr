@@ -442,7 +442,7 @@ describe("Lidarr acquisition over stdio", () => {
             applications: Array<{ error?: { code: string } }>;
           }
         ).applications[0]?.error?.code,
-      ).toBe("unsupported_capability");
+      ).toBe("invalid_input");
       expect(lidarr.commands).toEqual([]);
 
       await child.terminateGracefully();

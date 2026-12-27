@@ -46,19 +46,16 @@ import type { Continuation } from "./schemas/common.js";
 
 const contextKind = "import-inspect";
 
-function unsupported(invocation: OperationInvocation, message: string): ToolError {
-  return createToolError({
-    code: "unsupported_capability",
-    message: `${invocation.application}: ${message}`,
-    application: invocation.application,
-  });
-}
-
-function invalid(invocation: OperationInvocation, message: string): ToolError {
+function invalid(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "invalid_input",
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
+    remediation,
   });
 }
 
@@ -466,9 +463,10 @@ async function reprocess(
   ) {
     return {
       status: "error",
-      error: unsupported(
+      error: invalid(
         invocation,
         "this application maps a file to no album, release, or tracks",
+        "Leave out mapping.album, mapping.releaseOf and mapping.tracks.",
       ),
     };
   }
@@ -563,16 +561,21 @@ async function reprocessAlbum(
   if (mapping.tracks !== undefined) {
     return {
       status: "error",
-      error: unsupported(
+      error: invalid(
         invocation,
-        "this application discards a track mapping a reprocess is sent and maps the tracks itself; correct the album or the release instead",
+        "this application discards a track mapping a reprocess is sent and maps the tracks itself",
+        "Leave out mapping.tracks; correct mapping.album or mapping.releaseOf instead.",
       ),
     };
   }
   if (mapping.episodes !== undefined || mapping.languages !== undefined) {
     return {
       status: "error",
-      error: unsupported(invocation, "this application maps a file to no episodes or languages"),
+      error: invalid(
+        invocation,
+        "this application maps a file to no episodes or languages",
+        "Leave out mapping.episodes and mapping.languages.",
+      ),
     };
   }
   if (retained.groupMembers === undefined) {

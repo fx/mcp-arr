@@ -336,9 +336,22 @@ describe("correcting a candidate's media through the tools", () => {
         mapping,
         applications: ["sonarr"],
       });
-      expect(sonarrOf(result).error?.code, JSON.stringify(mapping)).toBe("unsupported_capability");
+      expect(sonarrOf(result).error, JSON.stringify(mapping)).toMatchObject({
+        code: "invalid_input",
+        recoverable: true,
+        remediation: "Leave out mapping.album, mapping.releaseOf and mapping.tracks.",
+      });
     }
     expect(instance.reprocessed).toHaveLength(sent);
+
+    const advised = await run(inspectTool, {
+      source: "candidate_reprocess",
+      candidate: candidate.reference,
+      mapping: { media: series },
+      applications: ["sonarr"],
+    });
+    expect(candidatesOf(advised)).toHaveLength(1);
+    expect(instance.reprocessed.at(-1)?.seriesId).toBe(correctedSeriesId);
   });
 
   it("publishes the instance's own refusal rather than an importable candidate", async () => {

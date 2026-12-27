@@ -1166,21 +1166,41 @@ describe("Lidarr album reprocessing", () => {
     expect(sentSince(target, before).every((request) => request.startsWith("GET"))).toBe(true);
   });
 
-  it("refuses a correction naming tracks as unsupported, before any request", async () => {
+  it("refuses a correction naming what an album takes none of, before any request", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1)] }));
     const [candidate] = (await inspectDownload(target, 501)).candidates;
     const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const album = await libraryReference(target.context, { view: "albums", artist }, albumId);
     const before = target.requests.length;
+    const correct = async (mapping: Record<string, unknown>) =>
+      onlyOutcome(
+        await call(inspect, target.context, {
+          source: "candidate_reprocess",
+          candidate: candidate?.reference,
+          mapping,
+        }),
+      );
 
-    const outcome = onlyOutcome(
-      await call(inspect, target.context, {
-        source: "candidate_reprocess",
-        candidate: candidate?.reference,
-        mapping: { tracks: [artist] },
-      }),
-    );
-    expect(outcome.error?.code).toBe("unsupported_capability");
+    const others = "Leave out mapping.episodes and mapping.languages.";
+    for (const [mapping, remediation] of [
+      [
+        { tracks: [artist] },
+        "Leave out mapping.tracks; correct mapping.album or mapping.releaseOf instead.",
+      ],
+      [{ episodes: [artist] }, others],
+      [{ languages: ["English"] }, others],
+    ] as const) {
+      expect((await correct({ ...mapping, album })).error).toMatchObject({
+        code: "invalid_input",
+        recoverable: true,
+        remediation,
+      });
+    }
     expect(sentSince(target, before)).toEqual([]);
+
+    expect((await correct({ album })).status).toBe("ok");
+    expect((await correct({ releaseOf: candidate?.reference })).status).toBe("ok");
+    expect(target.reprocessed).toHaveLength(2);
   });
 
   it("refuses a release named by a candidate of another album, before any request", async () => {

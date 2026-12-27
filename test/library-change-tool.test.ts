@@ -470,6 +470,18 @@ function errorCodes(result: ToolResult<unknown>): readonly string[] {
   ];
 }
 
+/** What a call says of an argument it can change, on the call and on each item refused for it. */
+function expectArgumentRefusal(result: ToolResult<unknown>, remediation: string, label?: string) {
+  const [outcome] = result.applications;
+  const refusals = [outcome?.error, ...(outcome?.items ?? []).map((item) => item.error)].filter(
+    (error) => error !== undefined,
+  );
+  expect(refusals, label).not.toEqual([]);
+  for (const error of refusals) {
+    expect(error, label).toMatchObject({ code: "invalid_input", recoverable: true, remediation });
+  }
+}
+
 describe("arr_library_change add_media", () => {
   it("plans an add without creating anything and applies the recorded plan", async () => {
     const candidate = await lookupCandidate("sonarr", "Example New Series");
@@ -573,7 +585,7 @@ describe("arr_library_change add_media", () => {
     });
   });
 
-  it("refuses Lidarr's add options for Sonarr and Radarr as unsupported, writing nothing", async () => {
+  it("refuses Lidarr's add options for Sonarr and Radarr, naming what to change and writing nothing", async () => {
     const candidates = {
       sonarr: await lookupCandidate("sonarr", "Example New Series"),
       radarr: await lookupCandidate("radarr", "Example Unadded Movie"),
@@ -601,18 +613,30 @@ describe("arr_library_change add_media", () => {
         monitor: "all",
         searchOnAdd: false,
       };
-      for (const [label, extra] of [
+      const selection = "Set monitor to one of the selections the message names.";
+      for (const [label, extra, remediation] of [
         // Any configuration reference: it is refused before it is resolved.
-        ["metadataProfile", { metadataProfile: configuration[application].qualityProfile }],
-        ["monitorNewItems", { monitorNewItems: "none" }],
-        ["latest", { monitor: "latest" }],
-        ["first", { monitor: "first" }],
+        [
+          "metadataProfile",
+          { metadataProfile: configuration[application].qualityProfile },
+          "Leave out metadataProfile.",
+        ],
+        ["monitorNewItems", { monitorNewItems: "none" }, "Leave out monitorNewItems."],
+        ["latest", { monitor: "latest" }, selection],
+        ["first", { monitor: "first" }, selection],
       ] as const) {
         const result = await change({ ...base, ...extra });
         expect(result.status, `${application} ${label}`).toBe("error");
-        expect(errorCodes(result), `${application} ${label}`).toEqual(["unsupported_capability"]);
+        expectArgumentRefusal(result, remediation, `${application} ${label}`);
       }
       expect(writes(application), application).toEqual([]);
+
+      // The same add without them, and with a selection the message named.
+      expect((await change(base)).status, application).toBe("ok");
+      expect(
+        writes(application).map(({ method }) => method),
+        application,
+      ).toEqual(["POST"]);
     }
   });
 
@@ -843,19 +867,23 @@ describe("arr_library_change add_media", () => {
     const candidate = await lookupCandidate("radarr", "Example Unadded Movie");
     const movie = (await movieRecords())[0];
 
-    const applied = await change({
-      intent: "add_media",
-      mode: "plan",
-      application: "radarr",
-      lookup: candidate.reference,
-      rootFolder: requireReference(movie?.rootFolder?.reference, "root folder"),
-      qualityProfile: requireReference(movie?.qualityProfile?.reference, "quality profile"),
-      // Radarr monitors a movie or does not; "future" describes part of a series.
-      monitor: "future",
-      searchOnAdd: false,
-    });
+    const planned = (monitor: string) =>
+      change({
+        intent: "add_media",
+        mode: "plan",
+        application: "radarr",
+        lookup: candidate.reference,
+        rootFolder: requireReference(movie?.rootFolder?.reference, "root folder"),
+        qualityProfile: requireReference(movie?.qualityProfile?.reference, "quality profile"),
+        monitor,
+        searchOnAdd: false,
+      });
 
-    expect(errorCodes(applied)).toContain("unsupported_capability");
+    // Radarr monitors a movie or does not; "future" describes part of a series.
+    const refused = await planned("future");
+    expectArgumentRefusal(refused, "Set monitor to one of the selections the message names.");
+    expect(refused.applications[0]?.error?.message).toContain("none");
+    expect((await planned("none")).status).toBe("ok");
     expect(writes("radarr")).toEqual([]);
   });
 
@@ -1333,19 +1361,22 @@ describe("arr_library_change edit_media", () => {
       changes: { seriesType: "anime" },
     });
 
-    expect(errorCodes(applied)).toContain("unsupported_capability");
+    const leaveOut = "Leave the settings the message names out of changes.";
+    expectArgumentRefusal(applied, leaveOut);
+    expect(applied.applications[0]?.error?.message).toContain("seriesType");
     expect(writes("radarr")).toEqual([]);
 
     const series = seriesByTitle(await seriesRecords(), "Example Series");
-    const reversed = await change({
-      intent: "edit_media",
-      mode: "apply",
-      items: [series.reference],
-      changes: { minimumAvailability: "released" },
-    });
+    const edit = (changes: Record<string, unknown>) =>
+      change({ intent: "edit_media", mode: "apply", items: [series.reference], changes });
+    const reversed = await edit({ seriesType: "daily", minimumAvailability: "released" });
 
-    expect(errorCodes(reversed)).toContain("unsupported_capability");
+    expectArgumentRefusal(reversed, leaveOut);
+    expect(reversed.applications[0]?.error?.message).toContain("minimumAvailability");
     expect(writes("sonarr")).toEqual([]);
+
+    expect((await edit({ seriesType: "daily" })).status).toBe("ok");
+    expect(writes("sonarr").map(({ body }) => body?.seriesType)).toEqual(["daily"]);
   });
 
   it("refuses a record kind that owns none of the edited fields", async () => {
@@ -1359,15 +1390,21 @@ describe("arr_library_change edit_media", () => {
       throw new Error("Expected the episodes view");
     }
 
-    const applied = await change({
-      intent: "edit_media",
-      mode: "apply",
-      items: [requireReference(episodes.items[0]?.reference, "episode")],
-      changes: { monitored: false },
-    });
+    const edit = (reference: string | undefined) =>
+      change({
+        intent: "edit_media",
+        mode: "apply",
+        items: [requireReference(reference, "record")],
+        changes: { seriesType: "daily" },
+      });
+    const refused = await edit(episodes.items[0]?.reference);
 
-    expect(errorCodes(applied)).toContain("unsupported_capability");
+    expectArgumentRefusal(refused, "Name in items only records of the kinds the message lists.");
+    expect(refused.applications[0]?.items?.[0]?.error?.message).toContain("series");
     expect(writes("sonarr")).toEqual([]);
+
+    expect((await edit(series.reference)).status).toBe("ok");
+    expect(writes("sonarr").map(({ body }) => body?.seriesType)).toEqual(["daily"]);
   });
 
   it("predicts nothing for a selection that is already in the requested state", async () => {
@@ -1725,16 +1762,23 @@ describe("arr_library_change delete_media", () => {
       throw new Error("Expected the seasons view");
     }
 
-    const applied = await change({
-      intent: "delete_media",
-      mode: "apply",
-      items: [requireReference(seasons.items[0]?.reference, "season")],
-      deleteFiles: false,
-      addImportListExclusion: false,
-    });
+    const remove = (reference: string | undefined) =>
+      change({
+        intent: "delete_media",
+        mode: "apply",
+        items: [requireReference(reference, "record")],
+        deleteFiles: false,
+        addImportListExclusion: false,
+      });
 
-    expect(errorCodes(applied)).toContain("unsupported_capability");
+    expectArgumentRefusal(
+      await remove(seasons.items[0]?.reference),
+      "Name in items only records of the kinds the message lists.",
+    );
     expect(writes("sonarr")).toEqual([]);
+
+    expect((await remove(series.reference)).status).toBe("ok");
+    expect(writes("sonarr").map(({ method }) => method)).toEqual(["DELETE"]);
   });
 
   it("reports an unreachable instance without sending the deletion", async () => {
@@ -2192,14 +2236,17 @@ describe("arr_library_change rename", () => {
       throw new Error("Expected the episodes view");
     }
 
-    const applied = await change({
-      intent: "rename",
-      mode: "apply",
-      media: requireReference(episodes.items[0]?.reference, "episode"),
-    });
+    const rename = (reference: string | undefined) =>
+      change({ intent: "rename", mode: "apply", media: requireReference(reference, "record") });
 
-    expect(errorCodes(applied)).toContain("unsupported_capability");
+    expectArgumentRefusal(
+      await rename(episodes.items[0]?.reference),
+      "Name in media only records of the kinds the message lists.",
+    );
     expect(writes("sonarr")).toEqual([]);
+
+    expect((await rename(series.reference)).status).toBe("ok");
+    expect(startedCommands("sonarr")).toEqual(["RenameFiles"]);
   });
 });
 
@@ -2354,19 +2401,80 @@ describe("arr_library_change refuses Lidarr's own choices for Sonarr and Radarr"
       const qualityProfile = requireReference(record?.qualityProfile?.reference, "quality profile");
       // Any configuration reference will do: the choice is refused before the
       // reference is resolved.
-      for (const changes of [{ metadataProfile: qualityProfile }, { monitorNewItems: "none" }]) {
-        const result = await change({
+      const edit = (changes: Record<string, unknown>) =>
+        change({
           intent: "edit_media",
           mode: "apply",
           items: [reference],
-          changes,
+          changes: { monitored: record?.monitoring?.monitored !== true, ...changes },
         });
-        expect(errorCodes(result), `${application} ${JSON.stringify(changes)}`).toEqual([
-          "unsupported_capability",
-        ]);
+      for (const [changes, remediation] of [
+        [{ metadataProfile: qualityProfile }, "Leave out changes.metadataProfile."],
+        [{ monitorNewItems: "none" }, "Leave out changes.monitorNewItems."],
+      ] as const) {
+        const result = await edit(changes);
+        expectArgumentRefusal(result, remediation, `${application} ${JSON.stringify(changes)}`);
       }
       expect(writes(application), application).toEqual([]);
+
+      expect((await edit({})).status, application).toBe("ok");
+      expect(
+        writes(application).map(({ body }) => body?.monitored),
+        application,
+      ).toEqual([record?.monitoring?.monitored !== true]);
     }
+  });
+
+  it("refuses a record or file of a kind only another application has", async () => {
+    const mint = (kind: "media" | "media_file", recordKind: string) =>
+      state.references.mint({
+        kind,
+        applications: ["sonarr"],
+        payload: () => ({
+          kind: "domain",
+          snapshot: { upstreamId: "1", fingerprint: "test", detail: { kind: recordKind } },
+        }),
+      }).reference;
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const add = {
+      intent: "add_media",
+      mode: "apply",
+      application: "sonarr",
+      rootFolder: series.rootFolder?.reference,
+      qualityProfile: series.qualityProfile?.reference,
+      monitor: "all",
+      searchOnAdd: false,
+    };
+    const deletion = { mode: "apply", addImportListExclusion: false, deleteFiles: false };
+
+    for (const [args, remediation] of [
+      [
+        { ...add, lookup: mint("media", "movie_lookup") },
+        "Set lookup to a result that arr_library_query, view lookup, returned for this application.",
+      ],
+      [
+        { ...deletion, intent: "delete_media", items: [mint("media", "movie")] },
+        "Name in items only records of this application.",
+      ],
+      [
+        { intent: "delete_file", mode: "apply", files: [mint("media_file", "movie_file")] },
+        "Name in files only files of this application.",
+      ],
+    ] as const) {
+      expectArgumentRefusal(await change(args), remediation);
+    }
+    expect(writes("sonarr")).toEqual([]);
+
+    // Each call goes ahead with what this application returned.
+    const [file] = await episodeFileRecords(series.reference);
+    for (const args of [
+      { ...add, lookup: (await lookupCandidate("sonarr", "Example New Series")).reference },
+      { intent: "delete_file", mode: "apply", files: [requireReference(file?.reference, "file")] },
+      { ...deletion, intent: "delete_media", items: [series.reference] },
+    ]) {
+      expect((await change(args)).status, args.intent).toBe("ok");
+    }
+    expect(writes("sonarr").map(({ method }) => method)).toEqual(["POST", "DELETE", "DELETE"]);
   });
 });
 

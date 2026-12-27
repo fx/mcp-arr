@@ -1184,8 +1184,20 @@ describe("Lidarr edits", () => {
       items: [artist.reference],
       changes: { seriesType: "anime", metadataProfile },
     });
-    expect(errorCode(result)).toBe("unsupported_capability");
+    expect(result.applications[0]?.error).toMatchObject({
+      code: "invalid_input",
+      recoverable: true,
+      remediation: "Leave the settings the message names out of changes.",
+    });
     expect(lidarr.writes).toEqual([]);
+
+    const planned = await change({
+      intent: "edit_media",
+      mode: "plan",
+      items: [artist.reference],
+      changes: { metadataProfile },
+    });
+    expect(planned.status).toBe("ok");
   });
 
   it("re-points an artist at a root folder by its path, not its display name", async () => {
@@ -3672,7 +3684,7 @@ describe("one writer per artist", () => {
     );
 
     expect(result.applications[0]?.items?.map((item) => item.error?.code)).toEqual([
-      "unsupported_capability",
+      "invalid_input",
       undefined,
     ]);
     expect(recording.asked).toEqual([[claimOf(18)]]);

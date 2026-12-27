@@ -320,11 +320,16 @@ function isLibraryChangeContext(value: unknown): value is LibraryChangeContext {
   );
 }
 
-function invalid(invocation: OperationInvocation, message: string): ToolError {
+function invalid(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "invalid_input",
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
+    remediation,
   });
 }
 
@@ -967,9 +972,10 @@ async function readAddPreconditions(
   const profile = mediaApplicationProfiles[application];
   if (!supportsMonitorSelection(application, intent.monitor)) {
     return blocked(
-      unsupported(
+      invalid(
         invocation,
         `this application supports the monitor selections: ${monitorSelections[application].join(", ")}`,
+        "Set monitor to one of the selections the message names.",
       ),
     );
   }
@@ -987,7 +993,13 @@ async function readAddPreconditions(
   }
   const { kind, metadataId } = identity.value;
   if (lookupApplications[kind] !== application) {
-    return blocked(unsupported(invocation, "that lookup result belongs to another application"));
+    return blocked(
+      invalid(
+        invocation,
+        "that lookup result belongs to another application",
+        "Set lookup to a result that arr_library_query, view lookup, returned for this application.",
+      ),
+    );
   }
 
   const childProfile =
@@ -1278,15 +1290,24 @@ function checkTitleOptions(
     readonly metadataProfile?: string | undefined;
     readonly monitorNewItems?: string | undefined;
   },
+  parent: "" | "changes." = "",
 ): ToolError | undefined {
   if (changes.metadataProfile !== undefined && !profile.metadataProfiles) {
-    return unsupported(invocation, "this application has no metadata profiles");
+    return invalid(
+      invocation,
+      "this application has no metadata profiles",
+      `Leave out ${parent}metadataProfile.`,
+    );
   }
   if (
     changes.monitorNewItems !== undefined &&
     !profile.newItemMonitorSelections.some((selection) => selection === changes.monitorNewItems)
   ) {
-    return unsupported(invocation, "this application does not model monitorNewItems");
+    return invalid(
+      invocation,
+      "this application does not model monitorNewItems",
+      `Leave out ${parent}monitorNewItems.`,
+    );
   }
   return undefined;
 }
@@ -1482,18 +1503,27 @@ function checkItemKind(
   application: MediaApplication,
   allowed: readonly MediaRecordKind[],
   kind: ResolvedMediaKind,
+  property: "items" | "media",
 ): Resolved<MediaRecordKind> {
   if (!isRecordKind(kind) || !allowed.includes(kind)) {
     return {
       ok: false,
-      error: unsupported(
+      error: invalid(
         invocation,
         `this intent accepts ${allowed.join(", ")} records, not a ${kind.replaceAll("_", " ")}`,
+        `Name in ${property} only records of the kinds the message lists.`,
       ),
     };
   }
   if (recordApplications[kind] !== application) {
-    return { ok: false, error: unsupported(invocation, `this application has no ${kind} records`) };
+    return {
+      ok: false,
+      error: invalid(
+        invocation,
+        `this application has no ${kind} records`,
+        `Name in ${property} only records of this application.`,
+      ),
+    };
   }
   return { ok: true, value: kind };
 }
@@ -1593,6 +1623,7 @@ async function readItems(
       application,
       intent === "edit_media" ? editableKinds : monitorableKinds,
       identity.value.kind,
+      "items",
     );
     if (!checked.ok) {
       items.push({ status: "error", reference, error: checked.error });
@@ -1842,10 +1873,14 @@ async function readItemPreconditions(
     const foreign = foreignEditFields(application, intent.changes);
     if (foreign.length > 0) {
       return blocked(
-        unsupported(invocation, `this application does not model ${foreign.join(" or ")}`),
+        invalid(
+          invocation,
+          `this application does not model ${foreign.join(" or ")}`,
+          "Leave the settings the message names out of changes.",
+        ),
       );
     }
-    const options = checkTitleOptions(invocation, profile, intent.changes);
+    const options = checkTitleOptions(invocation, profile, intent.changes, "changes.");
     if (options !== undefined) {
       return blocked(options);
     }
@@ -2144,7 +2179,13 @@ async function readDeletePreconditions(
       items.push({ reference, error: identity.error, observation: unreadable(identity.error) });
       continue;
     }
-    const checked = checkItemKind(invocation, application, deletableKinds, identity.value.kind);
+    const checked = checkItemKind(
+      invocation,
+      application,
+      deletableKinds,
+      identity.value.kind,
+      "items",
+    );
     if (!checked.ok) {
       items.push({ reference, error: checked.error, observation: unreadable(checked.error) });
       continue;
@@ -2567,9 +2608,10 @@ function resolveFileIdentity(
   if (fileApplications[kind] !== application) {
     return {
       ok: false,
-      error: unsupported(
+      error: invalid(
         invocation,
         `this application has no ${kind.replaceAll("_", " ")} records`,
+        "Name in files only files of this application.",
       ),
     };
   }
@@ -2993,7 +3035,13 @@ async function readRenamePreconditions(
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const checked = checkItemKind(invocation, application, renamableKinds, identity.value.kind);
+  const checked = checkItemKind(
+    invocation,
+    application,
+    renamableKinds,
+    identity.value.kind,
+    "media",
+  );
   if (!checked.ok) {
     return blocked(checked.error);
   }
@@ -3125,7 +3173,13 @@ async function readMovePreconditions(
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const checked = checkItemKind(invocation, application, movableKinds, identity.value.kind);
+  const checked = checkItemKind(
+    invocation,
+    application,
+    movableKinds,
+    identity.value.kind,
+    "media",
+  );
   if (!checked.ok) {
     return blocked(checked.error);
   }
@@ -3306,7 +3360,7 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     async (reference: string): Promise<string | undefined> => {
       const identity = resolveMediaIdentity(invocation, reference, "items");
       const checked = identity.ok
-        ? checkItemKind(invocation, application.value, kinds, identity.value.kind)
+        ? checkItemKind(invocation, application.value, kinds, identity.value.kind, "items")
         : undefined;
       if (!identity.ok || checked === undefined || !checked.ok) {
         return undefined;
