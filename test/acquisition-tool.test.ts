@@ -576,6 +576,48 @@ describe("arr_release_grab", () => {
     expect(instance.requests.filter((request) => request.method === "POST")).toHaveLength(1);
   });
 
+  it("grabs the refused release alone once a new call names only that one", async () => {
+    const fixture = searchBodies.get("sonarr/release") as readonly Record<string, unknown>[];
+    const [acceptedGuid, limitedGuid] = fixture.map((release) => String(release.guid));
+    const answered: [guid: string, status: number][] = [];
+    let limited = true;
+    const { context, releases } = await searched({
+      grab: (request) => {
+        const { guid } = request.body as { guid: string };
+        const status = limited && guid === limitedGuid ? 429 : 200;
+        answered.push([guid, status]);
+        return jsonResponse({}, status);
+      },
+    });
+    const selected = releases.slice(0, 2).map((release) => release.reference);
+
+    const result = await call(grabTool, context, { mode: "apply", releases: selected });
+
+    expect(answered.splice(0)).toEqual([
+      [acceptedGuid, 200],
+      [limitedGuid, 429],
+    ]);
+    expect(outcomeFor(result, "sonarr").items?.map((item) => item.error?.code)).toEqual([
+      undefined,
+      "rate_limit",
+    ]);
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        code: "partial_failure",
+        recoverable: true,
+        remediation:
+          "Follow the remediation of each failed application or item. If that means calling again, name only what failed.",
+      }),
+    ]);
+
+    limited = false;
+    const repeated = await call(grabTool, context, { mode: "apply", releases: [selected[1]] });
+
+    expect(answered).toEqual([[limitedGuid, 200]]);
+    expect(repeated.status).toBe("ok");
+  });
+
   it("reports each release's own outcome when only some are accepted", async () => {
     const fixture = searchBodies.get("sonarr/release") as readonly Record<string, unknown>[];
     const refused = String(fixture[1]?.guid);

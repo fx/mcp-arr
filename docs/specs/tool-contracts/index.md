@@ -177,7 +177,7 @@ This parity is about the argument schema only. Cross-property correlations discl
 - A result MUST NOT advise a step that only replays a stored receipt, searches nothing, or meets the same hold. It MUST NOT advise one that could repeat a write whose outcome is unknown, unless it tells the caller to check first that the write did not happen.
 - Waiting and retrying later is valid advice where the condition can clear by itself.
 - Where only the operator can change the outcome, whatever the error code, the result MUST say so, and an error that reports it MUST NOT be recoverable.
-- In the `arr` toolset, an error that only sums up the failures of several applications or items MUST point to their own remediations, and MUST be recoverable only where at least one of them is.
+- In the `arr` toolset, an error that only sums up the failures of several applications or items MUST point to their own remediations, MUST say that a new call names only what failed, and MUST be recoverable only where at least one of them is.
 - Where an upstream failure is attributable to a request this server composed, rather than to a value the caller supplied or to a condition with its own stable code, it MUST be reported as an unexpected response.
 
 #### Scenario: A request the server composed is refused
@@ -377,5 +377,4 @@ None.
 | 2026-12-27 | A `deployment_configuration` error names another form of the call that avoids the missing choice, and is then recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | A failure between the apply record and the first mutating request settled as failed, and so a queue call whose items all failed, also beside one still in progress in another call; a call overlapping its own twin barred from reporting it as applied | [0046-no-second-write](../../changes/0046-no-second-write.md) |
 | 2026-12-27 | An unknown outcome required to say what to check, that a repeat sends nothing, and when a new call may follow or a person has to check | [0047-unknown-outcome-advice](../../changes/0047-unknown-outcome-advice.md) |
-| 2026-12-27 | A job reference that no longer resolves required to advise looking for the work instead of starting it again, and its cancellation left to a person | [Tasks](../../tasks.md) |
-| 2026-12-27 | An error that only sums up several failures points to their own remediations, and is recoverable only where one of them is | [Tasks](../../tasks.md) |
+| 2026-12-27 | An error that only sums up several failures points to their own remediations, says that a new call names only what failed, and is recoverable only where one of them is | [Tasks](../../tasks.md) |

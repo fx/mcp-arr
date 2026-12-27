@@ -118,7 +118,8 @@ const toolErrorPolicies: Readonly<Record<ToolErrorCode, ToolErrorPolicy>> = {
   },
   partial_failure: {
     recoverable: true,
-    remediation: "Follow the remediation of each failed application or item.",
+    remediation:
+      "Follow the remediation of each failed application or item. If that means calling again, name only what failed.",
     provesNoEffect: false,
   },
   unexpected_response: {

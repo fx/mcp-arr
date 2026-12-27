@@ -453,8 +453,9 @@ async function stubContext(options: StubOptions = {}): Promise<ToolContext> {
   });
 }
 
-describe("arr_activity_change where every removal was refused", () => {
-  const remediation = "Follow the remediation of each failed application or item.";
+describe("arr_activity_change where removals were refused", () => {
+  const remediation =
+    "Follow the remediation of each failed application or item. If that means calling again, name only what failed.";
 
   async function removalRefusedWith(first: number, second: number) {
     const refusals = new Map([
@@ -514,6 +515,38 @@ describe("arr_activity_change where every removal was refused", () => {
     expect(repeated.errors).toEqual([
       expect.objectContaining({ code: "partial_failure", recoverable: false, remediation }),
     ]);
+  });
+
+  it("removes the refused record alone once a new call names only that one", async () => {
+    const refusals = new Map([[7002, 429]]);
+    const answered: [number, number][] = [];
+    const context = await stubContext({ refusals, answered });
+    const removed = await referenceFor(context, "sonarr", "blocklist", 7001);
+    const refused = await referenceFor(context, "sonarr", "blocklist", 7002);
+    const remove = (records: readonly string[]) =>
+      call(changeTool, context, { intent: "remove_blocklist_record", mode: "apply", records });
+
+    const result = await remove([removed, refused]);
+
+    expect(answered.splice(0)).toEqual([
+      [7001, 200],
+      [7002, 429],
+    ]);
+    expect(itemCodes(result)).toEqual([undefined, "rate_limit"]);
+    expect(mutation(result).receipt?.state).toBe("succeeded");
+    expect(result.errors).toEqual([
+      expect.objectContaining({ code: "partial_failure", recoverable: true, remediation }),
+    ]);
+
+    refusals.clear();
+    // The same call only reports its receipt again.
+    await remove([removed, refused]);
+    expect(answered).toEqual([]);
+
+    const repeated = await remove([refused]);
+    expect(answered).toEqual([[7002, 200]]);
+    expect(repeated.status).toBe("ok");
+    expect(mutation(repeated).receipt?.state).toBe("succeeded");
   });
 });
 
