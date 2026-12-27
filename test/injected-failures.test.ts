@@ -19,12 +19,46 @@ async function lidarr(failures: readonly LidarrFailure[], reads: number): Promis
   return statuses;
 }
 
+/** Installs the refusal, and abandons a read of the artists while its request hook waits. */
+async function abandoned(): Promise<void> {
+  const instance = await startLidarrInstance();
+  onTestFinished(() => instance.close());
+  instance.fail(refusal);
+  const headers = { "X-Api-Key": instance.apiKey };
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const waiting = new Promise<void>((resolve) => {
+    instance.onRequest(({ route }) => {
+      if (route !== "artist") return undefined;
+      resolve();
+      return released;
+    });
+  });
+  const client = new AbortController();
+  const read = fetch(`${instance.url}/api/v1/artist`, { headers, signal: client.signal });
+  await waiting;
+  client.abort();
+  await expect(read).rejects.toThrow("aborted");
+  // Another request gives the instance time to see the client leave, and then to go on.
+  const readAlbums = async () =>
+    (await fetch(`${instance.url}/api/v1/album`, { headers })).arrayBuffer();
+  await readAlbums();
+  release();
+  await readAlbums();
+}
+
 /** Fails the quality profiles with each status in turn, reading them after each when asked to. */
-async function media(statuses: readonly number[], read: boolean): Promise<number[]> {
+async function media(
+  statuses: readonly number[],
+  read: boolean,
+  options?: { readonly neverServed?: boolean },
+): Promise<number[]> {
   const instances = await createMediaInstances();
   const answered = [];
   for (const status of statuses) {
-    instances.failRoute("radarr", "qualityprofile", status, "GET");
+    instances.failRoute("radarr", "qualityprofile", status, "GET", options);
     if (!read) continue;
     const response = await instances.fetch(
       "http://radarr.example.invalid/api/v3/qualityprofile",
@@ -58,6 +92,16 @@ describe("an injected failure that did not do what its test needs", () => {
       ["Injected failure marked neverServed was served: GET artist 503"],
     ],
     [
+      "its client leaves before it is served",
+      abandoned,
+      ["Injected failure was served 0 of 1 times: GET artist 503"],
+    ],
+    [
+      "it is marked neverServed and a media instance serves it",
+      () => media([503], true, { neverServed: true }),
+      ["Injected failure marked neverServed was served: GET radarr qualityprofile 503"],
+    ],
+    [
       "nothing asks a media instance for it, or for the one replacing it",
       () => media([503, 500], false),
       [
@@ -66,17 +110,20 @@ describe("an injected failure that did not do what its test needs", () => {
       ],
     ],
   ];
-  const reported: string[][] = [];
+  const reported: { messages: readonly string[]; expected: readonly string[] }[] = [];
 
   // `it.fails` accepts any error, so the errors themselves are compared here.
   afterAll(() => {
-    expect(reported).toEqual(cases.map(([, , messages]) => messages));
+    expect(reported.map(({ messages }) => messages)).toEqual(
+      reported.map(({ expected }) => expected),
+    );
   });
 
-  it.fails.each(cases)("fails the test when %s", async (_, act) => {
+  it.fails.each(cases)("fails the test when %s", async (_, act, expected) => {
     // Registered first, so it runs after the check it reads the errors of.
     onTestFinished(({ task }) => {
-      reported.push((task.result?.errors ?? []).map((error) => error.message));
+      const messages = (task.result?.errors ?? []).map((error) => error.message);
+      reported.push({ messages, expected });
     });
     await act();
   });
@@ -90,6 +137,24 @@ describe("an injected failure that did what its test needs", () => {
 
   it("passes when it is marked neverServed and nothing asks", async () => {
     expect(await lidarr([{ ...refusal, route: "album", neverServed: true }], 1)).toEqual([200]);
+  });
+
+  it("passes when a media one is marked neverServed and nothing asks", async () => {
+    expect(await media([503], false, { neverServed: true })).toEqual([]);
+  });
+
+  it("passes when its client gives up before a delayed one arrives", async () => {
+    const instance = await startLidarrInstance();
+    onTestFinished(() => instance.close());
+    instance.fail({ ...refusal, delayMs: 200 });
+    const client = new AbortController();
+    // The timer runs once the request has met the failure, while its answer is held back.
+    instance.onRequest(() => void setTimeout(() => client.abort()));
+    const read = fetch(`${instance.url}/api/v1/artist`, {
+      headers: { "X-Api-Key": instance.apiKey },
+      signal: client.signal,
+    });
+    await expect(read).rejects.toThrow("aborted");
   });
 
   it("passes when a media one, and the one replacing it, were each served", async () => {

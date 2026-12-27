@@ -666,8 +666,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
               : failure.route.test(route)),
         );
         if (installed !== undefined) {
-          installed.remaining -= 1;
-          installed.served();
+          // A client that left while the hook ran gets no answer.
+          if (!response.destroyed) {
+            installed.remaining -= 1;
+            installed.served();
+          }
           const { delayMs = 0, status, body: answer } = installed.failure;
           setTimeout(() => send(response, status, answer), delayMs);
           return;

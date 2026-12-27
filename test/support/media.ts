@@ -52,9 +52,16 @@ export interface MediaInstances {
   /**
    * Makes a route answer with a status; narrowed to a method when given. The
    * test fails unless this answers a request before another call for the same
-   * route and method replaces it.
+   * route and method replaces it. With `neverServed` it fails if this answers
+   * any.
    */
-  failRoute(application: MediaApplication, route: string, status: number, method?: string): void;
+  failRoute(
+    application: MediaApplication,
+    route: string,
+    status: number,
+    method?: string,
+    options?: { readonly neverServed?: boolean },
+  ): void;
   /** Makes every request to one instance fail as an unreachable host does. */
   stop(application: MediaApplication): void;
   /**
@@ -278,12 +285,15 @@ export async function createMediaInstances(): Promise<MediaInstances> {
     serve(application, route, body) {
       routes.set(key(application, route), body);
     },
-    failRoute(application, route, status, method) {
+    failRoute(application, route, status, method, options) {
       const failed =
         method === undefined ? key(application, route) : `${method} ${key(application, route)}`;
       failures.set(failed, {
         status,
-        served: watchFailure(`${method ?? "any method"} ${key(application, route)} ${status}`),
+        served: watchFailure(
+          `${method ?? "any method"} ${key(application, route)} ${status}`,
+          options,
+        ),
       });
     },
     stop(application) {

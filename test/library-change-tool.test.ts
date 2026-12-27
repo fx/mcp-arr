@@ -104,9 +104,15 @@ interface Instances {
    * Makes one route answer with a status, as a struggling instance would.
    * Narrow it to one method to fail a write while its read still works. The
    * test fails unless this answers a request before the route is healed or
-   * given another status.
+   * given another status. With `neverServed` it fails if this answers any.
    */
-  failRoute(application: ApplicationId, route: string, status: number, method?: string): void;
+  failRoute(
+    application: ApplicationId,
+    route: string,
+    status: number,
+    method?: string,
+    options?: { readonly neverServed?: boolean },
+  ): void;
   /** Accepts a create but answers with no body, so nothing confirms it. */
   silenceCreates(application: ApplicationId): void;
   /** Lets a route answer normally again. */
@@ -292,11 +298,14 @@ async function createInstances(): Promise<Instances> {
       }
       stored[index] = { ...current, ...fields };
     },
-    failRoute: (application, route, status, method) => {
+    failRoute: (application, route, status, method, options) => {
       failing.set(key(application, route), {
         status,
         method,
-        served: watchFailure(`${method ?? "any method"} ${key(application, route)} ${status}`),
+        served: watchFailure(
+          `${method ?? "any method"} ${key(application, route)} ${status}`,
+          options,
+        ),
       });
     },
     silenceCreates: (application) => {
