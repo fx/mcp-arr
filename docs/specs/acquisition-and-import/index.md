@@ -56,7 +56,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 ### Automatic Search
 
 - `arr_search_start` MUST expose supported automatic searches as typed episode, season, series, movie, album, artist, missing, or cutoff-unmet intents.
-- A search option an application's command cannot honor, such as searching unmonitored media through a Lidarr missing or cutoff-unmet search, MUST be refused as unsupported rather than ignored, and a plan MUST disclose whether a search covers unmonitored media.
+- A search option an application's command cannot honor, such as searching unmonitored media through a Lidarr missing or cutoff-unmet search, MUST be refused as invalid input rather than ignored, with a remediation that names the option to change, and a plan MUST disclose whether a search covers unmonitored media.
 - Automatic search MUST return a job reference when the upstream application queues work.
 - Wanted-list reads MUST remain separate from starting searches.
 
@@ -95,7 +95,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Candidates with blocking rejections MUST NOT be eligible for execution.
 - A row an application adds to a scan only as context for validating a group, as Lidarr adds an album's tracks already in the library, MUST be shown as context and MUST NOT be selected, reprocessed, imported, or counted as an omitted candidate or as a source, while still informing whether the group is complete.
 - Where an application validates and executes an import by group, as Lidarr does by album, reprocessing and execution MUST group a submission the way the application does, across every inspection its candidates came from, MUST NOT send a reprocessing or an execution in which the application would identify a group against only one of several mappings — for Lidarr, one album's rows naming different releases — MUST NOT send a reprocessing or an execution of a group whose rows come from more than one source — more than one tracked download, or a tracked download together with library context — since Lidarr applies one download's transfer policy and history to every file of the group; and MUST validate each complete group exactly as it will be sent before executing it; inspection MUST present candidates in those same groups and MUST mark such a group as not executable until a corrective reprocessing that maps every row of the group to the one mapping the caller chose, which MUST be allowed, clears it.
-- A correction the application would discard MUST be refused as unsupported before any request, including a Lidarr track-mapping correction.
+- A correction the application would discard, such as a Lidarr track-mapping correction, MUST be refused before any request: as invalid input that names what to leave out where another correction remains, and as unsupported where none does. An album group that could not be read whole MUST be refused before either, as not recoverable.
 
 #### Scenario: Inspect a library context
 
@@ -216,3 +216,4 @@ None.
 | 2026-12-25 | The folder path, folder name, and download identifier of a scan hidden whole in its rejections, a name with a space in it included | [Tasks](../../tasks.md) |
 | 2026-12-25 | An identifier that crosses the length limit of a scan's rejection or label hidden whole | [Tasks](../../tasks.md) |
 | 2026-12-27 | An import whose last scan before the command fails settled as failed rather than unknown | [0046-no-second-write](../../changes/0046-no-second-write.md) |
+| 2026-12-27 | A search option or correction the application does not take refused as invalid input that names the argument to change, where the call can go ahead without it, rather than as unsupported | [Tasks](../../tasks.md) |

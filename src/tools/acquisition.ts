@@ -1094,9 +1094,10 @@ function readSearchStart(invocation: OperationInvocation): Resolved<SearchStartI
     return {
       ok: false,
       error: createToolError({
-        code: "unsupported_capability",
-        message: `${invocation.application}: the ${input.target} search covers monitored media only on this application; ask for monitoredOnly: true`,
+        code: "invalid_input",
+        message: `${invocation.application}: the ${input.target} search covers monitored media only on this application`,
         application: invocation.application,
+        remediation: "Set monitoredOnly to true; the search then covers monitored media only.",
       }),
     };
   }

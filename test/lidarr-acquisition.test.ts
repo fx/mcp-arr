@@ -445,7 +445,7 @@ describe("arr_search_start for Lidarr", () => {
   it("refuses a wanted-list search past the monitored set, before any request", async () => {
     const { context, lidarr } = await lidarrContext();
 
-    for (const target of ["missing", "cutoff_unmet"] as const) {
+    for (const [index, target] of (["missing", "cutoff_unmet"] as const).entries()) {
       for (const mode of ["plan", "apply"] as const) {
         const before = lidarr.requests.length;
         const result = await call(searchStart, context, {
@@ -454,14 +454,27 @@ describe("arr_search_start for Lidarr", () => {
           application: "lidarr",
           monitoredOnly: false,
         });
-        expect(onlyOutcome(result).error?.code).toBe("unsupported_capability");
+        expect(onlyOutcome(result).error).toMatchObject({
+          code: "invalid_input",
+          recoverable: true,
+          remediation: "Set monitoredOnly to true; the search then covers monitored media only.",
+        });
         expect(onlyOutcome(result).error?.message).toContain("monitored media only");
         expect(lidarr.requests.slice(before).filter((route) => route !== "system/status")).toEqual(
           [],
         );
       }
+      expect(lidarr.commands).toHaveLength(index);
+
+      const advised = await call(searchStart, context, {
+        target,
+        mode: "apply",
+        application: "lidarr",
+        monitoredOnly: true,
+      });
+      expect(okData<SearchStartResultData>(advised).stage).toBe("started");
+      expect(lidarr.commands).toHaveLength(index + 1);
     }
-    expect(lidarr.commands).toEqual([]);
   });
 
   it("fails a recorded plan as stale once a searched album's monitoring changes", async () => {

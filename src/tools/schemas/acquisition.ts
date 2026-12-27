@@ -182,7 +182,7 @@ const candidateMappingSchema = z.strictObject({
   album: mediaReferenceSchema.optional(),
   /** Lidarr: a candidate whose release every file of the group takes. */
   releaseOf: importCandidateReferenceSchema.optional(),
-  /** Track mappings, which Lidarr discards; refused as unsupported. */
+  /** Track mappings, which Lidarr discards; refused for every application. */
   tracks: z.array(mediaReferenceSchema).max(maxBulkItems).optional(),
   quality: z.string().min(1).max(120).optional(),
   languages: z.array(z.string().min(1).max(60)).max(20).optional(),

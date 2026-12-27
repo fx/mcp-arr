@@ -1176,16 +1176,30 @@ describe("Lidarr edits", () => {
   });
 
   it("refuses another application's field for Lidarr before anything is written", async () => {
-    const { metadataProfile } = await configuration();
     const artist = await artistRecord();
+    const monitorNewItems = "new";
+    expect(heldArtist().monitorNewItems).not.toBe(monitorNewItems);
     const result = await change({
       intent: "edit_media",
       mode: "apply",
       items: [artist.reference],
-      changes: { seriesType: "anime", metadataProfile },
+      changes: { seriesType: "anime", monitorNewItems },
     });
-    expect(errorCode(result)).toBe("unsupported_capability");
+    expect(result.applications[0]?.error).toMatchObject({
+      code: "invalid_input",
+      recoverable: true,
+      remediation: "Leave out changes.seriesType.",
+    });
     expect(lidarr.writes).toEqual([]);
+
+    const advised = await change({
+      intent: "edit_media",
+      mode: "apply",
+      items: [artist.reference],
+      changes: { monitorNewItems },
+    });
+    expect(advised.status).toBe("ok");
+    expect(heldArtist().monitorNewItems).toBe("new");
   });
 
   it("re-points an artist at a root folder by its path, not its display name", async () => {
