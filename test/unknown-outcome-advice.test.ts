@@ -631,6 +631,15 @@ describe("the advice of a write whose answer was lost", () => {
     expect(unknownOutcomeAdvice("arr_activity_change", "mark_history_failed")).toMatch(
       / Otherwise someone has to check it in the application, and mark it failed there only once it is clear that the request had no effect\.$/u,
     );
+    for (const [intent, effect] of [
+      ["remove_from_client_and_delete_data", "its data was deleted"],
+      ["blocklist_and_remove", "its data was deleted"],
+      ["change_category_mark_imported", "its category was changed"],
+    ] as const) {
+      expect(unknownOutcomeAdvice("arr_queue_resolve", intent)).toContain(
+        `Whether or not the item is still listed, someone has to check in the download client whether ${effect}.`,
+      );
+    }
     for (const intent of ["set_monitoring", "edit_media"]) {
       expect(unknownOutcomeAdvice("arr_library_change", intent)).toContain(
         "A write to a Lidarr artist also queues a move: check arr_activity_query, view commands, for it.",

@@ -654,7 +654,7 @@ describe("arr_release_grab", () => {
     }
 
     const checkFirst =
-      "Check the application's history and the download client for this release before grabbing it again, and do so only once it is clear that the earlier request had no effect. Repeating this call sends nothing. To grab it again on purpose, repeat the release search and use the new reference.";
+      "Check the application's history and the download client for this release before grabbing it again. Repeating this call sends nothing. To grab it again on purpose, repeat the release search and use the new reference.";
 
     it.each([
       [["accepted", "lost"]],
@@ -854,7 +854,7 @@ describe("a release whose earlier grab lost its answer", () => {
 
   /** What every held-back release advises, whatever holds it. */
   const remediation =
-    "Check the application's history and the download client for this release before grabbing it again, and do so only once it is clear that the earlier request had no effect. To grab it again on purpose, repeat the release search and use the new reference.";
+    "Check the application's history and the download client for this release before grabbing it again. To grab it again on purpose, repeat the release search and use the new reference.";
   const lostEarlier = (application: ApplicationId) => ({
     code: "conflict",
     message: `${application}: the answer to an earlier grab of this release was lost, so it may already have been grabbed; nothing was sent for it`,
@@ -1088,7 +1088,7 @@ describe("a release whose earlier grab lost its answer", () => {
 
     const again = await search();
     expect(again.warnings).toEqual([
-      `the answer to an earlier grab of release ${again.b} was lost, so it may already have been grabbed; check the application's history and the download client before grabbing it, and do so only once it is clear that the earlier grab had no effect`,
+      `the answer to an earlier grab of release ${again.b} was lost, so it may already have been grabbed; check the application's history and the download client before grabbing it`,
     ]);
 
     // Lost once more: the reference knew of the first loss only.

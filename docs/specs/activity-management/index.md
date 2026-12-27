@@ -81,7 +81,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_activity_change` MUST support typed `mark_history_failed` and `remove_blocklist_record` intents.
 - Queue failure and history failure MUST remain distinct intents because they have different effects on active download-client state.
 - A grab whose `mark_history_failed` request is still being sent, or whose answer was lost and could not be reconciled, MUST NOT be marked failed again by this process, whichever reference or selection names it, and neither MUST another grab of the same download where the download is known. A second request could start a second replacement search.
-- A result about a grab held after a lost answer MUST name the history event that shows whether the request arrived, MUST say that otherwise someone has to check it in the application and mark it failed there only once it is clear that the request had no effect, and MUST NOT be recoverable.
+- A result about a grab held after a lost answer MUST name the history event that shows that the download was marked failed, MUST say that otherwise someone has to check it in the application and mark it failed there only once it is clear that the request had no effect, and MUST NOT be recoverable.
 - Removing a blocklist record MUST be described as re-allowing a release and MUST NOT be described as deleting media or downloads.
 - Clearing all blocklist records MUST NOT be exposed through a generic command escape hatch.
 
@@ -89,7 +89,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 - **GIVEN** a caller marked a grab of "Example Movie" failed and the answer was lost
 - **WHEN** it reads the history again and marks the same grab failed through the new reference
-- **THEN** nothing is sent, and the error says to look for a newer failure of that release in the history, and that otherwise someone has to check it in the application, and mark it failed there only once it is clear that the request had no effect
+- **THEN** nothing is sent, and the error says to look for a newer failure of that release in the history, which shows that the download was marked failed, and that otherwise someone has to check it in the application, and mark it failed there only once it is clear that the request had no effect
 
 #### Scenario: Remove one blocklist record
 

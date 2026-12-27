@@ -30,7 +30,9 @@ const wantedSearch = (list: "missing" | "cutoff_unmet") =>
 const queue = (gone: string) =>
   `Read arr_activity_query, view queue, again. ${gone} ${everyPage} ${repeat} If an item is still listed after a few minutes, someone has to check it in the application and the download client.`;
 const left = "An item no longer listed has left the queue, by this request or by itself.";
-const dataUnknown = "That does not show whether its data was deleted from the download client.";
+const inClient = (effect: string) =>
+  `Whether or not the item is still listed, someone has to check in the download client whether ${effect}.`;
+const dataDeleted = inClient("its data was deleted");
 const blocklisted = "View blocklist shows whether its release was blocklisted.";
 
 const readRecords = "Read the records again with arr_library_query to see whether they changed.";
@@ -39,7 +41,7 @@ const changedTitles = `${readRecords} A write to a Lidarr artist also queues a m
 const readDeleted = "Read the library again with arr_library_query.";
 
 const checkGrab =
-  "Check the application's history and the download client for this release before grabbing it again, and do so only once it is clear that the earlier request had no effect.";
+  "Check the application's history and the download client for this release before grabbing it again.";
 const grabAgain =
   "To grab it again on purpose, repeat the release search and use the new reference.";
 /** The advice for a grab whose answer was lost. */
@@ -66,9 +68,9 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
   arr_release_grab: lostGrabRemediation,
   arr_queue_resolve: {
     ignore_tracking: queue(left),
-    remove_from_client_and_delete_data: queue(`${left} ${dataUnknown}`),
-    blocklist_and_remove: queue(`${left} ${dataUnknown} ${blocklisted}`),
-    change_category_mark_imported: queue(left),
+    remove_from_client_and_delete_data: queue(`${left} ${dataDeleted}`),
+    blocklist_and_remove: queue(`${left} ${dataDeleted} ${blocklisted}`),
+    change_category_mark_imported: queue(`${left} ${inClient("its category was changed")}`),
     force_pending_grab: queue(`${left} View history shows whether its release was grabbed.`),
     remove_pending: queue(left),
     blocklist_pending: queue(`${left} ${blocklisted}`),
@@ -76,7 +78,7 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
   arr_activity_change: {
     // Held back from then on, so no call of this server sends it again.
     mark_history_failed:
-      "While it runs, this server does not mark it failed again. Check every page of arr_activity_query, view history, for a download_failed event of this release, or of another one from the same download, newer than the request, which shows that it arrived. Otherwise someone has to check it in the application, and mark it failed there only once it is clear that the request had no effect.",
+      "While it runs, this server does not mark it failed again. Check every page of arr_activity_query, view history, for a download_failed event of this release, or of another one from the same download, newer than the request, which shows that the download was marked failed. Otherwise someone has to check it in the application, and mark it failed there only once it is clear that the request had no effect.",
     remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${everyPage} ${newRequest}`,
   },
   arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${commandTarget} ${newRequest} A new import starts from a new inspection, with any corrected mapping applied again.`,
