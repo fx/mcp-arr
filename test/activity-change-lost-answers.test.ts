@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { downloadIdentity } from "../src/adapters/activity/parse.js";
 import { describeApplication, type MediaApplication } from "../src/applications.js";
-import type { ToolResult } from "../src/tools/results.js";
+import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import { type RecordedRow, recordedPages } from "./support/activity.js";
 import { watchFailures } from "./support/injected-failures.js";
 import {
@@ -30,7 +30,8 @@ const applications = ["sonarr", "radarr", "lidarr"] as const;
 const checkFailure =
   "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Unless such an event is certain, someone has to check in the application before it is marked failed again.";
 const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
-const inFlightHint = `Once that other call has finished, ${checkFailure}`;
+const heldHint = `This call sent nothing for this grab, and the outcome of the earlier request is not known. ${lostHint}`;
+const inFlightHint = `This call sent nothing for this grab, and the outcome of the other call was not known yet when it ran. Once that other call has finished, ${checkFailure}`;
 
 /** One more record than a read asks for, so a page that is full is still cut short. */
 const cutTotal = 5001;
@@ -271,7 +272,7 @@ const heldBack = {
     code: "conflict",
     message: expect.stringContaining("nothing was sent for it"),
     recoverable: false,
-    remediation: lostHint,
+    remediation: heldHint,
   },
 };
 
@@ -535,7 +536,7 @@ describe("a mark-failed whose answer was lost", () => {
       expect(onlyOutcome(first).error).toMatchObject({
         code: "unavailable_application",
         recoverable: false,
-        remediation: heldBack.error.remediation,
+        remediation: lostHint,
       });
 
       const result = await markFailed([await reference(id)]);
@@ -775,11 +776,14 @@ describe("a mark-failed whose answer was lost", () => {
       historyFailures.settle({ application, historyRecordId: 2 }, true);
 
       for (const [records, recoverable, remediation] of [
-        [[invalid, lost], false, lostHint],
+        [[invalid, lost], false, heldHint],
         [[invalid, lost, clearing], true, inFlightHint],
       ] as const) {
         const result = await markFailed(records);
 
+        expect(summarizeToolResult("arr_activity_change", result)).toContain(
+          `conflict (${heldHint})`,
+        );
         expect(result.mutation?.receipt?.state).toBe("failed");
         expect(onlyOutcome(result).error).toMatchObject({
           code: "conflict",

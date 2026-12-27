@@ -147,6 +147,9 @@ function conflict(invocation: OperationInvocation, message: string): ToolError {
 const checkFailure =
   "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Unless such an event is certain, someone has to check in the application before it is marked failed again.";
 
+/** What to do about a grab whose mark-failed lost its answer, which is left to a person. */
+const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
+
 /**
  * Why a grab is not marked failed now: an earlier request to fail it, or its
  * download, is unfinished or lost its answer, and a second one could start a
@@ -154,27 +157,29 @@ const checkFailure =
  */
 function heldError(application: MediaApplication, hold: HistoryFailureHold): ToolError {
   return hold === "lost"
-    ? lostFailure(
-        createToolError({
+    ? {
+        ...createToolError({
           code: "conflict",
           message: `${application}: the answer to an earlier request to mark this grab's download failed was lost, so it may already be failed; nothing was sent for it`,
           application,
+          remediation: `This call sent nothing for this grab, and the outcome of the earlier request is not known. ${lostHint}`,
         }),
-      )
+        recoverable: false,
+      }
     : createToolError({
         code: "conflict",
         message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for it`,
         application,
-        remediation: `Once that other call has finished, ${checkFailure}`,
+        remediation: `This call sent nothing for this grab, and the outcome of the other call was not known yet when it ran. Once that other call has finished, ${checkFailure}`,
       });
 }
 
-/** A lost mark-failed is held back while this process runs, so its hint leaves it to a person. */
+/** The error of the call that did send the lost request. */
 function lostFailure(error: ToolError): ToolError {
   return {
     ...error,
     recoverable: false,
-    remediation: `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`,
+    remediation: lostHint,
   };
 }
 

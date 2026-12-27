@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ToolResult } from "../src/tools/results.js";
+import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import {
   type Fate,
   importable,
@@ -107,9 +107,13 @@ describe("a call that overlaps the same call still in progress", () => {
           message: "sonarr: another call with this exact mutation is still in progress",
           recoverable: true,
           remediation:
-            "Wait for the other call to finish, then repeat this call: it reports what is known of the other, or sends the change if that is known to have had no effect.",
+            "This call sent nothing, and the outcome of the other call is not known yet. Wait for the other call to finish, then repeat this call: it reports what is known of the other, or sends the change if that is known to have had no effect.",
         },
       });
+
+      expect(summarizeToolResult("arr_search_start", overlapped)).toContain(
+        "conflict (This call sent nothing, and the outcome of the other call is not known yet. Wait",
+      );
 
       const repeated = await given.run("arr_search_start", args);
       expect(onlyOutcome(sent).error?.code).toBe(
@@ -161,7 +165,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     items: await Promise.all(ids.map(async (id) => (await queued(given, id)).reference)),
   });
   const inFlight =
-    "Once that other call has finished, resolve this item alone: that reports what is known of the other call, or sends the item if that call is known to have had no effect.";
+    "This call sent nothing for this item, and the outcome of the other call was not known yet when it ran. Once that other call has finished, resolve this item alone: that reports what is known of the other call, or sends the item if that call is known to have had no effect.";
   const itemsOf = (result: ToolResult<unknown>) => onlyOutcome(result).items ?? [];
   const codesOf = (result: ToolResult<unknown>) => itemsOf(result).map((item) => item.error?.code);
 
@@ -212,6 +216,9 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     const replayed = await given.run("arr_queue_resolve", both);
     // Told from the receipt after that call has ended, so in the past tense.
     expect(itemsOf(replayed)).toEqual(itemsOf(overlapped));
+    for (const result of [overlapped, replayed]) {
+      expect(summarizeToolResult("arr_queue_resolve", result)).toContain(`conflict (${inFlight}`);
+    }
     expect(JSON.stringify(itemsOf(replayed))).not.toMatch(/\bis still\b|\bWait for\b/u);
     const read = await given.run("arr_queue_resolve", alone);
     expect(read.mutation?.receipt?.state).toBe("succeeded");

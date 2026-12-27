@@ -1222,7 +1222,7 @@ function replayedItemOutcome(
       // Named alone, the item reaches the other call's receipt whatever this
       // one settles as.
       remediation:
-        "Once that other call has finished, resolve this item alone: that reports what is known of the other call, or sends the item if that call is known to have had no effect.",
+        "This call sent nothing for this item, and the outcome of the other call was not known yet when it ran. Once that other call has finished, resolve this item alone: that reports what is known of the other call, or sends the item if that call is known to have had no effect.",
     });
   return {
     outcome: itemOutcome(reference, error, replayWarnings),

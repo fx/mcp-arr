@@ -268,7 +268,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 - Apply records MUST distinguish applying, succeeded, failed, and outcome-unknown states.
 - Repeating the same process-local apply reference MUST return its existing record rather than blindly duplicate a non-idempotent mutation.
 - A call that already has its apply record and fails before its first mutating request is sent MUST settle as failed, so the same call can be sent again. A call refused by validation before that has no receipt and can simply be made again. A queue call that sends nothing but names an item whose earlier write has an unknown outcome is the exception: it stays unknown.
-- A call that overlaps the same call while that one is still in progress MUST send nothing, MUST NOT report the mutation as applied, and MUST say that its outcome is not known yet.
+- A call that overlaps the same call while that one is still in progress MUST send nothing, MUST NOT report the mutation as applied, and MUST say, in the hint of its error too, that it sent nothing and that the outcome of the other is not known yet.
 - Outcome-unknown records SHOULD be reconciled against authoritative upstream queue, history, command, library, or configuration state.
 
 #### Scenario: Connection drops after upstream acceptance
