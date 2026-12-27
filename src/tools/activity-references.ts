@@ -93,6 +93,11 @@ export interface HistoryReferenceContext {
    * mark-failed can refuse a grab re-filed since rather than fail another album.
    */
   readonly albumId?: number | undefined;
+  /**
+   * The salted digest of the record's download, so a grab stays tied to it
+   * where a later read fails or names none. It is never published from here.
+   */
+  readonly downloadIdentity?: string | undefined;
 }
 
 export interface BlocklistReferenceContext {
@@ -215,6 +220,7 @@ export function mintHistoryReference(references: ReferenceStore, record: History
           mediaId: record.context.mediaId,
           // A Lidarr grab's album, which failing its download acts on.
           ...(record.album === undefined ? {} : { albumId: Number(record.album.id) }),
+          downloadIdentity: record.downloadIdentity,
         },
       },
     }),
@@ -531,11 +537,24 @@ export function resolveHistoryReference(
       };
     }
   }
+  const { downloadIdentity } = record.value.detail;
+  if (downloadIdentity !== undefined && typeof downloadIdentity !== "string") {
+    return {
+      ok: false,
+      error: corruptRetained(
+        application,
+        property,
+        detailKinds.history,
+        retainedParts.downloadCheck,
+      ),
+    };
+  }
   return {
     ok: true,
     value: {
       application,
       historyRecordId: record.value.id,
+      downloadIdentity,
       mediaId: mediaId.state === "present" ? mediaId.value : undefined,
       ...(albumId.state === "present" ? { albumId: albumId.value } : {}),
     },

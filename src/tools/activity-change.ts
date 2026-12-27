@@ -62,6 +62,8 @@ const contextKind = "activity-change";
 interface ValidatedHistoryItem {
   readonly reference: string;
   readonly record: HistoryRecord;
+  /** The write that marks it failed, by what tells it from another. */
+  readonly failure: HistoryFailure;
   /**
    * The download-client identifier the record carried, for the reads of its
    * download's own history and to fingerprint which download a plan disclosed.
@@ -324,22 +326,20 @@ async function readHistoryPreconditions(
       continue;
     }
 
+    const { historyRecordId, downloadIdentity } = resolved.value;
+    let failure: HistoryFailure = { application, historyRecordId, downloadIdentity };
     // A hold outranks what a read says, whose refusal would send a caller to mark
     // the grab failed elsewhere while that may already have happened. Another
     // call can take it during any of the reads.
-    const refuseHeld = (failure: HistoryFailure) => {
+    const refuseHeld = () => {
       const hold = invocation.state.historyFailures.heldBy(failure);
       if (hold !== undefined) {
         items.push({ status: "error", reference, error: heldError(application, hold), held: true });
       }
       return hold !== undefined;
     };
-    const { historyRecordId } = resolved.value;
-    const refuse = (
-      error: ToolError,
-      failure: HistoryFailure = { application, historyRecordId },
-    ) => {
-      if (!refuseHeld(failure)) {
+    const refuse = (error: ToolError) => {
+      if (!refuseHeld()) {
         items.push({ status: "error", reference, error });
       }
     };
@@ -361,8 +361,11 @@ async function readHistoryPreconditions(
       continue;
     }
 
-    const failure = failureOf(application, record.record);
-    if (refuseHeld(failure)) {
+    failure = {
+      ...failure,
+      downloadIdentity: record.record.downloadIdentity ?? downloadIdentity,
+    };
+    if (refuseHeld()) {
       continue;
     }
 
@@ -397,7 +400,7 @@ async function readHistoryPreconditions(
         scope.grabbedEventType,
       );
       if (!extent.ok) {
-        refuse(extent.error, failure);
+        refuse(extent.error);
         continue;
       }
       downloadGrab = extent.grab;
@@ -406,6 +409,7 @@ async function readHistoryPreconditions(
       status: "ok",
       reference,
       record: record.record,
+      failure,
       downloadId,
       downloadGrab,
     });
@@ -533,15 +537,6 @@ async function readDownload(
     );
   }
   return { ok: true, grab: only };
-}
-
-/** The write that marks a record failed, by what tells it from another. */
-function failureOf(application: MediaApplication, record: HistoryRecord): HistoryFailure {
-  return {
-    application,
-    historyRecordId: record.context.historyRecordId,
-    downloadIdentity: record.downloadIdentity,
-  };
 }
 
 function grabOf(record: HistoryRecord): DownloadGrab {
@@ -795,9 +790,8 @@ async function applyItems(
   return context.intent === "mark_history_failed"
     ? applyEach(context.items, application, async (item) => {
         const { context, downloadIdentity } = item.record;
-        const { downloadId } = item;
+        const { downloadId, failure } = item;
         const write = { application, mediaId: context.mediaId, downloadIdentity };
-        const failure = failureOf(application, item.record);
         // The write does not depend on this read: without it, a lost answer
         // only stays unknown. It is not made where another write to the
         // download already rules that out.

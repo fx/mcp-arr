@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { downloadIdentity } from "../src/adapters/activity/parse.js";
 import { describeApplication, type MediaApplication } from "../src/applications.js";
 import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import { type RecordedRow, recordedPages } from "./support/activity.js";
@@ -519,24 +520,62 @@ describe("a mark-failed whose answer was lost", () => {
       expect(requests.sent).toBe(1);
     });
 
-    it("reports the hold where the record is out of reach since", async () => {
-      const { markFailed, reference, requests } = await losing([event(application, 1, "grabbed")], {
+    const grabs = [1, 2].map((id) => event(application, id, "grabbed"));
+
+    it.each([
+      ["the record", 1],
+      ["another grab of its download", 2],
+    ])("reports the hold where %s is out of reach since", async (_name, id) => {
+      const { held, markFailed, reference, requests } = await losing(grabs, {
         read: (route, query, sent) =>
           sent > 0 && route.startsWith("history") && query.get("eventType") === null
             ? route === "history"
-              ? history[application].page([event(application, 2, "grabbed")], {
+              ? history[application].page([event(application, 3, "grabbed")], {
                   totalRecords: cutTotal,
                 })
               : []
             : undefined,
       });
-      const fresh = await reference(1);
-      await markFailed([await reference(1)]);
+      const fresh = await reference(id);
+      const first = await reference(1);
+      held.rows = grabs.slice(0, 1);
+      await markFailed([first]);
 
       const result = await markFailed([fresh]);
 
       expect(onlyOutcome(result).items).toMatchObject([heldBack]);
       expect(requests.sent).toBe(1);
+    });
+
+    it.each([
+      ["before it is read", "history"],
+      ["right before the request", "config/downloadclient"],
+    ])("holds a grab that no longer names its download, lost %s", async (_name, asked) => {
+      const digest = downloadIdentity(download);
+      let armed = false;
+      const { context, held, markFailed, reference, requests } = await losing(grabs, {
+        read: (route) => {
+          if (armed && route.startsWith(asked)) {
+            context.state.historyFailures.settle(
+              { application, historyRecordId: 1, downloadIdentity: digest },
+              true,
+            );
+          }
+          return undefined;
+        },
+      });
+      const fresh = await reference(2);
+      held.rows = [{ ...event(application, 2, "grabbed"), downloadId: undefined }];
+      const planned = await markFailed([fresh], "plan");
+      expect(planned.mutation?.plan).toBeDefined();
+      armed = true;
+
+      const result = await markFailed([fresh]);
+
+      expect(onlyOutcome(result).items).toMatchObject([heldBack]);
+      expect(requests.sent).toBe(0);
+      const plan = context.state.references.resolve(planned.mutation?.plan ?? "", "plan");
+      expect(JSON.stringify([planned, plan, result])).not.toContain(digest);
     });
 
     it("reports the hold where the download has been grabbed again since", async () => {
