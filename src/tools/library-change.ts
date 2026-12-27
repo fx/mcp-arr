@@ -163,7 +163,7 @@ interface ValidatedItem {
   readonly resourcePath: string;
   /** The resource as it was first read, before any of this call's rewrites. */
   readonly resource: UpstreamResource;
-  /** Whether this item's own change differs from what it was applied to. */
+  /** Whether this item asks for a change to the resource as it was first read. */
   readonly changed: boolean;
 }
 
@@ -1671,19 +1671,23 @@ async function readItems(
       continue;
     }
     const base = rewritten.get(resourcePath)?.resource ?? original;
-    const rewrite = rewriteResource(base, {
+    const change = {
       kind,
       seasonNumber: identity.value.seasonNumber,
       changes: {
         ...changes.changes,
         ...(changesTags(changes) ? { tagIds: tagChangesFor(currentTags, changes) } : {}),
       },
-    });
+    };
+    const rewrite = rewriteResource(base, change);
     if (rewrite.status === "blocked") {
       items.push({ status: "error", reference, error: conflict(invocation, rewrite.reason) });
       continue;
     }
 
+    // A second reference to one record finds it rewritten already, and still
+    // rests on the write that does so.
+    const alone = rewriteResource(original, change);
     rewritten.set(resourcePath, {
       resource: rewrite.resource,
       changed: rewrite.changed || (rewritten.get(resourcePath)?.changed ?? false),
@@ -1696,7 +1700,7 @@ async function readItems(
       seasonNumber: identity.value.seasonNumber,
       resourcePath,
       resource: original,
-      changed: rewrite.changed,
+      changed: rewrite.changed || (alone.status === "ok" && alone.changed),
     });
   }
 
@@ -3583,7 +3587,9 @@ async function sendItems(
     if (item.status === "error") {
       return itemOutcome(item.reference, item.error, []);
     }
-    const failure = failures.get(item.resourcePath);
+    // An item that already matched asked nothing of the write it shares a
+    // resource with, so that write's failure is not its own.
+    const failure = item.changed ? failures.get(item.resourcePath) : undefined;
     if (failure !== undefined) {
       return itemOutcome(item.reference, failure, []);
     }

@@ -7,24 +7,33 @@ import type { ProjectedToolName } from "./names.js";
  * The hint of an error code cannot say it: the same timeout is worth a retry
  * on a read, while a repeat of the write is only answered from its receipt.
  * Each text names what shows the outcome, that a repeat sends nothing, and,
- * where a new call may follow, what has to be ruled out before it.
+ * where a new call may follow, what has to be ruled out before it and how long
+ * to wait, since a slow request can still arrive after the first look.
  */
 
-const repeat = "Repeating this call sends nothing.";
+export const repeatSendsNothing = "Repeating this call sends nothing.";
+const repeat = repeatSendsNothing;
 
 const search =
   "The search may have started. Check arr_activity_query, view commands, for it and view history for what it grabbed.";
-const targetedSearch = `${search} ${repeat} If neither shows it, read the records again and search with their new references.`;
-const wantedSearch = `${search} ${repeat} If neither shows it, search for the wanted items by their references, which the missing and cutoff_unmet views of arr_library_query list.`;
+const targetedSearch = `${search} ${repeat} If neither shows it after a few minutes, read the records again and search with their new references.`;
+const wantedSearch = (list: "missing" | "cutoff_unmet") =>
+  `${search} ${repeat} If neither shows it after a few minutes, search for the wanted items by the references arr_library_query lists: Sonarr in view ${list}_episodes, Radarr in view ${list}_movies, Lidarr in view ${list}_albums.`;
 
-const queue = `Read arr_activity_query, view queue, again. An item no longer listed was resolved. ${repeat} If an item is still listed unchanged after a while, resolve it with its new reference.`;
+/** A queue item also leaves the queue by itself, so its absence shows only that. */
+const queue = (gone: string) =>
+  `Read arr_activity_query, view queue, again. ${gone} ${repeat} If an item is still listed unchanged after a few minutes, resolve it with its new reference.`;
+const left = "An item no longer listed has left the queue, by this request or by itself.";
+const dataUnknown = "That does not show whether its data was deleted from the download client.";
+const blocklisted = "View blocklist shows whether its release was blocklisted.";
 
-const changedRecords = `Read the records again with arr_library_query. ${repeat} If a record is unchanged, make the change again with its new reference.`;
+const changedRecords = `Read the records again with arr_library_query. ${repeat} If a record is still unchanged after a few minutes, make the change again with its new reference.`;
 const readDeleted = "Read the library again with arr_library_query.";
-const deleteAgain = `${repeat} If it is still listed, delete it with its new reference.`;
+const deleteAgain = `${repeat} If it is still listed after a few minutes, delete it with its new reference.`;
 
+// The wait is part of the check, since a slow request can still arrive.
 const checkGrab =
-  "Check the application's history and the download client for this release before grabbing it again.";
+  "After a few minutes, check the application's history and the download client for this release before grabbing it again.";
 const grabAgain =
   "To grab it again on purpose, repeat the release search and use the new reference.";
 /** The advice for a grab whose answer was lost. */
@@ -45,35 +54,35 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
     radarr_movie: targetedSearch,
     lidarr_album: targetedSearch,
     lidarr_artist: targetedSearch,
-    missing: wantedSearch,
-    cutoff_unmet: wantedSearch,
+    missing: wantedSearch("missing"),
+    cutoff_unmet: wantedSearch("cutoff_unmet"),
   },
   arr_release_grab: lostGrabRemediation,
   arr_queue_resolve: {
-    ignore_tracking: queue,
-    remove_from_client_and_delete_data: queue,
-    blocklist_and_remove: queue,
-    change_category_mark_imported: queue,
-    force_pending_grab: `Read arr_activity_query, view queue, again, and view history for the grab. ${repeat} If neither shows the grab and the item is still pending after a while, resolve it with its new reference.`,
-    remove_pending: queue,
-    blocklist_pending: queue,
+    ignore_tracking: queue(left),
+    remove_from_client_and_delete_data: queue(`${left} ${dataUnknown}`),
+    blocklist_and_remove: queue(`${left} ${dataUnknown} ${blocklisted}`),
+    change_category_mark_imported: queue(left),
+    force_pending_grab: queue(`${left} View history shows whether its release was grabbed.`),
+    remove_pending: queue(left),
+    blocklist_pending: queue(`${left} ${blocklisted}`),
   },
   arr_activity_change: {
     // Held back from then on, so no call of this server sends it again.
     mark_history_failed:
-      "Check arr_activity_query, view history, for a newer download_failed event of this download. This server does not mark it failed again. If there is none, someone has to mark it failed in the application itself.",
-    remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed was removed. ${repeat} If it is still listed, remove it with its new reference.`,
+      "Check arr_activity_query, view history, for a download_failed event of this release newer than the request. This server does not mark it failed again. If there is none after a few minutes, someone has to mark it failed in the application itself.",
+    remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${repeat} If it is still listed after a few minutes, remove it with its new reference.`,
   },
-  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${repeat} If neither shows it after a while, inspect the files again and import the new candidates.`,
+  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${repeat} If neither shows it after a few minutes, inspect the files again and import the new candidates.`,
   arr_library_change: {
-    add_media: `Look the title up again with arr_library_query and check whether it is in the library. ${repeat} If it is missing, add it from the new lookup result.`,
+    add_media: `Look the title up again with arr_library_query and check whether it is in the library. ${repeat} If it is still missing after a few minutes, add it from a new lookup result.`,
     set_monitoring: changedRecords,
     edit_media: changedRecords,
     update_file_metadata: changedRecords,
-    delete_media: `${readDeleted} A record no longer listed was deleted, which does not show that its files were: if you asked for that, someone has to check its folder on disk. ${deleteAgain}`,
-    delete_file: `${readDeleted} What is no longer listed was deleted. ${deleteAgain}`,
-    rename: `The rename may have started. Check arr_activity_query, view commands, for it. ${repeat} Once no rename runs, plan it again with a new reference, which lists what is left to rename.`,
-    move_media: `The move may have started. Check arr_activity_query, view commands, for it. ${repeat} Only if no such command ran and the files are still in the old folder, move the record again with its new reference.`,
+    delete_media: `${readDeleted} A record no longer listed is gone, which does not show that its files are: if you asked for that, someone has to check its folder on disk. ${deleteAgain}`,
+    delete_file: `${readDeleted} A file no longer listed is gone from the library, which does not show that it was deleted from disk: someone has to check its folder for that. ${deleteAgain}`,
+    rename: `The rename may have started. Check arr_activity_query, view commands, for it. ${repeat} If none is running after a few minutes, plan it again with a new reference, which lists what is left to rename.`,
+    move_media: `The move may have started. Check arr_activity_query, view commands, for it. ${repeat} If no such command ran after a few minutes and the files are still in the old folder, move the record again with its new reference.`,
   },
   arr_job_cancel: `Read the job with arr_job_get to see whether it was cancelled. ${repeat}`,
 };

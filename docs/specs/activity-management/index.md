@@ -89,7 +89,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 
 - **GIVEN** a caller marked a grab of "Example Movie" failed and the answer was lost
 - **WHEN** it reads the history again and marks the same grab failed through the new reference
-- **THEN** nothing is sent, and the error says to look for a newer failure of that download in the history, and otherwise to mark it failed in the application itself
+- **THEN** nothing is sent, and the error says to look for a newer failure of that release in the history, and to mark it failed in the application itself where none appears after a few minutes
 
 #### Scenario: Remove one blocklist record
 

@@ -642,6 +642,13 @@ async function validateAndApply(
   held?: readonly string[],
 ): Promise<OperationRun | Unheld> {
   const preconditions = await readPreconditions(options.operation, invocation);
+  // Asked again before anything the read found is reported: an identical call
+  // may have started meanwhile, and what looks like a refusal or a stale plan
+  // is then that call's own effect.
+  const twin = options.context.state.applies.find(claim);
+  if (twin !== undefined && twin.state !== "failed") {
+    return replayReceipt(options, twin);
+  }
   if (!preconditions.ok) {
     return runFor(errorOutcome(options.application, preconditions.error));
   }

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { describeApplication, type MediaApplication } from "../src/applications.js";
 import { findToolDefinition } from "../src/tools/definitions.js";
 import { type ToolErrorCode, toolErrorPolicy } from "../src/tools/errors.js";
@@ -22,8 +23,8 @@ import { createTestToolContext } from "./support/tool-context.js";
 
 type Args = Record<string, unknown>;
 type Tool = (typeof operationDefinitions)[number]["tool"];
-/** What happens to a write: answered, carried out unanswered, or never arrived. */
-type Fate = "answered" | "landed" | "vanished";
+/** What happens to a write: answered, carried out unanswered, never arrived, or not yet. */
+type Fate = "answered" | "landed" | "vanished" | "late";
 interface Row extends Args {
   readonly reference: string;
 }
@@ -31,6 +32,14 @@ interface Row extends Args {
 interface Listed {
   readonly id: number;
 }
+
+const schemaOf = (name: string) => {
+  const definition = findToolDefinition(name as Tool);
+  if (definition === undefined) {
+    throw new Error(`No tool named ${name}`);
+  }
+  return definition.inputSchema;
+};
 
 const started: FixtureInstance[] = [];
 
@@ -46,6 +55,8 @@ async function upstream(application: MediaApplication = "sonarr") {
     fate: "answered" as Fate,
     /** Every write sent, by method and route. A scan re-decided is a read. */
     writes: [] as string[],
+    /** Carries out the writes that had not arrived yet. */
+    arrive: async () => {},
     /** What a request waits for before it is sent, if anything. */
     waits: undefined as ((route: string, method: string) => Promise<void> | undefined) | undefined,
     /** Answers a request in place of the instance. */
@@ -88,10 +99,18 @@ async function upstream(application: MediaApplication = "sonarr") {
       if (wire.fate === "vanished") {
         throw new Error("connection reset");
       }
-      const answer = await fetch(input, init);
-      if (route === "command") {
-        commands.push(await answer.clone().json());
+      const carryOut = async () => {
+        const answer = await fetch(input, init);
+        if (route === "command") {
+          commands.push(await answer.clone().json());
+        }
+        return answer;
+      };
+      if (wire.fate === "late") {
+        wire.arrive = async () => void (await carryOut());
+        throw new Error("connection reset");
       }
+      const answer = await carryOut();
       if (wire.fate === "landed") {
         throw new Error("connection reset");
       }
@@ -171,37 +190,63 @@ interface Case {
   readonly application?: MediaApplication;
   /** The arguments of a call, read afresh each time. */
   readonly args: (given: Upstream) => Promise<Args>;
-  /** The views the advice names, each of which has to answer. */
-  readonly views: readonly (readonly [tool: Tool, view: string])[];
-  /** Whether the named views show the write; left out where this server settles that itself. */
+  /** Whether the named views show the write. */
   readonly shown?: (given: Upstream) => Promise<boolean>;
+  /** Whether this server settles by itself what a write that arrived did. */
+  readonly settled?: boolean;
   /** The call the advice names where the write did nothing, if it is not the same one. */
   readonly instead?: (given: Upstream) => Promise<Args>;
 }
-
-const commandsAndHistory = [
-  ["arr_activity_query", "commands"],
-  ["arr_activity_query", "history"],
-] as const;
 
 const search = (target: string, args: Case["args"], extra: Partial<Case> = {}): Case => ({
   tool: "arr_search_start",
   variant: target,
   args: async (given) => ({ target, mode: "apply", ...(await args(given)) }),
-  views: commandsAndHistory,
   ...extra,
 });
 
-const wanted = (target: string, view: string): Case =>
-  search(target, async () => ({ application: "sonarr", monitoredOnly: true }), {
-    views: [...commandsAndHistory, ["arr_library_query", view]],
-    shown: commandNamed(target === "missing" ? "MissingEpisodeSearch" : "CutoffUnmetEpisodeSearch"),
-    instead: async (given) => ({
-      target: "sonarr_episode",
-      mode: "apply",
-      episodes: [(first(await library(given, { view })).media as Row).reference],
-    }),
+/** The views a text names, each with the read tool named last before it. */
+function namedViews(advice: string) {
+  let tool = "";
+  return [...advice.matchAll(/(arr_\w+)|\bview (\w+)/gu)].flatMap(([, named, view]) => {
+    tool = named ?? tool;
+    return view === undefined ? [] : [{ tool, view }];
   });
+}
+
+/** The records one item of a wanted search is replaced by, per application. */
+const wantedItems = {
+  sonarr: { name: "Sonarr", target: "sonarr_episode", field: "episodes" },
+  radarr: { name: "Radarr", target: "radarr_movie", field: "movies" },
+  lidarr: { name: "Lidarr", target: "lidarr_album", field: "albums" },
+} as const;
+
+const wanted = (target: "missing" | "cutoff_unmet", application: MediaApplication): Case => {
+  const { name, target: single, field } = wantedItems[application];
+  return search(target, async () => ({ application, monitoredOnly: true }), {
+    application,
+    shown: async (given) =>
+      (await activity(given, { view: "commands" })).some((row) =>
+        String(row.name).startsWith(target === "missing" ? "Missing" : "CutoffUnmet"),
+      ),
+    instead: async (given) => {
+      // The view the advice names for this application, and no other.
+      const advice = unknownOutcomeAdvice("arr_search_start", target) ?? "";
+      const view = new RegExp(`${name} in view (\\w+)`, "u").exec(advice)?.[1];
+      const listed = await library(given, { view });
+      // None of the recorded wanted albums can be read on its own.
+      const row =
+        application === "lidarr"
+          ? {
+              media: first(
+                await library(given, { view: "albums", artist: (await artist(given)).reference }),
+              ),
+            }
+          : first(listed);
+      return { target: single, mode: "apply", [field]: [(row.media as Row).reference] };
+    },
+  });
+};
 
 const resolve = (intent: string, id: string, extra: Args = {}): Case => ({
   tool: "arr_queue_resolve",
@@ -212,13 +257,14 @@ const resolve = (intent: string, id: string, extra: Args = {}): Case => ({
     items: [(await queued(given, id)).reference],
     ...extra,
   }),
-  views: [["arr_activity_query", "queue"]],
+  // A write that did land is settled by this server's own read of the queue.
+  settled: true,
+  shown: async (given) => !(await activity(given, { view: "queue" })).some((row) => row.id === id),
 });
 
 const change = (
   intent: string,
   args: Case["args"],
-  views: Case["views"],
   shown: Case["shown"],
   application?: MediaApplication,
 ): Case => ({
@@ -226,7 +272,6 @@ const change = (
   variant: intent,
   ...(application === undefined ? {} : { application }),
   args: async (given) => ({ intent, mode: "apply", ...(await args(given)) }),
-  views,
   ...(shown === undefined ? {} : { shown }),
 });
 
@@ -277,19 +322,16 @@ const cases: readonly Case[] = [
     }),
     { application: "lidarr", shown: commandNamed("ArtistSearch") },
   ),
-  wanted("missing", "missing_episodes"),
-  wanted("cutoff_unmet", "cutoff_unmet_episodes"),
-  // A write that did land is settled by this server's own read of the queue.
+  ...(["sonarr", "radarr", "lidarr"] as const).flatMap((application) => [
+    wanted("missing", application),
+    wanted("cutoff_unmet", application),
+  ]),
   resolve("ignore_tracking", "502"),
   resolve("remove_from_client_and_delete_data", "502"),
   resolve("blocklist_and_remove", "502", { replacementSearch: "suppress" }),
   resolve("change_category_mark_imported", "502"),
   {
     ...resolve("force_pending_grab", "503"),
-    views: [
-      ["arr_activity_query", "queue"],
-      ["arr_activity_query", "history"],
-    ],
   },
   resolve("remove_pending", "503"),
   resolve("blocklist_pending", "503"),
@@ -301,7 +343,9 @@ const cases: readonly Case[] = [
       mode: "apply",
       records: [first(await activity(given, { view: "blocklist" })).reference],
     }),
-    views: [["arr_activity_query", "blocklist"]],
+    settled: true,
+    shown: async (given) =>
+      !(await activity(given, { view: "blocklist" })).some((row) => row.id === "7001"),
   },
   {
     tool: "arr_import_execute",
@@ -310,7 +354,6 @@ const cases: readonly Case[] = [
       candidates: [(await importable(given)).reference],
       importMode: "copy",
     }),
-    views: commandsAndHistory,
     shown: commandNamed("ManualImport"),
   },
   change(
@@ -326,10 +369,6 @@ const cases: readonly Case[] = [
         searchOnAdd: false,
       };
     },
-    [
-      ["arr_library_query", "lookup"],
-      ["arr_library_query", "series"],
-    ],
     async (given) =>
       (await library(given, { view: "series" })).some((row) => row.title === "Example New Series"),
   ),
@@ -339,7 +378,6 @@ const cases: readonly Case[] = [
       const { reference, monitoring } = await series(given);
       return { items: [reference], monitored: !monitored(monitoring) };
     },
-    [["arr_library_query", "series"]],
     async (given) => !monitored((await series(given)).monitoring),
   ),
   change(
@@ -348,7 +386,6 @@ const cases: readonly Case[] = [
       items: [(await series(given)).reference],
       changes: { seriesType: "anime" },
     }),
-    [["arr_library_query", "series"]],
     async (given) => JSON.stringify(await series(given)).includes('"anime"'),
   ),
   change(
@@ -357,7 +394,6 @@ const cases: readonly Case[] = [
       files: [first(await episodeFiles(given)).reference],
       changes: { releaseGroup: "EXAMPLE" },
     }),
-    [["arr_library_query", "episode_files"]],
     async (given) => first(await episodeFiles(given)).releaseGroup === "EXAMPLE",
   ),
   change(
@@ -367,20 +403,17 @@ const cases: readonly Case[] = [
       deleteFiles: false,
       addImportListExclusion: false,
     }),
-    [["arr_library_query", "series"]],
     async (given) =>
       !(await library(given, { view: "series" })).some((row) => row.title === "Example Series"),
   ),
   change(
     "delete_file",
     async (given) => ({ files: [first(await episodeFiles(given)).reference] }),
-    [["arr_library_query", "episode_files"]],
     async (given) => (await episodeFiles(given)).length < 2,
   ),
   change(
     "rename",
     async (given) => ({ media: (await series(given)).reference }),
-    [["arr_activity_query", "commands"]],
     commandNamed("RenameFiles"),
   ),
   change(
@@ -397,13 +430,14 @@ const cases: readonly Case[] = [
         }),
       }).reference,
     }),
-    [["arr_activity_query", "commands"]],
     commandNamed("MoveSeries"),
   ),
 ];
 
 const keyOf = ({ tool, variant }: { tool: string; variant?: string | undefined }) =>
   variant === undefined ? tool : `${tool} ${variant}`;
+
+const nameOf = (each: Case) => `${keyOf(each)} on ${each.application ?? "sonarr"}`;
 
 /** Every hint the errors of a result publish, narrowest first. */
 const hintsOf = (result: ToolResult<unknown>) =>
@@ -415,7 +449,7 @@ const hintsOf = (result: ToolResult<unknown>) =>
 const repeatsNothing = "Repeating this call sends nothing";
 
 describe("the advice of a write whose answer was lost", () => {
-  it.each(cases.map((each) => [keyOf(each), each] as const))(
+  it.each(cases.map((each) => [nameOf(each), each] as const))(
     "holds for %s that never arrived",
     async (_name, each) => {
       const given = await upstream(each.application);
@@ -444,10 +478,8 @@ describe("the advice of a write whose answer was lost", () => {
         "this exact mutation was already sent by this server and its outcome is not known; its existing receipt is returned and nothing was sent again",
       ]);
 
-      for (const [tool, view] of each.views) {
-        expect(advice).toContain(tool);
+      for (const { tool, view } of namedViews(advice)) {
         if (tool === "arr_activity_query") {
-          expect(advice).toContain(`view ${view}`);
           await activity(given, { view });
         }
       }
@@ -463,7 +495,7 @@ describe("the advice of a write whose answer was lost", () => {
 
   it.each(
     cases.flatMap((each) =>
-      each.shown === undefined ? [] : [[keyOf(each), each, each.shown] as const],
+      each.shown === undefined || each.settled ? [] : [[nameOf(each), each, each.shown] as const],
     ),
   )("names what shows %s that did arrive", async (_name, each, shown) => {
     const given = await upstream(each.application);
@@ -474,6 +506,37 @@ describe("the advice of a write whose answer was lost", () => {
 
     expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
     expect(await shown(given)).toBe(true);
+  });
+
+  it.each(
+    cases.flatMap((each) =>
+      each.shown === undefined ? [] : [[nameOf(each), each, each.shown] as const],
+    ),
+  )("has %s waited for, which can still arrive after a first look", async (_name, each, shown) => {
+    const given = await upstream(each.application);
+    const args = await each.args(given);
+    given.wire.fate = "late";
+
+    const lost = await given.run(each.tool, args);
+
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(await shown(given)).toBe(false);
+    expect(hintsOf(lost)[0]?.remediation).toContain("after a few minutes");
+    await given.wire.arrive();
+    expect(await shown(given)).toBe(true);
+    expect(given.wire.writes).toHaveLength(1);
+  });
+
+  it("names only views the read tools publish", () => {
+    const texts = operationDefinitions.flatMap(
+      ({ tool, variant }) => unknownOutcomeAdvice(tool, variant) ?? [],
+    );
+    const views = texts.flatMap(namedViews);
+    expect(views.length).toBeGreaterThan(0);
+    for (const { tool, view } of views) {
+      const published = JSON.stringify(z.toJSONSchema(schemaOf(tool), { io: "input" }));
+      expect(published, `${tool} ${view}`).toContain(`"${view}"`);
+    }
   });
 
   it("covers every operation that changes something", () => {
@@ -487,13 +550,17 @@ describe("the advice of a write whose answer was lost", () => {
     const mutating = operationDefinitions.filter(
       ({ sideEffect }) => sideEffect !== "read" && sideEffect !== "external",
     );
-    expect(mutating.map(keyOf).sort()).toEqual([...cases.map(keyOf), ...elsewhere].sort());
+    expect(mutating.map(keyOf).sort()).toEqual([...new Set(cases.map(keyOf)), ...elsewhere].sort());
     for (const { tool, variant } of mutating) {
       const advice = unknownOutcomeAdvice(tool, variant);
       expect(advice, keyOf({ tool, variant })).toBeDefined();
       // A lost mark-failed is held back for good, which its advice says instead.
       expect(advice?.includes(repeatsNothing), keyOf({ tool, variant })).toBe(
         variant !== "mark_history_failed",
+      );
+      // A slow request can still arrive, so nothing is sent again at once.
+      expect(advice?.toLowerCase().includes("after a few minutes"), keyOf({ tool, variant })).toBe(
+        tool !== "arr_job_cancel",
       );
       for (const code of ["timeout", "unavailable_application", "conflict"] as ToolErrorCode[]) {
         expect(advice).not.toBe(toolErrorPolicy(code).remediation);
@@ -607,6 +674,8 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     mode: "apply",
     items: await Promise.all(ids.map(async (id) => (await queued(given, id)).reference)),
   });
+  const inFlight =
+    "Wait for the other call to finish, then resolve this item alone: that reports what the other call did, and sends it again only if it was refused.";
   const itemsOf = (result: ToolResult<unknown>) => onlyOutcome(result).items ?? [];
 
   it("reports no outcome while that call is still sending it", async () => {
@@ -631,6 +700,8 @@ describe("a queue item an earlier call sent, named again beside another", () => 
 
     const overlapped = await given.run("arr_queue_resolve", both);
 
+    expect(overlapped.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(onlyOutcome(overlapped).error?.remediation).toBe(`${inFlight} ${repeatsNothing}.`);
     expect(itemsOf(overlapped)).toMatchObject([
       {
         status: "error",
@@ -639,19 +710,91 @@ describe("a queue item an earlier call sent, named again beside another", () => 
         ],
         error: {
           code: "conflict",
-          remediation: expect.stringMatching(
-            /^Wait for the other call to finish, then read arr_activity_query, view queue, again: an item no longer listed was resolved\. Repeating this call sends nothing\.$/u,
-          ),
+          remediation: inFlight,
         },
       },
       { status: "ok" },
     ]);
     release();
     expect((await running).mutation?.receipt?.state).toBe("succeeded");
-    expect((await activity(given, { view: "queue" })).map((row) => row.id)).not.toContain("502");
     const sent = given.wire.writes.length;
     await given.run("arr_queue_resolve", both);
+    const read = await given.run("arr_queue_resolve", alone);
+    expect(read.mutation?.receipt?.state).toBe("succeeded");
     expect(given.wire.writes).toHaveLength(sent);
+  });
+
+  it("settles failed where every item is still being sent, so a repeat reads them again", async () => {
+    const given = await upstream();
+    const applied = await ignoring(given, "502");
+    const refused = await ignoring(given, "501");
+    const both = { ...applied, items: [...applied.items, ...refused.items] };
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refusing = true;
+    given.wire.waits = (_route, method) => (method === "DELETE" ? released : undefined);
+    given.wire.answer = (route, method) =>
+      refusing && method === "DELETE" && route === "queue/501"
+        ? Promise.resolve(jsonResponse({ message: "refused" }, 400))
+        : undefined;
+    const running = [applied, refused].map((args) => given.run("arr_queue_resolve", args));
+    await vi.waitFor(() => expect(given.wire.writes).toHaveLength(2));
+
+    const overlapped = await given.run("arr_queue_resolve", both);
+
+    expect(overlapped.mutation?.receipt?.state).toBe("failed");
+    expect(itemsOf(overlapped)).toMatchObject([
+      { status: "error", error: { remediation: inFlight } },
+      { status: "error", error: { remediation: inFlight } },
+    ]);
+    expect(given.wire.writes).toHaveLength(2);
+    release();
+    expect((await Promise.all(running)).map((run) => run.mutation?.receipt?.state)).toEqual([
+      "succeeded",
+      "failed",
+    ]);
+    refusing = false;
+
+    const repeated = await given.run("arr_queue_resolve", both);
+
+    expect(itemsOf(repeated)).toMatchObject([
+      { status: "ok", warnings: [expect.stringContaining("already applied")] },
+      { status: "ok", warnings: [] },
+    ]);
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501", "DELETE queue/501"]);
+  });
+
+  it("settles failed where one item could not be read and the other was refused", async () => {
+    const given = await upstream();
+    const both = await ignoring(given, "502", "501");
+    let reads = 0;
+    given.wire.answer = (route, method) => {
+      if (method === "DELETE") {
+        return Promise.resolve(jsonResponse({ message: "refused" }, 400));
+      }
+      if (!route.startsWith("queue")) {
+        return undefined;
+      }
+      reads += 1;
+      return reads === 1 ? Promise.reject(new Error("connection reset")) : undefined;
+    };
+
+    const failed = await given.run("arr_queue_resolve", both);
+
+    expect(itemsOf(failed).map((item) => item.error?.code)).toEqual([
+      "unavailable_application",
+      "upstream_rejection",
+    ]);
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(failed.mutation?.requestedEffects).toEqual([]);
+    expect(JSON.stringify(failed)).not.toContain(repeatsNothing);
+    given.wire.answer = undefined;
+    const retried = await given.run("arr_queue_resolve", both);
+    expect(retried.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toHaveLength(3);
   });
 
   it("repeats that its outcome is not known once its answer was lost", async () => {
@@ -676,5 +819,119 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       { status: "ok" },
     ]);
     expect(given.wire.writes).toHaveLength(2);
+  });
+});
+
+describe("a call whose twin applies while it is still being validated", () => {
+  it.each(["direct", "planned"])("is answered from the receipt where it is %s", async (how) => {
+    const given = await upstream();
+    const direct = {
+      intent: "ignore_tracking",
+      mode: "apply",
+      items: [(await queued(given, "502")).reference],
+    };
+    const planned = await given.run("arr_queue_resolve", { ...direct, mode: "plan" });
+    const args = how === "direct" ? direct : { mode: "apply", plan: planned.mutation?.plan };
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    given.wire.waits = (route) => {
+      if (held || !route.startsWith("queue")) {
+        return undefined;
+      }
+      held = true;
+      return released;
+    };
+    const validating = given.run("arr_queue_resolve", args);
+    await vi.waitFor(() => expect(held).toBe(true));
+
+    const applied = await given.run("arr_queue_resolve", args);
+    release();
+    const late = await validating;
+
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    expect(late.status).toBe("ok");
+    expect(late.mutation?.receipt).toEqual(applied.mutation?.receipt);
+    expect(given.wire.writes).toHaveLength(1);
+  });
+
+  it("is answered from the receipt where its own validation is refused", async () => {
+    const given = await upstream();
+    const args = await cases.find(({ tool }) => tool === "arr_import_execute")?.args(given);
+    if (args === undefined) {
+      throw new Error("No import case");
+    }
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    given.wire.waits = (route) => {
+      if (held || route !== "manualimport") {
+        return undefined;
+      }
+      held = true;
+      return released;
+    };
+    // An imported file is no longer in the folder that is scanned.
+    given.wire.answer = (route, method) =>
+      route === "manualimport" && method === "GET" && given.wire.writes.length > 0
+        ? Promise.resolve(jsonResponse([]))
+        : undefined;
+    const validating = given.run("arr_import_execute", args);
+    await vi.waitFor(() => expect(held).toBe(true));
+
+    const applied = await given.run("arr_import_execute", args);
+    release();
+    const late = await validating;
+
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    expect(late.mutation?.receipt).toEqual(applied.mutation?.receipt);
+    expect(given.wire.writes).toEqual(["POST command"]);
+  });
+});
+
+describe("an item that already matched, beside a failed write to its record", () => {
+  it.each([
+    ["was lost", "vanished", undefined, "outcome_unknown"],
+    ["was refused", "answered", 400, "failed"],
+  ] as const)("keeps its own outcome where that write %s", async (_name, fate, status, state) => {
+    const given = await upstream();
+    const seasons = await library(given, {
+      view: "seasons",
+      series: (await series(given)).reference,
+    });
+    const items = [...seasons, ...seasons.slice(1)].map((row) => row.reference);
+    given.wire.fate = fate;
+    given.wire.answer = (_route, method) =>
+      method === "PUT" && status !== undefined
+        ? Promise.resolve(jsonResponse({ message: "refused" }, status))
+        : undefined;
+
+    // The first season is monitored already, and the second is named twice.
+    const result = await given.run("arr_library_change", {
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [
+        ...items,
+        (await library(given, { view: "seasons", series: (await series(given)).reference }))[1]
+          ?.reference,
+      ],
+      monitored: true,
+    });
+
+    expect(onlyOutcome(result).items?.map((item) => item.status)).toEqual([
+      "ok",
+      "error",
+      "error",
+      "error",
+    ]);
+    expect(onlyOutcome(result).items?.[0]?.warnings).toEqual([
+      "this record already matched the requested state; nothing was sent for it",
+    ]);
+    expect(result.mutation?.receipt?.state).toBe(state);
+    expect(given.wire.writes).toHaveLength(1);
   });
 });
