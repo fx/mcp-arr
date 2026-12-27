@@ -12,6 +12,7 @@ import {
   albumRefusalReason,
   albumRestartRemediation,
   type ConfirmedImport,
+  claimReason,
   claimReasons,
   classifyDownload,
   type Download,
@@ -25,6 +26,7 @@ import {
   finishFileChecks,
   groupDownloads,
   hasReplacementReply,
+  heldUntilKnown,
   importDeletionAdvice,
   importingOthers,
   judgeDownload,
@@ -43,6 +45,7 @@ import {
   mediaErrorFor,
   mediaErrorForCode,
   notInLibraryError,
+  unknownArtistIdError,
 } from "./errors.js";
 import { kindProfiles, type QueueScope, type TitleKind } from "./kinds.js";
 import { type FixedDownload, type FixResult, maxListedEntries } from "./schemas.js";
@@ -182,7 +185,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
         remediation: albumRestartRemediation,
       });
     } else {
-      scope.errors.push(failure);
+      scope.errors.push({ ...failure, ...heldUntilKnown(application) });
     }
     return none(fixReasons.importUncertain);
   }
@@ -260,7 +263,10 @@ async function replace(
       },
       target ? [target.unit, target.folder] : [],
     );
-    scope.errors.push(whole && !replied ? { ...failure, ...unansweredReplacement } : failure);
+    scope.errors.push({
+      ...failure,
+      ...(whole && !replied ? unansweredReplacement : heldUntilKnown(application)),
+    });
     return none(fixReasons.replaceUncertain);
   }
   context.claims.release(key);
@@ -299,7 +305,11 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
       const manual = multiEntryReason(download, classifyDownload(download, undefined));
       if (manual !== undefined) return none(manual);
     }
-    return refusedDownload(scope, download, claimReasons[attempt]);
+    return refusedDownload(
+      scope,
+      download,
+      claimReason(claims, kindProfiles[kind].application, attempt),
+    );
   }
 
   // Once a claim was acquired, never fall back to the earlier album
@@ -453,7 +463,10 @@ async function fixDownloads(
     return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
   }
   if (record === undefined || !held) {
-    return { ...named, warnings: [], errors: [notInLibraryError(kind)] };
+    // This read takes the id as it is, unlike one that also finds merged ids.
+    const merged = record === undefined && library.readIncludingMerged !== undefined;
+    const error = merged ? unknownArtistIdError(kind) : notInLibraryError(kind);
+    return { ...named, warnings: [], errors: [error] };
   }
   const adapter = resolved.adapter;
   // Only a title of a kind the queue files its rows under has rows there;

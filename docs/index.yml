@@ -367,3 +367,11 @@ changes:
     spec: media-toolset
     status: complete
     depends_on: ["0045"]
+
+  - id: "0047"
+    name: advice-that-can-help
+    path: changes/0047-advice-that-can-help.md
+    description: Media tools name a step that can change or settle the state they report, or send the caller to the operator and are then not recoverable
+    spec: media-toolset
+    status: complete
+    depends_on: ["0045", "0046"]

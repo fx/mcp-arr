@@ -48,11 +48,18 @@ import {
   type MediaError,
   mediaError,
   mediaErrorFor,
+  stillRunningError,
 } from "./errors.js";
 import { type KindProfile, profileForKind, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
-import { chooseProfile, type RatedProfile, type Resolution, ratedOn } from "./resolution.js";
+import {
+  chooseProfile,
+  type RatedProfile,
+  type Resolution,
+  ratedOn,
+  resolutions,
+} from "./resolution.js";
 import type { AddInput, AddOutcome, AddResult } from "./schemas.js";
 import { canPublishTitleId } from "./titles.js";
 import type { TitleId } from "./units.js";
@@ -83,6 +90,13 @@ const unconfirmedSearchWarning =
 /** A repeated add starts no search once the album is monitored. */
 const albumSearchRecovery =
   "Use media_search_again only if the album is released, track files are confirmed missing, and both the album and its artist are monitored. Otherwise, start an album search directly in the application.";
+
+/** No media tool monitors an artist, and nothing searches for its albums until something does. */
+const unmonitoredArtistRecovery =
+  "Its artist is not monitored, so media_search_again finds nothing to search for. Ask this server's operator to start an album search in the application";
+
+/** Where the album may be monitored by now, or not, and no search was started. */
+const recheckAlbum = `Check the album with media_status. If it is not in the library, add it again. If it is, adding it again starts no search. ${albumSearchRecovery}`;
 
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
@@ -474,10 +488,27 @@ export async function chooseDefaults(
       .map((setting) => [setting, settingChoosers[setting](input(setting))]),
   );
   if (problems.length > 0 || settings.some((setting) => chosen[setting] === undefined)) {
+    // The one thing missing may be a profile that the same add with, or
+    // without, a resolution would find among the profiles just read.
+    const finds = (other: Resolution | undefined): boolean => {
+      const unmet: SettingProblem[] = [];
+      const profile = chooseQualityProfile({
+        ...input("qualityProfile"),
+        resolution: other,
+        problems: unmet,
+      });
+      return profile !== undefined && unmet.length === 0;
+    };
+    const avoidable =
+      qualityAxis !== undefined &&
+      problems.length === 1 &&
+      settings.every((setting) => setting === "qualityProfile" || chosen[setting] !== undefined) &&
+      (resolution === undefined ? resolutions.every(finds) : finds(undefined));
+    const otherForm = !avoidable ? undefined : resolution === undefined ? "with" : "without";
     const errors = problems.map((problem) =>
       problem === "not_known"
         ? mediaError(kind, "unexpected_response")
-        : deploymentError(kind, problem),
+        : deploymentError(kind, problem, otherForm),
     );
     return { ok: false, errors: distinctErrors(errors) };
   }
@@ -580,16 +611,15 @@ async function settleAdd(
   );
 }
 
-/** Keep the read failure and its remedy when verification could not finish. */
+/**
+ * Keep the read failure when verification could not finish, and its remedy
+ * where only the operator can act on it: a retry alone starts no search once
+ * the album is monitored.
+ */
 function skippedSearch(error: MediaError): AddResult {
-  const remedy = error.code === "conflict" ? "" : `${error.remediation} `;
+  const remedy = error.recoverable ? "" : `${error.remediation} `;
   return {
-    errors: [
-      {
-        ...error,
-        remediation: `${remedy}Recheck the album, its artist and the folder. If the album is unmonitored, retry the add. If it is monitored, repeating the add starts no search. ${albumSearchRecovery}`,
-      },
-    ],
+    errors: [{ ...error, remediation: `${remedy}${recheckAlbum}` }],
     warnings: ["Monitoring may have changed, but no search was started."],
   };
 }
@@ -934,12 +964,11 @@ export async function settledTitle(
   if (title.id <= 0 || typeof stored !== "string" || !stored.trim()) {
     return { error: mediaError(kind, "unexpected_response") };
   }
-  if (
-    title.id !== id ||
-    hasPendingAddOptions(title) ||
-    canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)
-  ) {
+  if (title.id !== id || canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)) {
     return { error: mediaError(kind, "conflict") };
+  }
+  if (hasPendingAddOptions(title)) {
+    return { error: stillRunningError(kind) };
   }
   return {
     resource: title,
@@ -1174,7 +1203,11 @@ async function monitorChild(
   }
   if (folder !== destination.path) return skippedSearch(mediaError(kind, "conflict"));
   if (!checked.held) {
-    return failed(failure ?? mediaError(kind, "unexpected_response"));
+    // The write may still take effect, or may never have.
+    return skippedSearch({
+      ...(failure ?? mediaError(kind, "unexpected_response")),
+      recoverable: true,
+    });
   }
   // The search reply cannot confirm where the album is now. Even after
   // confirmed monitoring, its reservation lasts for the whole overlap.
@@ -1184,6 +1217,7 @@ async function monitorChild(
     await startSearchCommand(adapter.client, route.application, search, name);
   } catch (error) {
     const refused = toolErrorProvesNoEffect(mediaErrorFor(kind, error).code);
+    const unmonitoredArtist = title.resource.monitored === false;
     return {
       ...succeeded(request, candidate, "added", undefined, [
         ...warnings,
@@ -1192,9 +1226,12 @@ async function monitorChild(
       errors: [
         {
           ...mediaError(kind, "partial_failure"),
-          remediation: refused
-            ? albumSearchRecovery
-            : `Check whether the search started before trying again. ${albumSearchRecovery}`,
+          recoverable: !unmonitoredArtist,
+          remediation: unmonitoredArtist
+            ? `${unmonitoredArtistRecovery}${refused ? "" : ", unless the one this call asked for did start"}.`
+            : refused
+              ? albumSearchRecovery
+              : `Check whether the search started before trying again. ${albumSearchRecovery}`,
         },
       ],
     };

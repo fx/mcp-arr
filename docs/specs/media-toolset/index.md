@@ -27,6 +27,8 @@ Related behavior:
 - A `media` tool's name, title, description, input properties, and result fields MUST NOT name Sonarr, Radarr, Lidarr, Prowlarr, or any of their concepts that a caller would have to understand to use the tool: application, quality profile, metadata profile, root folder, indexer, download client, tag, command, plan, or opaque reference.
 - Text an upstream application wrote MAY be carried in a result only as explanatory detail, never as a value a caller must interpret to choose its next call.
 - When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying the call and be recoverable. Any other tool MUST say that the outcome is unknown and not to repeat the call, MUST send the caller to the operator to check what it did, MUST say that `media_status` shows the title's current state but may not show everything the call did, and MUST NOT be recoverable.
+- When a source refuses a request, the error MUST send the caller to the operator and MUST NOT be recoverable, because the same call sends the same request again. The one exception is a `media_find` lookup, which other text can change.
+- When a call meets a change that is still running and ends without a restart, the error MUST say to wait for that change to finish and then retry.
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
 #### Scenario: List the media toolset
@@ -119,6 +121,7 @@ A kind of title is the `media` toolset's unit of vocabulary: `movie`, `series`, 
 - An artist's metadata profile MUST be the configured one, else the only metadata profile other than the application's reserved empty one, else `deployment_configuration`. An album's MUST be the configured one, else the reserved empty profile, so the artist an album add creates holds only the albums added to it.
 - A variable that names a profile or folder the instance does not have MUST fail every `media_add` that resolves that kind's defaults with `deployment_configuration`, whether or not the call names a `resolution`, so a stale setting is reported rather than silently bypassed. An add that resolves no default is not failed by a stale variable, because the variable decides nothing it sends: an add of a title already in the library consults no default and succeeds with `already_in_library` as [Add](#add) requires, and an album add whose artist is already in the library consults none either, as below.
 - A `deployment_configuration` failure caused by one of these variables MUST carry a remediation naming the variable the operator has to set or correct, and every `deployment_configuration` failure MUST add nothing.
+- Where the missing quality profile is the only problem, and the same add would find one with any `resolution`, or without the one it names, the remediation MUST also name that form of the add, and the error MUST be recoverable. A kind with no quality axis never has another form.
 - An album add whose artist is already in the library — whether the application holds no record of the album or holds it unmonitored — MUST neither read nor validate the album kind's variables; they matter only to an add that creates the album's artist, so a stale one fails only such an add.
 - These defaults MUST be resolved against the instance when a title is added, not at startup, so an instance that is unreachable when the server starts does not prevent it from starting.
 - `ARR_MCP_MEDIA_ALLOW_REMOVE` MUST accept exactly `true` and `false`.
@@ -141,7 +144,7 @@ Setting any of these variables while the `media` toolset is not selected, or set
 
 - **GIVEN** the series instance has two quality profiles and `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` is absent
 - **WHEN** a caller adds a series without a `resolution`
-- **THEN** nothing is added, and the call fails with `deployment_configuration` naming `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE`; the same add with a `resolution` succeeds with the profile [Resolution](#resolution) chooses
+- **THEN** nothing is added, and the call fails with `deployment_configuration` naming `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` and offering an add with a resolution; the same add with a `resolution` succeeds with the profile [Resolution](#resolution) chooses
 
 ### Resolution
 
@@ -152,7 +155,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Asked for a resolution, the server MUST choose among the profiles of the title's kind whose resolution equals it. Where none does, it MUST choose among those whose resolution is nearest to it, and the lower of two equally near resolutions wins.
 - Among several candidates, the server MUST prefer the configured [deployment default](#deployment-defaults) profile when one is configured and it is one of them, then the profile allowing the fewest qualities, then the profile whose name sorts first.
 - A call that names a `resolution` for a kind with no quality axis MUST be refused with `invalid_input` before any upstream request, and that kind's profile MUST be chosen by [Deployment Defaults](#deployment-defaults) alone.
-- Where no profile of the kind has a resolution, a request for one MUST fail with `deployment_configuration`, with a remediation saying the operator has to give a quality profile a cutoff with a known resolution.
+- Where no profile of the kind has a resolution, a request for one MUST fail with `deployment_configuration`, with a remediation saying the operator has to give a quality profile a cutoff with a known resolution, and with the add without a `resolution` where [Deployment Defaults](#deployment-defaults) says so.
 
 #### Scenario: Ask for 4K
 
@@ -175,6 +178,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Each returned title MUST carry exactly its kind, id, title, year when known, and `in_library`. An album's title MUST name its artist and the album, so two albums of one name can be told apart.
 - `media_find` MUST return at most 5 titles per kind, in the order the metadata source ranked them.
 - A kind that could not be searched MUST be named in the result as unavailable, with its normalized error, beside the titles of the kinds that could, rather than failing the call.
+- When a lookup is refused, the remediation MUST say to search with different text. When the metadata service fails, it MUST say to retry later, and MUST offer a search by MusicBrainz id only where the failed lookup was by name.
 - `media_find` MUST NOT change any upstream state.
 
 #### Scenario: Find a title that exists as both a film and a show
@@ -213,6 +217,8 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Within one process, adds and removals of an artist or of its albums MUST run one at a time per artist, from before the call checks whether the artist is in the library until its write returns, so two overlapping adds of albums of one new artist cannot both find the artist absent; the later call MUST decide from what the earlier one left.
 - Before an album add whose artist is in the library sends anything, and before removing an album, `media_add` and `media_remove` MUST confirm that the application has finished applying the monitoring choices it records when an artist is added; until it has, the call MUST fail with `conflict`, which is recoverable, and send nothing, because those choices set the monitoring of every album the artist has and would undo the call after it reported success.
 - An add of an album the application holds unmonitored MUST monitor it and search for it, change nothing else, and report `added`; where the album's artist is not monitored, the result MUST warn that the album will not be searched for again until it is.
+- When such an add monitored the album, or may have, but could not confirm it and so did not search, the remediation MUST say to check `media_status`, to add the album again only if it is not in the library, and otherwise when `media_search_again` helps. It MUST NOT give the retry hint its error code shares, but MUST keep one that only the operator can act on.
+- When such a search fails and the album's artist is not monitored, the error MUST NOT be recoverable, and its remediation MUST ask the operator to start the search.
 - An id the metadata source does not know MUST fail with `not_found`.
 - The result MUST carry the title, exactly one outcome, `added` or `already_in_library`, and the resolution of the profile the title now has when that profile has one.
 - An add of a title already in the library MUST NOT change its profile, whatever `resolution` asked for; the result reports the existing profile's resolution, so the caller can see it differs.
@@ -306,6 +312,10 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - `media_fix` MUST re-read each download immediately before acting on it, and MUST decide its remedy from that reading rather than from any earlier status result.
 - The result MUST carry, for each download the call considered, its title and `episodes` label exactly as [Status](#status) reports them, and either the action taken, `replaced` or `import_started`, or `none` with a one-sentence reason, and MUST carry how many stuck downloads it left for a later call; a title with nothing stuck MUST produce an empty list.
 - While one call in this process is acting on a download, or has started an import for it that has not been seen to finish, no other `media_fix` call MUST act on that download; a call that meets such a download MUST report it `none` with a reason saying it is already being fixed.
+- When the answer to an import or a replacement is lost and this server can still find out its outcome, the error MUST be recoverable, and its remediation MUST say that the download is left alone until then, to check `media_status` later, and to fix the title again only if a remedy is reported. It MUST name the 30-minute limit of a movie's or an episode's download.
+- When no more fixes can start, the reason MUST say to try again later if a slot can free itself, and MUST name the operator if every slot is held by a change only a restart ends.
+- A download whose file paths are ambiguous MUST be reported `none` with a reason saying that a person has to import its files.
+- An artist id the library does not hold MUST fail with `conflict` and a remediation to find the title again, to use the id that returns if it is in the library, and to add it with `media_add` if it is not, because the artist may have been merged into another. Any other title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
 - Calling `media_fix` again, sequentially or concurrently, MUST NOT repeat an action on a download already replaced or whose import was started and has not been seen to finish.
 
 #### Scenario: Replace a failed download
@@ -370,6 +380,8 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Removing a title that is not in the library, including one another call removed in the meantime, MUST succeed with the outcome `not_in_library` and change nothing.
 - The result MUST carry the title, exactly one outcome, `removed` or `not_in_library`, and whether files were deleted, except that a `removed` result of a call with `delete_files: true`, for a kind whose declaration says its application deletes a title's files only after answering the request that removes it, as Lidarr does for an artist, MUST NOT report files deleted, and MUST instead warn that their deletion was requested and is carried out by the application, unconfirmed. A call without `delete_files: true` reports no files deleted and no such warning, and a `not_in_library` result requests no deletion and claims none.
 - When the answer to such an artist file deletion is lost and the title's absence cannot be confirmed, the error MUST NOT be recoverable, and its remediation MUST send the caller to the operator to verify completion.
+- When files were deleted but the removal stopped at an error that is not recoverable, the `partial_failure` MUST NOT be recoverable either. Then, and when it stopped at a change still running, its remediation MUST give that error's next step first and then say to remove the title again to finish.
+- An artist id that was merged into another MUST fail with `conflict` and a remediation to find the title again and use the id that returns.
 
 #### Scenario: Remove and keep the files
 
@@ -494,3 +506,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-25 | `media_fix` leaves a download alone where the queue does not say what is wrong with it or which download it is, imports nothing beside a download that may be importing into the same place, and no longer takes a queue row or a command it cannot identify as proof that a lost action is over | [Tasks](../../tasks.md) |
 | 2026-12-26 | `media_add` reports a conflict its source answers an add with as `conflict`, and says what the call may have added | [Tasks](../../tasks.md) |
 | 2026-12-27 | After a search, an artist file deletion, or an unexpected failure whose outcome is unknown, the error says what is safe to do next, and is recoverable only where the call can safely be repeated | [0046-advice-after-an-unknown-outcome](../../changes/0046-advice-after-an-unknown-outcome.md) |
+| 2026-12-27 | Errors and reasons of `media` tools name a step that can help in the state they report, or the operator: refused requests, running changes, lost answers to a fix, unsearched albums, missing profiles, merged artists, and unfinished removals | [0047-advice-that-can-help](../../changes/0047-advice-that-can-help.md) |

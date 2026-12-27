@@ -977,17 +977,34 @@ describe("media_fix with an import whose answer was lost", () => {
   });
 
   it("releases the claim at the hold bound when nothing settles it", async () => {
-    loseImportAnswer(true);
-    await fix();
+    let lost = false;
+    instances.intercept((request) => {
+      if (lost || request.method !== "POST" || request.route !== "command") return undefined;
+      lost = true;
+      instances.state("sonarr").commands.set(7999, { id: 7999, name: "ManualImport" });
+      throw new TypeError("fetch failed");
+    });
+    const { content } = await fix();
+    expect(content.errors).toMatchObject([
+      {
+        code: "unavailable_application",
+        recoverable: true,
+        remediation:
+          "This server leaves the download alone until it knows the outcome, for at most 30 minutes. Check media_status later, and fix the title again only if it then reports the download stuck with a remedy other than none.",
+      },
+    ]);
 
     clock.advance(uncertainHoldMs - 1);
     await status();
     expect(claims.size).toBe(1);
 
     clock.advance(1);
-    await status();
+    expect((await status()).content.downloads).toMatchObject([
+      { state: "stuck", remedy: "import" },
+    ]);
     expect(claims.size).toBe(0);
     expect(uncertainHoldMs).toBe(30 * 60 * 1000);
+    expect((await fix()).content.downloads?.[0]?.action).toBe("import_started");
   });
 
   it("releases the claim when the instance refused the import outright", async () => {
@@ -1154,11 +1171,22 @@ describe("media_fix with a replacement whose answer was lost", () => {
   });
 
   it("holds the claim and sends no second replacement, sequential or concurrent", async () => {
-    loseReplacementAnswer(() => {
+    let lost = false;
+    instances.intercept((request) => {
+      if (lost || request.method !== "DELETE") return undefined;
+      lost = true;
       throw new TypeError("fetch failed");
     });
 
     const first = await fix();
+    expect(first.content.errors).toMatchObject([
+      {
+        code: "unavailable_application",
+        recoverable: true,
+        remediation:
+          "This server leaves the download alone until it knows the outcome, for at most 30 minutes. Check media_status later, and fix the title again only if it then reports the download stuck with a remedy other than none.",
+      },
+    ]);
     expect(first.content.downloads?.[0]).toMatchObject({
       action: "none",
       reason: fixReasons.replaceUncertain,
@@ -1176,6 +1204,12 @@ describe("media_fix with a replacement whose answer was lost", () => {
       expect(call.content.downloads?.[0]?.reason).toBe(fixReasons.alreadyFixing);
     }
     expect(deletes()).toBe(1);
+
+    clock.advance(uncertainHoldMs);
+    expect((await status()).content.downloads).toMatchObject([
+      { state: "stuck", remedy: "replace" },
+    ]);
+    expect((await fix()).content.downloads?.[0]?.action).toBe("replaced");
   });
 
   it("holds the claim across contexts that share the process's claims, as HTTP requests do", async () => {

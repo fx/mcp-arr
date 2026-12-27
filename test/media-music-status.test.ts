@@ -327,8 +327,8 @@ describe("media_status for an album", () => {
     const fixed = await fixTitle(context(), request);
     expect(fixed.downloads?.map((download) => download.reason)).toEqual([
       fixReasons.alreadyFixing,
-      fixReasons.tooManyFixes,
-      fixReasons.tooManyFixes,
+      downloadReasons.fixesUnanswered,
+      downloadReasons.fixesUnanswered,
     ]);
     expect(remedies(reported)).toEqual(
       fixed.downloads?.map(({ reason }) => ({ state: "stuck", remedy: "none", reason })),
