@@ -756,6 +756,56 @@ describe("a mark-failed whose answer was lost", () => {
     },
   );
 
+  it.each([
+    ["sonarr", [1], []],
+    ["radarr", [1], []],
+    ["lidarr", [1], []],
+    // Lidarr takes one grab per call.
+    ["sonarr", [1, 2], ["Example Release 2"]],
+    ["radarr", [1, 2], ["Example Release 2"]],
+  ] as const)(
+    "reports on %s only the effects of what was sent of %j, where a hold came after validation",
+    async (application, ids, sent) => {
+      let armed = false;
+      const { context, markFailed, reference, requests } = await holding(
+        application,
+        [1, 2].map((id) => ({
+          ...event(application, id, "grabbed"),
+          downloadId: `example-download-${String(id)}`,
+          sourceTitle: `Example Release ${String(id)}`,
+        })),
+        {
+          loses: false,
+          read: (route) => {
+            if (!armed || route !== "config/downloadclient") {
+              return undefined;
+            }
+            context.state.historyFailures.settle({ application, historyRecordId: 1 }, true);
+            return {};
+          },
+        },
+      );
+      const records = await Promise.all(ids.map(reference));
+      armed = true;
+
+      const result = await markFailed(records);
+
+      expect(onlyOutcome(result).items?.[0]).toMatchObject(heldBack);
+      expect(requests.sent).toBe(sent.length);
+      const effects = result.mutation?.requestedEffects.map(({ summary }) => summary) ?? [];
+      expect(effects.filter((summary) => /^mark the grab/u.test(summary))).toEqual(
+        sent.map((title) => `mark the grab of “${title}” failed`),
+      );
+      expect(effects.length > 0).toBe(sent.length > 0);
+      expect(onlyOutcome(result).warnings).toEqual(
+        sent.map(
+          () =>
+            "this instance did not report whether it redownloads failed grabs, so a replacement search may follow",
+        ),
+      );
+    },
+  );
+
   // Lidarr takes one grab per call.
   it.each(["sonarr", "radarr"] as const)(
     "says that nothing was sent where the rest failed validation on %s",

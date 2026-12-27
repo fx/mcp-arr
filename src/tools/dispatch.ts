@@ -723,7 +723,11 @@ async function validateAndApply(
       error: failure,
     }),
     {
-      requestedEffects: outcome.effects ?? plan?.requestedEffects ?? [],
+      // What a call that did nothing was planned to do says nothing of it.
+      requestedEffects:
+        outcome.effects ??
+        (outcome.unattempted === undefined ? plan?.requestedEffects : undefined) ??
+        [],
       predictedEffects: [],
       ...(outcome.job === undefined ? {} : { job: outcome.job }),
       receipt: { reference: attempt.record.reference, state: settled?.state ?? "succeeded" },

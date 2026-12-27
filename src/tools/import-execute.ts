@@ -265,7 +265,7 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
   // a bulk grab collapses repeats for the same reason.
   const selected = [...new Set(input.candidates)];
   if (selected.length !== input.candidates.length) {
-    warnings.push("a candidate was named more than once and is imported once");
+    warnings.push("a candidate was named more than once and counts once");
   }
   for (const token of selected) {
     const resolved = resolveCandidateReference(invocation.state.references, token, application);

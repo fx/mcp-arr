@@ -51,6 +51,40 @@ describe("an import whose scan failed before its command", () => {
   });
 });
 
+describe("a planned import whose scan failed before its command", () => {
+  it("reports no effect and no import it did not send", async () => {
+    const given = await upstream();
+    const { candidates, importMode } = await importing(given);
+    const planned = await given.run("arr_import_execute", {
+      mode: "plan",
+      candidates: [...candidates, ...candidates],
+      importMode,
+    });
+    expect(planned.mutation?.requestedEffects).not.toEqual([]);
+    let scans = 0;
+    given.wire.answer = (route, method) => {
+      if (route !== "manualimport" || method !== "GET") {
+        return undefined;
+      }
+      scans += 1;
+      return scans === 2 ? Promise.reject(new Error("connection reset")) : undefined;
+    };
+
+    const failed = await given.run("arr_import_execute", {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+
+    expect(onlyOutcome(failed).error?.code).toBe("unavailable_application");
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(failed.mutation?.requestedEffects).toEqual([]);
+    expect(onlyOutcome(failed).warnings).toEqual([
+      "a candidate was named more than once and counts once",
+    ]);
+    expect(given.wire.writes).toEqual([]);
+  });
+});
+
 describe("a call that overlaps the same call still in progress", () => {
   async function overlapping(fate: Fate) {
     const given = await upstream();
@@ -341,7 +375,8 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(result.mutation?.requestedEffects).toEqual([]);
       expect(codesOf(result)).toEqual(["conflict", "upstream_rejection"]);
       expect(onlyOutcome(result).error).toMatchObject({ code: "conflict", remediation: inFlight });
-      expect(onlyOutcome(result).warnings).not.toEqual([]);
+      // Nothing it would have done is said to follow.
+      expect(onlyOutcome(result).warnings).toEqual([]);
       expect(repeated.mutation?.receipt?.state).toBe("succeeded");
       expect(itemsOf(repeated)).toMatchObject([
         { status: "ok", warnings: [expect.stringContaining("already applied")] },
@@ -356,9 +391,9 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(result.mutation?.receipt?.state).toBe("failed");
       expect(codesOf(result)).toEqual(["conflict", "invalid_input"]);
       expect(onlyOutcome(result).error?.remediation).toBe(inFlight);
-      expect(onlyOutcome(result).warnings).toContain(
+      expect(onlyOutcome(result).warnings).toEqual([
         "1 selected queue item(s) cannot be resolved; see the per-item outcomes",
-      );
+      ]);
       expect(codesOf(repeated)).toEqual([undefined, "invalid_input"]);
       expect(writes).toEqual(["DELETE queue/502"]);
     });

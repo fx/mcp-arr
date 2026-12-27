@@ -112,7 +112,10 @@ interface QueueResolveContext {
   readonly application: MediaApplication;
   readonly items: readonly ItemValidation[];
   readonly effects: readonly Effect[];
+  /** What to know of the effects, which holds only where some item is resolved. */
   readonly warnings: readonly string[];
+  /** That a reference was named more than once, if one was. */
+  readonly repeated: readonly string[];
   readonly replacementSearch?: ReplacementSearch | undefined;
   /**
    * By item reference, what its request can be confirmed against. Filled as
@@ -741,9 +744,9 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
       ...(compiled.length === 0
         ? []
         : [`${String(compiled.length)} queue item(s) will be resolved, each independently`]),
-      ...repeated,
       ...(compiled[0]?.transition.warnings ?? []),
     ],
+    repeated,
     ...("replacementSearch" in intent ? { replacementSearch: intent.replacementSearch } : {}),
     baselines: new Map(),
   };
@@ -1278,7 +1281,11 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
         // would send nothing, and predicting the effects anyway would overstate
         // what the plan is going to do.
         predictedEffects: compiled === 0 ? [] : context.effects,
-        warnings: [...unresolvableWarnings(context.items.length - compiled), ...context.warnings],
+        warnings: [
+          ...unresolvableWarnings(context.items.length - compiled),
+          ...context.repeated,
+          ...context.warnings,
+        ],
       },
       items: context.items.map((item) =>
         item.status === "error"
@@ -1318,7 +1325,12 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
     status: "ok",
     items: applied.outcomes,
     effects: unattempted === undefined ? context.effects : [],
-    warnings: [...unresolvableWarnings(failed), ...context.warnings],
+    // The rest says what follows, and nothing does where nothing was resolved.
+    warnings: [
+      ...unresolvableWarnings(failed),
+      ...context.repeated,
+      ...(unattempted === undefined ? context.warnings : []),
+    ],
     ...(outcomeUnknown === undefined ? {} : { outcomeUnknown }),
     ...(unattempted === undefined ? {} : { unattempted }),
   };

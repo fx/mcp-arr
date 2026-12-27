@@ -106,6 +106,8 @@ interface HistoryContext {
   readonly items: readonly ItemValidation<ValidatedHistoryItem>[];
   /** The instance's failed-download handling, which decides the follow-on. */
   readonly policy: FailureHandlingPolicy;
+  /** What could not be read of the policy. */
+  readonly policyWarnings: readonly string[];
   readonly effects: MutationEffects;
 }
 
@@ -448,16 +450,14 @@ async function readHistoryPreconditions(
     application,
     items,
     policy,
-    effects:
-      usable.length === 0
-        ? { requested: [], predicted: [], warnings: [] }
-        : withDownloadEffects(historyFailureEffects(usable, policy), items, policy),
+    policyWarnings: warnings,
+    effects: historyEffects(items, policy, warnings),
   };
 
   return {
     status: "ok",
     validated: context,
-    warnings: [...selection.warnings, ...warnings, ...context.effects.warnings],
+    warnings: selection.warnings,
     observations: [
       ...itemObservations(items, historyRecordState),
       ...items.flatMap((item) =>
@@ -558,6 +558,20 @@ function grabOf(record: HistoryRecord): DownloadGrab {
   };
 }
 
+/** What marking the usable ones of these grabs failed does, and what could not be established. */
+function historyEffects(
+  items: readonly ItemValidation<ValidatedHistoryItem>[],
+  policy: FailureHandlingPolicy,
+  policyWarnings: readonly string[],
+): MutationEffects {
+  const usable = items.flatMap((item) => (item.status === "ok" ? [item.record] : []));
+  if (usable.length === 0) {
+    return { requested: [], predicted: [], warnings: [] };
+  }
+  const effects = withDownloadEffects(historyFailureEffects(usable, policy), items, policy);
+  return { ...effects, warnings: [...policyWarnings, ...effects.warnings] };
+}
+
 /**
  * What failing each record's whole download acts on, added to its own effects:
  * the album and artist of its one grab, and, where a replacement search may
@@ -651,7 +665,7 @@ async function readBlocklistPreconditions(
   return {
     status: "ok",
     validated: context,
-    warnings: [...selection.warnings, ...context.effects.warnings],
+    warnings: selection.warnings,
     observations: itemObservations(items, blocklistRecordState),
   };
 }
@@ -749,6 +763,8 @@ function itemOutcome(
 
 interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
+  /** The records held back right before their request. */
+  readonly withheld: ReadonlySet<string>;
   /** The failure, if any, that leaves this mutation's outcome unknown. */
   readonly unresolved?: ToolError | undefined;
   /**
@@ -887,6 +903,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
   // as one that never happened.
   let unproven = 0;
   const holds: ToolError[] = [];
+  const withheld = new Set<string>();
 
   for (const item of items) {
     if (item.status === "error") {
@@ -904,6 +921,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
     if (held !== undefined) {
       outcomes.push(itemOutcome(item.reference, held));
       holds.push(held);
+      withheld.add(item.reference);
       continue;
     }
     dispatched += 1;
@@ -958,6 +976,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
         };
   return {
     outcomes,
+    withheld,
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
@@ -1005,6 +1024,7 @@ function planFor(context: ActivityChangeContext): {
     // what the plan is going to do.
     predictedEffects: usable === 0 ? [] : context.effects.predicted,
     warnings: [
+      ...context.effects.warnings,
       ...(usable === 0 ? ["no selected record can be changed; see the per-item outcomes"] : []),
       ...(failing === 0 || usable === 0
         ? []
@@ -1051,12 +1071,21 @@ export const activityChangeHandler: OperationHandler = async (invocation) => {
   // a single write that timed out, and recording that would turn "we may have
   // written and do not know" into "we definitely did not".
   const unattempted = applied.noEffect;
+  // A record another request came to hold after validation was not sent.
+  const effects =
+    context.intent === "mark_history_failed" && applied.withheld.size > 0
+      ? historyEffects(
+          context.items.filter((item) => !applied.withheld.has(item.reference)),
+          context.policy,
+          context.policyWarnings,
+        )
+      : context.effects;
 
   return {
     status: "ok",
     items: applied.outcomes,
-    effects: context.effects.requested,
-    warnings: context.effects.warnings,
+    effects: effects.requested,
+    warnings: effects.warnings,
     ...(applied.unresolved === undefined ? {} : { outcomeUnknown: applied.unresolved }),
     ...(unattempted === undefined ? {} : { unattempted }),
   };
