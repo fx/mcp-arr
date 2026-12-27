@@ -1488,15 +1488,27 @@ describe("a failing metadata service", () => {
       times: 1,
     });
   const find = (text: string) => findTitles(context, { kind: "album", text });
+  const termsSince = (from: number) =>
+    lidarr.requests
+      .slice(from)
+      .filter(({ route }) => route === "album/lookup")
+      .map(({ query }) => query.term);
+  /** Makes a call during an outage: its errors, once its only lookup is shown to be of `term`. */
+  const failedLookup = async (term: string, call: () => Promise<Pick<AddResult, "errors">>) => {
+    const before = lidarr.requests.length;
+    const { errors } = await call();
+    expect(termsSince(before)).toEqual([term]);
+    return errors;
+  };
   /** Repeats a search: the lookup terms it sent, and what it found. */
   const findAgain = async (text: string) => {
     const before = lidarr.requests.length;
     const { errors, titles } = await find(text);
-    const terms = lidarr.requests
-      .slice(before)
-      .filter(({ route }) => route === "album/lookup")
-      .map(({ query }) => query.term);
-    return { terms, errors, titles: titles.map(({ id, in_library }) => [id, in_library]) };
+    return {
+      terms: termsSince(before),
+      errors,
+      titles: titles.map(({ id, in_library }) => [id, in_library]),
+    };
   };
 
   it.each(["Example Album", `Example: ${heldAlbum}`])(
@@ -1506,7 +1518,7 @@ describe("a failing metadata service", () => {
       lidarr.onRequest(({ route, query }) => {
         if (route === "album/lookup" && query.term !== `lidarr:${heldAlbum}`) outage();
       });
-      expect((await find(name)).errors).toEqual([
+      expect(await failedLookup(name, () => find(name))).toEqual([
         {
           ...later,
           remediation:
@@ -1531,7 +1543,7 @@ describe("a failing metadata service", () => {
     lidarr.onRequest(({ route }) => {
       if (route === "album/lookup") outage();
     });
-    expect((await find(heldAlbum)).errors).toEqual([later]);
+    expect(await failedLookup(`lidarr:${heldAlbum}`, () => find(heldAlbum))).toEqual([later]);
     const before = lidarr.requests.length;
     expect(await readStatus(context, { kind: "album", id: heldAlbum })).toMatchObject({
       id: heldAlbum,
@@ -1548,7 +1560,7 @@ describe("a failing metadata service", () => {
     const term = `lidarr:${newAlbum}`;
     for (const text of [newAlbum, term]) {
       outage();
-      expect((await find(text)).errors, text).toEqual([later]);
+      expect(await failedLookup(term, () => find(text)), text).toEqual([later]);
       expect(await findAgain(text), text).toEqual({
         terms: [term],
         errors: [],
@@ -1558,12 +1570,12 @@ describe("a failing metadata service", () => {
     // The double takes the upper-case prefix for a name, so it lists other albums too.
     const upperCase = `LIDARR:${newAlbum}`;
     outage();
-    expect((await find(upperCase)).errors).toEqual([later]);
+    expect(await failedLookup(upperCase, () => find(upperCase))).toEqual([later]);
     const found = await findAgain(upperCase);
     expect(found).toMatchObject({ terms: [upperCase], errors: [] });
     expect(found.titles).toContainEqual([newAlbum, false]);
     outage();
-    expect((await add("album", newAlbum)).errors).toEqual([later]);
+    expect(await failedLookup(term, () => add("album", newAlbum))).toEqual([later]);
     expect(await add("album", newAlbum)).toMatchObject({
       outcome: "added",
       id: newAlbum,
