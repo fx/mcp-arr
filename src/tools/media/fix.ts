@@ -10,6 +10,7 @@ import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
   albumRefusalReason,
+  albumRestartRemediation,
   type ConfirmedImport,
   claimReason,
   claimReasons,
@@ -108,6 +109,8 @@ function leaveUnresolved(scope: FixScope, error: MediaError): void {
 /**
  * The call's errors, none of which asks for another call once the outcome of
  * one of its writes is unknown. One advice covers them, a restart's if needed.
+ * A restart ends every hold, so where that advice speaks of every unanswered
+ * import, an error over the hold of a single one carries it too.
  */
 function settledAdvice({ errors, unresolved }: FixScope): readonly MediaError[] {
   const restart = unresolved.find(({ remediation }) => remediation !== unknownFix.remediation);
@@ -115,7 +118,9 @@ function settledAdvice({ errors, unresolved }: FixScope): readonly MediaError[] 
   if (advice === undefined) return errors;
   const { recoverable, remediation } = advice;
   return errors.map((error) =>
-    error.recoverable || unresolved.includes(error)
+    error.recoverable ||
+    unresolved.includes(error) ||
+    (remediation === unansweredImports && error.remediation === albumRestartRemediation)
       ? { ...error, recoverable, remediation }
       : error,
   );

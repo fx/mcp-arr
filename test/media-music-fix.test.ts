@@ -1187,11 +1187,14 @@ describe("media_fix importing an album", () => {
     },
   );
 
-  it("gives one advice for the unanswered imports of two albums", async () => {
+  it("gives one advice for the unanswered imports of two albums and what they block", async () => {
     const releases = (instance.albums().find((row) => row.id === 65)?.releases ?? []) as Row[];
     const release = Number(releases.find((row) => row.monitored)?.id);
     const download = "example-download-2";
-    staged.queue.push(queueRow(502, { album: 65, download, state: "importBlocked" }));
+    staged.queue.push(
+      queueRow(502, { album: 65, download, state: "importBlocked" }),
+      queueRow(503, { download: "example-download-3" }),
+    );
     const second = [3, 4, 5].map((track) => ({
       ...scanRow(track, { album: 65, release }),
       path: `/media/example/${download}/example-${String(track)}.flac`,
@@ -1214,14 +1217,25 @@ describe("media_fix importing an album", () => {
     expect(outcomes(result)).toEqual([
       { action: "none", reason: fixReasons.importUncertain },
       { action: "none", reason: fixReasons.importUncertain },
+      { action: "none", reason: downloadReasons.sourceInUse },
     ]);
     const message = "the source of artists answered in a way this server cannot use";
-    expect(result.errors).toEqual([{ ...unusableAnswer, message, remediation: unansweredImports }]);
+    const advice = { recoverable: false, remediation: unansweredImports };
+    expect(result.errors).toEqual([
+      { ...unusableAnswer, message, ...advice },
+      {
+        code: "conflict",
+        message:
+          "An unanswered album import holds its files and blocks replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files.",
+        ...advice,
+      },
+    ]);
     const files = (body: unknown) => (body as { files: Row[] }).files;
     expect(sent("POST", "command").map(({ body }) => files(body)[0]?.albumId)).toEqual([
       albumId,
       65,
     ]);
+    expect(sent("DELETE", "queue/503")).toEqual([]);
     expect(claims.pending()).toHaveLength(2);
   });
 
