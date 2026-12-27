@@ -74,6 +74,67 @@ describe("a read answered as unavailable", () => {
     expect((await read()).content).toMatchObject({ in_library: true, errors: [] });
   });
 
+  it.each(statuses)(
+    "can be repeated by an arr title lookup once it clears (%d)",
+    async (status) => {
+      const given = await upstream();
+      const args = { view: "lookup", term: "Example Lighthouse", applications: ["sonarr"] };
+      let served = 0;
+      given.wire.answer = (route) => {
+        if (route !== "series/lookup") return undefined;
+        served += 1;
+        return Promise.resolve(jsonResponse({ message: "example" }, status));
+      };
+
+      const failed = onlyOutcome(await given.run("arr_library_query", args));
+
+      expect(served).toBe(1);
+      expect(failed.error).toEqual({
+        code: "unavailable_application",
+        message: `sonarr: the request to series/lookup was answered as unavailable (status ${status})`,
+        application: "sonarr",
+        recoverable: true,
+        remediation:
+          "Wait before retrying. If it keeps failing, the application's operator has to check it.",
+      });
+
+      given.wire.answer = undefined;
+      expect(await library(given, args)).not.toEqual([]);
+    },
+  );
+
+  it.each(statuses)("can be repeated by media_find once it clears (%d)", async (status) => {
+    const instances = await createMediaInstances();
+    let served = 0;
+    let down = true;
+    const fetch: typeof instances.fetch = async (input, init) => {
+      if (!down || !new URL(input).pathname.endsWith("/series/lookup")) {
+        return instances.fetch(input, init);
+      }
+      served += 1;
+      return jsonResponse({ message: "example" }, status);
+    };
+    const find = () =>
+      callMediaTool<MediaAnswer & { readonly titles: readonly unknown[] }>(
+        "media_find",
+        createMediaContext({ fetch }),
+        { kind: "series", text: "Example Lighthouse" },
+      );
+
+    const failed = await find();
+
+    expect(served).toBe(1);
+    expect(failed.result.isError).toBe(true);
+    expect(failed.content).toMatchObject({ titles: [], errors: [unavailable("TV series")] });
+    expect(failed.content.errors).toHaveLength(1);
+
+    down = false;
+    const found = await find();
+    expect(found.result.isError).toBe(false);
+    expect(found.content.errors).toEqual([]);
+    expect(found.content.titles).not.toEqual([]);
+  });
+
   it.each([500, 501])("is told from an answer of %d", async (status) => {
     const given = await upstream();
     given.wire.answer = (route) =>
