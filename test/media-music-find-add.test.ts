@@ -580,6 +580,24 @@ describe("adding an album", () => {
     },
   );
 
+  it("advises no other search after one that was queued and only its answer was lost", async () => {
+    missingAlbum();
+    lidarr.onRequest(({ route }) => {
+      if (route === "command") lidarr.loseWriteAnswers(true);
+    });
+
+    const result = await add("album", heldAlbum);
+
+    expect(result.outcome).toBe("added");
+    expect(result.errors).toEqual([{ ...partialAdd, ...unconfirmedSearch }]);
+    expect(result.warnings).toEqual([
+      "it is now monitored, but the search for it could not be confirmed",
+    ]);
+    expect(lidarr.writes.filter(({ route }) => route === "command")).toMatchObject([
+      { method: "POST", body: { name: "AlbumSearch", albumIds: [heldAlbumId] } },
+    ]);
+  });
+
   it.each([false, true])(
     "sends a limited search to the operator where its reads disagree on the artist (last read monitored: %s)",
     async (last) => {
