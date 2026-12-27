@@ -334,7 +334,8 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - It MUST NOT search for media the library already has or choose or download a specific release itself.
 - When nothing in scope is missing, it MUST start no search.
 - A title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
-- The result MUST carry only the title, the scope, and how many units were searched for; the search's outcome is observed through [Status](#status).
+- When the search was sent and its failure does not prove that it did not start, the error MUST NOT be recoverable, and its remediation MUST say that the search may have started, not to search again, and to ask the operator to check what became of it. It MAY name `media_status` for what the title is downloading, which does not show whether a search started or is running.
+- The result MUST carry only the title, the scope, and how many units were searched for. [Status](#status) shows what the title is downloading.
 
 #### Scenario: Search one season again
 
@@ -493,3 +494,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-25 | `media_fix` leaves a download alone where the queue does not say what is wrong with it or which download it is, imports nothing beside a download that may be importing into the same place, and no longer takes a queue row or a command it cannot identify as proof that a lost action is over | [Tasks](../../tasks.md) |
 | 2026-12-26 | `media_add` reports a conflict its source answers an add with as `conflict`, and says what the call may have added | [Tasks](../../tasks.md) |
 | 2026-12-27 | After an unexpected failure of a call that can change something, or an artist file deletion whose answer was lost, the error sends the caller to the operator and is not recoverable | [Tasks](../../tasks.md) |
+| 2026-12-27 | After a search whose answer was lost, `media_search_again` says not to search again and sends the caller to the operator, and is not recoverable | [Tasks](../../tasks.md) |
