@@ -201,9 +201,9 @@ This parity is about the argument schema only. Cross-property correlations discl
 
 #### Scenario: Repeating the call would only replay its receipt
 
-- **GIVEN** the answer to a write was lost, and repeating the same call only returns the stored receipt
+- **GIVEN** a caller added the movie "Example Movie", the answer was lost, and repeating the same call only returns the stored receipt
 - **WHEN** the result reports the outcome as unknown
-- **THEN** it says what to check to learn whether the write happened, and does not advise repeating the call
+- **THEN** it tells the caller to look for that movie in the library, and does not advise repeating the call
 
 ### Plan and Apply
 

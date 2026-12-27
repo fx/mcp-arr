@@ -198,9 +198,9 @@ The applications that own a media library — Sonarr, Radarr, and Lidarr — dif
 - `media` toolset mutations MUST have tests for repeated and concurrent calls, partial failure, and redaction.
 - Each read that decides a write, or settles one whose answer was lost, MUST have a test for every one of these cases it can meet: field missing, field null, row missing, read failed, and page cut at the scan bound. A case the application's contract makes a "no" MUST be tested as that "no".
 - Where a change adds or alters advice that is specific to a state, as the [Error Contract](../tool-contracts/#error-contract) governs it, a test MUST show that the advice holds in that state:
-  - Advice that names a call MUST be tested by making that call against the same stub state and asserting its effect.
-  - Advice to wait MUST be tested by clearing the condition in the stub, then retrying.
-  - Advice for the operator MUST be tested by asserting its text and, on an error, `recoverable: false`.
+  - Advice for the caller to make a call now MUST be tested by making that call against the same stub state and asserting its effect.
+  - Advice to wait, also where it names the call to make afterwards, MUST be tested by clearing the condition in the stub, then making the call.
+  - Advice for the operator, also where it names a call, MUST be tested by asserting its text and, on an error, `recoverable: false`.
 - The shared hint of an error code in `src/tools/errors.ts` needs no test at each call site that returns it.
 - The full build, type check, lint, and test suite MUST run in CI and failures MUST block merge.
 - Committed tests MUST NOT be focused, skipped, or dependent on live personal *arr instances.
