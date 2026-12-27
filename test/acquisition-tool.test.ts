@@ -876,7 +876,8 @@ describe("a release whose earlier grab lost its answer", () => {
     code: "conflict",
     message:
       "sonarr: this selection already names this release through another reference; nothing was sent for this one",
-    remediation,
+    remediation:
+      "Go by the outcome of the other reference to this release, and do not also grab this one.",
   };
   /** Lets every answer already given be read. */
   const answersRead = () => new Promise((resolve) => setImmediate(resolve));
@@ -1219,7 +1220,7 @@ describe("a release whose earlier grab lost its answer", () => {
     expect(planned.result.mutation?.requestedEffects).toHaveLength(2);
     expect(planned.result.mutation?.predictedEffects).toHaveLength(1);
     expect(JSON.stringify(planned.result)).toContain(
-      `release ${b} would not be sent: this selection already names this release through another reference`,
+      `release ${b} would not be sent: this selection already names this release through another reference. ${duplicate.remediation}`,
     );
 
     const { result, outcome } = await grab(older.b, b);

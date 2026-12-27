@@ -606,12 +606,20 @@ const holdReasons: Readonly<Record<SelectionHold, string>> = {
   duplicate: "this selection already names this release through another reference",
 };
 
+/** What to do about each: a duplicate is settled by the reference that is sent. */
+const holdRemediations: Readonly<Record<SelectionHold, string>> = {
+  lost: heldGrabRemediation,
+  in_flight: heldGrabRemediation,
+  duplicate:
+    "Go by the outcome of the other reference to this release, and do not also grab this one.",
+};
+
 function heldError(application: ApplicationId, hold: SelectionHold): ToolError {
   return createToolError({
     code: "conflict",
     message: `${application}: ${holdReasons[hold]}; nothing was sent for ${hold === "duplicate" ? "this one" : "it"}`,
     application,
-    remediation: heldGrabRemediation,
+    remediation: holdRemediations[hold],
   });
 }
 
@@ -773,7 +781,7 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
           "a release reference expires before the instance's own search cache does; apply this plan before it does or repeat the search",
           ...[...holds].map(
             ([reference, hold]) =>
-              `release ${reference} would not be sent: ${holdReasons[hold]}. ${heldGrabRemediation}`,
+              `release ${reference} would not be sent: ${holdReasons[hold]}. ${holdRemediations[hold]}`,
           ),
         ],
       },
