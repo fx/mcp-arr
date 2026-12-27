@@ -1488,6 +1488,16 @@ describe("a failing metadata service", () => {
       times: 1,
     });
   const find = (text: string) => findTitles(context, { kind: "album", text });
+  /** Repeats a search: the lookup terms it sent, and what it found. */
+  const findAgain = async (text: string) => {
+    const before = lidarr.requests.length;
+    const { errors, titles } = await find(text);
+    const terms = lidarr.requests
+      .slice(before)
+      .filter(({ route }) => route === "album/lookup")
+      .map(({ query }) => query.term);
+    return { terms, errors, titles: titles.map(({ id, in_library }) => [id, in_library]) };
+  };
 
   it.each(["Example Album", `Example: ${heldAlbum}`])(
     "offers the id after a search by name, which still finds a title the library holds (%s)",
@@ -1503,14 +1513,16 @@ describe("a failing metadata service", () => {
             "Retry later. If the title is already in the library, media_find with the MusicBrainz id as text can still find it.",
         },
       ]);
-      expect(await find(heldAlbum)).toMatchObject({
-        titles: [{ id: heldAlbum, in_library: true }],
+      expect(await findAgain(heldAlbum)).toEqual({
+        terms: [`lidarr:${heldAlbum}`],
         errors: [],
+        titles: [[heldAlbum, true]],
       });
       lidarr.onRequest(undefined);
-      const found = await find(name);
-      expect(found.errors).toEqual([]);
-      expect(found.titles).not.toEqual([]);
+      const found = await findAgain(name);
+      expect(found).toMatchObject({ terms: [name], errors: [] });
+      expect(found.titles).toContainEqual([heldAlbum, true]);
+      expect(found.titles).toContainEqual([newAlbum, false]);
     },
   );
 
@@ -1523,7 +1535,7 @@ describe("a failing metadata service", () => {
     const before = lidarr.requests.length;
     expect(await readStatus(context, { kind: "album", id: heldAlbum })).toMatchObject({
       id: heldAlbum,
-      title: expect.stringMatching(/./u),
+      title: "Example Title 35 – Example Title 1",
       in_library: true,
       errors: [],
     });
@@ -1533,17 +1545,30 @@ describe("a failing metadata service", () => {
   });
 
   it("does not offer a search by id where the id was looked up", async () => {
-    for (const text of [newAlbum, `lidarr:${newAlbum}`, `LIDARR:${newAlbum}`]) {
+    const term = `lidarr:${newAlbum}`;
+    for (const text of [newAlbum, term]) {
       outage();
       expect((await find(text)).errors, text).toEqual([later]);
-      const found = await find(text);
-      expect(found.errors, text).toEqual([]);
-      // The double takes the upper-case prefix for a name, so it lists other albums too.
-      expect(found.titles, text).toContainEqual(expect.objectContaining({ id: newAlbum }));
+      expect(await findAgain(text), text).toEqual({
+        terms: [term],
+        errors: [],
+        titles: [[newAlbum, false]],
+      });
     }
+    // The double takes the upper-case prefix for a name, so it lists other albums too.
+    const upperCase = `LIDARR:${newAlbum}`;
+    outage();
+    expect((await find(upperCase)).errors).toEqual([later]);
+    const found = await findAgain(upperCase);
+    expect(found).toMatchObject({ terms: [upperCase], errors: [] });
+    expect(found.titles).toContainEqual([newAlbum, false]);
     outage();
     expect((await add("album", newAlbum)).errors).toEqual([later]);
-    expect((await add("album", newAlbum)).outcome).toBe("added");
+    expect(await add("album", newAlbum)).toMatchObject({
+      outcome: "added",
+      id: newAlbum,
+      title: "Example Title 4 – Example Title 3",
+    });
   });
 });
 

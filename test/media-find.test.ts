@@ -246,7 +246,14 @@ describe("media_find", () => {
       },
     ]);
     expect(refused).toEqual(["GET /api/v3/movie/lookup"]);
-    expect((await search("Example")).content.titles).not.toEqual([]);
+    const { content } = await search("Example");
+    expect(content.errors).toEqual([]);
+    expect(content.titles.map(({ id, in_library }) => [id, in_library])).toEqual([
+      [200001, true],
+      [200004, false],
+    ]);
+    const lookups = instances.requests.filter(({ route }) => route === "movie/lookup");
+    expect(lookups.map(({ query }) => query.term)).toEqual(["Example"]);
   });
 
   it("refuses a named kind this deployment does not serve, without naming what serves it", async () => {
