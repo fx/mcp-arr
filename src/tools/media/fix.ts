@@ -125,8 +125,8 @@ function settledAdvice({ errors, unresolved }: FixScope): readonly MediaError[] 
 }
 
 /**
- * Submits an import this call has confirmed, keeping the download's claim for
- * as long as the import may still be running.
+ * Submits an import this call has confirmed, keeping the download's claim
+ * until {@link refreshPending} releases it.
  *
  * The library's records for every approved movie, episode or track are read once
  * more after every file has been recovered, immediately before the command is
@@ -134,9 +134,8 @@ function settledAdvice({ errors, unresolved }: FixScope): readonly MediaError[] 
  * sent proves nothing was started, and is thrown for {@link fixOne} to release.
  * A failure after it may have reached the instance — no answer, or one that
  * could not be read — leaves the outcome unknown, so the claim is kept with no
- * command to follow and is reconciled by later calls; reporting the download
- * as importing and refusing a second import until then is what keeps a lost
- * answer from becoming two imports.
+ * command to follow and is reconciled by later calls. While it is held, the
+ * download is reported as importing and a second import is refused.
  */
 async function startImport(scope: FixScope, key: string, plan: ConfirmedImport): Promise<Outcome> {
   const { context, adapter, kind, mediaId } = scope;
@@ -303,16 +302,16 @@ function refusedDownload(scope: FixScope, download: Download, reason: string): A
 }
 
 /**
- * Acts on one download, holding its claim for exactly as long as the remedy
- * needs it.
+ * Acts on one download, holding its claim while it does, and afterwards where
+ * the action may not be over.
  *
  * The download is re-read once the claim is held and judged from that
  * reading, so a download that recovered, left the queue, or changed in any way
  * since the call began is decided as it is now. A replacement's claim is
  * released when its request returns; an import's is kept, with the command it
- * started, until a later call sees that command finish. A failure that proves
- * nothing was done releases the claim; one after which the action may have
- * taken effect keeps it, waiting on that outcome. Either is reported as this
+ * started, for {@link refreshPending} to release in a later call. A failure
+ * that proves nothing was done releases the claim; one after which the action
+ * may have taken effect keeps it for that too. Either is reported as this
  * download's outcome.
  */
 async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
