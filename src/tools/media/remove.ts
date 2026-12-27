@@ -433,12 +433,17 @@ const changedMeanwhile: Advice = {
 /**
  * What stopped a removal has to end before removing the title again can finish
  * it. A cause that can end by itself advises a retry, which would come before
- * the title is confirmed, so its own advice is left out.
+ * the title is confirmed, so its own advice is left out, except for the lookup
+ * a metadata outage leaves working.
  */
 function finishAfter(cause: MediaError | undefined): Advice {
   if (cause === undefined) return { recoverable: true, remediation: `Find ${finishRemoval}` };
-  const { recoverable, remediation } = cause;
-  const first = recoverable ? "Wait until what stopped this removal is over." : remediation;
+  const { code, recoverable, remediation } = cause;
+  const wait = "Wait until what stopped this removal is over.";
+  const lookup =
+    "Until then, media_status can still check the title by its id if it is in the library.";
+  const waiting = code === "metadata_unavailable" ? `${wait} ${lookup}` : wait;
+  const first = recoverable ? waiting : remediation;
   return { recoverable, remediation: `${first} Then find ${finishRemoval}` };
 }
 

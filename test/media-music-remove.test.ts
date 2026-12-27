@@ -11,6 +11,7 @@ import { reserveAlbumRemoval, sourceBarriers } from "../src/tools/media/download
 import { findTitles } from "../src/tools/media/find.js";
 import { removeTitle } from "../src/tools/media/remove.js";
 import type { RemoveResult } from "../src/tools/media/schemas.js";
+import { readStatus } from "../src/tools/media/status.js";
 import {
   type LidarrInstance,
   lidarrInstanceEnvironment,
@@ -1034,6 +1035,41 @@ describe("album removal", () => {
       { ...limited, remediation: waitToFinish },
     ]);
     expectNoFilesDeleted(await removeOnceFound(stopped));
+  });
+
+  it("names the lookup that still works where a metadata outage stopped a removal", async () => {
+    const outage = { status: 503, body: { message: "LidarrAPI down" }, times: 1 };
+    changeAfterDeletion(() => {
+      lidarr.fail({ method: "GET", route: "album", ...outage });
+      lidarr.fail({ method: "GET", route: "album/lookup", ...outage });
+    });
+    const stopped = await removeAlbum();
+    const advice = {
+      recoverable: true,
+      remediation: `Wait until what stopped this removal is over. Until then, media_status can still check the title by its id if it is in the library. ${thenFinish}`,
+    };
+    const failing = {
+      code: "metadata_unavailable",
+      message: "the metadata source of albums is failing",
+    };
+    expect(stopped.errors).toEqual([
+      { ...unconfirmedRemoval, ...advice },
+      { ...failing, ...advice },
+    ]);
+    expect(readsAfterWrite("album")).toBe(1);
+
+    // While the outage lasts, a search fails and the title's status does not.
+    const search = await findTitles(context, { kind: "album", text: "Example Album" });
+    expect(search.errors).toMatchObject([failing]);
+    lidarr.answerRead("queue/details", () => []);
+    expect(await readStatus(context, { kind: "album", id: album })).toMatchObject({
+      id: album,
+      monitored: true,
+      errors: [],
+    });
+
+    expectNoFilesDeleted(await removeOnceFound(stopped));
+    expect(monitored()).toBe(false);
   });
 
   it.each([
