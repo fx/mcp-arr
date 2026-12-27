@@ -203,7 +203,7 @@ This parity is about the argument schema only. Cross-property correlations discl
 
 - **GIVEN** a caller added the movie "Example Movie", the answer was lost, and repeating the same call only returns the stored receipt
 - **WHEN** the result reports the outcome as unknown
-- **THEN** it tells the caller to look for that movie in the library, and does not advise repeating the call
+- **THEN** it tells the caller to look that movie up in the library by the metadata id it was added with, and does not advise repeating the call
 
 ### Plan and Apply
 
