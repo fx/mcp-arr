@@ -16,6 +16,7 @@ two needs its own change document before it is implemented.
 
 ## Completed
 
+- [x] List only the effects an apply requested — a library, queue, history, blocklist, or grab apply also listed effects for items it sent nothing for or that were refused. They are now left out, and an album import that sent nothing no longer says a repeated candidate "is imported once"; the rule is in [Tool Contracts](specs/tool-contracts/index.md#plan-and-apply).
 - [x] Report a missing route as an unexpected response — in the `arr` tools, a 404 to the version check, a list or lookup read, a library add, or the command of a search, rename, move, or Sonarr or Radarr import was reported as `stale_reference` and advised repeating a query. It is now `unexpected_response`, and those adds and commands still settle their receipt as `failed`.
 - [x] Answer a repeat while the application is down — a repeated apply reported the application as unreachable instead of the recorded outcome. `src/tools/dispatch.ts` now looks for the receipt before the version check; the rule is in [Tool Contracts](specs/tool-contracts/index.md#mutation-receipts-and-retry).
 - [x] Let a summary error follow its failures — the error that sums up several failed applications or items was always recoverable and named a retry, also where only the operator could act. It now points to each failure's own remediation and is recoverable only where one of them is, as [Tool Contracts](specs/tool-contracts/index.md#error-contract) states.

@@ -220,6 +220,7 @@ The requirements in this section, and in [Opaque References](#opaque-references)
 - Apply mode MAY accept either a complete direct intent or a compatible plan reference.
 - Applying a plan reference MUST re-read every effect-relevant precondition and MUST fail with `stale_plan` when material state changed.
 - Direct apply MUST validate current state immediately before sending the mutation upstream.
+- Where an apply reports per-item outcomes, its requested effects MUST NOT list a change to an item it sent nothing for, or whose request was refused without effect. A change whose answer was lost MUST stay listed.
 - The server MUST NOT interpret plan mode as authorization or require a user-interface confirmation.
 - A mutation MUST target exactly one application, because the mutation envelope carries one plan reference, one job reference, and one receipt.
 - Where a mutation tool's input names the applications it targets, its published schema MUST NOT admit a selection the server refuses for naming more than one, and a schema whose default resolves to more than one MUST NOT publish that default as accepted.
@@ -380,4 +381,5 @@ None.
 | 2026-12-27 | An unknown outcome required to say what to check, that a repeat sends nothing, and when a new call may follow or a person has to check | [0047-unknown-outcome-advice](../../changes/0047-unknown-outcome-advice.md) |
 | 2026-12-27 | A job reference that no longer resolves required to advise looking for the work instead of starting it again, and its cancellation left to a person | [Tasks](../../tasks.md) |
 | 2026-12-27 | An error that only sums up several failures points to their own remediations, says that a new call names only what failed, and is recoverable only where one of them is; the text summary then names what each hint belongs to | [Tasks](../../tasks.md) |
+| 2026-12-27 | An apply's requested effects required to leave out a change to an item it sent nothing for, or whose request was refused without effect | [Tasks](../../tasks.md) |
 | 2026-12-27 | A repeat that a receipt answers required to send no request to the application, the version check included | [Tasks](../../tasks.md) |

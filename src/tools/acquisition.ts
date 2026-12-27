@@ -850,7 +850,13 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     };
   });
 
-  const effects = sendable.map((release) => grabEffect(application, release));
+  // A release held back, or whose grab was refused, was not grabbed.
+  const effects = releases
+    .filter((release) => {
+      const outcome = byReference.get(release.reference);
+      return outcome?.state === "accepted" || isLost(outcome?.error);
+    })
+    .map((release) => grabEffect(application, release));
   // Settled as unknown even where nothing was accepted, so that the receipt
   // keeps the items and a repeated call reports them. The published data can
   // only call a release accepted or failed, and nothing established either for a
