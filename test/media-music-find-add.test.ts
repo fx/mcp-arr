@@ -1109,6 +1109,35 @@ describe("what a music find and add rest on", () => {
     },
   );
 
+  it("sends a lost monitoring answer to the operator when the metadata service fails both reads after it", async () => {
+    missingAlbum();
+    lidarr.onRequest(({ method }) => {
+      if (method !== "PUT") return;
+      lidarr.loseWriteAnswers(true);
+      const body = { message: "LidarrAPI down" };
+      lidarr.fail({ method: "GET", route: "album", status: 503, body, times: 2 });
+    });
+
+    const result = await add("album", heldAlbum);
+
+    expect(result.outcome).toBeUndefined();
+    expect(result.errors).toEqual([
+      {
+        code: "metadata_unavailable",
+        message: "the metadata source of albums is failing",
+        ...unknownMonitoring,
+      },
+    ]);
+    expect(result.warnings).toEqual([noSearchWarning]);
+    // Both injected answers went to the read after the write and its retry.
+    expect(lidarr.requests.slice(-3).map(({ method, route }) => [method, route])).toEqual([
+      ["PUT", "album/monitor"],
+      ["GET", "album"],
+      ["GET", "album"],
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
   it("monitors an album only once a read confirms it, searching only then", async () => {
     lidarr.patchAlbum(heldAlbumId, { monitored: false });
     // The monitoring write answered but applied to nothing: an unobserved state.
