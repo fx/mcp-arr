@@ -603,7 +603,14 @@ describe("media_fix for an album", () => {
       });
       const lost = await fix();
       staged.queue = [queueRow(502, { artist: 7, album: 32 })];
-      expect(lost.errors[0]?.remediation).not.toContain("restart");
+      expect(lost.errors).toMatchObject([
+        {
+          recoverable: false,
+          remediation:
+            "The outcome of this fix is unknown. Check media_status to see the download's current state, " +
+            "and ask this server's operator to check what became of the fix.",
+        },
+      ]);
 
       expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.replaceUncertain }]);
       expect(claims.pending()).toHaveLength(1);
@@ -1895,7 +1902,16 @@ describe("media_fix importing an album", () => {
       times: 1,
     });
     instance.replaceCommands([]);
-    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    const lost = await fix();
+    expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    expect(lost.errors).toMatchObject([
+      {
+        recoverable: false,
+        remediation:
+          "The outcome of this fix is unknown. Check media_status to see the download's current state, " +
+          "and ask this server's operator to check what became of the fix.",
+      },
+    ]);
     clock.advance(uncertainCommandWindowMs - 1);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
     expect(sent("GET", "command")).toHaveLength(0);

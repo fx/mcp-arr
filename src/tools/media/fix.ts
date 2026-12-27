@@ -37,6 +37,7 @@ import {
   rememberFileHold,
   sourceGuard,
   unansweredReplacement,
+  unknownFix,
 } from "./downloads.js";
 import {
   distinctErrors,
@@ -184,7 +185,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
         remediation: albumRestartRemediation,
       });
     } else {
-      scope.errors.push(failure);
+      scope.errors.push({ ...failure, ...unknownFix });
     }
     return none(fixReasons.importUncertain);
   }
@@ -262,7 +263,7 @@ async function replace(
       },
       target ? [target.unit, target.folder] : [],
     );
-    scope.errors.push(whole && !replied ? { ...failure, ...unansweredReplacement } : failure);
+    scope.errors.push({ ...failure, ...(whole && !replied ? unansweredReplacement : unknownFix) });
     return none(fixReasons.replaceUncertain);
   }
   context.claims.release(key);

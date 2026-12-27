@@ -199,7 +199,7 @@ export const unconfirmedSearch = {
 } as const;
 
 /** What to do about a hold that usually ends by itself, which finding the title again does not show. */
-const waitForChange =
+export const waitForChange =
   "An earlier change may not have finished. Retry later; if it persists, ask this server's operator to check it.";
 
 /** A conflict with a change that looks unfinished here or in the application. */

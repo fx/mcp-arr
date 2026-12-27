@@ -978,7 +978,16 @@ describe("media_fix with an import whose answer was lost", () => {
 
   it("releases the claim at the hold bound when nothing settles it", async () => {
     loseImportAnswer(true);
-    await fix();
+    const { content } = await fix();
+    expect(content.errors).toMatchObject([
+      {
+        code: "unavailable_application",
+        recoverable: false,
+        remediation:
+          "The outcome of this fix is unknown. Check media_status to see the download's current state, " +
+          "and ask this server's operator to check what became of the fix.",
+      },
+    ]);
 
     clock.advance(uncertainHoldMs - 1);
     await status();
@@ -1159,6 +1168,15 @@ describe("media_fix with a replacement whose answer was lost", () => {
     });
 
     const first = await fix();
+    expect(first.content.errors).toMatchObject([
+      {
+        code: "unavailable_application",
+        recoverable: false,
+        remediation:
+          "The outcome of this fix is unknown. Check media_status to see the download's current state, " +
+          "and ask this server's operator to check what became of the fix.",
+      },
+    ]);
     expect(first.content.downloads?.[0]).toMatchObject({
       action: "none",
       reason: fixReasons.replaceUncertain,

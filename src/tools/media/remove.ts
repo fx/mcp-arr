@@ -38,6 +38,7 @@ import {
   mediaErrorFor,
   mergedIdError,
   stillRunningError,
+  waitForChange,
 } from "./errors.js";
 import { type KindRemoval, profileForKind, type TitleKind } from "./kinds.js";
 import type { RemoveResult } from "./schemas.js";
@@ -402,7 +403,41 @@ function removalFailure(kind: TitleKind, error: unknown, deleteFiles: boolean): 
   return deleteFiles ? { ...conflict, remediation: retryDeletion } : conflict;
 }
 
-function partial(named: Named, deleted: boolean, ...errors: MediaError[]): RemoveResult {
+/** After a write that failed without proving it did nothing, and whose effect could not be read. */
+const unknownRemoval = {
+  recoverable: false,
+  remediation:
+    "What this removal did is unknown. Check media_status to see the title's current state, and " +
+    "ask this server's operator to check what the removal did.",
+} as const;
+
+/** Whether a retry right now would be stopped by the same failure again. */
+function stopsRetry(error: MediaError): boolean {
+  return !error.recoverable || error.remediation === waitForChange || error.code === "rate_limit";
+}
+
+/** What stopped a removal decides the next step, unless a retry can get past it now. */
+function finishAfter(
+  cause: MediaError | undefined,
+): Pick<MediaError, "recoverable" | "remediation"> {
+  if (cause === undefined || !stopsRetry(cause)) {
+    return { recoverable: true, remediation: retryDeletion };
+  }
+  const { recoverable, remediation } = cause;
+  if (remediation === unknownRemoval.remediation) return unknownRemoval;
+  return {
+    recoverable,
+    remediation: `${remediation} Some or all files are already deleted, so remove the title again afterwards to finish.`,
+  };
+}
+
+/** A cause that `listed` leaves out of the errors still decides the next step. */
+function partial(
+  named: Named,
+  deleted: boolean,
+  cause?: MediaError,
+  listed: boolean = cause !== undefined,
+): RemoveResult {
   const message = deleted
     ? "The files were deleted, but removal from the library could not be confirmed."
     : "Some or all requested files are gone. This call did not stop monitoring.";
@@ -411,8 +446,8 @@ function partial(named: Named, deleted: boolean, ...errors: MediaError[]): Remov
     ...(deleted ? { files_deleted: true } : {}),
     warnings: [],
     errors: [
-      { ...mediaError(named.kind, "partial_failure"), message, remediation: retryDeletion },
-      ...errors,
+      { ...mediaError(named.kind, "partial_failure"), message, ...finishAfter(cause) },
+      ...(cause && listed ? [cause] : []),
     ],
   };
 }
@@ -487,17 +522,20 @@ async function unmonitor(
         }
         // A synchronous failure can follow earlier deletions. Compare ids,
         // since new files could hide a partial failure from a count.
-        let result = failed(removalFailure(kind, error, true), named);
+        const stopped = removalFailure(kind, error, true);
+        let result = failed(stopped, named);
         try {
           const left = new Set((await list()).map((file) => file.id));
           if (files.some((file) => !left.has(file.id))) {
-            result = uncertain ? partial(named, false, failure) : partial(named, false);
+            result = uncertain
+              ? partial(named, false, failure)
+              : partial(named, false, stopped, false);
           } else if (!uncertain) write.cancelDeletion(deletion);
         } catch {
           result = {
-            ...result,
+            ...failed({ ...stopped, ...unknownRemoval }, named),
             warnings: [
-              `Some files may already have been deleted. This call did not stop monitoring. ${retryDeletion}`,
+              `Some files may already have been deleted. This call did not stop monitoring. ${unknownRemoval.remediation}`,
             ],
           };
         }
@@ -546,8 +584,11 @@ async function unmonitor(
     if (after && sameAlbum(after, album) && !library.held(after)) {
       return { ...named, outcome: "removed", files_deleted: deleted, warnings: [], errors: [] };
     }
+    if (refused && !(after && sameAlbum(after, album))) {
+      return failure({ ...refused, ...unknownRemoval });
+    }
     return failure(refused ?? mediaError(kind, "unexpected_response"));
   } catch (error) {
-    return failure(refused ?? mediaErrorFor(kind, error));
+    return failure(refused ? { ...refused, ...unknownRemoval } : mediaErrorFor(kind, error));
   }
 }
