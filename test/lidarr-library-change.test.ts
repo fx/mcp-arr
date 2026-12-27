@@ -4726,6 +4726,8 @@ describe("artist folder reuse by a different artist", () => {
     ["another album", "conflict"],
     ["another artist", "conflict"],
     ["another artist after a lost reply", "conflict"],
+    ["another artist, unmonitored", "conflict"],
+    ["another artist, unmonitored after a lost reply", "conflict"],
     ["changed artist identity", "conflict"],
     ["changed folder", "conflict"],
     ["missing folder", "unexpected_response"],
@@ -4739,6 +4741,7 @@ describe("artist folder reuse by a different artist", () => {
   ] as const)(
     "skips the search and retains the monitoring reservation after a change (%s)",
     async (changeAfterPut, code) => {
+      const unmonitored = changeAfterPut.includes("unmonitored");
       const remove = await deletion();
       const id = String(lidarr.albums().find((row) => row.id === albumOne)?.foreignAlbumId);
       const old = heldArtist();
@@ -4762,7 +4765,7 @@ describe("artist folder reuse by a different artist", () => {
               const next = lidarr.artists().find((artist) => artist.id === 18);
               if (!next) throw new Error("Expected another artist");
               next.path = "/music/elsewhere";
-              lidarr.patchAlbum(albumOne, { artistId: 18 });
+              lidarr.patchAlbum(albumOne, { artistId: 18, monitored: !unmonitored });
             }
             if (changeAfterPut === "changed artist identity") old.foreignArtistId = newArtist;
             if (changeAfterPut === "missing parent identity") delete old.foreignArtistId;
@@ -4813,10 +4816,9 @@ describe("artist folder reuse by a different artist", () => {
       expect(sent("PUT", "album/monitor")).toHaveLength(1);
       expect(sent("POST", "command")).toEqual([]);
       expect(added?.outcome).toBeUndefined();
-      const lost = changeAfterPut.endsWith("lost reply");
       const checkStatus =
         "check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again; if it does not count as missing although files are missing, ask this server's operator to check why.";
-      const [recoverable, remediation] = lost
+      const [recoverable, remediation] = unmonitored
         ? [
             false,
             "The album may still become monitored, and no search was started. Ask this server's operator to check the album.",
@@ -4844,7 +4846,7 @@ describe("artist folder reuse by a different artist", () => {
       expect(JSON.stringify(added)).not.toContain("/music/");
       expect(outcome(result).items).toMatchObject([{ error: { code: "conflict" } }]);
       expect(sent("DELETE", /./u)).toEqual([]);
-      if (lost || code !== "conflict" || changeAfterPut === "pending artist") return;
+      if (unmonitored || code !== "conflict" || changeAfterPut === "pending artist") return;
 
       // Follow the advice where the change is still in place.
       Object.assign(old, changed);

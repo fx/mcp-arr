@@ -1228,20 +1228,17 @@ async function monitorChild(
   }
   if (!checked) return skipped(mediaError(kind, "conflict"));
   const current = checked.record;
+  const same = current.id === record.id && current.externalId === record.externalId;
+  // The same album's own state settles it, whether or not the request was
+  // answered, and whichever artist the album is filed under by now.
+  if (same) unconfirmed = !checked.held;
   const filed = current.parent;
   if (filed?.externalId === undefined) {
     return skipped(mediaError(kind, "unexpected_response"));
   }
-  if (
-    current.id !== record.id ||
-    current.externalId !== record.externalId ||
-    filed.id !== record.parent?.id ||
-    filed.externalId !== record.parent.externalId
-  ) {
+  if (!same || filed.id !== record.parent?.id || filed.externalId !== record.parent.externalId) {
     return skipped(mediaError(kind, "conflict"));
   }
-  // The same album's own state settles it, whether or not the request was answered.
-  unconfirmed = !checked.held;
   const artistId = filed.id;
   const title = await settledTitle(adapter, kind, route.add.parent, artistId, filed.externalId);
   if ("error" in title) return skipped(title.error, title.missing);
