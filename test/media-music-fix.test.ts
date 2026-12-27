@@ -934,7 +934,7 @@ describe("media_fix for an artist id the library does not hold", () => {
     message: "no artist in the library has that id",
     recoverable: true,
     remediation:
-      "Find the title again and make sure it is the intended one. If it is in the library, retry with the id media_find returned. If that is the id you used, ask this server's operator to check the title. If it is not in the library, add it with media_add first.",
+      "Find the title again and make sure it is the intended one. If media_find returns it with another id, retry with that one. If it is in the library with the id you used, ask this server's operator to check it. If it is not in the library, add it with media_add first.",
   };
   const find = () => findTitles(context(), { kind: "artist", text: "Example Artist" });
   const artistReads = () => instance.requests.filter(({ route }) => route === "artist").length;
