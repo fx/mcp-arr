@@ -197,6 +197,11 @@ The applications that own a media library — Sonarr, Radarr, and Lidarr — dif
 - Every pair of an implemented `arr` toolset mutation and an application it serves MUST have a row in the mutation case matrix that gives each of those six cases as an executable test, a concrete reason the case cannot apply, or a listed known gap. The known-gap list MUST only shrink: a change that adds a pair MUST NOT add an entry to it. The test compares only the current rows and list, so review enforces this.
 - `media` toolset mutations MUST have tests for repeated and concurrent calls, partial failure, and redaction.
 - Each read that decides a write, or settles one whose answer was lost, MUST have a test for every one of these cases it can meet: field missing, field null, row missing, read failed, and page cut at the scan bound. A case the application's contract makes a "no" MUST be tested as that "no".
+- Where a change adds or alters advice that is specific to a state, as the [Error Contract](../tool-contracts/#error-contract) governs it, a test MUST show that the advice holds in that state:
+  - Advice that names a call MUST be tested by making that call against the same stub state and asserting its effect.
+  - Advice to wait MUST be tested by clearing the condition in the stub, then retrying.
+  - Advice for the operator MUST be tested by asserting its text and, on an error, `recoverable: false`.
+- The shared hint of an error code in `src/tools/errors.ts` needs no test at each call site that returns it.
 - The full build, type check, lint, and test suite MUST run in CI and failures MUST block merge.
 - Committed tests MUST NOT be focused, skipped, or dependent on live personal *arr instances.
 - A recorded upstream fixture MUST correspond to a response the application it names genuinely produces at the version and route it names, and MUST NOT be authored from documentation or inferred from another application's shape.
@@ -355,3 +360,4 @@ None.
 | 2026-12-18 | Lidarr added as a media application: its instance variables, its 3.1.6.5079 minimum on API v1, and its outbound base path | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
 | 2026-12-25 | A read that decides a write required to tell "no" from "not known", with the write refused when the answer is not known and a lost write left unknown until a read settles it | [0044-unknown-is-not-no](../../changes/0044-unknown-is-not-no.md) |
 | 2026-12-25 | An absent `id` on a Sonarr or Radarr lookup result named as the "not in the library" answer, as zero is, since both applications leave a zero id out; a null one says nothing | [Tasks](../../tasks.md) |
+| 2026-12-27 | State-specific advice a change adds or alters required to be tested in the state it is given in | [0045-advice-fits-the-reported-state](../../changes/0045-advice-fits-the-reported-state.md) |

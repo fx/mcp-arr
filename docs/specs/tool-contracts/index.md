@@ -169,6 +169,10 @@ This parity is about the argument schema only. Cross-property correlations discl
 - A text summary MUST NOT describe an outcome more favorably than the structured result it accompanies.
 - Raw upstream bodies, headers, URLs containing credentials, stack traces, and API keys MUST NOT be returned.
 - An error's remediation MUST describe an action available to the caller that made the request, so a failure no caller-supplied value caused MUST NOT be reported as a stale reference or a stale plan.
+- A next step a result names or implies, in a remediation, a warning, or `recoverable`, MUST be safe, and MUST be able to change the outcome or settle an unknown one, in the state that result reports. This does not promise that the step succeeds.
+- A result MUST NOT advise a step that only replays a stored receipt, searches nothing, or meets the same hold. It MUST NOT advise one that could repeat a write whose outcome is unknown, unless it tells the caller to check first that the write did not happen.
+- Waiting and retrying later is valid advice where the condition can clear by itself.
+- Where only the operator can change the outcome, whatever the error code, the result MUST say so, and an error that reports it MUST NOT be recoverable.
 - Where an upstream failure is attributable to a request this server composed, rather than to a value the caller supplied or to a condition with its own stable code, it MUST be reported as an unexpected response.
 
 #### Scenario: A request the server composed is refused
@@ -194,6 +198,12 @@ This parity is about the argument schema only. Cross-property correlations discl
 - **GIVEN** a release reference has expired
 - **WHEN** the caller attempts to grab it
 - **THEN** the tool returns `stale_reference` and directs the caller to repeat release search
+
+#### Scenario: Repeating the call would only replay its receipt
+
+- **GIVEN** the answer to a write was lost, and repeating the same call only returns the stored receipt
+- **WHEN** the result reports the outcome as unknown
+- **THEN** it says what to check to learn whether the write happened, and does not advise repeating the call
 
 ### Plan and Apply
 
@@ -341,3 +351,4 @@ None.
 | 2026-11-07 | `media` made the default toolset | [0033-media-default-toolset](../../changes/0033-media-default-toolset.md) |
 | 2026-12-18 | `metadata_unavailable` error code added for a failing metadata service behind a reachable application | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
 | 2026-12-23 | One exception to schema parity: a `media` title's `id` is published as a plain string, its forms stated in the generated variant documentation | [0043-string-title-ids](../../changes/0043-string-title-ids.md) |
+| 2026-12-27 | A next step a result names required to be safe and able to change the outcome, or settle an unknown one, in the state reported; an outcome only the operator can change barred from being recoverable | [0045-advice-fits-the-reported-state](../../changes/0045-advice-fits-the-reported-state.md) |
