@@ -4805,14 +4805,16 @@ describe("artist folder reuse by a different artist", () => {
       expect(sent("PUT", "album/monitor")).toHaveLength(1);
       expect(sent("POST", "command")).toEqual([]);
       expect(added?.outcome).toBeUndefined();
+      const lost = changeAfterPut.endsWith("lost reply");
+      const [recoverable, remediation] = lost
+        ? [false, /^The album may still become monitored.*operator to check the album\.$/u]
+        : code === "unexpected_response"
+          ? [false, /^Ask this server's operator.* Then use media_search_again if/u]
+          : changeAfterPut === "pending artist"
+            ? [true, /Wait, then use media_search_again if/u]
+            : [true, /Check media_status: if the album is not in the library, add it again/u];
       expect(added?.errors).toMatchObject([
-        {
-          code,
-          recoverable: code === "conflict",
-          remediation: expect.stringMatching(
-            /album.*artist.*folder.*retry the add.*media_search_again only if.*released.*confirmed missing.*artist.*monitored.*album search directly in the application/u,
-          ),
-        },
+        { code, recoverable, remediation: expect.stringMatching(remediation) },
       ]);
       expect(added?.warnings).toEqual([expect.stringMatching(/no search was started/u)]);
       expect(JSON.stringify(added)).not.toContain("/music/");
