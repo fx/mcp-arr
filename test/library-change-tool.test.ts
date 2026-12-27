@@ -805,7 +805,10 @@ describe("arr_library_change add_media", () => {
       items: [held.reference],
       changes: { seriesType: "anime" },
     });
-    expect(edited.status).toBe("ok");
+    expect(edited.mutation?.receipt?.state).toBe("succeeded");
+    expect(outcomeFor(edited, "sonarr").items).toMatchObject([
+      { reference: held.reference, status: "ok" },
+    ]);
     expect(writes("sonarr")).toMatchObject([{ body: { seriesType: "anime" } }]);
   });
 

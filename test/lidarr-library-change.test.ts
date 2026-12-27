@@ -4420,9 +4420,9 @@ describe("a plan whose recorded reference expired", () => {
   const search = (args: Record<string, unknown>) =>
     call(searchTool, { target: "lidarr_artist", ...args });
 
-  it.each([false, true])(
-    "searches once by following its hint (already sent by a direct call: %s)",
-    async (sentBefore) => {
+  it.each(["not sent", "refused", "lost"] as const)(
+    "starts one search by following its hint where an earlier call was %s",
+    async (earlier) => {
       const clock = createManualClock();
       context = createTestToolContext({
         environment: lidarrInstanceEnvironment(lidarr),
@@ -4432,11 +4432,20 @@ describe("a plan whose recorded reference expired", () => {
       const artist = (await artistRecord()).reference;
       clock.advance(referenceLifetimes.media - referenceLifetimes.plan + 1);
       const plan = (await search({ mode: "plan", artist })).mutation?.plan;
-      if (sentBefore) {
+      if (earlier === "refused") {
+        lidarr.fail({ method: "POST", route: "command", status: 429, body: {}, times: 1 });
+        const refused = await search({ mode: "apply", artist });
+        expect(errorCode(refused)).toBe("rate_limit");
+        expect(refused.mutation?.receipt?.state).toBe("failed");
+      }
+      if (earlier === "lost") {
         lidarr.loseWriteAnswers(true);
         const lost = await search({ mode: "apply", artist });
         expect(errorCode(lost)).toBe("unavailable_application");
         expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+        expect(outcome(lost).error?.remediation).toContain(
+          "Check arr_activity_query, view commands",
+        );
         lidarr.loseWriteAnswers(false);
       }
       clock.advance(referenceLifetimes.plan - 1);
@@ -4448,21 +4457,22 @@ describe("a plan whose recorded reference expired", () => {
           code: "stale_reference",
           recoverable: true,
           remediation:
-            "First check whether this change was already sent, by this plan or by an earlier call for the same change, and go by that result. Only if it was not sent, repeat the query that produced the reference, make a new plan with the fresh one and apply it.",
+            "If no earlier call made this change, because it was never sent or was refused, repeat the query that produced the reference, then make and apply a new plan with the fresh one. Where the outcome of an earlier call is unknown, do the checks its result names first.",
         },
       ]);
-      expect(sent("POST", "command")).toHaveLength(sentBefore ? 1 : 0);
+      expect(sent("POST", "command")).toHaveLength(earlier === "not sent" ? 0 : 1);
       const activity = await call(activityTool, { view: "commands", applications: ["lidarr"] });
       const { items } = outcome(activity).data as { items: { name: string }[] };
       const started = items.some(({ name }) => name === "ArtistSearch");
-      expect(started).toBe(sentBefore);
+      expect(started).toBe(earlier === "lost");
       if (!started) {
         const fresh = (await artistRecord()).reference;
         const renewed = (await search({ mode: "plan", artist: fresh })).mutation?.plan;
         const applied = await call(searchTool, { mode: "apply", plan: renewed });
         expect(applied.mutation?.receipt?.state).toBe("succeeded");
       }
-      expect(sent("POST", "command").map(({ body }) => body)).toEqual([
+      const accepted = lidarr.writes.filter(({ route }) => route === "command");
+      expect(accepted.map(({ body }) => body)).toEqual([
         { name: "ArtistSearch", artistId: Number(recordedArtist) },
       ]);
     },

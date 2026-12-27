@@ -24,7 +24,6 @@ import { findToolDefinition, type ToolDefinition } from "../src/tools/definition
 import type { ToolContext } from "../src/tools/dispatch.js";
 import { toolErrorPolicy } from "../src/tools/errors.js";
 import {
-  albumRestartRemediation,
   type Download,
   downloadConflict,
   downloadReasons,
@@ -1458,6 +1457,11 @@ function mediaContext(target: Stub) {
   };
 }
 
+const unansweredImportAdvice =
+  "An unanswered album import holds its album and files and blocks replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.";
+const unansweredReplacementAdvice =
+  "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.";
+
 /** Waiting comes first; the operator verifies everything a restart would forget. */
 const missingCommandAdvice =
   /Retry in a minute\. If the import command record stays missing, ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server\./;
@@ -1528,8 +1532,7 @@ describe("Lidarr album import", () => {
     expect(onlyOutcome(result).error).toMatchObject({
       code: "unavailable_application",
       recoverable: false,
-      remediation:
-        "An unanswered album import holds its album and files and blocks replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.",
+      remediation: unansweredImportAdvice,
     });
   });
 
@@ -1971,15 +1974,11 @@ describe("Lidarr album import", () => {
         expect(target.commands).toHaveLength(0);
         if (deleteStatus === 500) {
           // Reconciliation confirms the queue effect but cannot rule out a late client delete.
-          expect(onlyOutcome(deleted).items?.[0]?.warnings.join(" ")).toMatch(
-            /replacement or queue deletion.*no outstanding writes.*before restarting/i,
-          );
+          expect(onlyOutcome(deleted).items?.[0]?.warnings).toContain(unansweredReplacementAdvice);
           expect(onlyOutcome(await importAll(target, files)).error).toMatchObject({
             code: "conflict",
             recoverable: false,
-            remediation: expect.stringMatching(
-              /replacement or queue deletion.*no outstanding writes.*before restarting/i,
-            ),
+            remediation: unansweredReplacementAdvice,
           });
           return;
         }
@@ -2598,7 +2597,8 @@ describe("Lidarr album import", () => {
       queue[0] = { ...queueRows[0] };
       commands.push({ id: 77, name: "ManualImport", status: "completed" });
       clock.advance(60_000);
-      if (caller === "explicit") expect((await importAll(target, next)).status).toBe("ok");
+      if (caller === "explicit")
+        expect((await importAll(target, next)).mutation?.receipt?.state).toBe("succeeded");
       else expect((await fix()).downloads).toMatchObject([{ action: "import_started" }]);
       expect(target.commands).toHaveLength(2);
       expect(claims.size).toBe(2);
@@ -4101,12 +4101,12 @@ describe("Lidarr album import", () => {
             ? {
                 code: "metadata_unavailable",
                 recoverable: false,
-                remediation: `${metadataFailedRemediation} ${albumRestartRemediation}`,
+                remediation: `${metadataFailedRemediation} ${unansweredImportAdvice}`,
               }
             : {
                 code: answer === "lost" ? "unavailable_application" : "unexpected_response",
                 recoverable: false,
-                remediation: albumRestartRemediation,
+                remediation: unansweredImportAdvice,
               },
       );
       expect(target.commands).toHaveLength(1);

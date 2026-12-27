@@ -436,7 +436,7 @@ describe("plan and apply", () => {
         code: "stale_reference",
         recoverable: true,
         remediation:
-          "First check whether this change was already sent, by this plan or by an earlier call for the same change, and go by that result. Only if it was not sent, repeat the query that produced the reference, make a new plan with the fresh one and apply it.",
+          "If no earlier call made this change, because it was never sent or was refused, repeat the query that produced the reference, then make and apply a new plan with the fresh one. Where the outcome of an earlier call is unknown, do the checks its result names first.",
       },
     ]);
     expect(handled).toEqual([]);
