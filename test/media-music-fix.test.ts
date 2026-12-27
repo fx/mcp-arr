@@ -9,7 +9,6 @@ import { findToolDefinition, type ToolDefinition } from "../src/tools/definition
 import { addTitle } from "../src/tools/media/add.js";
 import {
   downloadReasons,
-  sourceBarriers,
   uncertainCommandWindowMs,
   uncertainHoldMs,
 } from "../src/tools/media/downloads.js";
@@ -938,11 +937,13 @@ describe("media_fix for an artist id the library does not hold", () => {
       "Find the title again. If it is in the library, retry with the id media_find returned. If it is not, add it with media_add first.",
   };
   const find = () => findTitles(context(), { kind: "artist", text: "Example Artist" });
+  const artistReads = () => instance.requests.filter(({ route }) => route === "artist").length;
 
   it("leads to the id the artist was merged into", async () => {
     instance.answerRead("artist/lookup", () => [{ ...candidate(artistId), id: artistId }]);
     const result = await fixTitle(context(), { kind: "artist", id: previous });
     expect(result.errors).toEqual([refused]);
+    expect(artistReads()).toBeGreaterThan(0);
 
     const [found] = (await find()).titles;
     expect(found).toMatchObject({ id: artistMbid, in_library: true });
@@ -955,6 +956,7 @@ describe("media_fix for an artist id the library does not hold", () => {
     instance.answerRead("artist/lookup", () => [row]);
     const result = await fixTitle(context(), { kind: "artist", id: previous });
     expect(result.errors).toEqual([refused]);
+    expect(artistReads()).toBeGreaterThan(0);
 
     expect((await find()).titles).toMatchObject([{ id: previous, in_library: false }]);
     const defaults = { ...noMediaDefaults, artist: { qualityProfile: "Any" } };
@@ -2231,6 +2233,12 @@ describe("media_fix importing an album", () => {
     expect(writes()).toEqual(["DELETE queue/502", "DELETE queue/701"]);
   });
 
+  const unanswered = {
+    recoverable: false,
+    remediation:
+      "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
+  };
+
   it.each([
     ["replacement", 1, "downloadFailed", "fixesUnanswered"],
     ["replacement", 2, "downloadFailed", "tooManyFixes"],
@@ -2251,11 +2259,15 @@ describe("media_fix importing an album", () => {
       expect(read.downloads).toMatchObject([{ remedy: "none", reason: downloadReasons[reason] }]);
       const result = await fix();
       expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
-      expect(result.errors).toMatchObject(
-        reason === "tooManyFixes"
-          ? []
-          : [{ recoverable: false, remediation: expect.stringContaining("restart") }],
+      const message =
+        reason === "fixesUnanswered"
+          ? "All write slots for this application are held by unresolved requests."
+          : "An unanswered replacement or queue deletion holds its download and blocks album imports.";
+      expect(result.errors).toEqual(
+        reason === "tooManyFixes" ? [] : [{ code: "conflict", message, ...unanswered }],
       );
+      expect(read.warnings).toEqual(reason === "tooManyFixes" ? [] : [unanswered.remediation]);
+      expect(writes()).toEqual(["DELETE queue/502"]);
       claims.release("lidarr\u0000id:active");
       if (reason === "tooManyFixes") {
         expect(outcomes(await fix())).toEqual([{ action: "replaced" }]);
@@ -2263,51 +2275,6 @@ describe("media_fix importing an album", () => {
       expect(downloadReasons.fixesUnanswered).toBe(
         "Too many earlier changes went unanswered, so nothing more can be fixed until this server's operator clears them.",
       );
-    },
-  );
-
-  it.each([
-    ["import", "downloadFailed"],
-    ["remove", "downloadFailed"],
-    ["replace", "downloadFailed"],
-    ["replace", "importBlocked"],
-  ] as const)(
-    "names every kind of unanswered change to verify where they share the slots (%s first, %s)",
-    async (first, state) => {
-      const actions = ["import", "remove", "replace"] as const;
-      claims = createDownloadClaims(actions.length);
-      for (const action of [first, ...actions.filter((other) => other !== first)]) {
-        const owner = `lidarr\u0000id:${action}`;
-        claims.tryClaim(owner);
-        const held = action === "replace" ? [sourceBarriers("lidarr", "replace").shared] : [];
-        claims.tryClaimTargets(owner, [], held);
-        claims.markPending(
-          owner,
-          action === "remove"
-            ? { action, application: "lidarr" }
-            : {
-                action,
-                application: "lidarr",
-                kind: "album",
-                attemptedAt: clock.now(),
-                mediaId: artistId,
-                unitIds: [],
-              },
-        );
-      }
-      staged.queue = [queueRow(503, { state })];
-      const remediation =
-        "Unanswered changes hold every write slot until this server restarts. Ask this server's " +
-        "operator to verify that all imports have ended and no outstanding request can still take " +
-        "effect before restarting it.";
-
-      const read = await readStatus(context(), { kind: "album", id: albumMbid });
-      expect(read.downloads).toMatchObject([
-        { remedy: "none", reason: downloadReasons.fixesUnanswered },
-      ]);
-      expect(read.warnings.join(" ")).toContain(remediation);
-      expect((await fix()).errors).toMatchObject([{ recoverable: false, remediation }]);
-      expect(writes()).toEqual([]);
     },
   );
 

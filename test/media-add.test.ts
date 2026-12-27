@@ -323,6 +323,7 @@ describe("media_add", () => {
           "Sending the same request again will not help. Ask this server's operator to check why the source of movies refused it.",
       },
     ]);
+    expect(creates()).toHaveLength(1);
   });
 
   describe("a create answered 409", () => {

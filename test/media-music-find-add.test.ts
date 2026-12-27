@@ -364,9 +364,10 @@ describe("adding an album", () => {
       ]);
       const before = lidarr.requests.length;
       const refused = await add("album", otherNewAlbum);
-      expect(refused.errors, status).toMatchObject([
+      expect(refused.errors, status).toEqual([
         {
           code: "conflict",
+          message: "the source of albums reported a conflicting change",
           recoverable: true,
           remediation:
             "An earlier change may not have finished. Retry later; if it persists, ask this server's operator to check it.",
@@ -1480,6 +1481,7 @@ describe("a lost music create the library does not confirm", () => {
 describe("a failing metadata service", () => {
   const later = {
     code: "metadata_unavailable",
+    message: "the metadata source of albums is failing",
     recoverable: true,
     remediation:
       "Retry later; if it persists, ask this server's operator to check the source of albums.",
@@ -1495,18 +1497,24 @@ describe("a failing metadata service", () => {
   const find = (text: string) => findTitles(context, { kind: "album", text });
 
   it.each(["Example Album", `Example: ${heldAlbum}`])(
-    "offers the id after a search by name, which works while names still fail (%s)",
+    "offers the id after a search by name, which still finds a title the library holds (%s)",
     async (name) => {
+      // The application answers an id it holds without its metadata service.
       lidarr.onRequest(({ route, query }) => {
-        if (route === "album/lookup" && query.term === name) outage();
+        if (route === "album/lookup" && query.term !== `lidarr:${heldAlbum}`) outage();
       });
-      const byName = {
-        ...later,
-        remediation: "Retry later, or use media_find with the MusicBrainz id as text.",
-      };
-      expect((await find(name)).errors).toMatchObject([byName]);
-      expect(await find(heldAlbum)).toMatchObject({ titles: [{ id: heldAlbum }], errors: [] });
-      expect((await find(name)).errors).toMatchObject([byName]);
+      expect((await find(name)).errors).toEqual([
+        {
+          ...later,
+          remediation:
+            "Retry later. If the title is already in the library, media_find with the MusicBrainz id as text can still find it.",
+        },
+      ]);
+      expect(await find(heldAlbum)).toMatchObject({
+        titles: [{ id: heldAlbum, in_library: true }],
+        errors: [],
+      });
+      expect((await find(newAlbum)).errors).toEqual([later]);
       lidarr.onRequest(undefined);
       const found = await find(name);
       expect(found.errors).toEqual([]);
@@ -1517,13 +1525,13 @@ describe("a failing metadata service", () => {
   it("does not offer the id where the id was looked up", async () => {
     for (const text of [newAlbum, `lidarr:${newAlbum}`]) {
       outage();
-      expect((await find(text)).errors, text).toMatchObject([later]);
+      expect((await find(text)).errors, text).toEqual([later]);
       expect(await find(text), text).toMatchObject({ titles: [{ id: newAlbum }], errors: [] });
     }
     outage();
-    expect((await find(`LIDARR:${newAlbum}`)).errors).toMatchObject([later]);
+    expect((await find(`LIDARR:${newAlbum}`)).errors).toEqual([later]);
     outage();
-    expect((await add("album", newAlbum)).errors).toMatchObject([later]);
+    expect((await add("album", newAlbum)).errors).toEqual([later]);
     expect((await add("album", newAlbum)).outcome).toBe("added");
   });
 });

@@ -177,7 +177,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Each returned title MUST carry exactly its kind, id, title, year when known, and `in_library`. An album's title MUST name its artist and the album, so two albums of one name can be told apart.
 - `media_find` MUST return at most 5 titles per kind, in the order the metadata source ranked them.
 - A kind that could not be searched MUST be named in the result as unavailable, with its normalized error, beside the titles of the kinds that could, rather than failing the call.
-- When the metadata service fails a lookup, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id only where the text looked up was not itself such an id, with or without the prefix that makes the lookup one by id.
+- When the metadata service fails a lookup, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id, as one that can still find a title already in the library, only where the text looked up was not itself such an id, with or without the prefix that makes the lookup one by id.
 - `media_find` MUST NOT change any upstream state.
 
 #### Scenario: Find a title that exists as both a film and a show
@@ -309,7 +309,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - `media_fix` MUST re-read each download immediately before acting on it, and MUST decide its remedy from that reading rather than from any earlier status result.
 - The result MUST carry, for each download the call considered, its title and `episodes` label exactly as [Status](#status) reports them, and either the action taken, `replaced` or `import_started`, or `none` with a one-sentence reason, and MUST carry how many stuck downloads it left for a later call; a title with nothing stuck MUST produce an empty list.
 - While one call in this process is acting on a download, or has started an import for it that has not been seen to finish, no other `media_fix` call MUST act on that download; a call that meets such a download MUST report it `none` with a reason saying it is already being fixed.
-- When no more fixes can start, the reason MUST say to try again later if a slot can free itself, and MUST name the operator if only a restart frees one. The error then MUST name what to verify before the restart for every kind of unanswered change, not only for the one that stopped this fix.
+- When no more fixes can start, the reason MUST say to try again later if a slot can free itself, and MUST name the operator if only a restart frees one.
 - A download whose file paths are ambiguous MUST be reported `none` with a reason saying that a person has to import its files.
 - An artist id the library does not hold MUST fail with `conflict` and a remediation to find the title again, and to add it with `media_add` only if it is not in the library, because the artist may have been merged into another. Any other title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
 - Calling `media_fix` again, sequentially or concurrently, MUST NOT repeat an action on a download already replaced or whose import was started and has not been seen to finish.

@@ -166,8 +166,8 @@ export function mediaErrorForCode(kind: TitleKind, code: ToolErrorCode): MediaEr
 
 /**
  * A lookup of the text a caller chose that failed. Other text can avoid a
- * refusal, and a search by name that the metadata source failed can still be
- * made by id, which is no way out where the id was what was looked up.
+ * refusal. A search by id needs no metadata source for a title the library
+ * holds, which is no way out where the id was what was looked up.
  */
 export function searchError(kind: TitleKind, code: ToolErrorCode, byId: boolean): MediaError {
   const error = mediaErrorForCode(kind, code);
@@ -181,7 +181,8 @@ export function searchError(kind: TitleKind, code: ToolErrorCode, byId: boolean)
   return code === "metadata_unavailable" && !byId
     ? {
         ...error,
-        remediation: "Retry later, or use media_find with the MusicBrainz id as text.",
+        remediation:
+          "Retry later. If the title is already in the library, media_find with the MusicBrainz id as text can still find it.",
       }
     : error;
 }
