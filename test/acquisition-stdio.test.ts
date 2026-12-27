@@ -436,13 +436,18 @@ describe("Lidarr acquisition over stdio", () => {
         },
       })) as CallResult;
       expect(refused.result?.isError).toBe(true);
-      expect(
-        (
-          refused.result?.structuredContent as {
-            applications: Array<{ error?: { code: string } }>;
-          }
-        ).applications[0]?.error?.code,
-      ).toBe("invalid_input");
+      expect(refused.result?.structuredContent).toMatchObject({
+        applications: [
+          {
+            error: {
+              code: "invalid_input",
+              recoverable: true,
+              remediation:
+                "Set monitoredOnly to true; the search then covers monitored media only.",
+            },
+          },
+        ],
+      });
       expect(lidarr.commands).toEqual([]);
 
       await child.terminateGracefully();

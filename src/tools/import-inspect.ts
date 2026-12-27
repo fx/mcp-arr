@@ -74,8 +74,11 @@ function checkCorrections(
   if (named.length === 0) {
     return undefined;
   }
-  const others = Object.entries(mapping).some(
-    ([field, value]) => value?.length && !named.some((refused) => refused === field),
+  // An empty language list clears the languages; an empty episode list is not
+  // applied, so it corrects nothing.
+  const { episodes, ...applied } = mapping;
+  const others = Object.entries({ ...applied, ...(episodes?.length ? { episodes } : {}) }).some(
+    ([field, value]) => value !== undefined && !named.some((refused) => refused === field),
   );
   const message = `this application takes no correction of a file's ${named.join(" or ")}`;
   const paths = named.map((field) => `mapping.${field}`).join(" and ");

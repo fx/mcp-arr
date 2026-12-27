@@ -974,6 +974,22 @@ async function readAddPreconditions(
   if (intent.application !== application) {
     return blocked(invalid(invocation, "the named application is not the one being called"));
   }
+  // The title comes first: no other argument helps one that cannot be added.
+  const identity = resolveLookupIdentity(invocation, intent.lookup);
+  if (!identity.ok) {
+    return blocked(identity.error);
+  }
+  const { kind, metadataId } = identity.value;
+  if (lookupApplications[kind] !== application) {
+    return blocked(
+      unsupported(
+        invocation,
+        "that lookup result belongs to another application",
+        "This application cannot add that title.",
+      ),
+    );
+  }
+
   const profile = mediaApplicationProfiles[application];
   if (!supportsMonitorSelection(application, intent.monitor)) {
     return blocked(
@@ -996,21 +1012,6 @@ async function readAddPreconditions(
   }
   if (profile.metadataProfiles && intent.metadataProfile === undefined) {
     return blocked(invalid(invocation, "metadataProfile is required for this application"));
-  }
-
-  const identity = resolveLookupIdentity(invocation, intent.lookup);
-  if (!identity.ok) {
-    return blocked(identity.error);
-  }
-  const { kind, metadataId } = identity.value;
-  if (lookupApplications[kind] !== application) {
-    return blocked(
-      unsupported(
-        invocation,
-        "that lookup result belongs to another application",
-        "This application cannot add that title.",
-      ),
-    );
   }
 
   const childProfile =
@@ -1607,6 +1608,29 @@ interface ReadItemsResult {
   readonly guard: SettledGuard;
 }
 
+interface SelectedRecord {
+  readonly identity: MediaIdentity;
+  readonly kind: MediaRecordKind;
+}
+
+/** Resolves one selected reference to a record the intent can act on. */
+function resolveItem(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  intent: "set_monitoring" | "edit_media",
+  reference: string,
+): Resolved<SelectedRecord> {
+  const identity = resolveMediaIdentity(invocation, reference, "items");
+  if (!identity.ok) {
+    return identity;
+  }
+  const kinds = intent === "edit_media" ? editableKinds : monitorableKinds;
+  const checked = checkItemKind(invocation, application, kinds, identity.value.kind);
+  return checked.ok
+    ? { ok: true, value: { identity: identity.value, kind: checked.value } }
+    : checked;
+}
+
 /**
  * Reads and rewrites every selected record.
  *
@@ -1621,7 +1645,8 @@ interface ReadItemsResult {
  *
  * A reference that cannot be resolved or read fails that item alone. Blocking
  * the whole call would hide the outcome of every other item, and a bulk change
- * is explicitly not transactional.
+ * is explicitly not transactional. A change the application refuses, given as
+ * `refused`, is the outcome of every item that can be acted on, unread.
  */
 async function readItems(
   invocation: OperationInvocation,
@@ -1629,6 +1654,7 @@ async function readItems(
   intent: "set_monitoring" | "edit_media",
   references: readonly string[],
   changes: ItemChanges,
+  refused?: ToolError,
 ): Promise<ReadItemsResult> {
   const profile = mediaApplicationProfiles[application];
   const items: ItemValidation[] = [];
@@ -1643,43 +1669,35 @@ async function readItems(
   const pendingRemovals = new Map<number, MediaError>();
 
   for (const reference of references) {
-    const identity = resolveMediaIdentity(invocation, reference, "items");
-    if (!identity.ok) {
-      items.push({ status: "error", reference, error: identity.error });
+    const item = resolveItem(invocation, application, intent, reference);
+    if (!item.ok) {
+      items.push({ status: "error", reference, error: item.error });
       continue;
     }
-
-    const checked = checkItemKind(
-      invocation,
-      application,
-      intent === "edit_media" ? editableKinds : monitorableKinds,
-      identity.value.kind,
-    );
-    if (!checked.ok) {
-      items.push({ status: "error", reference, error: checked.error });
+    if (refused !== undefined) {
+      items.push({ status: "error", reference, error: refused });
       continue;
     }
-    const kind = checked.value;
-    const resourcePath = recordResourcePath(kind, identity.value.id);
+    const { identity, kind } = item.value;
+    const resourcePath = recordResourcePath(kind, identity.id);
 
     let original = originals.get(resourcePath);
     if (original === undefined) {
       // Check the local id before reading even an apparent no-op, but
       // keep contention out of the read set of a recorded plan.
       if (invocation.mode === "apply" && bulk?.kind === kind && profile.importUnit === "album") {
-        const target = kindProfiles.album.units.claimKey(identity.value.id);
+        const target = kindProfiles.album.units.claimKey(identity.id);
         const check =
           invocation.onRelease && reserveAlbumMembership(invocation.state.downloadClaims, target);
         if (check?.release) invocation.onRelease?.(check.release);
-        else
-          pendingRemovals.set(identity.value.id, check?.error ?? mediaError("album", "conflict"));
+        else pendingRemovals.set(identity.id, check?.error ?? mediaError("album", "conflict"));
       }
       try {
         original = await readRecordResource(
           invocation.adapter.client,
           application,
           kind,
-          identity.value.id,
+          identity.id,
         );
       } catch (error) {
         items.push({ status: "error", reference, error: toolErrorForThrown(error, application) });
@@ -1696,14 +1714,14 @@ async function readItems(
 
     if (bulk !== undefined && bulk.kind === kind) {
       const changed = monitoredFlag(original) !== monitored;
-      if (changed && !bulkIds.includes(identity.value.id)) {
-        bulkIds.push(identity.value.id);
+      if (changed && !bulkIds.includes(identity.id)) {
+        bulkIds.push(identity.id);
       }
       items.push({
         status: "ok",
         reference,
         kind,
-        id: identity.value.id,
+        id: identity.id,
         // Only a record the request changes rests on it: one already in the
         // requested state is not named in it, and keeps its own outcome
         // whatever the request's is.
@@ -1734,7 +1752,7 @@ async function readItems(
     const base = rewritten.get(resourcePath)?.resource ?? original;
     const change = {
       kind,
-      seasonNumber: identity.value.seasonNumber,
+      seasonNumber: identity.seasonNumber,
       changes: {
         ...changes.changes,
         ...(changesTags(changes) ? { tagIds: tagChangesFor(currentTags, changes) } : {}),
@@ -1757,8 +1775,8 @@ async function readItems(
       status: "ok",
       reference,
       kind,
-      id: identity.value.id,
-      seasonNumber: identity.value.seasonNumber,
+      id: identity.id,
+      seasonNumber: identity.seasonNumber,
       resourcePath,
       resource: original,
       changed: rewrite.changed || (alone.status === "ok" && alone.changed),
@@ -1899,11 +1917,18 @@ async function readItemPreconditions(
   intent: Extract<LibraryChangeIntent, { intent: "set_monitoring" | "edit_media" }>,
 ): Promise<PreconditionRead> {
   const profile = mediaApplicationProfiles[application];
-  if (intent.intent === "edit_media") {
-    const refused = checkEditFields(invocation, application, intent.changes);
-    if (refused !== undefined) {
-      return blocked(refused);
-    }
+  // Advice about an argument is for the items that can be acted on. Where some
+  // cannot, each item carries its own refusal; where none can, the arguments
+  // are not read at all.
+  const actionable = intent.items.filter(
+    (reference) => resolveItem(invocation, application, intent.intent, reference).ok,
+  ).length;
+  const refused =
+    intent.intent === "edit_media"
+      ? checkEditFields(invocation, application, intent.changes)
+      : undefined;
+  if (refused !== undefined && actionable === intent.items.length) {
+    return blocked(refused);
   }
 
   const requests: DependencyRequest[] = [];
@@ -1917,7 +1942,7 @@ async function readItemPreconditions(
           minimumAvailability: intent.changes.minimumAvailability,
         };
 
-  if (intent.intent === "edit_media") {
+  if (intent.intent === "edit_media" && refused === undefined && actionable > 0) {
     if (intent.changes.qualityProfile !== undefined) {
       requests.push({
         token: intent.changes.qualityProfile,
@@ -1972,7 +1997,14 @@ async function readItemPreconditions(
     removeTags: found("tags.remove"),
   };
 
-  const read = await readItems(invocation, application, intent.intent, intent.items, itemChanges);
+  const read = await readItems(
+    invocation,
+    application,
+    intent.intent,
+    intent.items,
+    itemChanges,
+    refused,
+  );
   const refusal = read.guard.refusal();
   if (refusal !== undefined) {
     return blocked(refusal);

@@ -352,12 +352,24 @@ describe("correcting a candidate's media through the tools", () => {
         remediation: `Leave out mapping.${field}.`,
       });
     }
+    // An empty list of episodes corrects nothing, one of languages clears them.
+    expect(sonarrOf(await reprocess({ tracks: [series], episodes: [] })).error).toMatchObject({
+      code: "unsupported_capability",
+      recoverable: false,
+    });
+    expect(sonarrOf(await reprocess({ tracks: [series], languages: [] })).error).toMatchObject({
+      code: "invalid_input",
+      recoverable: true,
+      remediation: "Leave out mapping.tracks.",
+    });
     expect(instance.reprocessed).toHaveLength(sent);
 
     expect(candidatesOf(await reprocess({ media: series }))).toHaveLength(1);
-    expect(instance.reprocessed.slice(sent).map((element) => element.seriesId)).toEqual([
-      correctedSeriesId,
-    ]);
+    expect(candidatesOf(await reprocess({ languages: [] }))).toHaveLength(1);
+    const [moved, cleared] = instance.reprocessed.slice(sent);
+    expect(moved?.seriesId).toBe(correctedSeriesId);
+    expect(moved?.languages).not.toEqual([]);
+    expect(cleared?.languages).toEqual([]);
   });
 
   it("publishes the instance's own refusal rather than an importable candidate", async () => {

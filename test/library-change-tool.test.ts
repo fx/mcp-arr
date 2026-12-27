@@ -1428,6 +1428,52 @@ describe("arr_library_change edit_media", () => {
     expect(writes("sonarr")).toEqual([]);
   });
 
+  it("refuses such a record for itself before any argument", async () => {
+    const series = seriesByTitle(await seriesRecords(), "Example Series");
+    const episodes = await view({
+      view: "episodes",
+      series: series.reference,
+      applications: ["sonarr"],
+    });
+    if (episodes.view !== "episodes") {
+      throw new Error("Expected the episodes view");
+    }
+    const episode = requireReference(episodes.items[0]?.reference, "episode");
+    const edit = (items: readonly string[], changes: Record<string, unknown>) =>
+      change({ intent: "edit_media", mode: "apply", items, changes });
+
+    // Neither a field the application lacks nor a profile that is none.
+    for (const extra of [
+      { minimumAvailability: "released" },
+      { qualityProfile: series.rootFolder?.reference },
+    ]) {
+      const label = Object.keys(extra).join();
+      const refused = await edit([episode], { seriesType: "daily", ...extra });
+      expectRefusal(refused, wrongKind("series"), label);
+    }
+
+    const mixed = await edit([episode, series.reference], {
+      seriesType: "daily",
+      minimumAvailability: "released",
+    });
+    expect(outcomeFor(mixed, "sonarr").items).toMatchObject([
+      { reference: episode, status: "error", error: wrongKind("series") },
+      {
+        reference: series.reference,
+        status: "error",
+        error: correctable("Leave out changes.minimumAvailability."),
+      },
+    ]);
+    expect(writes("sonarr")).toEqual([]);
+
+    const advised = await edit([episode, series.reference], { seriesType: "daily" });
+    expect(outcomeFor(advised, "sonarr").items).toMatchObject([
+      { reference: episode, status: "error", error: wrongKind("series") },
+      { reference: series.reference, status: "ok" },
+    ]);
+    expect(writes("sonarr").map(({ body }) => body?.seriesType)).toEqual(["daily"]);
+  });
+
   it("predicts nothing for a selection that is already in the requested state", async () => {
     const series = seriesByTitle(await seriesRecords(), "Example Series");
 
@@ -2523,7 +2569,26 @@ describe("arr_library_change refuses Lidarr's own choices for Sonarr and Radarr"
         { ...add, lookup: mint("media", "movie_lookup") },
         unavailable("This application cannot add that title."),
       ],
+      // The title is refused before the arguments that are wrong beside it.
+      ...[
+        { monitor: "none", metadataProfile: series.qualityProfile?.reference },
+        { monitor: "first" },
+      ].map(
+        (wrong) =>
+          [
+            { ...add, ...wrong, lookup: mint("media", "movie_lookup") },
+            unavailable("This application cannot add that title."),
+          ] as const,
+      ),
       [{ intent: "set_monitoring", items: [movie], monitored: true }, record],
+      [
+        {
+          intent: "edit_media",
+          items: [movie],
+          changes: { monitored: true, minimumAvailability: "released" },
+        },
+        record,
+      ],
       [
         {
           intent: "delete_media",
@@ -2538,6 +2603,18 @@ describe("arr_library_change refuses Lidarr's own choices for Sonarr and Radarr"
     ] as const) {
       expectRefusal(await change({ mode: "apply", ...args }), expected, args.intent);
     }
+
+    // A library record is no lookup result, whatever else the add names.
+    const library = await change({
+      ...add,
+      mode: "apply",
+      lookup: series.reference,
+      metadataProfile: series.qualityProfile?.reference,
+    });
+    const { error } = outcomeFor(library, "sonarr");
+    expect(error?.code).toBe("invalid_input");
+    expect(error?.message).toContain("lookup must name a metadata lookup result");
+    expect(error?.remediation).not.toContain("metadataProfile");
     expect(writes("sonarr")).toEqual([]);
   });
 });
