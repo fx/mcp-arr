@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fixturePathFor, loadFixture } from "./fixtures.js";
+import { watchFailures } from "./injected-failures.js";
 import { fixtureRoot } from "./tool-context.js";
 
 /**
@@ -43,10 +44,15 @@ export interface LidarrFailure {
   readonly status: number;
   /** A buffer is sent verbatim, including malformed JSON. */
   readonly body: unknown;
-  /** Answers this many requests with the failure, then lets the route answer again. */
+  /**
+   * Answers this many requests with the failure, then lets the route answer
+   * again. The test fails if fewer ask.
+   */
   readonly times?: number;
   /** Holds the answer back this long first, so a client's own deadline can pass. */
   readonly delayMs?: number;
+  /** States that no request may be answered with this: the test fails if one is. */
+  readonly neverServed?: boolean;
 }
 
 type RequestHook = (request: LidarrRequest) => unknown;
@@ -106,6 +112,10 @@ export interface LidarrInstance {
    * `undefined`.
    */
   monitorOnly(ids: readonly number[] | undefined): void;
+  /**
+   * Installs a failure behind those already installed. The test fails if it
+   * ends before the failure answered a request, unless that is `neverServed`.
+   */
   fail(failure: LidarrFailure): void;
   /**
    * Answers the next album create with 409 once it has added the album's new
@@ -160,6 +170,7 @@ function queryOf(url: URL): Record<string, string | readonly string[]> {
 }
 
 export async function startLidarrInstance(): Promise<LidarrInstance> {
+  const watchFailure = watchFailures();
   const apiKey = "lidarr-loopback-key";
   const artists = await recordedList("artist");
   const albums = await recordedList("album");
@@ -179,7 +190,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
 
   const requests: LidarrRequest[] = [];
   const writes: LidarrRequest[] = [];
-  const failures: { failure: LidarrFailure; remaining: number }[] = [];
+  const failures: { failure: LidarrFailure; remaining: number; served: () => void }[] = [];
   let monitoredOnly: readonly number[] | undefined;
   let bulkLimit: number | undefined;
   let loseAnswers = false;
@@ -656,7 +667,11 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
               : failure.route.test(route)),
         );
         if (installed !== undefined) {
-          installed.remaining -= 1;
+          // A client that left while the hook ran gets no answer.
+          if (!response.destroyed) {
+            installed.remaining -= 1;
+            installed.served();
+          }
           const { delayMs = 0, status, body: answer } = installed.failure;
           setTimeout(() => send(response, status, answer), delayMs);
           return;
@@ -749,7 +764,12 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
       }
     },
     fail(failure) {
-      failures.push({ failure, remaining: failure.times ?? Number.POSITIVE_INFINITY });
+      const { method, route, status, times, neverServed } = failure;
+      failures.push({
+        failure,
+        remaining: times ?? Number.POSITIVE_INFINITY,
+        served: watchFailure(`${method} ${String(route)} ${status}`, { times, neverServed }),
+      });
     },
     refuseNextAlbum() {
       refuseAlbum = true;

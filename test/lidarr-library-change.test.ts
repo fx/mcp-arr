@@ -5326,7 +5326,7 @@ describe("artist folder reuse by a different artist", () => {
       const failure = new Error("test hook failed");
       const method = scenario === "GET" ? "GET" : "DELETE";
       if (scenario === "installed")
-        instance.fail({ method, route: "artist/17", status: 400, body: {} });
+        instance.fail({ method, route: "artist/17", status: 400, body: {}, neverServed: true });
       instance.onRequest(async () => {
         throw failure;
       });
@@ -6369,12 +6369,17 @@ describe("a tag edit over an artist's current tags", () => {
   it("sends no tag edit of an artist that is gone or cannot be read", async () => {
     const { added, subject } = await setUp();
     const before = lidarr.requests.length;
-    for (const status of [404, 500]) {
+    for (const [status, code] of [
+      [404, "stale_reference"],
+      [500, "unexpected_response"],
+    ] as const) {
+      // An edit reads the artist twice: for its claim, and under it.
       lidarr.fail({
         method: "GET",
         route: `artist/${recordedArtist}`,
         status,
         body: {},
+        times: 2,
       });
       const result = await change({
         intent: "edit_media",
@@ -6382,7 +6387,7 @@ describe("a tag edit over an artist's current tags", () => {
         items: [subject.reference],
         changes: { tags: { add: [added] } },
       });
-      expect(result.status, String(status)).toBe("error");
+      expect(outcome(result).items?.map((item) => item.error?.code)).toEqual([code]);
     }
     expect(writesSince(before)).toEqual([]);
   });
@@ -6441,7 +6446,7 @@ describe("a Lidarr add over the id its lookup reports", () => {
       [77, 77],
       [77, 78],
     ]) {
-      await answerIds(kind, metadataId, ids);
+      await answerIds(kind, metadataId, ids, { times: kind === "artist" ? 1 : 2 });
       expect(errorCode(await change(args)), JSON.stringify(ids)).toBe("unexpected_response");
     }
     expect(writesSince(0)).toEqual([]);
