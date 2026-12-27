@@ -102,6 +102,13 @@ const unknownMonitoring = {
     "The album may still become monitored, and no search was started. Ask this server's operator to check the album.",
 } as const;
 
+/** After a create that may have taken effect, where the title was not found afterwards. */
+const unknownAdd = {
+  recoverable: false,
+  remediation:
+    "What this add did is unknown. Do not repeat it: ask this server's operator to check what it did.",
+} as const;
+
 /**
  * An album can have left the library again since it was monitored, and
  * media_status counts it as missing exactly where media_search_again searches for it.
@@ -221,6 +228,19 @@ async function existingResolution(
   } catch {
     return { resolution: undefined, warnings: [unreadResolutionWarning] };
   }
+}
+
+/**
+ * A create after which the title was not found. The library cannot show a
+ * create that is still running, so another add could send a second one: only a
+ * failure that proves this one did nothing keeps its own advice.
+ */
+function unconfirmedCreate(kind: TitleKind, failure: MediaError | undefined): AddResult {
+  return failed(
+    failure !== undefined && toolErrorProvesNoEffect(failure.code)
+      ? failure
+      : { ...(failure ?? mediaError(kind, "unexpected_response")), ...unknownAdd },
+  );
 }
 
 /** What each deployment setting is chosen as for a new title. */
@@ -571,7 +591,7 @@ async function settleUnconfirmed(
     candidate = held.ok && held.value ? { ...sent, existingId: held.value.id } : undefined;
   }
   if (candidate?.existingId === undefined) {
-    return failed(failure ?? mediaError(request.kind, "unexpected_response"));
+    return unconfirmedCreate(request.kind, failure);
   }
   const outcome =
     failure !== undefined && toolErrorProvesNoEffect(failure.code) ? "already_in_library" : "added";
@@ -1175,7 +1195,7 @@ async function settleChild(
   const reread = await attempt(request.kind, () => readChild(adapter, request, candidate));
   const held = reread.ok && reread.value?.held === true;
   if (!held) {
-    return failed(failure ?? mediaError(request.kind, "unexpected_response"));
+    return unconfirmedCreate(request.kind, failure);
   }
   if (failure === undefined || !toolErrorProvesNoEffect(failure.code)) {
     return succeeded(request, candidate, "added", undefined, warnings);

@@ -58,10 +58,8 @@ export const fixReasons = {
   noLongerStuck: "It is no longer stuck.",
   notReplaceable: "It cannot be replaced by this server.",
   requestFailed: "The change could not be made because a request failed.",
-  importUncertain:
-    "Its import may have started but no answer came back, so it is not started again until that is known.",
-  replaceUncertain:
-    "It may have been replaced but no answer came back, so it is not replaced again until that is known.",
+  importUncertain: "Its import may have started, but no usable answer came back.",
+  replaceUncertain: "It may have been replaced, but no usable answer came back.",
 } as const;
 
 /**
