@@ -160,17 +160,17 @@ function heldError(application: MediaApplication, hold: HistoryFailureHold): Too
     ? {
         ...createToolError({
           code: "conflict",
-          message: `${application}: the answer to an earlier request to mark this grab's download failed was lost, so it may already be failed; nothing was sent for it`,
+          message: `${application}: the answer to an earlier request to mark this grab's download failed was lost, so it may already be failed; nothing was sent for this selection`,
           application,
-          remediation: `This call sent nothing for this grab, and the outcome of the earlier request is not known. ${lostHint}`,
+          remediation: `Nothing was sent for this selection, and the outcome of the earlier request is not known. ${lostHint}`,
         }),
         recoverable: false,
       }
     : createToolError({
         code: "conflict",
-        message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for it`,
+        message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for this selection`,
         application,
-        remediation: `This call sent nothing for this grab, and the outcome of the other call was not known yet when it ran. Once that other call has finished, ${checkFailure}`,
+        remediation: `Nothing was sent for this selection, and the outcome of the other call was not known yet when it ran. Once that other call has finished, ${checkFailure}`,
       });
 }
 

@@ -30,8 +30,8 @@ const applications = ["sonarr", "radarr", "lidarr"] as const;
 const checkFailure =
   "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Unless such an event is certain, someone has to check in the application before it is marked failed again.";
 const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
-const heldHint = `This call sent nothing for this grab, and the outcome of the earlier request is not known. ${lostHint}`;
-const inFlightHint = `This call sent nothing for this grab, and the outcome of the other call was not known yet when it ran. Once that other call has finished, ${checkFailure}`;
+const heldHint = `Nothing was sent for this selection, and the outcome of the earlier request is not known. ${lostHint}`;
+const inFlightHint = `Nothing was sent for this selection, and the outcome of the other call was not known yet when it ran. Once that other call has finished, ${checkFailure}`;
 
 /** One more record than a read asks for, so a page that is full is still cut short. */
 const cutTotal = 5001;
@@ -270,7 +270,7 @@ const heldBack = {
   status: "error",
   error: {
     code: "conflict",
-    message: expect.stringContaining("nothing was sent for it"),
+    message: expect.stringContaining("nothing was sent for this selection"),
     recoverable: false,
     remediation: heldHint,
   },
@@ -699,7 +699,7 @@ describe("a mark-failed whose answer was lost", () => {
       expect(held && onlyOutcome(held).error).toEqual(held && onlyOutcome(held).items?.[0]?.error);
       expect(held && onlyOutcome(held).items?.[0]?.error).toMatchObject({
         code: "conflict",
-        message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for it`,
+        message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for this selection`,
         recoverable: true,
         remediation: inFlightHint,
       });
@@ -798,6 +798,26 @@ describe("a mark-failed whose answer was lost", () => {
         expect(onlyOutcome(result).items?.[1]).toMatchObject(heldBack);
       }
       expect(requests.sent).toBe(0);
+    },
+  );
+
+  // Lidarr takes one grab per call.
+  it.each(["sonarr", "radarr"] as const)(
+    "holds back a second reference to the grab it lost in the same call on %s",
+    async (application) => {
+      const { markFailed, reference, requests } = await one(application, { applies: () => false });
+
+      const result = await markFailed([await reference(1), await reference(1)]);
+
+      expect(requests.sent).toBe(1);
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(onlyOutcome(result).items).toMatchObject([
+        { error: { code: "unavailable_application", remediation: lostHint } },
+        heldBack,
+      ]);
+      expect(summarizeToolResult("arr_activity_change", result)).toContain(
+        `conflict (${heldHint})`,
+      );
     },
   );
 
@@ -907,7 +927,7 @@ describe("a mark-failed whose answer was lost", () => {
     expect(onlyOutcome(replayed).items).toEqual(onlyOutcome(overlapped).items);
     expect(onlyOutcome(replayed).items?.[0]?.error).toMatchObject({
       message:
-        "sonarr: another call was still marking this grab's download failed when this call ran; nothing was sent for it",
+        "sonarr: another call was still marking this grab's download failed when this call ran; nothing was sent for this selection",
       remediation: inFlightHint,
     });
   });
