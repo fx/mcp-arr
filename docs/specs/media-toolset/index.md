@@ -119,6 +119,7 @@ A kind of title is the `media` toolset's unit of vocabulary: `movie`, `series`, 
 - An artist's metadata profile MUST be the configured one, else the only metadata profile other than the application's reserved empty one, else `deployment_configuration`. An album's MUST be the configured one, else the reserved empty profile, so the artist an album add creates holds only the albums added to it.
 - A variable that names a profile or folder the instance does not have MUST fail every `media_add` that resolves that kind's defaults with `deployment_configuration`, whether or not the call names a `resolution`, so a stale setting is reported rather than silently bypassed. An add that resolves no default is not failed by a stale variable, because the variable decides nothing it sends: an add of a title already in the library consults no default and succeeds with `already_in_library` as [Add](#add) requires, and an album add whose artist is already in the library consults none either, as below.
 - A `deployment_configuration` failure caused by one of these variables MUST carry a remediation naming the variable the operator has to set or correct, and every `deployment_configuration` failure MUST add nothing.
+- Where the missing quality profile is the only problem, and the same add would find one with a `resolution` that a profile has, or without the one it names, the remediation MUST also name that form of the add, with each such resolution that would find one, and the error MUST be recoverable. A kind with no quality axis never has another form.
 - An album add whose artist is already in the library — whether the application holds no record of the album or holds it unmonitored — MUST neither read nor validate the album kind's variables; they matter only to an add that creates the album's artist, so a stale one fails only such an add.
 - These defaults MUST be resolved against the instance when a title is added, not at startup, so an instance that is unreachable when the server starts does not prevent it from starting.
 - `ARR_MCP_MEDIA_ALLOW_REMOVE` MUST accept exactly `true` and `false`.
@@ -139,9 +140,9 @@ Setting any of these variables while the `media` toolset is not selected, or set
 
 #### Scenario: Ambiguous defaults
 
-- **GIVEN** the series instance has two quality profiles and `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` is absent
-- **WHEN** a caller adds a series without a `resolution`
-- **THEN** nothing is added, and the call fails with `deployment_configuration` naming `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE`; the same add with a `resolution` succeeds with the profile [Resolution](#resolution) chooses
+- **GIVEN** the series instance has one root folder and two usable quality profiles whose cutoffs are 720p and 1080p, and both `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` and `ARR_MCP_MEDIA_SERIES_ROOT_FOLDER` are absent
+- **WHEN** a caller adds a series that is not in the library without a `resolution`
+- **THEN** nothing is added, and the call fails with `deployment_configuration` naming `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` and offering an add with resolution 720p or 1080p; the same add with either succeeds with the profile [Resolution](#resolution) chooses
 
 ### Resolution
 
@@ -152,7 +153,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Asked for a resolution, the server MUST choose among the profiles of the title's kind whose resolution equals it. Where none does, it MUST choose among those whose resolution is nearest to it, and the lower of two equally near resolutions wins.
 - Among several candidates, the server MUST prefer the configured [deployment default](#deployment-defaults) profile when one is configured and it is one of them, then the profile allowing the fewest qualities, then the profile whose name sorts first.
 - A call that names a `resolution` for a kind with no quality axis MUST be refused with `invalid_input` before any upstream request, and that kind's profile MUST be chosen by [Deployment Defaults](#deployment-defaults) alone.
-- Where no profile of the kind has a resolution, a request for one MUST fail with `deployment_configuration`, with a remediation saying the operator has to give a quality profile a cutoff with a known resolution.
+- Where no profile of the kind has a resolution, a request for one MUST fail with `deployment_configuration`, with a remediation saying the operator has to give a quality profile a cutoff with a known resolution, and with the add without a `resolution` where [Deployment Defaults](#deployment-defaults) says so.
 
 #### Scenario: Ask for 4K
 
@@ -495,3 +496,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-26 | `media_add` reports a conflict its source answers an add with as `conflict`, and says what the call may have added | [Tasks](../../tasks.md) |
 | 2026-12-27 | After an unexpected failure of a call that can change something, or an artist file deletion whose answer was lost, the error sends the caller to the operator and is not recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | After a search whose answer was lost, `media_search_again` says not to search again and sends the caller to the operator, and is not recoverable | [Tasks](../../tasks.md) |
+| 2026-12-27 | A `media_add` that fails only for want of a quality profile names the same add with the resolutions that would find one, or without a `resolution`, and is then recoverable | [Tasks](../../tasks.md) |

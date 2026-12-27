@@ -166,6 +166,7 @@ This parity is about the argument schema only. Cross-property correlations discl
   - Where it was a write whose outcome is unknown, the error MUST NOT be recoverable, and its remediation MUST send the caller to the operator and MUST NOT advise a retry or a lookup.
 - A response with the same status that the application's description does not identify as a metadata-service failure MUST keep the code it would otherwise have, so no other failure is reported as `metadata_unavailable`.
 - A failure that only the operator can correct, because the deployment's configuration does not determine a choice the call needs, MUST be reported as `deployment_configuration`, and its remediation MUST say that the operator has to act and name what to change: the environment variable, or the setting on the instance.
+- Where the server knows that another form of the same call can go ahead without that choice, the remediation MUST also name that form, and the error MUST be recoverable. In every other case a `deployment_configuration` error MUST NOT be recoverable.
 - Recoverable tool errors MUST include a safe remediation hint.
 - An error result's text summary MUST carry the stable error code and the remediation hint, because a caller may see only the summary when a call reports failure.
 - A text summary MUST NOT describe an outcome more favorably than the structured result it accompanies.
@@ -355,3 +356,4 @@ None.
 | 2026-12-23 | One exception to schema parity: a `media` title's `id` is published as a plain string, its forms stated in the generated variant documentation | [0043-string-title-ids](../../changes/0043-string-title-ids.md) |
 | 2026-12-27 | A next step a result names required to be safe and able to change the outcome, or settle an unknown one, in the state reported; an outcome only the operator can change barred from being recoverable | [0045-advice-fits-the-reported-state](../../changes/0045-advice-fits-the-reported-state.md) |
 | 2026-12-27 | A `metadata_unavailable` answer to a write whose outcome is unknown sends the caller to the operator, advises no retry or lookup, and is not recoverable | [Tasks](../../tasks.md) |
+| 2026-12-27 | A `deployment_configuration` error names another form of the call that avoids the missing choice, and is then recoverable | [Tasks](../../tasks.md) |

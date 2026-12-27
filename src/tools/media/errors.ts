@@ -224,14 +224,24 @@ function describeDeploymentProblem(
  * This is the one failure whose remediation does name the instance's own
  * concepts, because it is addressed to the operator through the caller and the
  * operator has to know which variable, or which setting, to change.
+ *
+ * `otherForm` words how the same add, with or without a resolution, can go
+ * ahead, which the caller can do by itself.
  */
-export function deploymentError(kind: TitleKind, problem: DeploymentProblem): MediaError {
+export function deploymentError(
+  kind: TitleKind,
+  problem: DeploymentProblem,
+  otherForm?: string,
+): MediaError {
   const { message, remediation } = describeDeploymentProblem(kind, problem);
   return {
     code: "deployment_configuration",
     message,
-    recoverable: toolErrorPolicy("deployment_configuration").recoverable,
-    remediation,
+    recoverable: otherForm !== undefined || toolErrorPolicy("deployment_configuration").recoverable,
+    remediation:
+      otherForm === undefined
+        ? remediation
+        : `${remediation} Or add it again ${otherForm}, which does not need this.`,
   };
 }
 

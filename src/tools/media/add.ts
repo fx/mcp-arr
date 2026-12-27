@@ -52,7 +52,13 @@ import {
 import { type KindProfile, profileForKind, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
-import { chooseProfile, type RatedProfile, type Resolution, ratedOn } from "./resolution.js";
+import {
+  chooseProfile,
+  type RatedProfile,
+  type Resolution,
+  ratedOn,
+  resolutions,
+} from "./resolution.js";
 import type { AddInput, AddOutcome, AddResult } from "./schemas.js";
 import { canPublishTitleId } from "./titles.js";
 import type { TitleId } from "./units.js";
@@ -474,10 +480,36 @@ export async function chooseDefaults(
       .map((setting) => [setting, settingChoosers[setting](input(setting))]),
   );
   if (problems.length > 0 || settings.some((setting) => chosen[setting] === undefined)) {
+    // The one thing missing may be a profile that the same add would find among
+    // those just read with a resolution one of them has, or without any.
+    const finds = (other: Resolution | undefined): boolean => {
+      const unmet: SettingProblem[] = [];
+      const profile = chooseQualityProfile({
+        ...input("qualityProfile"),
+        resolution: other,
+        problems: unmet,
+      });
+      return profile !== undefined && unmet.length === 0;
+    };
+    let otherForm: string | undefined;
+    if (
+      qualityAxis !== undefined &&
+      problems.length === 1 &&
+      settings.every((setting) => setting === "qualityProfile" || chosen[setting] !== undefined)
+    ) {
+      if (resolution !== undefined) {
+        otherForm = finds(undefined) ? "without a resolution" : undefined;
+      } else {
+        const found = resolutions.filter(
+          (other) => rated.some((profile) => profile.resolution === other) && finds(other),
+        );
+        otherForm = found.length > 0 ? `with resolution ${found.join(" or ")}` : undefined;
+      }
+    }
     const errors = problems.map((problem) =>
       problem === "not_known"
         ? mediaError(kind, "unexpected_response")
-        : deploymentError(kind, problem),
+        : deploymentError(kind, problem, otherForm),
     );
     return { ok: false, errors: distinctErrors(errors) };
   }
