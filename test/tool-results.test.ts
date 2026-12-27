@@ -3,6 +3,7 @@ import {
   createToolError,
   toolErrorForThrown,
   toolErrorForUpstreamFailure,
+  toolErrorPolicy,
 } from "../src/tools/errors.js";
 import {
   applicationOutcome,
@@ -222,6 +223,63 @@ describe("tool result envelope", () => {
 
     expect(summarizeToolResult("arr_queue_resolve", result)).toBe(
       "arr_queue_resolve: partial; sonarr ok (2 item(s) failed); errors: stale_reference (Repeat the query that produced the reference and use the fresh one.), partial_failure (Inspect the per-application and per-item outcomes and retry only the failures.)",
+    );
+  });
+
+  const timedOut = (remediation?: string) =>
+    createToolError({ code: "timeout", message: "the request timed out", remediation });
+  const failed = (reference: string, remediation?: string): ItemOutcome => ({
+    reference,
+    status: "error",
+    warnings: [],
+    error: timedOut(remediation),
+  });
+
+  it("names what each hint of one code belongs to where they differ", () => {
+    const result = buildToolResult({
+      applications: [
+        applicationOutcome({
+          application: "sonarr",
+          status: "ok",
+          items: [
+            failed("med_00000001"),
+            failed("med_00000002", "Read the records again."),
+            failed("med_00000003", "Read the records again."),
+          ],
+          error: timedOut("Read the records again."),
+        }),
+        applicationOutcome({
+          application: "radarr",
+          status: "error",
+          error: timedOut("Check the server."),
+        }),
+        applicationOutcome({
+          application: "lidarr",
+          status: "error",
+          error: createToolError({ code: "conflict", message: "no" }),
+        }),
+      ],
+    });
+
+    expect(summarizeToolResult("arr_library_change", result)).toBe(
+      `arr_library_change: partial; sonarr ok (3 item(s) failed), radarr error, lidarr error; errors: timeout [med_00000001] (${toolErrorPolicy("timeout").remediation}), timeout [med_00000002, med_00000003] (Read the records again.), timeout [radarr] (Check the server.), conflict (${toolErrorPolicy("conflict").remediation}), partial_failure (Inspect the per-application and per-item outcomes and retry only the failures.)`,
+    );
+  });
+
+  it("names one hint once, and no item, where all of a code share it", () => {
+    const result = buildToolResult({
+      applications: [
+        applicationOutcome({
+          application: "sonarr",
+          status: "ok",
+          items: [failed("med_00000001"), failed("med_00000002")],
+        }),
+        applicationOutcome({ application: "radarr", status: "error", error: timedOut() }),
+      ],
+    });
+
+    expect(summarizeToolResult("arr_library_change", result)).toContain(
+      `errors: timeout (${toolErrorPolicy("timeout").remediation}), partial_failure`,
     );
   });
 

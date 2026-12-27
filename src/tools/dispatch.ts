@@ -47,6 +47,7 @@ import {
   type ToolResult,
 } from "./results.js";
 import { isReferenceProperty, type ReferenceKind } from "./schemas/common.js";
+import { withUnknownOutcomeAdvice } from "./unknown-outcome.js";
 
 /**
  * Everything a tool handler is allowed to reach. All three dependencies are
@@ -683,13 +684,18 @@ async function validateAndApply(
     ...invocation,
     validated: preconditions.validated,
   });
+  // Applied before the receipt settles, so a repeat is told the same.
+  const advised = (error: ToolError) =>
+    withUnknownOutcomeAdvice(error, options.operation.tool, options.operation.variant);
   if (outcome.status === "error") {
-    if (toolErrorProvesNoEffect(outcome.error.code)) invocation.titleWrite?.cancelAdd();
+    const noEffect = toolErrorProvesNoEffect(outcome.error.code);
+    if (noEffect) invocation.titleWrite?.cancelAdd();
+    const error = noEffect ? outcome.error : advised(outcome.error);
     const settled = options.context.state.applies.settle(
       attempt.record.reference,
-      settlementFor(outcome.error),
+      settlementFor(error),
     );
-    return runFor(errorOutcome(options.application, outcome.error, outcome.items), {
+    return runFor(errorOutcome(options.application, error, outcome.items), {
       requestedEffects: [],
       predictedEffects: [],
       receipt: { reference: attempt.record.reference, state: settled?.state ?? "failed" },
@@ -699,11 +705,12 @@ async function validateAndApply(
   // A handler that ran but could not establish what its request did settles as
   // outcome-unknown, never as a success. Reporting the mutation as succeeded
   // would both mislead the caller and close the record to reconciliation.
+  const outcomeUnknown = outcome.outcomeUnknown && advised(outcome.outcomeUnknown);
   const settled = options.context.state.applies.settle(
     attempt.record.reference,
-    settlementForOutcome(outcome),
+    settlementForOutcome(outcomeUnknown === undefined ? outcome : { ...outcome, outcomeUnknown }),
   );
-  const failure = outcome.outcomeUnknown ?? outcome.unattempted;
+  const failure = outcomeUnknown ?? outcome.unattempted;
 
   return runFor(
     applicationOutcome({

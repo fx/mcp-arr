@@ -22,7 +22,9 @@ import { createDownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
+import { toolErrorPolicy } from "../src/tools/errors.js";
 import {
+  albumRestartRemediation,
   type Download,
   downloadConflict,
   downloadReasons,
@@ -39,6 +41,7 @@ import { readStatus } from "../src/tools/media/status.js";
 import type { ToolResult } from "../src/tools/results.js";
 import type { ActivityViewResult } from "../src/tools/schemas/activity-results.js";
 import type { LibraryViewResult } from "../src/tools/schemas/library-results.js";
+import { metadataFailedRemediation, unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import { fixtureBody } from "./support/library.js";
 import { noMediaDefaults } from "./support/media.js";
 import {
@@ -166,8 +169,14 @@ interface StubOptions {
   readonly unreadableDelete?: boolean;
   readonly commandList?: () => readonly Row[];
   readonly albumIdentity?: () => Row;
-  /** How the command is answered: accepted, refused, unreadable, or lost. */
-  readonly command?: "accepted" | "failed" | "unreadable" | "lost" | "routeMissing";
+  /** How the command is answered: accepted, refused, unreadable, lost, or by a failing metadata source. */
+  readonly command?:
+    | "accepted"
+    | "failed"
+    | "metadataFailed"
+    | "unreadable"
+    | "lost"
+    | "routeMissing";
   /** The accepted command's message, where not one naming its folder's path. */
   readonly commandMessage?: string;
   /** The queue the instance lists, where not the shared one. */
@@ -266,6 +275,11 @@ function stub(
           return jsonResponse({ message: "not found" }, 404);
         case "failed":
           return jsonResponse({ message: "the instance failed" }, 500);
+        case "metadataFailed":
+          return jsonResponse(
+            { message: "Unable to communicate with LidarrAPI. example", description: "example" },
+            503,
+          );
         case "unreadable":
           return new Response("not json", { status: 201 });
         case "lost":
@@ -4025,7 +4039,7 @@ describe("Lidarr album import", () => {
     expect(target.context.state.downloadClaims.size).toBe(1);
   });
 
-  for (const answer of ["failed", "unreadable", "lost"] as const) {
+  for (const answer of ["failed", "metadataFailed", "unreadable", "lost"] as const) {
     it(`never resends a command whose answer was ${answer}`, async () => {
       const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
         command: answer,
@@ -4034,8 +4048,32 @@ describe("Lidarr album import", () => {
 
       const first = await importAll(target, references(scanned));
       expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
+      // An unreadable answer is still one, so nothing is held until a restart.
+      expect(onlyOutcome(first).error).toMatchObject(
+        answer === "unreadable"
+          ? {
+              code: "unexpected_response",
+              recoverable: false,
+              remediation: `${toolErrorPolicy("unexpected_response").remediation} ${String(
+                unknownOutcomeAdvice("arr_import_execute", undefined),
+              )}`,
+            }
+          : answer === "metadataFailed"
+            ? {
+                code: "metadata_unavailable",
+                recoverable: false,
+                remediation: `${metadataFailedRemediation} ${albumRestartRemediation}`,
+              }
+            : {
+                code: answer === "lost" ? "unavailable_application" : "unexpected_response",
+                recoverable: false,
+                remediation: albumRestartRemediation,
+              },
+      );
+      expect(target.commands).toHaveLength(1);
       const repeated = await importAll(target, references(scanned));
       expect(repeated.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(onlyOutcome(repeated).error).toEqual(onlyOutcome(first).error);
       expect(target.commands).toHaveLength(1);
     });
   }

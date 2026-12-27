@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
+import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import {
   type Fate,
   importable,
@@ -227,7 +228,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
 
     expect(overlapped.mutation?.receipt?.state).toBe("outcome_unknown");
     expect(onlyOutcome(overlapped).error?.remediation).toBe(
-      `${inFlight} Repeating this call sends nothing.`,
+      `${inFlight} While this server runs, repeating this call sends nothing.`,
     );
     expect(itemsOf(overlapped)).toMatchObject([
       {
@@ -251,7 +252,9 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     // Told from the receipt after that call has ended, so in the past tense.
     expect(itemsOf(replayed)).toEqual(itemsOf(overlapped));
     for (const result of [overlapped, replayed]) {
-      expect(summarizeToolResult("arr_queue_resolve", result)).toContain(`conflict (${inFlight}`);
+      expect(summarizeToolResult("arr_queue_resolve", result)).toContain(
+        `conflict [${alone.items[0]}] (${inFlight}), conflict [sonarr] (${inFlight} While this server runs, repeating this call sends nothing.)`,
+      );
     }
     expect(JSON.stringify(itemsOf(replayed))).not.toMatch(/\bis still\b|\bWait for\b/u);
     const read = await given.run("arr_queue_resolve", alone);
@@ -432,7 +435,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     expect(given.wire.writes).toHaveLength(1);
     expect(failed.mutation?.receipt?.state).toBe("failed");
     expect(failed.mutation?.requestedEffects).toEqual([]);
-    expect(JSON.stringify(failed)).not.toContain("Repeating this call sends nothing");
+    expect(JSON.stringify(failed)).not.toContain("epeating this call sends nothing");
     given.wire.answer = undefined;
     const retried = await given.run("arr_queue_resolve", both);
     expect(retried.mutation?.receipt?.state).toBe("succeeded");
@@ -496,7 +499,10 @@ describe("a queue item an earlier call sent, named again beside another", () => 
           expect.stringContaining("could not establish what it did"),
           "the outcome of this exact item is not known; its existing receipt is repeated and nothing was sent again",
         ],
-        error: { code: "unavailable_application" },
+        error: {
+          code: "unavailable_application",
+          remediation: unknownOutcomeAdvice("arr_queue_resolve", "ignore_tracking"),
+        },
       },
       { status: "ok" },
     ]);

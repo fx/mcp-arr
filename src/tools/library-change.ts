@@ -119,6 +119,7 @@ import type {
 import type { Effect, EffectSeverity, ItemOutcome } from "./results.js";
 import { maxBulkItems } from "./schemas/common.js";
 import { type LibraryChangeIntent, libraryChangeIntentSchema } from "./schemas/library.js";
+import { withUnknownOutcomeAdvice } from "./unknown-outcome.js";
 
 /**
  * The `arr_library_change` add, monitoring, and edit handlers.
@@ -162,7 +163,7 @@ interface ValidatedItem {
   readonly resourcePath: string;
   /** The resource as it was first read, before any of this call's rewrites. */
   readonly resource: UpstreamResource;
-  /** Whether this item's own change differs from what it was applied to. */
+  /** Whether this item asks for a change to the resource as it was first read. */
   readonly changed: boolean;
 }
 
@@ -1670,19 +1671,23 @@ async function readItems(
       continue;
     }
     const base = rewritten.get(resourcePath)?.resource ?? original;
-    const rewrite = rewriteResource(base, {
+    const change = {
       kind,
       seasonNumber: identity.value.seasonNumber,
       changes: {
         ...changes.changes,
         ...(changesTags(changes) ? { tagIds: tagChangesFor(currentTags, changes) } : {}),
       },
-    });
+    };
+    const rewrite = rewriteResource(base, change);
     if (rewrite.status === "blocked") {
       items.push({ status: "error", reference, error: conflict(invocation, rewrite.reason) });
       continue;
     }
 
+    // A second reference to one record finds it rewritten already, and still
+    // rests on the write that does so.
+    const alone = rewriteResource(original, change);
     rewritten.set(resourcePath, {
       resource: rewrite.resource,
       changed: rewrite.changed || (rewritten.get(resourcePath)?.changed ?? false),
@@ -1695,7 +1700,7 @@ async function readItems(
       seasonNumber: identity.value.seasonNumber,
       resourcePath,
       resource: original,
-      changed: rewrite.changed,
+      changed: rewrite.changed || (alone.status === "ok" && alone.changed),
     });
   }
 
@@ -3416,6 +3421,16 @@ function itemOutcome(
   };
 }
 
+/** The failure of a sent write whose effect is not known, with what to do about it. */
+function unknownOutcome(failure: ToolError, intent: LibraryChangeContext["intent"]): ToolError {
+  return withUnknownOutcomeAdvice(failure, "arr_library_change", intent);
+}
+
+/** The failure of a sent write, which only some codes show to have had no effect. */
+function sentFailure(failure: ToolError, intent: LibraryChangeContext["intent"]): ToolError {
+  return toolErrorProvesNoEffect(failure.code) ? failure : unknownOutcome(failure, intent);
+}
+
 interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
   /**
@@ -3531,7 +3546,7 @@ async function sendItems(
       await writeResource(invocation.adapter.client, write.path, write.payload);
       accepted += 1;
     } catch (error) {
-      const failure = toolErrorForThrown(error, application);
+      const failure = sentFailure(toolErrorForThrown(error, application), context.intent);
       failures.set(write.path, failure);
       if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
         unresolved = failure;
@@ -3550,15 +3565,18 @@ async function sendItems(
           (item) => item.status === "ok" && item.changed && item.resourcePath === write.path,
         );
         if (named.some((item) => item.status === "ok" && !reread.has(item.id))) {
-          unresolved ??= conflict(
-            invocation,
-            "the application answered the change, but a re-read shows some of it not in effect, so what it did is not known",
+          unresolved ??= unknownOutcome(
+            conflict(
+              invocation,
+              "the application answered the change, but a re-read shows some of it not in effect, so what it did is not known",
+            ),
+            context.intent,
           );
         }
       } catch (error) {
         // The write was answered, so whatever the re-read failed with, what it
         // did is not known: the receipt stays open to reconciliation.
-        const failure = toolErrorForThrown(error, application);
+        const failure = unknownOutcome(toolErrorForThrown(error, application), context.intent);
         failures.set(write.path, failure);
         unresolved ??= failure;
       }
@@ -3569,7 +3587,9 @@ async function sendItems(
     if (item.status === "error") {
       return itemOutcome(item.reference, item.error, []);
     }
-    const failure = failures.get(item.resourcePath);
+    // An item that already matched asked nothing of the write it shares a
+    // resource with, so that write's failure is not its own.
+    const failure = item.changed ? failures.get(item.resourcePath) : undefined;
     if (failure !== undefined) {
       return itemOutcome(item.reference, failure, []);
     }
@@ -3577,9 +3597,12 @@ async function sendItems(
     if (reread !== undefined && item.changed && !reread.has(item.id)) {
       return itemOutcome(
         item.reference,
-        conflict(
-          invocation,
-          "the application answered the change, but a re-read shows this record unchanged",
+        unknownOutcome(
+          conflict(
+            invocation,
+            "the application answered the change, but a re-read shows this record unchanged",
+          ),
+          context.intent,
         ),
         [],
       );
@@ -3640,7 +3663,7 @@ async function applyRequests(
       const failure =
         context.intent === "delete_file" && isUpstreamError(error) && error.status === 409
           ? conflict(invocation, "the instance refused to delete this file, and it was not deleted")
-          : toolErrorForThrown(error, application);
+          : sentFailure(toolErrorForThrown(error, application), context.intent);
       failures.set(request.path, failure);
       if (toolErrorProvesNoEffect(failure.code)) {
         if (deletion !== undefined) invocation.titleWrite?.cancelDeletion(deletion);

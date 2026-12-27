@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ApplicationId } from "../applications.js";
-import { createToolError, type ToolError, type ToolErrorCode, toolErrorSchema } from "./errors.js";
+import { createToolError, type ToolError, toolErrorSchema } from "./errors.js";
 import type { ToolName } from "./names.js";
 import {
   applicationIdSchema,
@@ -358,28 +358,40 @@ function describeOutcome(outcome: ApplicationOutcome<unknown>, summary?: ToolSum
  * that went wrong and its outcome only names that something did, so leading
  * with the item is what makes the first code in the line the actionable one.
  *
- * Codes are deduplicated because several applications failing the same way is
- * the common shape, and repeating one code and one hint per application would
- * make the summary longer without making it say more.
+ * An error is named once per code and hint, because several applications
+ * failing the same way is the common shape, and repeating both per application
+ * would make the summary longer without making it say more. The hint counts,
+ * since one code can carry two: a read that timed out may be retried, while a
+ * write that did must not lose what to check to it. Only then is each hint
+ * named with the items it belongs to, or with the application where it is no
+ * item's.
  */
-function collectErrors(result: ToolResult<unknown>): readonly ToolError[] {
-  const byCode = new Map<ToolErrorCode, ToolError>();
-  const record = (error: ToolError | undefined): void => {
-    if (error !== undefined && !byCode.has(error.code)) {
-      byCode.set(error.code, error);
+function collectErrors(result: ToolResult<unknown>): readonly string[] {
+  const distinct = new Map<string, { readonly error: ToolError; readonly of: string[] }>();
+  const record = (error: ToolError | undefined, of: readonly string[]): void => {
+    if (error !== undefined) {
+      const known = distinct.get(describeError(error)) ?? { error, of: [] };
+      known.of.push(...of);
+      distinct.set(describeError(error), known);
     }
   };
 
-  for (const outcome of result.applications) {
-    for (const item of outcome.items ?? []) {
-      record(item.error);
+  for (const { application, items = [], error } of result.applications) {
+    for (const item of items) {
+      record(item.error, [item.reference]);
     }
-    record(outcome.error);
+    const hint = error && describeError(error);
+    const fromItem = items.some((item) => item.error && describeError(item.error) === hint);
+    record(error, fromItem ? [] : [application]);
   }
   for (const error of result.errors) {
-    record(error);
+    record(error, []);
   }
-  return [...byCode.values()];
+  const all = [...distinct.values()];
+  return all.map(({ error, of }) => {
+    const sameCode = all.filter((other) => other.error.code === error.code);
+    return describeError(error, sameCode.length > 1 ? of : []);
+  });
 }
 
 /**
@@ -387,18 +399,20 @@ function collectErrors(result: ToolResult<unknown>): readonly ToolError[] {
  *
  * A host commonly surfaces only the text when a call reports failure, so a
  * summary that says `error` and stops hides the one thing the caller needs to
- * act on. Both values restated here are drawn from the closed vocabulary in
- * `errors.ts` — the code is an enum member, and the remediation is a static
- * string chosen by that code and never interpolated with upstream content — so
- * neither can carry an upstream body, URL, header, or API key.
+ * act on. Beside the references and applications the envelope carries, both
+ * values restated here are drawn from the closed vocabulary in `errors.ts` — the
+ * code is an enum member, and the remediation is a static string chosen by that
+ * code and never interpolated with upstream content — so neither can carry an
+ * upstream body, URL, header, or API key.
  *
  * The error's `message` is deliberately left out. It is the only field an
  * upstream failure contributes text to, and the structured result already
  * carries it in full; keeping it out of the summary keeps the line short and
  * keeps redaction a property of the shape rather than of each call site.
  */
-function describeError(error: ToolError): string {
-  return `${error.code} (${error.remediation})`;
+function describeError(error: ToolError, of: readonly string[] = []): string {
+  const named = of.length === 0 ? "" : ` [${of.join(", ")}]`;
+  return `${error.code}${named} (${error.remediation})`;
 }
 
 /**
@@ -418,7 +432,7 @@ export function summarizeToolResult(
   }
   const errors = collectErrors(result);
   if (errors.length > 0) {
-    parts.push(`errors: ${errors.map(describeError).join(", ")}`);
+    parts.push(`errors: ${errors.join(", ")}`);
   }
   if (result.warnings.length > 0) {
     parts.push(`${result.warnings.length} warning(s)`);

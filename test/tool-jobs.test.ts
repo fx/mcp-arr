@@ -10,6 +10,7 @@ import { findToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import { createToolError } from "../src/tools/errors.js";
 import type { ItemOutcome, ToolResult } from "../src/tools/results.js";
+import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import {
   allApplicationsEnvironment,
   arrToolset,
@@ -668,6 +669,43 @@ describe("arr_job_cancel", () => {
       ok: true,
       record: { state: "succeeded" },
     });
+  });
+
+  it("sends an unconfirmed cancellation to the job, whose status answers it", async () => {
+    let requests = 0;
+    const job = running(
+      {
+        supported: true,
+        request: async () => {
+          requests += 1;
+          return {
+            kind: "unavailable",
+            failure: { kind: "timeout", message: "sonarr: the request timed out" },
+          };
+        },
+      },
+      [
+        { record: commandRecord({ status: "started" }) },
+        { record: commandRecord({ status: "cancelled" }) },
+      ],
+    );
+
+    const lost = await cancel(job.context, job.record.reference);
+
+    expect(requests).toBe(1);
+    expect(lost.applications[0]?.error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation: unknownOutcomeAdvice("arr_job_cancel", undefined),
+    });
+    await cancel(job.context, job.record.reference);
+    expect(requests).toBe(1);
+    const statuses = [];
+    for (let read = 0; read < 2; read += 1) {
+      const answer = await callTool(job.context, "arr_job_get", { job: job.record.reference });
+      statuses.push((projectionOf(answer) as { status: string }).status);
+    }
+    expect(statuses).toEqual(["started", "cancelled"]);
   });
 
   it("does not let a later read overwrite the outcome cancellation established", async () => {

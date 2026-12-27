@@ -149,6 +149,7 @@ const allowedFiles = [
   "dist/tools/schemas/projection.js",
   "dist/tools/schemas/publish-results.js",
   "dist/tools/schemas/publish.js",
+  "dist/tools/unknown-outcome.js",
   "package.json",
 ].sort();
 const strictNpmEnvironment = {
