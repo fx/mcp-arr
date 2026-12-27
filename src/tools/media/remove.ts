@@ -38,6 +38,7 @@ import {
   mediaErrorFor,
   mergedIdError,
   stillRunningError,
+  waitForChange,
 } from "./errors.js";
 import { type KindRemoval, profileForKind, type TitleKind } from "./kinds.js";
 import type { RemoveResult } from "./schemas.js";
@@ -174,7 +175,7 @@ async function deleteTitle(
   }
   // Even an unreadable reply can follow a completed deletion.
   if (failure && (await checkGone(adapter, named, record.id)).outcome !== "not_in_library") {
-    if (!unconfirmed) return failed(failure, named);
+    if (!unconfirmed) return failed({ ...failure, ...unknownRemoval }, named);
     const warning = `File deletion may be running in the background. ${wait}`;
     const remediation = `${warning} Ask this server's operator to verify that the deletion completed and to check the library.`;
     return {
@@ -392,28 +393,79 @@ async function checkAlbum(
   }
 }
 
-const retryDeletion = "Retry the removal to delete any remaining files before stopping monitoring.";
+/** The id may name another record by now, whose files a repeated removal would delete. */
+const finishRemoval =
+  "the title again, make sure it is still the intended one, and remove it again with delete_files: true to finish. Some or all files may already be deleted.";
 
 /** A 409 can follow earlier successful file deletions in the same batch.
  * Classify it for the caller only, never as proof the batch had no effect. */
 function removalFailure(kind: TitleKind, error: unknown, deleteFiles: boolean): MediaError {
   if (!isUpstreamError(error) || error.status !== 409) return mediaErrorFor(kind, error);
   const conflict = mediaError(kind, "conflict");
-  return deleteFiles ? { ...conflict, remediation: retryDeletion } : conflict;
+  // Finding the title again does not show whether the refusal is over.
+  return deleteFiles
+    ? { ...conflict, remediation: mediaError(kind, "unavailable_application").remediation }
+    : conflict;
 }
 
-function partial(named: Named, deleted: boolean, ...errors: MediaError[]): RemoveResult {
+type Advice = Partial<Pick<MediaError, "message" | "recoverable" | "remediation">>;
+
+/** After a write whose effect could not be confirmed. */
+const unknownRemoval: Advice = {
+  recoverable: false,
+  remediation:
+    "What this removal did is unknown. Do not repeat it: ask this server's operator to check what it did.",
+};
+
+/** Another change took the title out of the library, so removing it again changes nothing. */
+const removedMeanwhile: Advice = {
+  message: "Another change took the title out of the library.",
+  recoverable: false,
+  remediation:
+    "The title is no longer in the library, so removing it again does nothing. Some or all files may already be deleted.",
+};
+
+const changedMeanwhile: Advice = {
+  recoverable: true,
+  remediation: `The album or its artist changed. Find ${finishRemoval}`,
+};
+
+/**
+ * What stopped a removal has to end before removing the title again can finish
+ * it. A cause that can end by itself advises a retry, which would come before
+ * the title is confirmed, so its own advice is left out, except for the lookup
+ * a metadata outage leaves working. Any other cause keeps its advice, and only
+ * the operator can say when it has ended.
+ */
+function finishAfter(cause: MediaError | undefined): Advice {
+  if (cause === undefined) return { recoverable: true, remediation: `Find ${finishRemoval}` };
+  const { code, recoverable, remediation } = cause;
+  const wait = "Wait until what stopped this removal is over.";
+  const lookup =
+    "Until then, media_status can still check the title by its id if it is in the library.";
+  const waiting = code === "metadata_unavailable" ? `${wait} ${lookup}` : wait;
+  const first = recoverable
+    ? `${waiting} Then find`
+    : `${remediation} Once the operator says the cause is cleared, find`;
+  return { recoverable, remediation: `${first} ${finishRemoval}` };
+}
+
+/** The cause is listed too, with the same next step, which it decides where no advice is given. */
+function partial(
+  named: Named,
+  deleted: boolean,
+  cause?: MediaError,
+  advice: Advice = finishAfter(cause),
+): RemoveResult {
   const message = deleted
     ? "The files were deleted, but removal from the library could not be confirmed."
     : "Some or all requested files are gone. This call did not stop monitoring.";
+  const error = { ...mediaError(named.kind, "partial_failure"), message, ...advice };
   return {
     ...named,
     ...(deleted ? { files_deleted: true } : {}),
     warnings: [],
-    errors: [
-      { ...mediaError(named.kind, "partial_failure"), message, remediation: retryDeletion },
-      ...errors,
-    ],
+    errors: [error, ...(cause ? [{ ...cause, remediation: error.remediation }] : [])],
   };
 }
 
@@ -449,6 +501,10 @@ async function unmonitor(
   const initial = await check();
   if (!("folder" in initial)) return initial;
   let deleted = false;
+  const failure = (error: MediaError, advice?: Advice) => {
+    const cause = { ...error, ...advice };
+    return deleted ? partial(named, true, cause, advice) : failed(cause, named);
+  };
   if (deleteFiles) {
     const list = () => removal.files(client, album.id, album.parent.id);
     const files = await list();
@@ -487,17 +543,20 @@ async function unmonitor(
         }
         // A synchronous failure can follow earlier deletions. Compare ids,
         // since new files could hide a partial failure from a count.
-        let result = failed(removalFailure(kind, error, true), named);
+        const stopped = removalFailure(kind, error, true);
+        let result = failed(stopped, named);
         try {
           const left = new Set((await list()).map((file) => file.id));
           if (files.some((file) => !left.has(file.id))) {
-            result = uncertain ? partial(named, false, failure) : partial(named, false);
+            result = uncertain
+              ? partial(named, false, failure)
+              : partial(named, false, undefined, finishAfter(stopped));
           } else if (!uncertain) write.cancelDeletion(deletion);
         } catch {
           result = {
-            ...result,
+            ...failed({ ...stopped, ...unknownRemoval }, named),
             warnings: [
-              `Some files may already have been deleted. This call did not stop monitoring. ${retryDeletion}`,
+              `Some files may already have been deleted. This call did not stop monitoring. ${unknownRemoval.remediation}`,
             ],
           };
         }
@@ -510,9 +569,13 @@ async function unmonitor(
       if (deleted && (await list()).length) return partial(named, false);
       const checked = await check();
       if (!("folder" in checked)) {
-        return deleted
-          ? partial(named, true, checked.errors[0] ?? mediaError(kind, "conflict"))
-          : checked;
+        if (!deleted) return checked;
+        const [stopped] = checked.errors;
+        if (!stopped) return failure(mediaError(kind, "conflict"), removedMeanwhile);
+        // Every other conflict of the check is a changed identity.
+        return stopped.code === "conflict" && stopped.remediation !== waitForChange
+          ? failure(stopped, changedMeanwhile)
+          : failure(stopped);
       }
       // An independent import can finish during the identity reads. Keep
       // the validated listing adjacent to the PUT, even for an empty album.
@@ -525,8 +588,6 @@ async function unmonitor(
     }
   }
 
-  const failure = (error: MediaError) =>
-    deleted ? partial(named, true, error) : failed(error, named);
   let refused: MediaError | undefined;
   try {
     await client.put(monitoring.route, monitoring.body([album.id], false));
@@ -546,8 +607,10 @@ async function unmonitor(
     if (after && sameAlbum(after, album) && !library.held(after)) {
       return { ...named, outcome: "removed", files_deleted: deleted, warnings: [], errors: [] };
     }
-    return failure(refused ?? mediaError(kind, "unexpected_response"));
+    // The album is still monitored after a refusal, so the refusal held.
+    if (refused && after && sameAlbum(after, album)) return failure(refused);
+    return failure(refused ?? mediaError(kind, "unexpected_response"), unknownRemoval);
   } catch (error) {
-    return failure(refused ?? mediaErrorFor(kind, error));
+    return refused ? failure(refused, unknownRemoval) : failure(mediaErrorFor(kind, error));
   }
 }

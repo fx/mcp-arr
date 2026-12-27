@@ -184,8 +184,12 @@ describe("media_remove", () => {
   )(
     "does not confirm a lost removal of a %s still listed (%i, %s record %i, %o)",
     async (kind, id, application, recordId, fields) => {
+      let lost = false;
+      let readAgain = false;
       instances.intercept((request) => {
+        if (lost) readAgain = true;
         if (request.method === "DELETE") {
+          lost = true;
           const record = instances.state(application).titles.find((title) => title.id === recordId);
           Object.assign(record as object, fields);
           throw new TypeError("fetch failed");
@@ -196,7 +200,17 @@ describe("media_remove", () => {
       const { content } = await remove({ kind, id });
 
       expect(content.outcome).toBeUndefined();
-      expect(content.errors.map((error) => error.code)).toEqual(["unavailable_application"]);
+      expect(content.errors).toEqual([
+        {
+          code: "unavailable_application",
+          message: `the source of ${kind === "movie" ? "movies" : "TV series"} could not be reached`,
+          recoverable: false,
+          remediation:
+            "What this removal did is unknown. Do not repeat it: ask this server's operator to check what it did.",
+        },
+      ]);
+      expect(instances.mutations().map(({ method }) => method)).toEqual(["DELETE"]);
+      expect(readAgain).toBe(true);
     },
   );
 
