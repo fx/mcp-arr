@@ -859,6 +859,8 @@ async function applyItems(
           },
           settle: (lost) => historyFailures.settle(failure, lost),
           lost: lostFailure,
+          confirmed:
+            "the answer to this write was lost, and a later read of the history shows a new failure of this download, though not which request caused it",
           send: async () => {
             writes.record(write);
             try {
@@ -885,6 +887,8 @@ async function applyItems(
         return {
           lost: (error) =>
             withUnknownOutcomeAdvice(error, "arr_activity_change", "remove_blocklist_record"),
+          confirmed:
+            "the answer to this write was lost, and the blocklist read afterwards does not list the record",
           send: () => removeBlocklistRecord(client, blocklistRecordId),
           reconcile: () => reconcileBlocklistRemoval(client, profile, blocklistRecordId),
         };
@@ -899,6 +903,8 @@ interface PreparedWrite {
   readonly settle?: (lost: boolean) => void;
   /** The failure of this write once its outcome is known to be unknown. */
   readonly lost: (failure: ToolError) => ToolError;
+  /** What the read that settles a lost answer shows, which is not who did it. */
+  readonly confirmed: string;
   readonly send: () => Promise<void>;
   readonly reconcile: () => Promise<Reconciliation>;
 }
@@ -967,11 +973,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
       const settled = await write.reconcile().catch(() => ({ status: "unconfirmed" }) as const);
       if (settled.status === "confirmed") {
         succeeded += 1;
-        outcomes.push(
-          itemOutcome(item.reference, undefined, [
-            "the answer to this write was lost, and re-reading the instance confirmed it applied",
-          ]),
-        );
+        outcomes.push(itemOutcome(item.reference, undefined, [write.confirmed]));
         continue;
       }
       lost = true;

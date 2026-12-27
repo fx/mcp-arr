@@ -168,8 +168,8 @@ export function toolErrorProvesNoEffect(code: ToolErrorCode): boolean {
 
 /**
  * A normalized, caller-safe failure. It deliberately has no free-form details
- * field: everything it carries is either a typed discriminant, a static hint,
- * or a message this project produced. Raw upstream bodies, headers,
+ * field: everything it carries is either a typed discriminant, or a hint or
+ * message this project produced. Raw upstream bodies, headers,
  * credential-bearing URLs, and stack traces have no field to travel in.
  */
 export interface ToolError {
@@ -193,10 +193,10 @@ export interface ToolErrorInput {
   readonly message: string;
   readonly application?: ApplicationId | undefined;
   /**
-   * A static hint naming the one next step that resolves this particular
+   * A hint naming the one next step that resolves this particular
    * failure, where the code's own hint would send the caller somewhere less
-   * useful. Like the code's hint it is a literal this project wrote and is
-   * never built from upstream content.
+   * useful. It is text this project wrote, may name a reference this
+   * server minted, and is never built from upstream content.
    */
   readonly remediation?: string | undefined;
 }

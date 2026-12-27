@@ -4,6 +4,7 @@ import { isUpstreamError, UpstreamError } from "../../http/errors.js";
 import type { MessageRedaction } from "../../state/jobs.js";
 import { folderPrefix } from "../../state/title-locks.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
+import { operatorConflict } from "../../tools/import-refusals.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import { literalRedaction } from "../acquisition/parse.js";
 import type { JudgedDownload } from "../activity/media.js";
@@ -339,6 +340,19 @@ export type AlbumValidation =
     }
   | { readonly status: "refused"; readonly error: ToolError };
 
+export const unstatedTracks =
+  "this application's answers do not establish which tracks of this album hold a file, so there is no evidence which files the import replaces";
+
+export const otherArtist = {
+  message:
+    "this application files this album under another artist than the one these candidates are mapped to",
+  remediation:
+    "Reprocess a candidate with arr_import_inspect, naming an artist and an album of that artist in mapping.media and mapping.album. Then import the candidates that returns.",
+} as const;
+
+export const unlistedRelease =
+  "this application does not list the release these files are mapped to for their album; inspect it again";
+
 export const sourcePathRemediation =
   "Select each file once, rename ambiguous source paths and scan again, or import the files manually.";
 
@@ -473,7 +487,7 @@ function mappingMatches(element: UpstreamBody, answered: UpstreamCandidate): boo
   );
 }
 
-/** Refuse any drift from the held tracks the caller checked. */
+/** Refuse any drift from the held tracks the caller checked, or an answer that leaves them out. */
 async function heldTracksChanged(
   client: UpstreamClient,
   application: MediaApplication,
@@ -491,6 +505,18 @@ async function heldTracksChanged(
       group.members.flatMap((member) => member.patch.trackIds),
       recheckSelection,
     );
+    if (held.status === "unstated") {
+      return {
+        status: "refused",
+        error: operatorConflict({ application }, "tracks", unstatedTracks),
+      };
+    }
+    if (held.status === "other_artist") {
+      return refusal(application, "conflict", otherArtist.message, otherArtist.remediation);
+    }
+    if (held.status === "unlisted_release") {
+      return refusal(application, "stale_reference", unlistedRelease);
+    }
     if (held.status !== "ok" || heldKey(held.reading) !== group.held) {
       return refusal(
         application,
@@ -638,8 +664,9 @@ export async function validateAlbumImport(
       // The scan's own quality and release group, wherever no correction
       // replaces them, are what the file was inspected with, or it is not
       // the file that was.
+      const size = fresh?.sizeBytes;
       const drifted =
-        count(found.row.size) !== member.sizeBytes ||
+        (size !== undefined && size !== member.sizeBytes) ||
         JSON.stringify(fresh?.revision ?? null) !== JSON.stringify(member.revision ?? null) ||
         (member.patch.quality === undefined &&
           fresh?.selected?.quality !== member.inspected?.quality) ||
@@ -651,6 +678,16 @@ export async function validateAlbumImport(
           "stale_reference",
           "a file of this album changed since it was inspected; inspect it again",
         );
+      }
+      if (size === undefined && member.sizeBytes !== undefined) {
+        return {
+          status: "refused",
+          error: operatorConflict(
+            { application },
+            "size",
+            "this application no longer reports a size for one of these files, so there is no evidence it is the file that was inspected",
+          ),
+        };
       }
       const element = albumElement(found.context, found.row, found.path, member.patch);
       // Automatic imports cannot correct a file whose fresh scan now
@@ -890,14 +927,14 @@ export async function submitAlbumImport(
 
 const heldTrackSchema = z.object({
   id: upstreamId,
-  hasFile: z.unknown(),
+  hasFile: z.unknown().optional(),
   trackFileId: optionalUpstreamId,
 });
 
 const albumReleasesSchema = z.object({
   id: upstreamId,
   artistId: upstreamId,
-  releases: z.array(z.object({ id: upstreamId, monitored: z.unknown() })).nullish(),
+  releases: z.array(z.object({ id: upstreamId, monitored: z.unknown().optional() })).nullish(),
 });
 
 /** The most releases of one album whose track files an import reads. */
@@ -913,10 +950,33 @@ export interface HeldTracks {
   readonly switched: readonly number[];
 }
 
+/** The one release an album selects, where every release says plainly whether it is. */
+function selectedRelease<T extends { readonly monitored?: unknown }>(
+  releases: readonly T[],
+): T | undefined {
+  const selected = releases.filter((release) => release.monitored === true);
+  return selected.length === 1 &&
+    releases.every((release) => typeof release.monitored === "boolean")
+    ? selected[0]
+    : undefined;
+}
+
 /** What reading an album's held tracks established, or why it could not. */
 export type HeldTracksReading =
   | { readonly status: "ok"; readonly reading: HeldTracks }
-  | { readonly status: "unknown" | "too_many_releases" };
+  /**
+   * `unstated`: an answer leaves out what the reading rests on. `other_artist`:
+   * the album is not one of the artist the import names. `unlisted_release`:
+   * the album does not list the release the import names.
+   */
+  | {
+      readonly status:
+        | "unstated"
+        | "unknown"
+        | "too_many_releases"
+        | "other_artist"
+        | "unlisted_release";
+    };
 
 /**
  * The tracks of one album the library already holds a file for, each with the
@@ -931,10 +991,12 @@ export type HeldTracksReading =
  * other files — and with it every track that file backs, and a release switch
  * leaves the old release's tracks linked to their files. An album of more
  * than {@link maxAlbumReleases} releases is not read. An album with a release
- * that does not say plainly whether it is selected, or that does not name
- * exactly one selected release, a track that does not say plainly whether it
- * has a file, a held one that names no file, or a track the import maps that
- * its release does not list, leaves the answer unknown.
+ * that does not say plainly whether it is selected, a track that does not say
+ * plainly whether it has a file, a held one that names no file, or a track the
+ * import maps that its release does not list leaves the answer unstated, and so
+ * does an album that does not name exactly one selected release. An answer
+ * about another album, and releases that change while they are read, leave it
+ * unknown.
  */
 export async function readHeldTracks(
   client: UpstreamClient,
@@ -946,32 +1008,39 @@ export async function readHeldTracks(
   recheckSelection = false,
 ): Promise<HeldTracksReading> {
   const profile = mediaApplicationProfiles[application];
-  const album = levelOf(profile, "album");
+  const albumLevel = levelOf(profile, "album");
   const track = levelOf(profile, "track");
-  if (album === undefined || track === undefined) {
+  if (albumLevel === undefined || track === undefined) {
     throw new UnservedOperationError(application, "reading an album's tracks");
   }
-  const route = `${album.route}/${String(albumId)}`;
+  const route = `${albumLevel.route}/${String(albumId)}`;
   // A moved album is outside the artist reservation even if its tracks still match.
   const readReleases = async () => {
     const record = parseUpstream(albumReleasesSchema, await client.get(route), application, route);
-    return record.id === albumId && record.artistId === mediaId ? (record.releases ?? []) : [];
+    if (record.id !== albumId) {
+      return { status: "unknown" } as const;
+    }
+    if (record.artistId !== mediaId) {
+      return { status: "other_artist" } as const;
+    }
+    const listed = record.releases ?? [];
+    if (listed.length > maxAlbumReleases) {
+      return { status: "too_many_releases" } as const;
+    }
+    // Every release must say whether it is selected before one can be called
+    // the only one that is.
+    const current = selectedRelease(listed);
+    return current === undefined
+      ? ({ status: "unstated" } as const)
+      : ({ status: "listed", listed, current } as const);
   };
-  const listed = await readReleases();
-  if (listed.length > maxAlbumReleases) {
-    return { status: "too_many_releases" };
+  const album = await readReleases();
+  if (album.status !== "listed") {
+    return album;
   }
-  // Every release must say whether it is selected before one can be called
-  // the only one that is.
-  const selected = listed.filter((release) => release.monitored === true);
-  const [current] = selected;
-  if (
-    current === undefined ||
-    selected.length !== 1 ||
-    listed.some((release) => typeof release.monitored !== "boolean") ||
-    !listed.some((release) => release.id === releaseId)
-  ) {
-    return { status: "unknown" };
+  const { listed, current } = album;
+  if (!listed.some((release) => release.id === releaseId)) {
+    return { status: "unlisted_release" };
   }
   const held = new Map<number, number>();
   const switched: number[] = [];
@@ -986,12 +1055,12 @@ export async function readHeldTracks(
       release.id === releaseId &&
       !mapped.every((id) => tracks.some((entry) => entry.id === id))
     ) {
-      return { status: "unknown" };
+      return { status: "unstated" };
     }
     for (const entry of tracks) {
       const file = count(entry.trackFileId);
       if (typeof entry.hasFile !== "boolean" || (entry.hasFile && (file ?? 0) <= 0)) {
-        return { status: "unknown" };
+        return { status: "unstated" };
       }
       if (entry.hasFile && file !== undefined) {
         held.set(entry.id, file);
@@ -1004,7 +1073,11 @@ export async function readHeldTracks(
   if (recheckSelection) {
     // Re-read the selection and the set of releases. An added release
     // would also mean the track walk above was no longer complete.
-    const after = await readReleases();
+    const again = await readReleases();
+    if (again.status !== "listed") {
+      return again;
+    }
+    const after = again.listed;
     const before = new Map(listed.map(({ id, monitored }) => [id, monitored]));
     if (after.length !== listed.length || before.size !== listed.length) {
       return { status: "unknown" };

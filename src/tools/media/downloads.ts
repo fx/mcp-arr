@@ -59,6 +59,7 @@ import {
   titleLockKey,
 } from "../../state/title-locks.js";
 import type { ToolError } from "../errors.js";
+import { operatorRemediations } from "../import-refusals.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import { type MediaError, stillRunningError } from "./errors.js";
@@ -797,6 +798,8 @@ async function confirmImport(
 /** Why the album import adapter refused a group, as the one sentence a download is explained with. */
 export function albumRefusalReason({ code, remediation }: ToolError): string {
   if (remediation === sourcePathRemediation) return downloadReasons.unclearPaths;
+  if (remediation === operatorRemediations.tracks) return downloadReasons.tracksUnknown;
+  if (remediation === operatorRemediations.size) return downloadReasons.unverifiedSpace;
   switch (code) {
     case "upstream_rejection":
       return downloadReasons.refused;
@@ -1250,7 +1253,11 @@ export function importDeletionAdvice(
 const blockedChanges =
   "replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files";
 
-export const albumRestartRemediation = `An unanswered album import holds its album and files and blocks ${blockedChanges} until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.`;
+/** A restart ends every hold, so this names more than the write that caused one. */
+const beforeRestart =
+  "the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.";
+
+export const albumRestartRemediation = `An unanswered album import holds its album and files and blocks ${blockedChanges} until this server restarts. Ask ${beforeRestart}`;
 
 type PendingContext = Pick<MediaContext, "claims" | "clock"> & {
   /** A batch checks each pending outcome at most once, even at capacity. */
@@ -1380,16 +1387,14 @@ export const pendingRemovalConflict: MediaError = {
   code: "conflict",
   message: "An earlier album removal may still be running.",
   recoverable: false,
-  remediation:
-    "An unanswered album removal holds its album and artist folder until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.",
+  remediation: `An unanswered album removal holds its album and artist folder until this server restarts. Ask ${beforeRestart}`,
 };
 
 export const pendingFileRemoval: MediaError = {
   code: "conflict",
   message: "An unanswered album removal may still delete files.",
   recoverable: false,
-  remediation:
-    "An unanswered album removal blocks library file changes and imports until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.",
+  remediation: `An unanswered album removal blocks library file changes and imports until this server restarts. Ask ${beforeRestart}`,
 };
 
 /** Hold both album identities and share the artist folder. Only a file deletion needs
@@ -1491,8 +1496,7 @@ export function reserveMusicAdd(
 
 export const unansweredReplacement = {
   recoverable: false,
-  remediation:
-    "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
+  remediation: `An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask ${beforeRestart}`,
 } as const;
 
 /**
@@ -1541,8 +1545,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
       code: "conflict",
       message: `An album import still holds its files and blocks ${blockedChanges} because its command record is missing.`,
       recoverable: true,
-      remediation:
-        "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can start another import before restarting this server.",
+      remediation: `Retry in a minute. If the import command record stays missing, ask ${beforeRestart}`,
     };
   }
   if (
