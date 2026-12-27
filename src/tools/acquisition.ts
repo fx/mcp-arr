@@ -35,6 +35,7 @@ import type { PreconditionRead } from "../state/plans.js";
 import { type ReferenceEntry, referenceLifetimes } from "../state/references.js";
 import { type ReleaseGrabHold, releaseKey } from "../state/release-grabs.js";
 import {
+  createSummaryError,
   createToolError,
   type ToolError,
   toolErrorForReferenceFailure,
@@ -894,11 +895,14 @@ function grabFailure(application: ApplicationId, items: readonly ItemOutcome[]):
   if (codes.size === 1 && first !== undefined) {
     return first;
   }
-  return createToolError({
-    code: "partial_failure",
-    message: `${application}: no release was accepted; each one reports its own outcome`,
-    application,
-  });
+  return createSummaryError(
+    {
+      code: "partial_failure",
+      message: `${application}: no release was accepted; each one reports its own outcome`,
+      application,
+    },
+    items.map((item) => item.error),
+  );
 }
 
 /**
