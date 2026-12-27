@@ -37,6 +37,7 @@ import { queueDownloadCheck, resolveQueueReference } from "./activity-references
 import {
   createToolError,
   type ToolError,
+  toolErrorForRoute,
   toolErrorForThrown,
   toolErrorForUpstreamFailure,
   toolErrorProvesNoEffect,
@@ -404,7 +405,7 @@ async function readFromQueue(
       }
       snapshot = await read();
     } catch (error) {
-      return { blocked: toolErrorForThrown(error, application) };
+      return { blocked: toolErrorForRoute(error, application) };
     }
   }
   if (snapshot.status !== "complete") {
@@ -479,16 +480,6 @@ async function readFromQueue(
           "the download this queue item belongs to could not be identified, so what resolving it acts on is not established",
         );
       }
-      if ((ofDownload.get(identity) ?? 0) > 1) {
-        return refuse(
-          reference,
-          "conflict",
-          // Routing to manual import has a supported next step of its own.
-          intent.intent === "route_to_manual_import"
-            ? "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference"
-            : "this download spans several queue items (albums or artists); resolve it in Lidarr directly",
-        );
-      }
       // Only the row acted on has its state read and checked.
       let current: QueueItem;
       try {
@@ -497,6 +488,27 @@ async function readFromQueue(
         return { status: "error", reference, error: toolErrorForThrown(error, application) };
       }
       const compiled = compileItem(application, version, intent, reference, current);
+      // What the row's own state refuses has to clear first, so it is said first.
+      // The version gate, the compiler's last check, comes after the extent.
+      const stateAllows =
+        compiled.status === "ok" || compiled.error.code === "unsupported_capability";
+      if (stateAllows && (ofDownload.get(identity) ?? 0) > 1) {
+        // Routing to manual import has a supported next step of its own.
+        const routed = intent.intent === "route_to_manual_import";
+        const error = createToolError({
+          code: "conflict",
+          message: `${application}: ${
+            routed
+              ? "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference"
+              : "this download spans several queue items (albums or artists); resolve it in Lidarr directly"
+          }`,
+          application,
+          remediation: routed
+            ? "Inspect this download with arr_import_inspect, source queue_item, using the same queue reference."
+            : "Someone has to resolve this download in Lidarr itself.",
+        });
+        return { status: "error", reference, error: { ...error, recoverable: routed } };
+      }
       return compiled.status === "ok" && compiled.transition.action.kind === "upstream"
         ? { ...compiled, download: [current] }
         : compiled;
@@ -579,7 +591,7 @@ async function readItem(
       );
     }
   } catch (error) {
-    return { status: "error", reference, error: toolErrorForThrown(error, application) };
+    return { status: "error", reference, error: toolErrorForRoute(error, application) };
   }
 
   if (current === undefined) {
@@ -675,7 +687,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
     // produced "sonarr: sonarr: ...", which misrepresents where the message was
     // written. The helper also maps the failure kind onto the right code, which
     // hand-writing `unavailable_application` here quietly assumed.
-    return blocked(toolErrorForUpstreamFailure(capability.failure, application));
+    return blocked(toolErrorForUpstreamFailure(capability.failure, application, "server_composed"));
   }
 
   const profile = profileFor(application);

@@ -1821,6 +1821,37 @@ describe("a Lidarr record change the instance refuses", () => {
     expect(sent("POST", "artist")).toHaveLength(2);
   });
 
+  it.each([
+    ["an artist add", "artist", newArtist],
+    ["an album add under a new artist", "album", newAlbum],
+    [
+      "an album add under an artist the library holds",
+      "album",
+      "00000000-0000-4000-8000-000000000014",
+    ],
+  ] as const)(
+    "settles %s answered 404 failed as an unexpected response, and sends it again on retry",
+    async (_, kind, id) => {
+      const args = await addArgs(id, kind);
+      lidarr.fail({ method: "POST", route: kind, status: 404, body: {}, times: 1 });
+
+      const refused = await change(args);
+      expect(outcome(refused).error).toMatchObject({
+        code: "unexpected_response",
+        recoverable: false,
+        remediation:
+          "The application's operator has to check its version and the address this server uses for it.",
+      });
+      expect(refused.mutation?.receipt?.state).toBe("failed");
+      expect(summaries(refused)).toEqual([]);
+
+      const retried = await change(args);
+      expect(retried.status).toBe("ok");
+      expect(retried.mutation?.receipt?.state).toBe("succeeded");
+      expect(sent("POST", kind)).toHaveLength(2);
+    },
+  );
+
   it("settles an artist add answered 409 failed as a conflict, and sends it again on retry", async () => {
     const args = await addArgs(newArtist, "artist");
     lidarr.fail({
@@ -5602,7 +5633,15 @@ describe("the files of a deleted album", () => {
       },
     );
 
-    it.each(["accepted", "refused", "conflict", "lost", "malformed", "empty"] as const)(
+    it.each([
+      "accepted",
+      "refused",
+      "conflict",
+      "lost",
+      "malformed",
+      "empty",
+      ...(toolset === "arr" ? (["route missing"] as const) : []),
+    ] as const)(
       `accounts for the ${toolset} add across a deletion claim retry (%s)`,
       async (reply) => {
         const remove = await deletion();
@@ -5619,7 +5658,13 @@ describe("the files of a deleted album", () => {
             lidarr.fail({
               method: "POST",
               route: "album",
-              status: { refused: 400, conflict: 409, malformed: 201, empty: 201 }[reply],
+              status: {
+                refused: 400,
+                "route missing": 404,
+                conflict: 409,
+                malformed: 201,
+                empty: 201,
+              }[reply],
               body: reply === "empty" ? undefined : {},
             });
           }
@@ -5630,7 +5675,7 @@ describe("the files of a deleted album", () => {
         const removed = await change(remove);
         expect(reads).toBe(3);
         expect(sent("POST", "album")).toHaveLength(1);
-        if (reply === "refused") {
+        if (reply === "refused" || reply === "route missing") {
           expect(removed.status).toBe("ok");
         } else {
           expect(outcome(removed).items).toMatchObject([{ error: { code: "conflict" } }]);

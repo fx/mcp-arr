@@ -769,6 +769,34 @@ describe("arr_library_change add_media", () => {
   );
 
   it.each(["sonarr", "radarr"] as const)(
+    "settles a %s add answered 404 failed as an unexpected response, and sends it again on retry",
+    async (application) => {
+      const { route } = adds[application];
+      const intent = await addIntent(application);
+      instances.failRoute(application, route, 404, "POST");
+
+      const refused = await change(intent);
+      expect(outcomeFor(refused, application).error).toMatchObject({
+        code: "unexpected_response",
+        recoverable: false,
+        remediation:
+          "The application's operator has to check its version and the address this server uses for it.",
+      });
+      expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+      expect(refused.mutation?.requestedEffects).toEqual([]);
+
+      instances.healRoute(application, route);
+      const retried = await change(intent);
+      expect(retried.status).toBe("ok");
+      expect(retried.mutation?.receipt).toMatchObject({ state: "succeeded" });
+      expect(writes(application).map((write) => `${write.method} ${write.route}`)).toEqual([
+        `POST ${route}`,
+        `POST ${route}`,
+      ]);
+    },
+  );
+
+  it.each(["sonarr", "radarr"] as const)(
     "leaves a %s add answered 500 unknown, and sends nothing on a repeat",
     async (application) => {
       const { route } = adds[application];

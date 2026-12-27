@@ -13,6 +13,7 @@ import {
 } from "../acquisition/parse.js";
 import {
   competingAlbumImport,
+  getQueueDetails,
   type JudgedDownload,
   matchesJudgedDownload,
 } from "../activity/media.js";
@@ -344,10 +345,7 @@ async function readTrackedScanContext(
       ? await readQueuePage(client, application)
       : parseUpstream(
           z.array(queueRowSchema),
-          await client.get(
-            queueDetailsRoute,
-            request.mediaId === undefined ? {} : { [parameter]: request.mediaId },
-          ),
+          await getQueueDetails(client, { parameter, mediaId: request.mediaId }),
           application,
           queueDetailsRoute,
         );
