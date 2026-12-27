@@ -384,31 +384,20 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
   for (const [destination, bytes] of totals) {
     const room = await checkFreeSpace(invocation.adapter.client, application, destination, bytes);
     if (room.status === "insufficient") {
-      // The space may have shrunk since each file was checked on its own. The
-      // smallest file is the one that still fits if any does, and the one a
-      // caller can name; under another title it is checked at its own folder.
-      const smallest = files.reduce((least, file) =>
-        (file.sizeBytes ?? Infinity) < (least.sizeBytes ?? Infinity) ? file : least,
+      // The space may have shrunk since each file was checked on its own, so
+      // importing them apart is advised only where one may still go ahead.
+      const separable = files.some(
+        (file) =>
+          file.destination !== destination || (file.sizeBytes ?? Infinity) <= (room.freeBytes ?? 0),
       );
-      const smallestFits =
-        smallest.destination === destination
-          ? (smallest.sizeBytes ?? Infinity) <= (room.freeBytes ?? 0)
-          : (
-              await checkFreeSpace(
-                invocation.adapter.client,
-                application,
-                smallest.destination,
-                smallest.sizeBytes,
-              )
-            ).status === "sufficient";
       const message = "the destination does not have room for these files together";
       return blocked(
-        smallestFits
+        separable
           ? fail(
               invocation,
               "conflict",
               message,
-              "Import the candidate with the smallest sizeBytes alone first. For all of them, the application's operator has to make enough room available at the destination.",
+              "Import the candidates one at a time; each is then checked on its own. For one that does not fit, the application's operator has to make enough room available at the destination.",
             )
           : operatorConflict(invocation, "space", message),
       );

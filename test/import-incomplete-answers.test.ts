@@ -446,7 +446,7 @@ describe.each(applications)("a %s import with something else left out", (applica
   });
 
   const together =
-    "Import the candidate with the smallest sizeBytes alone first. For all of them, the application's operator has to make enough room available at the destination.";
+    "Import the candidates one at a time; each is then checked on its own. For one that does not fit, the application's operator has to make enough room available at the destination.";
 
   /** Inspects files of these sizes, and answers each with its reference. */
   async function sized(sizes: readonly number[], change: (index: number) => Row = () => ({})) {
@@ -481,26 +481,30 @@ describe.each(applications)("a %s import with something else left out", (applica
     return reads;
   }
 
-  function smallestOf(candidates: Awaited<ReturnType<typeof sized>>): string {
-    const [first] = [...candidates].sort((a, b) => (a.sizeBytes ?? 0) - (b.sizeBytes ?? 0));
-    return first?.reference ?? "";
-  }
+  const noRoom = operatorRefusal(
+    "The application's operator has to make enough room available at the destination.",
+  );
 
-  it("goes ahead with the smallest file where they do not fit together", async () => {
-    const candidates = await sized([1_400, 1_000]);
+  it("goes ahead one at a time where the files do not fit together", async () => {
+    const [small, large] = await sized([1_000, 1_400]);
     // Only the smaller one still fits.
     const reads = shrinkAfter(2, 1_200);
 
-    const { error, sent } = await traced(application, ...candidates.map((one) => one.reference));
+    const { error, sent } = await traced(
+      application,
+      small?.reference ?? "",
+      large?.reference ?? "",
+    );
     expect(reads.served).toBe(3);
     expect(sent.at(-1)).toBe("GET diskspace");
     expect(error?.message).toContain("these files together");
     expect(error).toMatchObject({ code: "conflict", recoverable: true, remediation: together });
     expect(imported()).toEqual([]);
 
-    expect((await execute(application, smallestOf(candidates))).error).toBeUndefined();
+    expect((await execute(application, small?.reference ?? "")).error).toBeUndefined();
+    expect((await execute(application, large?.reference ?? "")).error).toMatchObject(noRoom);
     expect(imported()).toEqual([
-      [expect.objectContaining({ path: file[application].replace(".mkv", " - Part 2.mkv") })],
+      [expect.objectContaining({ path: file[application].replace(".mkv", " - Part 1.mkv") })],
     ]);
   });
 
@@ -529,30 +533,40 @@ describe.each(applications)("a %s import with something else left out", (applica
     expect(imported()).toEqual([]);
   });
 
-  it.each([
-    ["still fits", 1_200, true],
-    ["does not fit either", 900, false],
-  ])("checks the smallest file under another title, which %s", async (_case, freeSpace, fits) => {
-    const other = application === "sonarr" ? { series: { id: 13 } } : { movie: { id: 8 } };
-    const candidates = await sized([1_400, 1_400, 1_000], (index) => (index === 2 ? other : {}));
-    const reads = shrinkAfter(3, freeSpace);
-
-    const { error } = await traced(application, ...candidates.map((one) => one.reference));
-    expect(reads.served).toBe(5);
-    expect(error?.message).toContain("these files together");
-    expect(error).toMatchObject(
-      fits
-        ? { code: "conflict", recoverable: true, remediation: together }
-        : operatorRefusal(
-            "The application's operator has to make enough room available at the destination.",
-          ),
+  it("goes ahead one at a time where only the file for another disk fits", async () => {
+    const state = instances.state(application);
+    const otherId = application === "sonarr" ? 13 : 8;
+    expect(state.titles.map(({ id }) => id)).toContain(otherId);
+    state.titles = state.titles.map((title) =>
+      title.id === otherId ? { ...title, path: "/archive/Example" } : title,
     );
+    const other =
+      application === "sonarr" ? { series: { id: otherId } } : { movie: { id: otherId } };
+    const [full, fits] = await sized([1_000, 1_000], (index) => (index === 1 ? other : {}));
+    const reads = { served: 0 };
+    instances.intercept((request) => {
+      if (request.application !== application || request.route !== "diskspace") {
+        return undefined;
+      }
+      reads.served += 1;
+      return jsonResponse([
+        { path: "/media", freeSpace: reads.served > 2 ? 900 : 1_500, totalSpace: 2e12 },
+        { path: "/archive", freeSpace: 1_500, totalSpace: 2e12 },
+      ]);
+    });
+
+    const { error, sent } = await traced(application, full?.reference ?? "", fits?.reference ?? "");
+    expect(reads.served).toBe(3);
+    expect(sent.at(-1)).toBe("GET diskspace");
+    expect(error?.message).toContain("these files together");
+    expect(error).toMatchObject({ code: "conflict", recoverable: true, remediation: together });
     expect(imported()).toEqual([]);
 
-    if (fits) {
-      expect((await execute(application, smallestOf(candidates))).error).toBeUndefined();
-      expect(imported()).toHaveLength(1);
-    }
+    expect((await execute(application, full?.reference ?? "")).error).toMatchObject(noRoom);
+    expect((await execute(application, fits?.reference ?? "")).error).toBeUndefined();
+    expect(imported()).toEqual([
+      [expect.objectContaining({ path: file[application].replace(".mkv", " - Part 2.mkv") })],
+    ]);
   });
 });
 
