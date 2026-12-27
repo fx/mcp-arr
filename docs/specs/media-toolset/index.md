@@ -140,8 +140,8 @@ Setting any of these variables while the `media` toolset is not selected, or set
 
 #### Scenario: Ambiguous defaults
 
-- **GIVEN** the series instance has one root folder and two usable quality profiles whose cutoffs are 720p and 1080p, and `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` is absent
-- **WHEN** a caller adds a series without a `resolution`
+- **GIVEN** the series instance has one root folder and two usable quality profiles whose cutoffs are 720p and 1080p, and both `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` and `ARR_MCP_MEDIA_SERIES_ROOT_FOLDER` are absent
+- **WHEN** a caller adds a series that is not in the library without a `resolution`
 - **THEN** nothing is added, and the call fails with `deployment_configuration` naming `ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE` and offering an add with resolution 720p or 1080p; the same add with either succeeds with the profile [Resolution](#resolution) chooses
 
 ### Resolution
