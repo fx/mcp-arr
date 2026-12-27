@@ -1287,28 +1287,24 @@ async function monitorChild(
   // The search reply cannot confirm where the album is now. Even after
   // confirmed monitoring, its reservation lasts for the whole overlap.
   if (failure === undefined) write.confirmAdd(artistId);
-  const warnings = title.warnings;
   try {
     await startSearchCommand(adapter.client, route.application, search, name);
   } catch (error) {
     const refusal = mediaErrorFor(kind, error);
     const refused = toolErrorProvesNoEffect(refusal.code);
-    const advice = refused
-      ? refusedSearch(refusal, await reachedAgain(context, adapter, kind, current))
-      : unconfirmedSearch;
-    // A search that may have started is the operator's to check, so nothing asks for another one.
-    const shown = refused
-      ? [...warnings, searchNotStartedWarning]
-      : [
-          ...warnings.map((warning) =>
-            warning === unmonitoredParentWarning ? unsearchedParentWarning : warning,
-          ),
-          unconfirmedSearchWarning,
-        ];
+    // The album and its artist are read apart, and both have to be monitored by then.
+    const found =
+      title.resource.monitored === true && (await reachedAgain(context, adapter, kind, current));
+    const advice = refused ? refusedSearch(refusal, found) : unconfirmedSearch;
+    // The error says who starts or checks the search, so the warning does not.
+    const shown = [
+      ...(title.resource.monitored === false ? [unsearchedParentWarning] : []),
+      refused ? searchNotStartedWarning : unconfirmedSearchWarning,
+    ];
     return {
       ...succeeded(request, candidate, "added", undefined, shown),
       errors: [{ ...mediaError(kind, "partial_failure"), ...advice }],
     };
   }
-  return succeeded(request, candidate, "added", undefined, warnings);
+  return succeeded(request, candidate, "added", undefined, title.warnings);
 }

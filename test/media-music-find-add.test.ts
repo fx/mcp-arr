@@ -551,10 +551,8 @@ describe("adding an album", () => {
       expect(result.errors).toEqual([
         { ...partialAdd, recoverable: false, remediation: `${first}${operatorSearch}` },
       ]);
-      expect(result.warnings).toEqual([
-        `${unmonitoredArtist}, and it has to be searched for again then`,
-        notStartedWarning,
-      ]);
+      expect(result.warnings).toEqual([unmonitoredArtist, notStartedWarning]);
+      expect(sent("POST", "command")).toHaveLength(1);
       expect((await searchAgain(context, { kind: "album", id: heldAlbum })).searched).toBe(0);
     },
   );
@@ -579,6 +577,35 @@ describe("adding an album", () => {
       ]);
       expect(result.errors).toEqual([{ ...partialAdd, ...unconfirmedSearch }]);
       expect(sent("POST", "command")).toHaveLength(1);
+    },
+  );
+
+  it.each([false, true])(
+    "sends a limited search to the operator where its reads disagree on the artist (last read monitored: %s)",
+    async (last) => {
+      missingAlbum(!last);
+      lidarr.onRequest(({ method }) => {
+        if (method !== "PUT") return;
+        // The album is read with its artist first, then the artist by itself.
+        lidarr.onRequest(({ route }) => {
+          const artist = lidarr.artists().find((record) => record.id === heldArtistId);
+          if (artist !== undefined && route === `artist/${heldArtistId}`) artist.monitored = last;
+        });
+      });
+      lidarr.fail({ method: "POST", route: "command", status: 429, body: {}, times: 1 });
+
+      const result = await add("album", heldAlbum);
+
+      expect(result.outcome).toBe("added");
+      expect(result.errors).toEqual([
+        { ...partialAdd, recoverable: false, remediation: operatorSearch },
+      ]);
+      expect(result.warnings).toEqual([...(last ? [] : [unmonitoredArtist]), notStartedWarning]);
+      expect(lidarr.requests.slice(-3).map(({ route }) => route)).toEqual([
+        "album",
+        `artist/${heldArtistId}`,
+        "command",
+      ]);
     },
   );
 
