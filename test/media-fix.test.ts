@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { downloadIdentity } from "../src/adapters/activity/parse.js";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
 import { UpstreamError, type UpstreamErrorKind } from "../src/http/errors.js";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
@@ -483,6 +484,59 @@ describe("media_fix replacing a download", () => {
     const retried = await fix();
     expect(retried.content.downloads?.[0]?.action).toBe("replaced");
   });
+
+  it.each([
+    [404, fixReasons.noLongerQueued, 0],
+    [500, fixReasons.replaceUncertain, 1],
+  ])(
+    "tells a download that left the queue before its replacement arrived from a failure (HTTP %i)",
+    async (status, reason, held) => {
+      instances.state("sonarr").queue = [failedRow(502, "one")];
+      instances.intercept(({ method }) => {
+        if (method !== "DELETE") return undefined;
+        instances.state("sonarr").queue = [];
+        // The instance itself answers 404 for an entry it no longer has.
+        return status === 404 ? undefined : new Response("{}", { status });
+      });
+      const answers: number[] = [];
+      const shared = createMediaContext(
+        {
+          fetch: async (input, init) => {
+            const response = await instances.fetch(input, init);
+            if (init?.method === "DELETE") answers.push(response.status);
+            return response;
+          },
+        },
+        noMediaDefaults,
+        allApplicationsEnvironment,
+        { claims, clock },
+      );
+      const replace = () =>
+        callMediaTool<FixResult>("media_fix", shared, { kind: "series", id: 100_001 });
+
+      const { result, content } = await replace();
+
+      expect(answers).toEqual([status]);
+      expect(content.downloads).toEqual([
+        { title: "Example Series", episodes: "S02E01", action: "none", reason },
+      ]);
+      expect(content).toMatchObject({ remaining: 0, warnings: [] });
+      expect(content.errors.map(({ code }) => code)).toEqual(
+        held === 0 ? [] : ["unexpected_response"],
+      );
+      expect(result.isError === true).toBe(held > 0);
+      expect(claims.size).toBe(held);
+      const later = {
+        application: "sonarr",
+        mediaId: 12,
+        downloadIdentity: downloadIdentity("one"),
+      } as const;
+      expect(shared.downloadWrites.isOnly(later)).toBe(held === 0);
+
+      expect((await replace()).content.downloads).toEqual([]);
+      expect(answers).toEqual([status]);
+    },
+  );
 
   it("sends no second replacement after one whose answer was lost took effect", async () => {
     instances.state("sonarr").queue = [failedRow(502, "one")];

@@ -16,6 +16,7 @@ two needs its own change document before it is implemented.
 
 ## Completed
 
+- [x] Report a download that left the queue as gone — when the queue entry disappeared just before `media_fix` replaced it, the 404 was reported as an unknown outcome for the operator to check. `src/tools/media/fix.ts` now reports `none` with the reason that it is no longer in the queue, and holds nothing.
 - [x] Report a missing route as an unexpected response — in the `arr` tools, a 404 to the version check, a list or lookup read, a library add, or the command of a search, rename, move, or Sonarr or Radarr import was reported as `stale_reference` and advised repeating a query. It is now `unexpected_response`, and those adds and commands still settle their receipt as `failed`.
 - [x] Answer a repeat while the application is down — a repeated apply reported the application as unreachable instead of the recorded outcome. `src/tools/dispatch.ts` now looks for the receipt before the version check; the rule is in [Tool Contracts](specs/tool-contracts/index.md#mutation-receipts-and-retry).
 - [x] Let a summary error follow its failures — the error that sums up several failed applications or items was always recoverable and named a retry, also where only the operator could act. It now points to each failure's own remediation and is recoverable only where one of them is, as [Tool Contracts](specs/tool-contracts/index.md#error-contract) states.

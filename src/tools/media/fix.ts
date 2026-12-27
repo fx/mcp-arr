@@ -5,6 +5,7 @@ import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/a
 import { submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
+import { isUpstreamError } from "../../http/errors.js";
 import { type TitleWrite, withTitleWrite } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
@@ -56,6 +57,7 @@ export const fixReasons = {
   alreadyFixing: claimReasons.held,
   tooManyFixes: claimReasons.full,
   noLongerStuck: "It is no longer stuck.",
+  noLongerQueued: "It is no longer in the queue.",
   notReplaceable: "It cannot be replaced by this server.",
   requestFailed: "The change could not be made because a request failed.",
   importUncertain: "Its import may have started, but no usable answer came back.",
@@ -241,7 +243,8 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
  * leaves whether it took effect unknown.
  *
  * A refusal that proves nothing was done is thrown for {@link fixOne} to
- * release. A whole-download replacement without a direct reply can
+ * release. A 404 means the entry just read has left the queue since, so there
+ * is nothing left to replace. A whole-download replacement without a direct reply can
  * outlive the queue row, so the claim lasts for this process.
  */
 async function replace(
@@ -263,6 +266,11 @@ async function replace(
   try {
     await adapter.client.delete(action.path, action.query);
   } catch (error) {
+    if (isUpstreamError(error) && error.kind === "not-found") {
+      context.downloadWrites.takeBack(write);
+      context.claims.release(key);
+      return none(fixReasons.noLongerQueued);
+    }
     const failure = mediaErrorFor(kind, error);
     if (toolErrorProvesNoEffect(failure.code)) {
       context.downloadWrites.takeBack(write);
