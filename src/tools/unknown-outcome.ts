@@ -1,4 +1,4 @@
-import { type ToolError, toolErrorPolicy } from "./errors.js";
+import { defaultRemediation, type ToolError, toolErrorPolicy } from "./errors.js";
 import type { ProjectedToolName } from "./names.js";
 
 /**
@@ -146,7 +146,7 @@ export function withUnknownOutcomeAdvice(
     if (error.remediation.startsWith(metadataFailedRemediation)) {
       return error;
     }
-    const written = error.remediation !== toolErrorPolicy(error.code).remediation;
+    const written = error.remediation !== defaultRemediation(error.code, error.application);
     const held =
       variant === "mark_history_failed" ? grabHeld : written ? error.remediation : undefined;
     return {

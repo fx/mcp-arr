@@ -98,3 +98,9 @@ Reporting that such a word, which no rule hides in the whole text, is now also r
 A series, movie, or artist add of `arr_library_change` that the application answers with a 409 settles its receipt as `failed`, although the application may have stored or refreshed that title's metadata before its database refused the add. That metadata is the application's own cache: it refreshes it itself, and no library record comes of it, so sending the add again is harmless. [Library Management](docs/specs/library-management/index.md#lookup-and-add) states the rule.
 
 Reporting that metadata as an effect that must leave the receipt unknown is a false positive. A library record that was added, or an import-list exclusion that was removed, and that the receipt hides is a real finding.
+
+## A Failed Metadata Search Is Matched on the Text After the Search Term
+
+Where Sonarr or Radarr reports that its metadata service failed a title search, it answers with a 503 whose message quotes the caller's search term. The profiles in `src/adapters/media-application.ts` match the fixed text that follows the term, from its closing quote through the service's name, such as `' failed. Unable to communicate with SkyHook.`. The two messages a profile matches are the only ones that application's title search raises as a 503.
+
+So a finding that needs a search term containing that whole fixed text inside a different 503 is a false positive. Even then the read would only be reported as `metadata_unavailable` instead of `unavailable_application`, and both are recoverable and advise waiting. A match on the service's name alone, which a search term can carry, or on the other application's text, is a real finding.

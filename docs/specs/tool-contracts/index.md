@@ -162,7 +162,7 @@ This parity is about the argument schema only. Cross-property correlations discl
 
 - Tool execution errors MUST use stable error codes for invalid input, unconfigured application, unsupported capability, unavailable application, upstream authentication, upstream rejection, rate limit, timeout, stale reference, stale plan, conflict, partial failure, unexpected response, not found, deployment configuration, and metadata unavailable.
 - A response that an application's own description identifies as the failure of a metadata service it depends on, from an instance that is reachable and authenticated the request, MUST be reported as `metadata_unavailable`:
-  - Where the failed request was a read, or a write that is known to have done nothing, the error MUST be recoverable, and its remediation MUST say to retry later and name any lookup that application can still answer without that service.
+  - Where the failed request was a read, or a write that is known to have done nothing, the error MUST be recoverable, and its remediation MUST say to retry later. In the `arr` toolset it MUST also name any title lookup that application can still answer without that service, and no title lookup where it has none; what a `media` tool names instead is stated in [Published Tools](../media-toolset/#published-tools) and [Find](../media-toolset/#find).
   - Where it was a write whose outcome is unknown, the error MUST NOT be recoverable, and its remediation MUST send the caller to the operator and MUST NOT advise a retry or a lookup.
   - In a `media_fix` result in which the outcome of a write the same call sent is unknown, or a `media_add` result in which the outcome of an album's monitoring change is unknown, the advice for that write MUST govern this error as well, as [Fix](../media-toolset/#fix) and [Add](../media-toolset/#add) state, instead of the rule for a read.
 - A response with the same status that the application's description does not identify as a metadata-service failure MUST keep the code it would otherwise have, so no other failure is reported as `metadata_unavailable`.
@@ -195,9 +195,15 @@ This parity is about the argument schema only. Cross-property correlations discl
 
 #### Scenario: A metadata service is failing
 
-- **GIVEN** a configured music application is reachable and its metadata service is failing
-- **WHEN** a caller looks a title up by name
+- **GIVEN** a configured application that answers a title lookup by metadata id from its own library for a title it holds is reachable, and its metadata service is failing
+- **WHEN** a caller looks a title up by name with `arr_library_query`, and the application answers with the response its own description identifies as a failure of that service
 - **THEN** the result reports `metadata_unavailable`, carries none of the application's error text or trace, and its remediation says to retry later or look the title up by its metadata id
+
+#### Scenario: A metadata service every title lookup needs is failing
+
+- **GIVEN** a configured application that asks its metadata service for every title lookup is reachable, and that service is failing
+- **WHEN** a caller looks a title up by name with `arr_library_query`, and the application answers with the response its own description identifies as a failure of that service
+- **THEN** the result reports `metadata_unavailable`, and its remediation says to retry later and names no title lookup
 
 #### Scenario: Recover from an expired release reference
 
@@ -394,3 +400,4 @@ None.
 | 2026-12-27 | An answer of 502, 503, or 504 to a `GET` request classified as an unavailable application instead of an unexpected response | [Tasks](../../tasks.md) |
 | 2026-12-27 | An apply that reports no per-item outcomes also required to list the effects of a change whose outcome it reports as unknown, and none where its receipt settles as failed | [Tasks](../../tasks.md) |
 | 2026-12-27 | A queue call that sent nothing settled as failed where an item failed beside one an earlier call resolved or one it only routed to an import, unless an earlier write is unresolved or an item is still in progress in another call | [Tasks](../../tasks.md) |
+| 2026-12-27 | The remediation of a `metadata_unavailable` read names no title lookup where the application has none that works without its metadata service | [Tasks](../../tasks.md) |

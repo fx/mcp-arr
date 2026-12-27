@@ -459,11 +459,25 @@ export interface MediaApplicationProfile {
   readonly importCommand: (files: readonly UpstreamBody[], importMode: string) => UpstreamBody;
   /**
    * The answer that means the application's metadata service failed, rather
-   * than the instance, the request, or something in front of it. Absent where
-   * no such answer has been observed, so every failure keeps the code the
-   * upstream boundary gives its status.
+   * than the instance, the request, or something in front of it.
    */
-  readonly metadataFailure: MetadataFailure | undefined;
+  readonly metadataFailure: MetadataFailure;
+  /**
+   * The title lookup the application answers from its own library for a title
+   * it holds, before it asks its metadata service, so it works while that
+   * service is failing. `undefined` where every title lookup asks it first.
+   */
+  readonly libraryLookup: LibraryLookup | undefined;
+}
+
+/** A title lookup that needs no metadata service, as a hint names it. */
+export interface LibraryLookup {
+  /** The application, as a sentence names it. */
+  readonly applicationName: string;
+  /** The identifier it takes, such as a TVDB id. */
+  readonly idName: string;
+  /** The search term that asks for one identifier. */
+  readonly term: string;
 }
 
 /** What one manual-import row maps its file to. */
@@ -591,7 +605,22 @@ const sonarrProfile = {
   importRowFlags: {},
   importScanQuery: {},
   importCommand: fileImportCommand,
-  metadataFailure: undefined,
+  // Sonarr 4.0.19.2979's `SkyHookProxy` raises a failure of a title search, by
+  // name or by id, as a `SkyHookException`, a client exception of status 503
+  // that the API's error pipeline answers with `{ message, description }`:
+  //   "Search for '…' failed. Unable to communicate with SkyHook. …"
+  //   "Search for '…' failed. Invalid response received from SkyHook. …"
+  // The quoted term is the caller's and can name the service itself, so each
+  // phrase starts at the quote that closes it.
+  metadataFailure: {
+    status: 503,
+    messagePhrases: [
+      "' failed. Unable to communicate with SkyHook.",
+      "' failed. Invalid response received from SkyHook.",
+    ],
+  },
+  // A `tvdb:` search returns a series the library holds before it asks the service.
+  libraryLookup: { applicationName: "Sonarr", idName: "TVDB id", term: "tvdb:<id>" },
 } satisfies MediaApplicationProfile;
 
 const movieLookup: MediaLookupProfile = {
@@ -670,7 +699,18 @@ const radarrProfile = {
   importRowFlags: {},
   importScanQuery: {},
   importCommand: fileImportCommand,
-  metadataFailure: undefined,
+  // Radarr 6.3.0.10514 raises it as Sonarr does, under its own service's name:
+  //   "Search for '…' failed. Unable to communicate with RadarrAPI. …"
+  //   "Search for '…' failed. Invalid response received from RadarrAPI. …"
+  metadataFailure: {
+    status: 503,
+    messagePhrases: [
+      "' failed. Unable to communicate with RadarrAPI.",
+      "' failed. Invalid response received from RadarrAPI.",
+    ],
+  },
+  // It asks the service first for a `tmdb:` or `imdb:` id too.
+  libraryLookup: undefined,
 } satisfies MediaApplicationProfile;
 
 const artist = {
@@ -861,7 +901,8 @@ const lidarrProfile = {
   //   "Search by fingerprint failed. Unable to communicate with LidarrAPI. …"
   //   "Search by fingerprint failed. Invalid response received from LidarrAPI."
   //   "Search by fingerprint failed. LidarrAPI Temporarily Unavailable (503)"
-  metadataFailure: { status: 503, messageNames: "LidarrAPI" },
+  metadataFailure: { status: 503, messagePhrases: ["LidarrAPI"] },
+  libraryLookup: { applicationName: "Lidarr", idName: "MusicBrainz id", term: "lidarr:<id>" },
 } satisfies MediaApplicationProfile;
 
 /**

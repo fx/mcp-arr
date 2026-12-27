@@ -46,7 +46,9 @@ export async function upstream(application: MediaApplication = "sonarr") {
   const watchFailure = watchFailures();
   let fate: Fate = "answered";
   let lost = () => {};
-  let answer: ((route: string, method: string) => Promise<Response> | undefined) | undefined;
+  let answer:
+    | ((route: string, method: string, url: URL) => Promise<Response> | undefined)
+    | undefined;
   let answered = () => {};
   const wire = {
     get fate(): Fate {
@@ -85,7 +87,7 @@ export async function upstream(application: MediaApplication = "sonarr") {
         wire.writes.push(`${method} ${route}`);
       }
       await wire.waits?.(route, method);
-      const replaced = answer?.(route, method);
+      const replaced = answer?.(route, method, url);
       if (replaced !== undefined) {
         answered();
         return replaced;

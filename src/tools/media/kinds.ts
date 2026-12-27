@@ -132,6 +132,11 @@ export interface KindIdentity<TId extends TitleId = TitleId> {
   /** What a caller's id is validated with. */
   readonly input: KindIdInput<TId>;
   /**
+   * What to call that id where a search by it finds a title the library holds
+   * without the metadata source; absent where no such search is offered.
+   */
+  readonly searchableAs?: string;
+  /**
    * The metadata identifier a lookup result carries, in the form every match
    * of it uses. The lookup route and the term that asks for one identifier are
    * the lookup's own, in the application's profile.
@@ -699,6 +704,7 @@ const artist: KindProfile<string> = declareKind("artist", "lidarr", ({ served, p
     identity: {
       schema: musicBrainzIdSchema,
       input: musicBrainzIdInput,
+      searchableAs: "MusicBrainz id",
       of: (result) =>
         served(result) && result.lidarr.kind === "artist"
           ? musicBrainzIdOf(result.lidarr.musicBrainzId)
@@ -793,6 +799,7 @@ const album: KindProfile<string> = declareKind("album", "lidarr", ({ served, pro
   identity: {
     schema: musicBrainzIdSchema,
     input: musicBrainzIdInput,
+    searchableAs: "MusicBrainz id",
     of: (result) =>
       served(result) && result.lidarr.kind === "album"
         ? musicBrainzIdOf(result.lidarr.musicBrainzId)

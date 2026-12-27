@@ -10,7 +10,7 @@ import {
   type MediaInstances,
 } from "./support/media.js";
 import { createActivityInstances } from "./support/media-activity.js";
-import { allApplicationsEnvironment, testApiKeys } from "./support/tool-context.js";
+import { allApplicationsEnvironment, jsonResponse, testApiKeys } from "./support/tool-context.js";
 
 /**
  * `media_find` over the recorded lookup fixtures.
@@ -255,6 +255,65 @@ describe("media_find", () => {
     const lookups = instances.requests.filter(({ route }) => route === "movie/lookup");
     expect(lookups.map(({ query }) => query.term)).toEqual(["Example"]);
   });
+
+  it.each([
+    [
+      "movie",
+      { application: "radarr", route: "movie/lookup", service: "RadarrAPI" },
+      { id: 200_001, title: "Example Movie", source: "movies" },
+    ],
+    [
+      "series",
+      { application: "sonarr", route: "series/lookup", service: "SkyHook" },
+      { id: 100_001, title: "Example Series", source: "TV series" },
+    ],
+  ] as const)(
+    "says what still works for a %s while the metadata service is failing",
+    async (kind, { application, route, service }, { id, title, source }) => {
+      const held = await createActivityInstances();
+      let down = true;
+      const failed: (string | undefined)[] = [];
+      held.intercept((request) => {
+        if (request.application !== application || request.route !== route) return undefined;
+        if (!down) return jsonResponse(instances.catalog(application));
+        failed.push(request.query.term);
+        return jsonResponse(
+          {
+            message: `Search for 'Example' failed. Unable to communicate with ${service}. example detail`,
+            description: "example trace",
+          },
+          503,
+        );
+      });
+      const context = createMediaContext(held);
+      const search = () =>
+        callMediaTool<FindResult>("media_find", context, { kind, text: "Example" });
+
+      const { result, content } = await search();
+
+      expect(failed).toEqual(["Example"]);
+      expect(result.isError).toBe(true);
+      expect(content.titles).toEqual([]);
+      expect(content.errors).toEqual([
+        {
+          code: "metadata_unavailable",
+          message: `the metadata source of ${source} is failing`,
+          recoverable: true,
+          remediation:
+            "Retry later. media_status can still check a title by its id if it is already in the library.",
+        },
+      ]);
+
+      const status = await callMediaTool("media_status", context, { kind, id });
+      expect(status.content).toMatchObject({ kind, id, title, in_library: true, errors: [] });
+      expect(failed).toHaveLength(1);
+
+      down = false;
+      const found = await search();
+      expect(found.content.errors).toEqual([]);
+      expect(found.content.titles.map((entry) => entry.id)).toContain(id);
+    },
+  );
 
   it("refuses a named kind this deployment does not serve, without naming what serves it", async () => {
     const { result, content, summary } = await find({ text: "Example", kind: "movie" }, sonarrOnly);

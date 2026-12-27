@@ -421,11 +421,11 @@ export async function readQualityProfiles(
  * declare `RestResource.Id` with `JsonIgnoreCondition.WhenWritingDefault`, so an
  * id of zero is left out of the answer, and zero means the same. For a term
  * naming an identifier, `SkyHookProxy` answers one title or none, so several
- * rows of it are refused. It asks Sonarr's and Radarr's own library first
- * (`FindByTvdbId`, `FindByTmdbId`), so a title they hold comes back with its
- * id. A null or negative id is one none of them writes, and says nothing: it is
- * refused where the lookup is all that answers, and is no `existingId` where
- * the library is asked for the title itself.
+ * rows of it are refused. Sonarr asks its own library first (`FindByTvdbId`),
+ * and Radarr asks its metadata service first, but a title either holds comes
+ * back with its id. A null or negative id is one none of them writes, and says
+ * nothing: it is refused where the lookup is all that answers, and is no
+ * `existingId` where the library is asked for the title itself.
  */
 export async function readLookupCandidate(
   client: UpstreamClient,

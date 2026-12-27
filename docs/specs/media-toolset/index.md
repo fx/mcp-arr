@@ -28,7 +28,7 @@ Related behavior:
 - Text an upstream application wrote MAY be carried in a result only as explanatory detail, never as a value a caller must interpret to choose its next call.
 - When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying and be recoverable. Any other tool MUST NOT be recoverable, and MUST say that the outcome is unknown, not to repeat the call, and to ask the operator to check what it did.
 - When a source refuses a request, the `upstream_rejection` error MUST send the caller to the operator and MUST NOT be recoverable, because the same call sends the same request again. The one exception is a `media_find` lookup, whose error MUST say to search with different text.
-- When the metadata service fails a read, the remediation MUST say to retry later, and MUST name `media_status`, which can still check a title by its id if the library holds it. A `media_find` by a name instead follows [Find](#find).
+- When a read fails with `metadata_unavailable`, the remediation MUST say to retry later, and MUST name `media_status`, which can still check a title by its id if the library holds it. A `media_find` of artists or albums by a name instead follows [Find](#find).
 - When a call is stopped because an earlier change may not have finished, the error MUST say to retry later and, if that persists, to ask the operator to check it. Where only a restart ends the hold, it MUST name the operator instead and MUST NOT be recoverable.
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
@@ -179,7 +179,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Each returned title MUST carry exactly its kind, id, title, year when known, and `in_library`. An album's title MUST name its artist and the album, so two albums of one name can be told apart.
 - `media_find` MUST return at most 5 titles per kind, in the order the metadata source ranked them.
 - A kind that could not be searched MUST be named in the result as unavailable, with its normalized error, beside the titles of the kinds that could, rather than failing the call.
-- When the metadata service fails the lookup of a text that is not a MusicBrainz id, with or without the prefix that makes the lookup one by id, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id, as one that can still find a title already in the library.
+- When an artist or album lookup of a text that is not a MusicBrainz id, with or without the prefix that makes the lookup one by id, fails with `metadata_unavailable`, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id, as one that can still find a title already in the library.
 - `media_find` MUST NOT change any upstream state.
 
 #### Scenario: Find a title that exists as both a film and a show
@@ -527,3 +527,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-27 | A `media_add` whose album search was refused, or got no usable answer, sends the caller to the operator and is not recoverable, except after a rate limit that `media_search_again` can wait out | [Tasks](../../tasks.md) |
 | 2026-12-27 | A `media_remove` stopped halfway names what has to clear, or be checked, before the title is removed again, and after a removal whose outcome is unknown sends the caller to the operator and is not recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | A `media_add` whose create may have taken effect, where the title is not found afterwards, sends the caller to the operator and is not recoverable | [Tasks](../../tasks.md) |
+| 2026-12-27 | The search by MusicBrainz id offered after a failed metadata lookup limited to artists and albums | [Tasks](../../tasks.md) |
