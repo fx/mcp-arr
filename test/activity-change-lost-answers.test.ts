@@ -263,6 +263,45 @@ describe("a blocklist removal whose answer was lost", () => {
   );
 });
 
+describe("a blocklist removal the instance refused", () => {
+  it.each([
+    ["one of two", [false, true], 1],
+    ["both", [false, false], 0],
+  ] as const)(
+    "is left out of the reported effects where it refused %s",
+    async (_, taken, count) => {
+      let writes = 0;
+      const { context, instance } = await upstream("sonarr", {
+        loses: false,
+        refuses: () => {
+          writes += 1;
+          return !taken[writes - 1];
+        },
+      });
+      const records = [
+        await referenceOf(context, "blocklist", 7001, "sonarr"),
+        await referenceOf(context, "blocklist", 7002, "sonarr"),
+      ];
+
+      const result = await call(activityChange, context, {
+        intent: "remove_blocklist_record",
+        mode: "apply",
+        records,
+      });
+
+      expect(codesOf(result)).toEqual(
+        taken.map((accepted) => (accepted ? undefined : "upstream_rejection")),
+      );
+      expect(instance.removedBlocklist).toEqual(count === 1 ? [7002] : []);
+      const effects = result.mutation?.requestedEffects.map(({ summary }) => summary) ?? [];
+      expect(
+        effects.filter((summary) => summary.startsWith("remove the blocklist record")),
+      ).toEqual(count === 1 ? [expect.stringMatching(/^remove the blocklist record for “/u)] : []);
+      expect(effects.length > 0).toBe(count > 0);
+    },
+  );
+});
+
 /** The code each selected record failed with, if it did. */
 const codesOf = (result: ToolResult<unknown>) =>
   onlyOutcome(result).items?.map((item) => item.error?.code);
@@ -754,6 +793,37 @@ describe("a mark-failed whose answer was lost", () => {
       const other = await markFailed(both.slice(1));
       expect(other.mutation?.receipt?.state).toBe("succeeded");
       expect(requests.sent).toBe(3);
+    },
+  );
+
+  it.each(["sonarr", "radarr"] as const)(
+    "reports on %s only the effects of the grab whose answer was lost, beside a refused one",
+    async (application) => {
+      let writes = 0;
+      const { markFailed, reference, requests } = await holding(
+        application,
+        [1, 2].map((id) => ({
+          ...event(application, id, "grabbed"),
+          downloadId: `example-download-${String(id)}`,
+          sourceTitle: `Example Release ${String(id)}`,
+        })),
+        {
+          applies: () => false,
+          refuses: () => {
+            writes += 1;
+            return writes === 1;
+          },
+        },
+      );
+
+      const result = await markFailed([await reference(1), await reference(2)]);
+
+      expect(codesOf(result)).toEqual(["upstream_rejection", "unavailable_application"]);
+      expect(requests.sent).toBe(2);
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      const effects = result.mutation?.requestedEffects.map(({ summary }) => summary) ?? [];
+      expect(effects).toContain("mark the grab of “Example Release 2” failed");
+      expect(effects.join(" ")).not.toMatch(/Example Release 1|2 grabbed releases/u);
     },
   );
 
