@@ -12,7 +12,7 @@ import {
   type MediaToolDefinition,
   mediaToolDefinitions,
 } from "./media/definitions.js";
-import { callError } from "./media/errors.js";
+import { unexpectedFailure } from "./media/errors.js";
 import { publishedMediaToolNames } from "./names.js";
 import { acceptsProjection, projectEnvelope, readProjection } from "./projection.js";
 import { buildToolResult, summarizeToolResult, type ToolResult } from "./results.js";
@@ -147,7 +147,8 @@ export async function runMediaTool(
     definition.name,
     definition.outputSchema,
     () => definition.handle(context, input),
-    (reason) => definition.failure(callError("unexpected_response", reason)),
+    (reason) =>
+      definition.failure(unexpectedFailure(reason, definition.annotations.readOnlyHint === true)),
   );
   return {
     content: [{ type: "text", text: definition.summarize(result) }],

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type MediaToolDefinition, mediaToolDefinitions } from "../src/tools/media/definitions.js";
 import type { FindResult } from "../src/tools/media/schemas.js";
 import { runMediaTool } from "../src/tools/register.js";
@@ -9,6 +9,7 @@ import {
   forbiddenTermsIn,
   type MediaInstances,
 } from "./support/media.js";
+import { createActivityInstances } from "./support/media-activity.js";
 import { allApplicationsEnvironment, testApiKeys } from "./support/tool-context.js";
 
 /**
@@ -337,7 +338,7 @@ describe("the media run path", () => {
         {
           code: "unexpected_response",
           message: "media_find: the call failed unexpectedly",
-          recoverable: false,
+          recoverable: true,
           remediation:
             "Retry the call; if it fails again, ask this server's operator to report it.",
         },
@@ -364,6 +365,81 @@ describe("the media run path", () => {
         text: "media_find: error; errors: unexpected_response (Retry the call; if it fails again, ask this server's operator to report it.)",
       },
     ]);
+  });
+
+  const writing = ["media_add", "media_fix", "media_search_again", "media_remove"];
+
+  it.each(
+    mediaToolDefinitions.flatMap((definition) => [
+      {
+        name: definition.name,
+        failure: "the call failed unexpectedly",
+        definition: { ...definition, handle: () => Promise.reject(new Error("unexpected")) },
+      },
+      {
+        name: definition.name,
+        failure: "produced a non-conforming result",
+        definition: { ...definition, handle: async () => ({ unexpected: true }) as never },
+      },
+    ]),
+  )("advises after $name: $failure what is safe for it", async ({ name, failure, definition }) => {
+    const result = await runMediaTool(definition, createMediaContext(instances), {});
+
+    const error = writing.includes(name)
+      ? {
+          recoverable: false,
+          remediation:
+            "The outcome is unknown, and the call may have taken effect. Do not repeat it: ask " +
+            "this server's operator to check what it did. media_status shows the title's current " +
+            "state, but may not show everything the call did.",
+        }
+      : {
+          recoverable: true,
+          remediation:
+            "Retry the call; if it fails again, ask this server's operator to report it.",
+        };
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      errors: [{ code: "unexpected_response", message: `${name}: ${failure}`, ...error }],
+    });
+    expect(result.content).toMatchObject([{ text: expect.stringContaining(error.remediation) }]);
+  });
+
+  const retried = [
+    {
+      name: "media_find",
+      input: { text: "Example", kind: "movie" },
+      createInstances: createMediaInstances,
+      answer: { titles: [{ id: 200_001 }, { id: 200_004 }], errors: [] },
+    },
+    {
+      name: "media_status",
+      input: { kind: "movie", id: 200_002 },
+      createInstances: createActivityInstances,
+      answer: { downloads: [{ kind: "movie", id: 200_002 }], errors: [] },
+    },
+  ];
+
+  it.each(
+    retried.flatMap((call) => [
+      { ...call, failure: "throws", fail: () => Promise.reject(new Error("unexpected")) },
+      { ...call, failure: "misreports", fail: async () => ({ unexpected: true }) as never },
+    ]),
+  )("answers the retry it advises after $name $failure once", async (call) => {
+    const definition = mediaToolDefinitions.find(({ name }) => name === call.name);
+    if (definition === undefined) {
+      throw new Error(`${call.name} is not defined`);
+    }
+    const context = createMediaContext(await call.createInstances());
+    const handle = vi.fn(definition.handle).mockImplementationOnce(call.fail);
+    const run = () => runMediaTool({ ...definition, handle }, context, call.input);
+
+    expect((await run()).structuredContent).toMatchObject({
+      errors: [{ code: "unexpected_response", recoverable: true }],
+    });
+    const retry = await run();
+    expect(retry.isError).toBe(false);
+    expect(retry.structuredContent).toMatchObject(call.answer);
   });
 });
 

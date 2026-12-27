@@ -171,7 +171,11 @@ async function deleteTitle(
     if (!unconfirmed) return failed(failure, named);
     const warning = `File deletion may be running in the background. ${wait}`;
     const remediation = `${warning} Ask the operator to verify completion and check the library before retrying.`;
-    return { ...named, errors: [{ ...failure, remediation }], warnings: [warning] };
+    return {
+      ...named,
+      errors: [{ ...failure, recoverable: false, remediation }],
+      warnings: [warning],
+    };
   }
   return {
     ...named,

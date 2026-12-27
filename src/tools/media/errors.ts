@@ -112,21 +112,20 @@ const remediations: Readonly<Record<ToolErrorCode, (kind: TitleKind) => string>>
 };
 
 /**
- * A failure that belongs to the call rather than to any one kind: arguments
- * the schema refused, or a handler that failed in a way it did not report.
+ * A handler that failed in a way it did not report, which belongs to the call
+ * rather than to any one kind. It says nothing about what was sent before, so
+ * only a call of a tool that changes nothing is safe to repeat.
  */
-export function callError(
-  code: "invalid_input" | "unexpected_response",
-  message: string,
-): MediaError {
+export function unexpectedFailure(message: string, readOnly: boolean): MediaError {
   return {
-    code,
+    code: "unexpected_response",
     message,
-    recoverable: toolErrorPolicy(code).recoverable,
-    remediation:
-      code === "invalid_input"
-        ? remediations.invalid_input("movie")
-        : "Retry the call; if it fails again, ask this server's operator to report it.",
+    recoverable: readOnly,
+    remediation: readOnly
+      ? "Retry the call; if it fails again, ask this server's operator to report it."
+      : "The outcome is unknown, and the call may have taken effect. Do not repeat it: ask " +
+        "this server's operator to check what it did. media_status shows the title's current " +
+        "state, but may not show everything the call did.",
   };
 }
 
