@@ -3,7 +3,7 @@ import type { FetchLike } from "../src/http/client.js";
 import { createWorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
-import type { ToolResult } from "../src/tools/results.js";
+import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import type { ActivityViewResult } from "../src/tools/schemas/activity-results.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
@@ -468,15 +468,19 @@ describe("arr_activity_change where removals were refused", () => {
       await referenceFor(context, "sonarr", "blocklist", 7001),
       await referenceFor(context, "sonarr", "blocklist", 7002),
     ];
-    const remove = () =>
-      call(changeTool, context, { intent: "remove_blocklist_record", mode: "apply", records });
-    const result = await remove();
+    const remove = (selected: readonly string[]) =>
+      call(changeTool, context, {
+        intent: "remove_blocklist_record",
+        mode: "apply",
+        records: selected,
+      });
+    const result = await remove(records);
     expect(answered.splice(0)).toEqual([
       [7001, first],
       [7002, second],
     ]);
     expect(mutation(result).receipt?.state).toBe("failed");
-    return { refusals, answered, remove, result };
+    return { refusals, answered, records, remove, result };
   }
 
   const itemCodes = (result: ToolResult<unknown>) =>
@@ -494,7 +498,8 @@ describe("arr_activity_change where removals were refused", () => {
   });
 
   it("is recoverable where one refusal is, and following that one's advice removes its record", async () => {
-    const { refusals, answered, remove, result } = await removalRefusedWith(401, 429);
+    const { refusals, answered, records, remove, result } = await removalRefusedWith(401, 429);
+    const [refused = "", limited = ""] = records;
 
     expect(itemCodes(result)).toEqual(["upstream_authentication", "rate_limit"]);
     expect(outcomeFor(result, "sonarr").error).toMatchObject({
@@ -502,19 +507,19 @@ describe("arr_activity_change where removals were refused", () => {
       recoverable: true,
       remediation,
     });
+    // The text alone has to say which record each hint belongs to.
+    const text = summarizeToolResult("arr_activity_change", result);
+    expect(text).toContain(`upstream_authentication [${refused}] (`);
+    expect(text).toContain(`rate_limit [${limited}] (`);
 
     refusals.delete(7002);
-    const repeated = await remove();
+    const repeated = await remove([limited]);
 
-    expect(answered).toEqual([
-      [7001, 401],
-      [7002, 200],
+    expect(answered).toEqual([[7002, 200]]);
+    expect(outcomeFor(repeated, "sonarr").items).toEqual([
+      { reference: limited, status: "ok", warnings: [] },
     ]);
-    expect(itemCodes(repeated)).toEqual(["upstream_authentication", undefined]);
-    // What is left is only the operator's to correct.
-    expect(repeated.errors).toEqual([
-      expect.objectContaining({ code: "partial_failure", recoverable: false, remediation }),
-    ]);
+    expect(mutation(repeated).receipt?.state).toBe("succeeded");
   });
 
   it("removes the refused record alone once a new call names only that one", async () => {
@@ -540,12 +545,16 @@ describe("arr_activity_change where removals were refused", () => {
 
     refusals.clear();
     // The same call only reports its receipt again.
-    await remove([removed, refused]);
+    const replayed = await remove([removed, refused]);
     expect(answered).toEqual([]);
+    expect(mutation(replayed).receipt).toEqual(mutation(result).receipt);
+    expect(itemCodes(replayed)).toEqual([undefined, "rate_limit"]);
 
     const repeated = await remove([refused]);
     expect(answered).toEqual([[7002, 200]]);
-    expect(repeated.status).toBe("ok");
+    expect(outcomeFor(repeated, "sonarr").items).toEqual([
+      { reference: refused, status: "ok", warnings: [] },
+    ]);
     expect(mutation(repeated).receipt?.state).toBe("succeeded");
   });
 });

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import type { ApplicationId } from "../applications.js";
-import { createSummaryError, type ToolError, toolErrorSchema } from "./errors.js";
+import {
+  createSummaryError,
+  pointsToEachFailure,
+  type ToolError,
+  toolErrorSchema,
+} from "./errors.js";
 import type { ToolName } from "./names.js";
 import {
   applicationIdSchema,
@@ -369,9 +374,10 @@ function describeOutcome(outcome: ApplicationOutcome<unknown>, summary?: ToolSum
  * failing the same way is the common shape, and repeating both per application
  * would make the summary longer without making it say more. The hint counts,
  * since one code can carry two: a read that timed out may be retried, while a
- * write that did must not lose what to check to it. Only then is each hint
- * named with the items it belongs to, or with the application where it is no
- * item's.
+ * write that did must not lose what to check to it. Then each hint of that
+ * code is named with the items it belongs to, or with the application where it
+ * is no item's. So is every hint where a summary error sends the caller to the
+ * remediation of each failure, since the text has to say which one that is.
  */
 function collectErrors(result: ToolResult<unknown>): readonly string[] {
   const distinct = new Map<string, { readonly error: ToolError; readonly of: string[] }>();
@@ -395,9 +401,11 @@ function collectErrors(result: ToolResult<unknown>): readonly string[] {
     record(error, []);
   }
   const all = [...distinct.values()];
+  const summedUp = all.some(({ error }) => pointsToEachFailure(error));
   return all.map(({ error, of }) => {
     const sameCode = all.filter((other) => other.error.code === error.code);
-    return describeError(error, sameCode.length > 1 ? of : []);
+    const named = sameCode.length > 1 || (summedUp && !pointsToEachFailure(error));
+    return describeError(error, named ? of : []);
   });
 }
 

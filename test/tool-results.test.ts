@@ -200,7 +200,7 @@ describe("tool result envelope", () => {
     // the text alone, because a host that surfaces only the text would
     // otherwise show a failure it cannot act on.
     expect(summarizeToolResult("arr_activity_query", result)).toBe(
-      "arr_activity_query: partial; sonarr ok, radarr unavailable; errors: unavailable_application (Confirm the instance is running and reachable, then retry; other applications are unaffected.), partial_failure (Follow the remediation of each failed application or item. If that means calling again, name only what failed.); 1 warning(s)",
+      "arr_activity_query: partial; sonarr ok, radarr unavailable; errors: unavailable_application [radarr] (Confirm the instance is running and reachable, then retry; other applications are unaffected.), partial_failure (Follow the remediation of each failed application or item. If that means calling again, name only what failed.); 1 warning(s)",
     );
   });
 
@@ -245,7 +245,7 @@ describe("tool result envelope", () => {
     );
   });
 
-  it("names an item failure's code without repeating it per item", () => {
+  it("names an item failure's hint once, with every item it belongs to", () => {
     const staleItem = (reference: string): ItemOutcome => ({
       reference,
       status: "error",
@@ -267,7 +267,7 @@ describe("tool result envelope", () => {
     });
 
     expect(summarizeToolResult("arr_queue_resolve", result)).toBe(
-      "arr_queue_resolve: partial; sonarr ok (2 item(s) failed); errors: stale_reference (Repeat the query that produced the reference and use the fresh one.), partial_failure (Follow the remediation of each failed application or item. If that means calling again, name only what failed.)",
+      "arr_queue_resolve: partial; sonarr ok (2 item(s) failed); errors: stale_reference [que_00000001, que_00000002] (Repeat the query that produced the reference and use the fresh one.), partial_failure (Follow the remediation of each failed application or item. If that means calling again, name only what failed.)",
     );
   });
 
@@ -307,7 +307,7 @@ describe("tool result envelope", () => {
     });
 
     expect(summarizeToolResult("arr_library_change", result)).toBe(
-      `arr_library_change: partial; sonarr ok (3 item(s) failed), radarr error, lidarr error; errors: timeout [med_00000001] (${toolErrorPolicy("timeout").remediation}), timeout [med_00000002, med_00000003] (Read the records again.), timeout [radarr] (Check the server.), conflict (${toolErrorPolicy("conflict").remediation}), partial_failure (Follow the remediation of each failed application or item. If that means calling again, name only what failed.)`,
+      `arr_library_change: partial; sonarr ok (3 item(s) failed), radarr error, lidarr error; errors: timeout [med_00000001] (${toolErrorPolicy("timeout").remediation}), timeout [med_00000002, med_00000003] (Read the records again.), timeout [radarr] (Check the server.), conflict [lidarr] (${toolErrorPolicy("conflict").remediation}), partial_failure (Follow the remediation of each failed application or item. If that means calling again, name only what failed.)`,
     );
   });
 
@@ -316,15 +316,15 @@ describe("tool result envelope", () => {
       applications: [
         applicationOutcome({
           application: "sonarr",
-          status: "ok",
+          status: "error",
           items: [failed("med_00000001"), failed("med_00000002")],
         }),
         applicationOutcome({ application: "radarr", status: "error", error: timedOut() }),
       ],
     });
 
-    expect(summarizeToolResult("arr_library_change", result)).toContain(
-      `errors: timeout (${toolErrorPolicy("timeout").remediation}), partial_failure`,
+    expect(summarizeToolResult("arr_library_change", result)).toBe(
+      `arr_library_change: error; sonarr error (2 item(s) failed), radarr error; errors: timeout (${toolErrorPolicy("timeout").remediation})`,
     );
   });
 
@@ -360,7 +360,7 @@ describe("tool result envelope", () => {
     // only names that something did. The narrowest scope leads, so the first
     // code a caller reads from the line is the actionable one.
     expect(summarizeToolResult("arr_queue_resolve", result)).toBe(
-      "arr_queue_resolve: partial; sonarr error (1 item(s) failed), radarr ok; errors: conflict (Re-read the current state, resolve the conflicting change, then retry.), upstream_rejection (Adjust the requested values to satisfy the application's own validation.), partial_failure (Follow the remediation of each failed application or item. If that means calling again, name only what failed.)",
+      "arr_queue_resolve: partial; sonarr error (1 item(s) failed), radarr ok; errors: conflict [que_00000001] (Re-read the current state, resolve the conflicting change, then retry.), upstream_rejection [sonarr] (Adjust the requested values to satisfy the application's own validation.), partial_failure (Follow the remediation of each failed application or item. If that means calling again, name only what failed.)",
     );
   });
 

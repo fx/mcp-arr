@@ -227,6 +227,11 @@ export function createSummaryError(
   };
 }
 
+/** Whether an error sends the caller to the remediation of each failure it sums up. */
+export function pointsToEachFailure(error: ToolError): boolean {
+  return error.remediation === toolErrorPolicies.partial_failure.remediation;
+}
+
 /**
  * Maps the upstream boundary's failure kinds onto the public codes.
  *

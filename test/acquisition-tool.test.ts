@@ -615,7 +615,10 @@ describe("arr_release_grab", () => {
     const repeated = await call(grabTool, context, { mode: "apply", releases: [selected[1]] });
 
     expect(answered).toEqual([[limitedGuid, 200]]);
-    expect(repeated.status).toBe("ok");
+    expect(outcomeFor(repeated, "sonarr").items).toEqual([
+      { reference: selected[1], status: "ok", warnings: [] },
+    ]);
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
   });
 
   it("reports each release's own outcome when only some are accepted", async () => {
@@ -773,6 +776,7 @@ describe("arr_release_grab", () => {
       expect(status).toBe("error");
       expect(error?.code).toBe("partial_failure");
       expect(error?.message).toContain("no release was accepted");
+      expect(error?.recoverable).toBe(true);
       expect(items?.map((item) => item.error?.code)).toEqual([
         "upstream_rejection",
         "stale_reference",
