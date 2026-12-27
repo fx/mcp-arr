@@ -993,6 +993,10 @@ describe("media_fix with an import whose answer was lost", () => {
   it("releases the claim at the hold bound when nothing settles it", async () => {
     loseImportAnswer(true);
     const { content } = await fix();
+    expect(content.downloads?.[0]).toMatchObject({
+      action: "none",
+      reason: "Its import may have started, but no usable answer came back.",
+    });
     expect(content.errors).toEqual([unreachable]);
     expect(commandPosts()).toBe(1);
 
@@ -1004,6 +1008,10 @@ describe("media_fix with an import whose answer was lost", () => {
     await status();
     expect(claims.size).toBe(0);
     expect(uncertainHoldMs).toBe(30 * 60 * 1000);
+
+    // Nothing has shown what the first import did, yet another can be sent now.
+    await fix();
+    expect(commandPosts()).toBe(2);
   });
 
   it("releases the claim when the instance refused the import outright", async () => {
@@ -1179,7 +1187,7 @@ describe("media_fix with a replacement whose answer was lost", () => {
     expect(deletes()).toBe(1);
     expect(first.content.downloads?.[0]).toMatchObject({
       action: "none",
-      reason: fixReasons.replaceUncertain,
+      reason: "It may have been replaced, but no usable answer came back.",
     });
     expect(claims.pending().map(([, outcome]) => outcome.action)).toEqual(["replace"]);
     expect((await status()).content.downloads?.[0]).toMatchObject({

@@ -1,7 +1,10 @@
 import { type CommandRefresh, readCommandRecord } from "../adapters/jobs.js";
+import type { ApplicationId } from "../applications.js";
 import type { JobRecord, JobStore } from "../state/jobs.js";
 import type { PreconditionRead } from "../state/plans.js";
+import type { ReferenceFailureReason } from "../state/references.js";
 import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
+import type { ToolName } from "./names.js";
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
 import type { Effect } from "./results.js";
 import type { JobCancellationProjection, JobProjection } from "./schemas/jobs.js";
@@ -41,11 +44,42 @@ function readJobReference(input: unknown): string | undefined {
   return typeof job === "string" ? job : undefined;
 }
 
+const exactReference =
+  "Use the job reference exactly as it was returned. Do not start the work again to get a new one.";
+const startNothing = "Do not start the work again to get a new reference.";
+const lookForWork = `${startNothing} arr_activity_query, views commands and history, and the library can show what it did, but none of them names the job, so a match is only a candidate. If they do not settle it, someone has to check in the application.`;
+const personCancels = `This server cannot cancel a job without its reference. Someone has to identify it in the application and cancel it there, if the application allows that. ${startNothing}`;
+
+/**
+ * Explains why a job reference did not resolve.
+ *
+ * A write produced the reference, not a query, so the shared hint to repeat
+ * what produced it would start the work a second time. No read returns a new
+ * reference to the job either, which leaves its cancellation to a person.
+ */
+export function toolErrorForJobReference(
+  reason: ReferenceFailureReason,
+  tool: ToolName,
+  application?: ApplicationId,
+): ToolError {
+  const error = toolErrorForReferenceFailure(reason, "job", application);
+  if (reason === "malformed" || reason === "wrong_kind") {
+    return { ...error, remediation: exactReference };
+  }
+  return tool === "arr_job_cancel"
+    ? { ...error, remediation: personCancels, recoverable: false }
+    : { ...error, remediation: lookForWork };
+}
+
 type ResolvedJob =
   | { readonly ok: true; readonly record: JobRecord }
   | { readonly ok: false; readonly error: ToolError };
 
-function resolveJob(store: JobStore, invocation: OperationInvocation): ResolvedJob {
+function resolveJob(
+  store: JobStore,
+  invocation: OperationInvocation,
+  tool: "arr_job_get" | "arr_job_cancel",
+): ResolvedJob {
   const reference = readJobReference(invocation.input);
   if (reference === undefined) {
     return {
@@ -62,7 +96,7 @@ function resolveJob(store: JobStore, invocation: OperationInvocation): ResolvedJ
   if (!resolution.ok) {
     return {
       ok: false,
-      error: toolErrorForReferenceFailure(resolution.reason, "job", invocation.application),
+      error: toolErrorForJobReference(resolution.reason, tool, invocation.application),
     };
   }
   return { ok: true, record: resolution.record };
@@ -168,7 +202,7 @@ async function refreshJob(
  * expired: the terminal snapshot outlives it.
  */
 export const jobGetHandler: OperationHandler = async (invocation) => {
-  const resolved = resolveJob(invocation.state.jobs, invocation);
+  const resolved = resolveJob(invocation.state.jobs, invocation, "arr_job_get");
   if (!resolved.ok) {
     return { status: "error", error: resolved.error };
   }
@@ -188,7 +222,7 @@ export const jobGetHandler: OperationHandler = async (invocation) => {
  * is what makes a stale cancellation plan detectable without an upstream call.
  */
 export const jobCancelPreconditions: PreconditionReader = (invocation) => {
-  const resolved = resolveJob(invocation.state.jobs, invocation);
+  const resolved = resolveJob(invocation.state.jobs, invocation, "arr_job_cancel");
   if (!resolved.ok) {
     // The reader's own error already carries the right code, and a reference
     // that no longer resolves is a stale reference rather than a conflict.
@@ -222,7 +256,7 @@ function cancellationEffect(record: JobRecord): Effect {
  * that accepts a cancellation is not the same as a command that halted.
  */
 export const jobCancelHandler: OperationHandler = async (invocation) => {
-  const resolved = resolveJob(invocation.state.jobs, invocation);
+  const resolved = resolveJob(invocation.state.jobs, invocation, "arr_job_cancel");
   if (!resolved.ok) {
     return { status: "error", error: resolved.error };
   }
@@ -247,7 +281,11 @@ export const jobCancelHandler: OperationHandler = async (invocation) => {
   if ("unresolved" in cancellation) {
     return {
       status: "error",
-      error: toolErrorForReferenceFailure(cancellation.unresolved, "job", invocation.application),
+      error: toolErrorForJobReference(
+        cancellation.unresolved,
+        "arr_job_cancel",
+        invocation.application,
+      ),
     };
   }
 

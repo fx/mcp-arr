@@ -384,15 +384,15 @@ const statePrecedence: readonly DownloadState[] = [
 /**
  * Classifies one download from every row it has.
  *
- * A download this process has started an import for is `importing` until that
- * import is seen to finish, whatever its rows say: until it runs, the rows
- * still look stuck. One this process may have replaced, whose answer was lost,
- * is stuck with no remedy, because it is already being fixed. Otherwise the most pressing row decides the state, and a
- * stuck download's remedy is decided over all of its stuck rows — an
- * unreachable downloader blocks everything, a failed or stalled row means the
- * release is replaced, and only a download whose every stuck row is a blocked
- * import may be imported. A download with no identity gets neither: nothing
- * would show whether it is one an earlier action was already sent for.
+ * A download held for an import is `importing` whatever its rows say: until
+ * the import runs, they still look stuck. One held for a replacement is stuck
+ * with no remedy, because it is already being fixed. Otherwise the most
+ * pressing row decides the state, and a stuck download's remedy is decided
+ * over all of its stuck rows — an unreachable downloader blocks everything, a
+ * failed or stalled row means the release is replaced, and only a download
+ * whose every stuck row is a blocked import may be imported. A download with
+ * no identity gets neither: nothing would show whether it is one an earlier
+ * action was already sent for.
  */
 export function classifyDownload(
   download: Download,
@@ -1974,7 +1974,7 @@ const refreshConcurrency = 4;
 
 /**
  * How long a file import or single-entry replacement whose answer was lost is held with no
- * evidence either way, from when it was sent. Long enough for a queued import to run on an
+ * evidence either way, from its `attemptedAt`. Long enough for a queued import to run on an
  * instance working through its backlog; short enough that a lost answer
  * cannot hold a download, and a place in the bounded map, for the life of
  * the process.
@@ -1983,7 +1983,7 @@ export const uncertainHoldMs = 30 * 60 * 1000;
 
 /**
  * How long to wait before reading the command list for a lost import.
- * Measured from dispatch for files and from a direct reply for albums.
+ * Measured from `attemptedAt` for files and from a direct reply for albums.
  */
 export const uncertainCommandWindowMs = 2 * 60 * 1000;
 
@@ -2069,7 +2069,10 @@ async function uncertainReplacementSettled(
   }
 }
 
-/** Whether what one claim is waiting on is over, or shown never to have happened; doubt keeps it. */
+/**
+ * Whether one claim can be released: there are signs that what it waits on is
+ * over or never happened, or its hold bound has passed. Any other doubt keeps it.
+ */
 async function pendingSettled(
   context: PendingContext,
   adapter: ApplicationAdapter,
@@ -2133,8 +2136,8 @@ async function pendingSettled(
  * the queue would then never be released — the map would fill and refuse every
  * fix. Anything else — still queued or running, a state nobody recognizes, or a
  * read that failed — keeps its claim, because releasing one is what would let a
- * second import start; the map's bound, and the hold bound on a file import whose
- * answer was lost, cap what doubt can hold. Both `media_status` and
+ * second import start; the map's bound, and the hold bound on a file import or
+ * single-entry replacement whose answer was lost, cap what doubt can hold. Both `media_status` and
  * `media_fix` run it before they judge anything, so within a call whether a
  * download is waited on is {@link pendingAction}.
  */

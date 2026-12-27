@@ -173,6 +173,15 @@ const unconfirmedSearch = {
     "check what became of it.",
 };
 
+/** An add over a source of this name whose create got no answer and was not found afterwards. */
+const unansweredAdd = (source: "artists" | "albums") => ({
+  code: "unavailable_application",
+  message: `the source of ${source} could not be reached`,
+  recoverable: false,
+  remediation:
+    "What this add did is unknown. Do not repeat it: ask this server's operator to check what it did.",
+});
+
 const noSearchWarning = "Monitoring may have changed, but no search was started.";
 
 /** An album's status over an empty queue, which the double has no answer for by itself. */
@@ -1812,7 +1821,7 @@ describe("a music add over an album the library's answer does not settle", () =>
     loseCreate(answer);
     const result = await add("album", newAlbum);
     expect(result.outcome).toBeUndefined();
-    expect(codes(result)).toEqual(["unavailable_application"]);
+    expect(result.errors).toEqual([unansweredAdd("albums")]);
     expect(sent("POST", "album")).toHaveLength(1);
     expect(lidarr.requests.at(-1)?.route).toBe("album");
   });
@@ -1859,7 +1868,7 @@ describe("a lost music create the library does not confirm", () => {
       });
       const result = await add(kind, id);
       expect(result.outcome).toBeUndefined();
-      expect(codes(result)).toEqual(["unavailable_application"]);
+      expect(result.errors).toEqual([unansweredAdd(kind === "artist" ? "artists" : "albums")]);
       expect(sent("POST", kind)).toHaveLength(1);
       expect(writesSince(0)).toHaveLength(1);
       expect(lidarr.requests.slice(rereadFrom).map((request) => request.route)).toContain(route);
@@ -1878,7 +1887,7 @@ describe("a lost music create the library does not confirm", () => {
     });
     const result = await add("artist", newArtist);
     expect(result.outcome).toBeUndefined();
-    expect(codes(result)).toEqual(["unavailable_application"]);
+    expect(result.errors).toEqual([unansweredAdd("artists")]);
     expect(writesSince(0).map(({ route }) => route)).toEqual(["artist"]);
     expect(lidarr.requests.at(-1)?.route).toBe("artist/lookup");
   });

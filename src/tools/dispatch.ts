@@ -26,6 +26,7 @@ import {
   toolErrorForUpstreamFailure,
   toolErrorProvesNoEffect,
 } from "./errors.js";
+import { toolErrorForJobReference } from "./jobs.js";
 import type { ToolName } from "./names.js";
 import {
   checkOperationSupport,
@@ -218,13 +219,23 @@ type ReferenceCheck =
  * a reference names its application, so a tool whose operation is declared for
  * all three never fans out across instances the caller did not mean.
  */
-function checkReferences(references: ReferenceStore, input: unknown): ReferenceCheck {
+function checkReferences(
+  references: ReferenceStore,
+  tool: ToolName,
+  input: unknown,
+): ReferenceCheck {
   const applications = new Set<ApplicationId>();
 
   for (const { token, kind } of collectReferences(input)) {
     const resolution = references.resolve(token, kind);
     if (!resolution.ok) {
-      return { ok: false, error: toolErrorForReferenceFailure(resolution.reason, kind) };
+      return {
+        ok: false,
+        error:
+          kind === "job"
+            ? toolErrorForJobReference(resolution.reason, tool)
+            : toolErrorForReferenceFailure(resolution.reason, kind),
+      };
     }
     for (const application of resolution.entry.applications) {
       applications.add(application);
@@ -910,7 +921,7 @@ export async function dispatchOperation(
   context: ToolContext,
   request: DispatchRequest,
 ): Promise<ToolResult<unknown>> {
-  const checked = checkReferences(context.state.references, request.input);
+  const checked = checkReferences(context.state.references, request.tool, request.input);
   if (!checked.ok) {
     return errorResult(checked.error);
   }
@@ -928,7 +939,7 @@ export async function dispatchOperation(
     // those are older than the plan reference itself. A queue or media
     // reference that has since expired must be rejected here, not handed to a
     // handler that would resolve it against nothing.
-    const replayed = checkReferences(context.state.references, planned.input);
+    const replayed = checkReferences(context.state.references, request.tool, planned.input);
     if (!replayed.ok) {
       return errorResult(replayed.error);
     }
