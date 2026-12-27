@@ -109,9 +109,8 @@ export interface ReferenceEntry {
 /**
  * Why a reference did not resolve. Every reason is reported to the caller as a
  * `stale_reference` (or, for a plan, a `stale_plan`) with its own message: the
- * codes are a stable contract and all four failures have the same remedy, but
- * telling a caller that its reference predates a restart is more useful than
- * telling it the reference is simply unknown.
+ * codes are a stable contract, but telling a caller that its reference predates
+ * a restart is more useful than telling it the reference is simply unknown.
  */
 export const referenceFailureReasons = [
   "malformed",
