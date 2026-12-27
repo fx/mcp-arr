@@ -6,7 +6,7 @@ import type { OperationInvocation } from "./operations.js";
  * a full disk, or something the application's answers leave out.
  */
 const operatorRemediations = {
-  space: "The application's operator has to free space on the destination's disk.",
+  space: "The application's operator has to make enough room available at the destination.",
   unstatedSpace: "The application's operator has to check the disk space the application reports.",
   size: "The application's operator has to check these files in the application.",
   folder: "The application's operator has to check the folder of that title in the application.",

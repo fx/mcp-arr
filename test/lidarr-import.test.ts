@@ -1432,6 +1432,11 @@ describe("a Lidarr manual-import row", () => {
 });
 
 /** Every request a call sent that writes, as `METHOD route`. */
+/** The last answer a call was served, which is the one a refused call stopped at. */
+function lastSince(target: Stub, from: number): string | undefined {
+  return sentSince(target, from).at(-1);
+}
+
 function writesSince(target: Stub, from: number): readonly string[] {
   return target.requests
     .slice(from)
@@ -3709,8 +3714,11 @@ describe("Lidarr album import", () => {
       hasFile: (track) => (track === 1072 ? null : false),
     });
     const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
 
     const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    // Release 105 lists the track that does not say.
+    expect(lastSince(target, before)).toBe("GET track?albumReleaseId=105");
     expect(outcome.error).toMatchObject({
       code: "conflict",
       recoverable: false,
@@ -3738,7 +3746,9 @@ describe("Lidarr album import", () => {
       );
     const mapped = await correct(candidate?.reference, { media: wrong });
 
+    const before = target.requests.length;
     const { error } = onlyOutcome(await importAll(target, mapped));
+    expect(lastSince(target, before)).toBe(`GET album/${String(albumId)}`);
     expect(error).toMatchObject({
       code: "conflict",
       recoverable: true,
@@ -4237,9 +4247,11 @@ describe("Lidarr album import", () => {
     expect(outcome.error).toMatchObject({
       code: "conflict",
       recoverable: false,
-      remediation: "The application's operator has to free space on the destination's disk.",
+      remediation:
+        "The application's operator has to make enough room available at the destination.",
     });
     expect(outcome.error?.message).toContain("room");
+    expect(lastSince(target, before)).toBe("GET diskspace");
     expect(target.commands).toEqual([]);
     expect(writesSince(target, before)).toEqual(["POST manualimport"]);
   });
@@ -4249,6 +4261,8 @@ describe("Lidarr album import", () => {
       byDownload({ "example-download-1": [row(1), { ...row(2), size: undefined }] }),
     );
     const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
+    const scans = target.scans.length;
 
     const { error } = onlyOutcome(await importAll(target, references(scanned)));
     expect(error).toMatchObject({
@@ -4257,6 +4271,8 @@ describe("Lidarr album import", () => {
       remediation: "The application's operator has to check these files in the application.",
     });
     expect(error?.message).toContain("no size");
+    expect(target.scans.length).toBeGreaterThan(scans);
+    expect(sentSince(target, before)).not.toContain("GET diskspace");
     expect(target.commands).toEqual([]);
   });
 
@@ -4265,6 +4281,7 @@ describe("Lidarr album import", () => {
       artistPath: null,
     });
     const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
 
     const { error } = onlyOutcome(await importAll(target, references(scanned)));
     expect(error).toMatchObject({
@@ -4274,7 +4291,7 @@ describe("Lidarr album import", () => {
         "The application's operator has to check the folder of that title in the application.",
     });
     expect(error?.message).toContain("no folder");
-    expect(target.requests).toContain(`GET artist/${String(artistId)}`);
+    expect(lastSince(target, before)).toBe(`GET artist/${String(artistId)}`);
     expect(target.commands).toEqual([]);
   });
 
@@ -4294,9 +4311,11 @@ describe("Lidarr album import", () => {
         mounts: [{ path: "/media/example/example-1", freeSpace, totalSpace: 2e12 }],
       });
       const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
 
       const outcome = onlyOutcome(await importAll(target, references(scanned)));
       expect(outcome.error).toMatchObject(error);
+      expect(lastSince(target, before)).toBe("GET diskspace");
       expect(target.commands).toEqual([]);
     },
   );

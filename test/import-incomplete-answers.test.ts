@@ -183,6 +183,17 @@ function execute(application: ActivityApplication, ...candidates: readonly strin
   });
 }
 
+/**
+ * An apply with the requests it sent. A refused one stops at the answer that
+ * decided it, which is its last request.
+ */
+async function traced(application: ActivityApplication, ...candidates: readonly string[]) {
+  const before = instances.requests.length;
+  const { error } = await execute(application, ...candidates);
+  const sent = instances.requests.slice(before).map(({ method, route }) => `${method} ${route}`);
+  return { error, sent, spaceReads: sent.filter((request) => request === "GET diskspace").length };
+}
+
 async function fix(application: ActivityApplication) {
   const media = createMediaContext(instances, noMediaDefaults, allApplicationsEnvironment);
   const { content } = await callMediaTool<FixResult>("media_fix", media, setups[application].title);
@@ -313,7 +324,8 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
   async function importsWith(mounts: readonly Row[]) {
     instances.state(application).diskspace = [...mounts];
     const { reference } = await inspected(application);
-    return { explicit: await execute(application, reference), fixed: await fix(application) };
+    const explicit = await traced(application, reference);
+    return { explicit, fixed: await fix(application) };
   }
 
   it.each([
@@ -327,6 +339,7 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
     ["path is relative", { path: "media/example" }],
   ])("sends nothing on the mount above it when its %s", async (_case, mount) => {
     const { explicit, fixed } = await importsWith([parent, mount]);
+    expect(explicit.sent.at(-1)).toBe("GET diskspace");
     expect(explicit.error?.message).toContain("did not report free space");
     expect(explicit.error).toMatchObject(
       operatorRefusal(
@@ -342,6 +355,7 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
     ["path is not text", { ...nested, path: 7 }],
   ])("fails the read when its %s", async (_case, mount) => {
     const { explicit, fixed } = await importsWith([parent, mount]);
+    expect(explicit.sent.at(-1)).toBe("GET diskspace");
     expect(explicit.error?.code).toBe("unexpected_response");
     expect(fixed?.[0]?.action).toBe("none");
     expect(imported()).toEqual([]);
@@ -349,9 +363,12 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
 
   it("reads a free space of zero as a full mount", async () => {
     const { explicit, fixed } = await importsWith([parent, { ...nested, freeSpace: 0 }]);
+    expect(explicit.sent.at(-1)).toBe("GET diskspace");
     expect(explicit.error?.message).toContain("does not have room");
     expect(explicit.error).toMatchObject(
-      operatorRefusal("The application's operator has to free space on the destination's disk."),
+      operatorRefusal(
+        "The application's operator has to make enough room available at the destination.",
+      ),
     );
     expect(fixed).toEqual([{ action: "none", reason: downloadReasons.noSpace }]);
     expect(imported()).toEqual([]);
@@ -378,7 +395,9 @@ describe.each(applications)("a %s import with something else left out", (applica
     scanned = (row) => ({ ...row, size: undefined });
     const { reference } = await inspected(application);
 
-    const { error } = await execute(application, reference);
+    const { error, sent } = await traced(application, reference);
+    // The scan that leaves the size out, then the reprocess, which states none.
+    expect(sent.slice(-2)).toEqual(["GET manualimport", "POST manualimport"]);
     expect(error?.message).toContain("no size");
     expect(error).toMatchObject(
       operatorRefusal("The application's operator has to check these files in the application."),
@@ -397,8 +416,9 @@ describe.each(applications)("a %s import with something else left out", (applica
       return jsonResponse({ id: Number(route[application].split("/")[1]), path: null });
     });
 
-    const { error } = await execute(application, reference);
+    const { error, sent } = await traced(application, reference);
     expect(served).toBe(1);
+    expect(sent.at(-1)).toBe(`GET ${route[application]}`);
     expect(error?.message).toContain("no folder");
     expect(error).toMatchObject(
       operatorRefusal(
@@ -413,7 +433,8 @@ describe.each(applications)("a %s import with something else left out", (applica
     const state = instances.state(application);
     state.queue = state.queue.map((row) => ({ ...row, outputPath: null, downloadId: null }));
 
-    const { error } = await execute(application, reference);
+    const { error, sent } = await traced(application, reference);
+    expect(sent.at(-1)).toBe("GET queue/details");
     expect(error?.message).toContain("names no location");
     expect(error).toMatchObject(
       operatorRefusal(
@@ -423,7 +444,8 @@ describe.each(applications)("a %s import with something else left out", (applica
     expect(imported()).toEqual([]);
   });
 
-  it("goes ahead with fewer files where they do not fit together", async () => {
+  /** Two files of 1,000 bytes each, inspected, with this much room for them. */
+  async function twoFiles(freeSpace: number) {
     const state = instances.state(application);
     const [row] = state.manualimport;
     const second = file[application].replace(".mkv", " - Part 2.mkv");
@@ -431,17 +453,25 @@ describe.each(applications)("a %s import with something else left out", (applica
       { ...row, size: 1_000 },
       { ...row, size: 1_000, path: second, relativePath: second.split("/").at(-1) },
     ];
-    state.diskspace = [{ path: "/media", freeSpace: 1_500, totalSpace: 2e12 }];
+    state.diskspace = [{ path: "/media", freeSpace, totalSpace: 2e12 }];
     const { data } = await inspect(application);
     const tokens = (data?.candidates ?? []).map(({ reference }) => reference);
     expect(tokens).toHaveLength(2);
+    return tokens;
+  }
 
-    const { error } = await execute(application, ...tokens);
+  it("goes ahead with fewer files where they do not fit together", async () => {
+    const tokens = await twoFiles(1_500);
+
+    const { error, sent, spaceReads } = await traced(application, ...tokens);
+    // One read for each file, then the one for both.
+    expect(spaceReads).toBe(3);
+    expect(sent.at(-1)).toBe("GET diskspace");
     expect(error).toMatchObject({
       code: "conflict",
       recoverable: true,
       remediation:
-        "Name fewer candidates in one call. For all of them, the application's operator has to free space on the destination's disk.",
+        "Name fewer candidates in one call. For all of them, the application's operator has to make enough room available at the destination.",
     });
     expect(error?.message).toContain("these files together");
     expect(imported()).toEqual([]);
@@ -449,13 +479,40 @@ describe.each(applications)("a %s import with something else left out", (applica
     expect((await execute(application, ...tokens.slice(0, 1))).error).toBeUndefined();
     expect(imported()).toEqual([[expect.objectContaining({ path: file[application] })]]);
   });
+
+  it("is left to the operator where the space shrank until neither file fits", async () => {
+    const tokens = await twoFiles(1_500);
+    let reads = 0;
+    instances.intercept((request) => {
+      if (request.application !== application || request.route !== "diskspace") {
+        return undefined;
+      }
+      reads += 1;
+      return jsonResponse([
+        { path: "/media", freeSpace: reads < 3 ? 1_500 : 500, totalSpace: 2e12 },
+      ]);
+    });
+
+    const { error, sent } = await traced(application, ...tokens);
+    expect(reads).toBe(3);
+    expect(sent.at(-1)).toBe("GET diskspace");
+    expect(error?.message).toContain("these files together");
+    expect(error).toMatchObject(
+      operatorRefusal(
+        "The application's operator has to make enough room available at the destination.",
+      ),
+    );
+    expect(imported()).toEqual([]);
+  });
 });
 
 describe("a file mapped to no title", () => {
   it("is imported once its caller names one", async () => {
     scanned = (row) => ({ ...row, movie: null });
     const { reference } = await inspected("radarr");
-    const { error } = await execute("radarr", reference);
+    const { error, sent } = await traced("radarr", reference);
+    // Refused for what its inspection stated, before the file is looked for.
+    expect(sent).not.toContain("GET manualimport");
     expect(error).toMatchObject({
       code: "conflict",
       recoverable: true,

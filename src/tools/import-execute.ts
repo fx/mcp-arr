@@ -384,13 +384,22 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
   for (const [destination, bytes] of totals) {
     const room = await checkFreeSpace(invocation.adapter.client, application, destination, bytes);
     if (room.status === "insufficient") {
+      // The space may have shrunk since each file was checked on its own, so
+      // fewer files help only where this reading still has room for one.
+      const free = room.freeBytes ?? 0;
+      const oneFits = files.some(
+        (file) => file.destination === destination && (file.sizeBytes ?? Infinity) <= free,
+      );
+      const message = "the destination does not have room for these files together";
       return blocked(
-        fail(
-          invocation,
-          "conflict",
-          "the destination does not have room for these files together",
-          "Name fewer candidates in one call. For all of them, the application's operator has to free space on the destination's disk.",
-        ),
+        oneFits
+          ? fail(
+              invocation,
+              "conflict",
+              message,
+              "Name fewer candidates in one call. For all of them, the application's operator has to make enough room available at the destination.",
+            )
+          : operatorConflict(invocation, "space", message),
       );
     }
     if (room.status === "unknown") {
