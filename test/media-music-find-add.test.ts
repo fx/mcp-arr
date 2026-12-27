@@ -1494,23 +1494,25 @@ describe("a failing metadata service", () => {
     });
   const find = (text: string) => findTitles(context, { kind: "album", text });
 
-  it("offers the id after a search by name, which works while names still fail", async () => {
-    const name = "Example Album";
-    lidarr.onRequest(({ route, query }) => {
-      if (route === "album/lookup" && query.term === name) outage();
-    });
-    const byName = {
-      ...later,
-      remediation: "Retry later, or use media_find with the MusicBrainz id as text.",
-    };
-    expect((await find(name)).errors).toMatchObject([byName]);
-    expect(await find(heldAlbum)).toMatchObject({ titles: [{ id: heldAlbum }], errors: [] });
-    expect((await find(name)).errors).toMatchObject([byName]);
-    lidarr.onRequest(undefined);
-    const found = await find(name);
-    expect(found.errors).toEqual([]);
-    expect(found.titles).not.toEqual([]);
-  });
+  it.each(["Example Album", `Example: ${heldAlbum}`])(
+    "offers the id after a search by name, which works while names still fail (%s)",
+    async (name) => {
+      lidarr.onRequest(({ route, query }) => {
+        if (route === "album/lookup" && query.term === name) outage();
+      });
+      const byName = {
+        ...later,
+        remediation: "Retry later, or use media_find with the MusicBrainz id as text.",
+      };
+      expect((await find(name)).errors).toMatchObject([byName]);
+      expect(await find(heldAlbum)).toMatchObject({ titles: [{ id: heldAlbum }], errors: [] });
+      expect((await find(name)).errors).toMatchObject([byName]);
+      lidarr.onRequest(undefined);
+      const found = await find(name);
+      expect(found.errors).toEqual([]);
+      expect(found.titles).not.toEqual([]);
+    },
+  );
 
   it("does not offer the id where the id was looked up", async () => {
     for (const text of [newAlbum, `lidarr:${newAlbum}`]) {
@@ -1518,6 +1520,8 @@ describe("a failing metadata service", () => {
       expect((await find(text)).errors, text).toMatchObject([later]);
       expect(await find(text), text).toMatchObject({ titles: [{ id: newAlbum }], errors: [] });
     }
+    outage();
+    expect((await find(`LIDARR:${newAlbum}`)).errors).toMatchObject([later]);
     outage();
     expect((await add("album", newAlbum)).errors).toMatchObject([later]);
     expect((await add("album", newAlbum)).outcome).toBe("added");

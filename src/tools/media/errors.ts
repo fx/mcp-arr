@@ -303,11 +303,11 @@ export function unknownArtistIdError(kind: TitleKind): MediaError {
   };
 }
 
-/** A title the library holds, but under another id than the one asked for. */
+/** A title the library may hold under another id than the one asked for. */
 export function mergedIdError(kind: TitleKind): MediaError {
   return {
     ...mediaError(kind, "conflict"),
-    message: `that ${kindProfiles[kind].singular} is in the library under another id`,
+    message: `that ${kindProfiles[kind].singular} may be in the library under another id`,
     remediation: "Find the title again and retry with the id media_find returned.",
   };
 }

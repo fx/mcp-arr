@@ -146,7 +146,7 @@ describe("artist removal", () => {
     expect(result.errors).toMatchObject([
       {
         code: "conflict",
-        message: "that artist is in the library under another id",
+        message: "that artist may be in the library under another id",
         recoverable: true,
         remediation: "Find the title again and retry with the id media_find returned.",
       },

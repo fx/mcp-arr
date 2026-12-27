@@ -28,7 +28,7 @@ Related behavior:
 - Text an upstream application wrote MAY be carried in a result only as explanatory detail, never as a value a caller must interpret to choose its next call.
 - When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying and be recoverable. Any other tool MUST NOT be recoverable, and MUST say that the outcome is unknown, not to repeat the call, and to ask the operator to check what it did.
 - When a source refuses a request, the `upstream_rejection` error MUST send the caller to the operator and MUST NOT be recoverable, because the same call sends the same request again. The one exception is a `media_find` lookup, whose error MUST say to search with different text.
-- When a call is stopped because an earlier change may not have finished, the error MUST say to retry later and, if that persists, to ask the operator to check it.
+- When a call is stopped because an earlier change may not have finished, the error MUST say to retry later and, if that persists, to ask the operator to check it. Where only a restart ends the hold, it MUST name the operator instead and MUST NOT be recoverable.
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
 #### Scenario: List the media toolset
@@ -177,7 +177,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Each returned title MUST carry exactly its kind, id, title, year when known, and `in_library`. An album's title MUST name its artist and the album, so two albums of one name can be told apart.
 - `media_find` MUST return at most 5 titles per kind, in the order the metadata source ranked them.
 - A kind that could not be searched MUST be named in the result as unavailable, with its normalized error, beside the titles of the kinds that could, rather than failing the call.
-- When the metadata service fails a lookup, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id only where the text looked up was not itself such an id, with or without a prefix.
+- When the metadata service fails a lookup, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id only where the text looked up was not itself such an id, with or without the prefix that makes the lookup one by id.
 - `media_find` MUST NOT change any upstream state.
 
 #### Scenario: Find a title that exists as both a film and a show
