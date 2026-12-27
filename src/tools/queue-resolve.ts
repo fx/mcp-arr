@@ -480,13 +480,20 @@ async function readFromQueue(
         );
       }
       if ((ofDownload.get(identity) ?? 0) > 1) {
+        // Routing to manual import has a supported next step of its own.
+        if (intent.intent === "route_to_manual_import") {
+          const refused = refuse(
+            reference,
+            "conflict",
+            "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference",
+          );
+          const remediation = "Inspect it with arr_import_inspect, using the same queue reference.";
+          return { ...refused, error: { ...refused.error, remediation } };
+        }
         return refuse(
           reference,
           "conflict",
-          // Routing to manual import has a supported next step of its own.
-          intent.intent === "route_to_manual_import"
-            ? "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference"
-            : "this download spans several queue items (albums or artists); resolve it in Lidarr directly",
+          "this download spans several queue items (albums or artists); resolve it in Lidarr directly",
         );
       }
       // Only the row acted on has its state read and checked.
@@ -1257,19 +1264,9 @@ function unresolvableWarnings(count: number): readonly string[] {
     : [`${String(count)} selected queue item(s) cannot be resolved; see the per-item outcomes`];
 }
 
-/** How the failed items of a call that settled `failed` are reached again. */
+/** Follows the own hint of the error of a call that settled `failed`. */
 const failedItemsRemediation =
-  "Make a new call that names only the failed items; each item's own hint says what has to clear first. An applied plan needs a new plan for them.";
-
-/** An item's error as its call's, whose own hint stays first where a retry alone cannot help. */
-function withFailedItemsAdvice(error: ToolError): ToolError {
-  return {
-    ...error,
-    remediation: error.recoverable
-      ? failedItemsRemediation
-      : `${error.remediation} ${failedItemsRemediation}`,
-  };
-}
+  "Each failed item has its own hint. Where that means calling again, name only the failed items; an applied plan needs a new plan for them.";
 
 /**
  * Plans and applies queue transitions.
@@ -1343,7 +1340,9 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   // direct call of one item keeps that item's own hint.
   const alone =
     failure === undefined || (context.items.length === 1 && invocation.plan === undefined);
-  const unattempted = alone ? failure : withFailedItemsAdvice(failure);
+  const unattempted = alone
+    ? failure
+    : { ...failure, remediation: `${failure.remediation} ${failedItemsRemediation}` };
   // A routed item is answered by this call, which sends nothing for it.
   const nothingDone =
     unattempted !== undefined && !(succeeded && context.intent === "route_to_manual_import");

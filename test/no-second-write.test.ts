@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { toolErrorPolicy } from "../src/tools/errors.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import {
@@ -202,7 +203,8 @@ describe("a queue item an earlier call sent, named again beside another", () => 
   const inFlight =
     "This call sent nothing for this item, and the outcome of the other call was not known yet when it ran. Once that other call has finished, resolve this item alone: that reports what is known of the other call, or sends the item if that call is known to have had no effect.";
   const onlyFailed =
-    "Make a new call that names only the failed items; each item's own hint says what has to clear first. An applied plan needs a new plan for them.";
+    "Each failed item has its own hint. Where that means calling again, name only the failed items; an applied plan needs a new plan for them.";
+  const unavailable = toolErrorPolicy("unavailable_application").remediation;
   const itemsOf = (result: ToolResult<unknown>) => onlyOutcome(result).items ?? [];
   const codesOf = (result: ToolResult<unknown>) => itemsOf(result).map((item) => item.error?.code);
 
@@ -381,7 +383,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(codesOf(result)).toEqual(["conflict", "upstream_rejection"]);
       expect(onlyOutcome(result).error).toMatchObject({
         code: "conflict",
-        remediation: onlyFailed,
+        remediation: `${inFlight} ${onlyFailed}`,
       });
       // Nothing it would have done is said to follow.
       expect(onlyOutcome(result).warnings).toEqual([]);
@@ -398,7 +400,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
 
       expect(result.mutation?.receipt?.state).toBe("failed");
       expect(codesOf(result)).toEqual(["conflict", "invalid_input"]);
-      expect(onlyOutcome(result).error?.remediation).toBe(onlyFailed);
+      expect(onlyOutcome(result).error?.remediation).toBe(`${inFlight} ${onlyFailed}`);
       expect(onlyOutcome(result).warnings).toEqual([
         "1 selected queue item(s) cannot be resolved; see the per-item outcomes",
       ]);
@@ -501,7 +503,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(onlyOutcome(failed).status).toBe("error");
       expect(onlyOutcome(failed).error).toEqual({
         ...itemsOf(failed)[1]?.error,
-        remediation: onlyFailed,
+        remediation: `${unavailable} ${onlyFailed}`,
       });
       expect(onlyOutcome(failed).warnings).toEqual([
         "1 selected queue item(s) cannot be resolved; see the per-item outcomes",
@@ -544,7 +546,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(onlyOutcome(failed).error).toMatchObject({
         code: "unavailable_application",
         recoverable: true,
-        remediation: onlyFailed,
+        remediation: `${unavailable} ${onlyFailed}`,
       });
       given.wire.answer = undefined;
       // The plan recorded the item as unreadable, so it no longer applies.
