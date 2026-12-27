@@ -32,7 +32,13 @@ import {
   reserveLibraryRemoval,
   sourceBarriers,
 } from "./downloads.js";
-import { type MediaError, mediaError, mediaErrorFor } from "./errors.js";
+import {
+  type MediaError,
+  mediaError,
+  mediaErrorFor,
+  mergedIdError,
+  stillRunningError,
+} from "./errors.js";
 import { type KindRemoval, profileForKind, type TitleKind } from "./kinds.js";
 import type { RemoveResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
@@ -89,7 +95,7 @@ export function removeTitle(context: MediaContext, request: RemoveRequest): Prom
         folderTarget(route.application, record.id),
         true,
       );
-      if (!held.ok) return failed(held.error ?? mediaError(kind, "conflict"), named);
+      if (!held.ok) return failed(held.error ?? stillRunningError(kind), named);
       try {
         const current = await route.library.read(adapter.client, id, record.id);
         if (!current) return await confirmAbsence(adapter, named);
@@ -101,7 +107,7 @@ export function removeTitle(context: MediaContext, request: RemoveRequest): Prom
           if (typeof current.path !== "string" || current.path.trim() === "") {
             return failed(mediaError(kind, "unexpected_response"), named);
           }
-          if (!write.reserveDeletion(deletion)) return failed(mediaError(kind, "conflict"), named);
+          if (!write.reserveDeletion(deletion)) return failed(stillRunningError(kind), named);
         }
         return await deleteTitle(request, named, adapter, current, { write, deletion });
       } catch (error) {
@@ -124,7 +130,7 @@ async function confirmAbsence(adapter: ApplicationAdapter, named: Named): Promis
   const { heldUnmarked } = profileForKind(kind).library;
   try {
     const held = await heldUnmarked?.(adapter.client, [id]);
-    return held?.has(id) ? failed(mediaError(kind, "conflict"), named) : absent(named);
+    return held?.has(id) ? failed(mergedIdError(kind), named) : absent(named);
   } catch (error) {
     return failed(mediaErrorFor(kind, error), named);
   }
@@ -233,7 +239,7 @@ async function checkMissing(
   const find = mediaApplicationProfiles[application].findTitle;
   if (!find) return failed(mediaError(kind, "unsupported_capability"), named);
   if (!parents.size && (await hasPendingTitleAdd(adapter.client, removal.parent))) {
-    return failed(mediaError(kind, "conflict"), named);
+    return failed(stillRunningError(kind), named);
   }
   for (const parentId of parents) {
     const parent = await find(adapter.client, application, parentId);
@@ -265,7 +271,7 @@ async function removeChild(
   const first = await resolveTitle(context, kind, id);
   if (!first.ok) return failed(first.error);
   const hints = addingParents(context.titleLocks, kind, id);
-  if (!hints) return failed(mediaError(kind, "conflict"));
+  if (!hints) return failed(stillRunningError(kind));
   const parents = new Set(hints);
   if (first.record) {
     const parent = first.record.parent?.externalId;
@@ -298,7 +304,7 @@ async function removeChild(
     try {
       if (!record) {
         const adding = addingParents(context.titleLocks, kind, id);
-        if (!adding) return failed(mediaError(kind, "conflict"), named);
+        if (!adding) return failed(stillRunningError(kind), named);
         for (const parent of adding) parents.add(parent);
         return (
           unheld(held, keys()) ??
@@ -465,7 +471,7 @@ async function unmonitor(
         folder: checked.folder,
         filePaths: files.map((file) => file.path),
       };
-      if (!write.reserveDeletion(deletion)) return failed(mediaError(kind, "conflict"), named);
+      if (!write.reserveDeletion(deletion)) return failed(stillRunningError(kind), named);
       try {
         await removal.deleteFiles(
           client,

@@ -4,7 +4,7 @@ import { runLookupQuery } from "../../adapters/library/service.js";
 import { metadataIdOf } from "../../adapters/library/titles.js";
 import { maxPageSize } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
-import { type MediaError, mediaError, mediaErrorFor, mediaErrorForCode } from "./errors.js";
+import { type MediaError, mediaError, mediaErrorFor, searchError } from "./errors.js";
 import { profileForKind, type TitleKind, titleKinds } from "./kinds.js";
 import { configuredKinds, kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
@@ -38,12 +38,18 @@ function metadataId(kind: TitleKind, result: LookupResult): TitleId | undefined 
 /**
  * The term a kind searches its lookup with: the text, or, where the text is
  * an id the kind's own identity admits, the term that asks for exactly that
- * id. An integer-identified kind admits no text, so it searches by name.
+ * id, and which of the two it is. An integer-identified kind admits no text,
+ * so it searches by name.
  */
-function searchTerm(kind: TitleKind, text: string): string {
+function searchTerm(
+  kind: TitleKind,
+  text: string,
+): { readonly term: string; readonly byId: boolean } {
   const { identity, lookup } = profileForKind(kind);
   const id = identity.schema.safeParse(metadataIdOf(text));
-  return id.success ? lookupProfiles[lookup].term(id.data) : text;
+  return id.success
+    ? { term: lookupProfiles[lookup].term(id.data), byId: true }
+    : { term: text, byId: false };
 }
 
 /**
@@ -100,14 +106,15 @@ async function searchKind(
     return served;
   }
   const declared = profileForKind(kind);
+  const { term, byId } = searchTerm(kind, text);
   const outcome = await runLookupQuery(declared.lookup, served.adapter.client, {
     view: "lookup",
-    term: searchTerm(kind, text),
+    term,
     detail: "summary",
     paging: { pageSize: maxPageSize },
   });
   if (outcome.status === "error") {
-    return { ok: false, error: mediaErrorForCode(kind, outcome.error.code) };
+    return { ok: false, error: searchError(kind, outcome.error.code, byId) };
   }
   if (outcome.data.view !== "lookup") {
     return { ok: false, error: mediaError(kind, "unexpected_response") };

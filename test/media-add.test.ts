@@ -318,8 +318,9 @@ describe("media_add", () => {
       {
         code: "upstream_rejection",
         message: "the source of movies refused the request",
-        recoverable: true,
-        remediation: "Find the title again and retry with the kind and id it returned.",
+        recoverable: false,
+        remediation:
+          "Sending the same request again will not help. Ask this server's operator to check why the source of movies refused it.",
       },
     ]);
   });

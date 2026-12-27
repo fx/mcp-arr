@@ -212,8 +212,9 @@ describe("media_search_again", () => {
     expect(content.errors).toMatchObject([
       {
         code: "upstream_rejection",
-        recoverable: true,
-        remediation: "Find the title again and retry with the kind and id it returned.",
+        recoverable: false,
+        remediation:
+          "Sending the same request again will not help. Ask this server's operator to check why the source of TV series refused it.",
       },
     ]);
   });

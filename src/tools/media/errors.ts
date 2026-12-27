@@ -94,7 +94,8 @@ const remediations: Readonly<Record<ToolErrorCode, (kind: TitleKind) => string>>
     `Retry later; if it persists, ask this server's operator to check the source of ${kindProfiles[kind].plural}.`,
   upstream_authentication: (kind) =>
     `Ask this server's operator to correct the credentials for the source of ${kindProfiles[kind].plural}.`,
-  upstream_rejection: () => "Find the title again and retry with the kind and id it returned.",
+  upstream_rejection: (kind) =>
+    `Sending the same request again will not help. Ask this server's operator to check why the source of ${kindProfiles[kind].plural} refused it.`,
   rate_limit: () => "Wait before retrying.",
   timeout: () => "Retry once; if it persists, wait before trying again.",
   stale_reference: (kind) =>
@@ -108,7 +109,8 @@ const remediations: Readonly<Record<ToolErrorCode, (kind: TitleKind) => string>>
   not_found: () => "Search for the title again and use an id the search returned.",
   deployment_configuration: () =>
     "Ask this server's operator to correct its configuration before retrying.",
-  metadata_unavailable: () => "Retry later, or use media_find with the MusicBrainz id as text.",
+  metadata_unavailable: (kind) =>
+    `Retry later; if it persists, ask this server's operator to check the source of ${kindProfiles[kind].plural}.`,
 };
 
 /**
@@ -128,12 +130,21 @@ export function unexpectedFailure(message: string, readOnly: boolean): MediaErro
   };
 }
 
+/**
+ * Whether the caller can change what each code reports. A refusal is one more
+ * thing only the operator can: this server composes every request from a title's
+ * id, so the same call is refused again.
+ */
+function isRecoverable(code: ToolErrorCode): boolean {
+  return code !== "upstream_rejection" && toolErrorPolicy(code).recoverable;
+}
+
 /** A failure of one code for one kind of title. */
 export function mediaError(kind: TitleKind, code: ToolErrorCode): MediaError {
   return {
     code,
     message: messages[code](kindProfiles[kind].plural),
-    recoverable: toolErrorPolicy(code).recoverable,
+    recoverable: isRecoverable(code),
     remediation: remediations[code](kind),
   };
 }
@@ -154,6 +165,28 @@ export function mediaErrorForCode(kind: TitleKind, code: ToolErrorCode): MediaEr
 }
 
 /**
+ * A lookup of the text a caller chose that failed. Other text can avoid a
+ * refusal, and a search by name that the metadata source failed can still be
+ * made by id, which is no way out where the id was what was looked up.
+ */
+export function searchError(kind: TitleKind, code: ToolErrorCode, byId: boolean): MediaError {
+  const error = mediaErrorForCode(kind, code);
+  if (code === "upstream_rejection") {
+    return {
+      ...error,
+      recoverable: true,
+      remediation: `Search with different text. If that is refused too, ask this server's operator to check the source of ${kindProfiles[kind].plural}.`,
+    };
+  }
+  return code === "metadata_unavailable" && !byId
+    ? {
+        ...error,
+        remediation: "Retry later, or use media_find with the MusicBrainz id as text.",
+      }
+    : error;
+}
+
+/**
  * What to do about a search whose failure does not prove that it did not
  * start. Only the operator can settle what became of it: media_status shows the
  * title's downloads, not which search they came from or whether one is running.
@@ -164,6 +197,14 @@ export const unconfirmedSearch = {
     "The search may have started, so do not search again. Ask this server's operator to " +
     "check what became of it.",
 } as const;
+
+/** What to do about a hold that ends by itself, which finding the title again does not show. */
+const waitForChange = "An earlier change is still running. Wait for it to finish, then retry.";
+
+/** A conflict with a change still running here or in the application. */
+export function stillRunningError(kind: TitleKind): MediaError {
+  return { ...mediaError(kind, "conflict"), remediation: waitForChange };
+}
 
 /** A failure thrown while serving one kind, normalized as above. */
 export function mediaErrorFor(kind: TitleKind, thrown: unknown): MediaError {
@@ -245,6 +286,28 @@ export function notInLibraryError(kind: TitleKind): MediaError {
     message: `that ${kindProfiles[kind].singular} is not in the library`,
     recoverable: toolErrorPolicy("conflict").recoverable,
     remediation: "Add it with media_add first.",
+  };
+}
+
+/**
+ * An id no artist in the library has. The library may hold that artist under
+ * another id its own was merged into, so it is found again before it is added.
+ */
+export function unknownArtistIdError(kind: TitleKind): MediaError {
+  return {
+    ...notInLibraryError(kind),
+    message: `no ${kindProfiles[kind].singular} in the library has that id`,
+    remediation:
+      "Find the title again. If it is in the library, retry with the id media_find returned. If it is not, add it with media_add first.",
+  };
+}
+
+/** A title the library holds, but under another id than the one asked for. */
+export function mergedIdError(kind: TitleKind): MediaError {
+  return {
+    ...mediaError(kind, "conflict"),
+    message: `that ${kindProfiles[kind].singular} is in the library under another id`,
+    remediation: "Find the title again and retry with the id media_find returned.",
   };
 }
 
