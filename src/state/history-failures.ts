@@ -26,7 +26,10 @@ export interface HistoryFailure {
  * Nothing expires, as no later reference shows that a lost one did nothing.
  */
 export interface HistoryFailures {
-  /** What keeps a grab from being marked failed. A loss counts before one in flight. */
+  /**
+   * What keeps a grab from being marked failed. A loss counts before one in
+   * flight. A held grab whose download was not known is held by it from here on.
+   */
   heldBy(failure: HistoryFailure): HistoryFailureHold | undefined;
   /** Marks a grab as being sent, right before it is. */
   claim(failure: HistoryFailure): void;
@@ -34,36 +37,44 @@ export interface HistoryFailures {
   settle(failure: HistoryFailure, lost: boolean): void;
 }
 
-function keysOf({ application, historyRecordId, downloadIdentity }: HistoryFailure) {
-  const keys = [JSON.stringify([application, "record", historyRecordId])];
-  if (downloadIdentity !== undefined) {
-    keys.push(JSON.stringify([application, "download", downloadIdentity]));
-  }
-  return keys;
+interface Held {
+  downloadIdentity: string | undefined;
+  hold: HistoryFailureHold;
 }
 
 export function createHistoryFailures(): HistoryFailures {
-  const lostKeys = new Set<string>();
-  const sending = new Set<string>();
+  const held = new Map<ApplicationId, Map<number, Held>>();
+  const heldOf = (application: ApplicationId) => {
+    const known = held.get(application) ?? new Map<number, Held>();
+    held.set(application, known);
+    return known;
+  };
   return {
-    heldBy(failure) {
-      const keys = keysOf(failure);
-      if (keys.some((key) => lostKeys.has(key))) {
-        return "lost";
+    heldBy({ application, historyRecordId, downloadIdentity }) {
+      const known = heldOf(application);
+      const own = known.get(historyRecordId);
+      if (own !== undefined) {
+        own.downloadIdentity ??= downloadIdentity;
       }
-      return keys.some((key) => sending.has(key)) ? "in_flight" : undefined;
+      const holds = [...known.values()]
+        .filter(
+          (other) =>
+            other === own ||
+            (downloadIdentity !== undefined && other.downloadIdentity === downloadIdentity),
+        )
+        .map(({ hold }) => hold);
+      return holds.includes("lost") ? "lost" : holds[0];
     },
-    claim(failure) {
-      for (const key of keysOf(failure)) {
-        sending.add(key);
-      }
+    claim({ application, historyRecordId, downloadIdentity }) {
+      heldOf(application).set(historyRecordId, { downloadIdentity, hold: "in_flight" });
     },
-    settle(failure, lost) {
-      for (const key of keysOf(failure)) {
-        sending.delete(key);
-        if (lost) {
-          lostKeys.add(key);
-        }
+    settle({ application, historyRecordId, downloadIdentity }, lost) {
+      const known = heldOf(application);
+      if (lost) {
+        const learned = known.get(historyRecordId)?.downloadIdentity;
+        known.set(historyRecordId, { downloadIdentity: downloadIdentity ?? learned, hold: "lost" });
+      } else {
+        known.delete(historyRecordId);
       }
     },
   };
