@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { maxRecordScanPages, readDownloadHistory } from "../src/adapters/activity/changes.js";
 import { profileFor } from "../src/adapters/activity/media.js";
 import { withheldTextMarker } from "../src/http/secrets.js";
-import type { ToolResult } from "../src/tools/results.js";
+import { toolErrorPolicy } from "../src/tools/errors.js";
+import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import {
   type FixtureInstance,
   type FixtureInstanceOptions,
@@ -55,6 +56,25 @@ async function lidarrContext(options: FixtureInstanceOptions = {}) {
 
 function summaries(result: ToolResult<unknown>): readonly string[] {
   return (result.mutation?.requestedEffects ?? []).map((effect) => effect.summary);
+}
+
+/** An apply of one record, left to a person by its item, its application, and its text alike. */
+function expectLeftToPerson(result: ToolResult<unknown>, reference: string, hint: string): void {
+  const outcome = onlyOutcome(result);
+  expect(outcome.items?.[0]?.error).toMatchObject({
+    code: "conflict",
+    recoverable: false,
+    remediation: hint,
+  });
+  expect(outcome.error).toMatchObject({
+    code: "conflict",
+    recoverable: false,
+    remediation: toolErrorPolicy("partial_failure").remediation,
+  });
+  expect(outcome.error?.message).toContain("no upstream request was sent");
+  expect(summarizeToolResult("arr_activity_change", result)).toContain(
+    `conflict [${reference}] (${hint})`,
+  );
 }
 
 /** A history record with `key` planted in every text its instance writes for it. */
@@ -193,6 +213,9 @@ describe("marking a Lidarr grab failed", () => {
         "Someone has to decide in Lidarr whether to mark the whole download failed, since that covers every grab of it.",
       );
       expect(item?.error?.recoverable, mode).toBe(false);
+      if (mode === "apply") {
+        expectLeftToPerson(result, reference, item?.error?.remediation ?? "");
+      }
     }
     expect(lidarr.failedHistory).toEqual([]);
   });
@@ -286,10 +309,12 @@ describe("marking a Lidarr grab failed", () => {
       });
       const error = onlyOutcome(result).items?.[0]?.error;
       expect(pages).toHaveLength(maxRecordScanPages);
-      expect(error?.code).toBe("conflict");
       expect(error?.message).toContain(`that ${subject} is further back`);
-      expect(error?.remediation).toBe("Someone has to make this change in the application itself.");
-      expect(error?.recoverable).toBe(false);
+      expectLeftToPerson(
+        result,
+        reference,
+        "Someone has to make this change in the application itself.",
+      );
       expect(writes).toEqual([]);
     },
   );
