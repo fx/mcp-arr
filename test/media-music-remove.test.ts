@@ -669,7 +669,7 @@ function removeAlbum(deleteFiles = true) {
 const retryLater =
   "Retry later; if it persists, ask this server's operator to check the source of albums.";
 const again =
-  "the title again, make sure it is still the intended one, and remove it again to finish. Some or all files may already be deleted.";
+  "the title again, make sure it is still the intended one, and remove it again with delete_files: true to finish. Some or all files may already be deleted.";
 const thenFinish = `Then find ${again}`;
 const waitToFinish = `Wait until what stopped this removal is over. ${thenFinish}`;
 const unknownRemoval = {

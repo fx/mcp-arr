@@ -395,7 +395,7 @@ async function checkAlbum(
 
 /** The id may name another record by now, whose files a repeated removal would delete. */
 const finishRemoval =
-  "the title again, make sure it is still the intended one, and remove it again to finish. Some or all files may already be deleted.";
+  "the title again, make sure it is still the intended one, and remove it again with delete_files: true to finish. Some or all files may already be deleted.";
 
 /** A 409 can follow earlier successful file deletions in the same batch.
  * Classify it for the caller only, never as proof the batch had no effect. */
