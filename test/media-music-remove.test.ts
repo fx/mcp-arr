@@ -291,6 +291,7 @@ describe("artist removal", () => {
         ...unknownRemoval,
       },
     ]);
+    expect(readsAfterWrite("artist")).toBeGreaterThan(0);
   });
 
   it.each([true, false])("rechecks a 404 before reporting absence (gone %s)", async (gone) => {
@@ -653,14 +654,21 @@ describe("adds and removals of one artist", () => {
   });
 });
 
+/** How often a route was read after the last write, so what a test staged there was served. */
+function readsAfterWrite(route: string): number {
+  const last = lidarr.requests.map(({ method }) => method !== "GET").lastIndexOf(true);
+  return lidarr.requests.slice(last + 1).filter((request) => request.route === route).length;
+}
+
 function removeAlbum(deleteFiles = true) {
   return removeTitle(context, { kind: "album", id: album, deleteFiles });
 }
 
 const retryLater =
   "Retry later; if it persists, ask this server's operator to check the source of albums.";
-const finishRemoval =
-  "Once that no longer stops the removal, remove the title again to finish. Some or all files may already be deleted.";
+const again =
+  "the title again, make sure it is still the intended one, and remove it again to finish. Some or all files may already be deleted.";
+const finishRemoval = `Once that no longer stops the removal, find ${again}`;
 const unknownRemoval = {
   recoverable: false,
   remediation:
@@ -962,9 +970,7 @@ describe("album removal", () => {
     const result = await removeAlbum();
     const advice = {
       recoverable: true,
-      remediation:
-        "Some or all files may already be deleted, and the album or its artist changed. Find the " +
-        "album again, and make sure it is the intended one before you remove it.",
+      remediation: `The album or its artist changed. Find ${again}`,
     };
     expect(result.files_deleted).toBe(true);
     expect(result.errors).toEqual([
@@ -1179,6 +1185,7 @@ describe("album removal", () => {
       { ...unusable, ...unknownRemoval },
     ]);
     expect(writes()).toMatchObject([{ route: "trackfile/bulk" }, { route: "album/monitor" }]);
+    expect(readsAfterWrite("album")).toBeGreaterThan(0);
   });
 
   it("does not treat an unreadable monitoring result as disappearance", async () => {
@@ -1225,6 +1232,7 @@ describe("album removal", () => {
     expect(failed.outcome).toBeUndefined();
     expect(failed.errors).toEqual([{ ...unusable, ...unknownRemoval }]);
     expect(writes()).toMatchObject([{ route: "album/monitor" }]);
+    expect(readsAfterWrite("album")).toBeGreaterThan(0);
   });
 
   it.each([true, false])(
@@ -1240,13 +1248,22 @@ describe("album removal", () => {
       const failed = await removeAlbum();
       expect(failed.outcome).toBeUndefined();
       expect(failed.files_deleted).toBeUndefined();
-      expect(failed.errors).toMatchObject([
-        { code: empty ? "conflict" : "partial_failure", recoverable: true },
+      expect(failed.errors).toEqual([
+        empty
+          ? {
+              ...conflicting,
+              recoverable: true,
+              remediation: "Find the title again to see its current state, then retry.",
+            }
+          : { ...incompleteDeletion, recoverable: true, remediation: `Find ${again}` },
       ]);
       expect(monitored()).toBe(true);
       expect(writes().map((request) => request.route)).toEqual(empty ? [] : ["trackfile/bulk"]);
       const remaining = files();
       expect(remaining).toHaveLength(empty ? 7 : 1);
+      lidarr.answerRead("album/lookup", () => lidarr.albums().filter((row) => row.id === 64));
+      const { titles } = await findTitles(context, { kind: "album", text: "Example Album" });
+      expect(titles).toMatchObject([{ id: album, in_library: true }]);
       expect(await removeAlbum()).toMatchObject({
         outcome: "removed",
         files_deleted: true,
@@ -1433,6 +1450,7 @@ describe("album removal", () => {
         { ...conflicting, ...unknownRemoval },
       ]);
       expect(writes().filter(({ route }) => route === "album/monitor")).toHaveLength(1);
+      expect(readsAfterWrite("album")).toBeGreaterThan(0);
     },
   );
 

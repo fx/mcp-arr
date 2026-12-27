@@ -393,7 +393,9 @@ async function checkAlbum(
   }
 }
 
-const retryDeletion = "Retry the removal to delete any remaining files before stopping monitoring.";
+/** The id may name another record by now, whose files a repeated removal would delete. */
+const finishRemoval =
+  "the title again, make sure it is still the intended one, and remove it again to finish. Some or all files may already be deleted.";
 
 /** A 409 can follow earlier successful file deletions in the same batch.
  * Classify it for the caller only, never as proof the batch had no effect. */
@@ -423,20 +425,18 @@ const removedMeanwhile: Advice = {
     "The title is no longer in the library, so removing it again does nothing. Some or all files may already be deleted.",
 };
 
-/** The id may name another record by now, whose files a repeated removal would delete. */
 const changedMeanwhile: Advice = {
   recoverable: true,
-  remediation:
-    "Some or all files may already be deleted, and the album or its artist changed. Find the album again, and make sure it is the intended one before you remove it.",
+  remediation: `The album or its artist changed. Find ${finishRemoval}`,
 };
 
 /** What stopped a removal has to end before removing the title again can finish it. */
 function finishAfter(cause: MediaError | undefined): Advice {
-  if (cause === undefined) return { recoverable: true, remediation: retryDeletion };
+  if (cause === undefined) return { recoverable: true, remediation: `Find ${finishRemoval}` };
   const { recoverable, remediation } = cause;
   return {
     recoverable,
-    remediation: `${remediation} Once that no longer stops the removal, remove the title again to finish. Some or all files may already be deleted.`,
+    remediation: `${remediation} Once that no longer stops the removal, find ${finishRemoval}`,
   };
 }
 
