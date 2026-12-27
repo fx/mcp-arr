@@ -161,7 +161,7 @@ function heldError(application: MediaApplication, hold: HistoryFailureHold): Too
         message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for it`,
         application,
         remediation:
-          "Once that other call has finished, read arr_activity_query, view history, to see whether the download was marked failed.",
+          "Once that other call has finished, read every page of arr_activity_query, view history, to see whether the download was marked failed.",
       });
 }
 
@@ -324,28 +324,45 @@ async function readHistoryPreconditions(
       continue;
     }
 
+    // A hold outranks what a read says, whose refusal would send a caller to mark
+    // the grab failed elsewhere while that may already have happened. Another
+    // call can take it during any of the reads.
+    const refuseHeld = (failure: HistoryFailure) => {
+      const hold = invocation.state.historyFailures.heldBy(failure);
+      if (hold !== undefined) {
+        items.push({ status: "error", reference, error: heldError(application, hold), held: true });
+      }
+      return hold !== undefined;
+    };
+    const { historyRecordId } = resolved.value;
+    const refuse = (
+      error: ToolError,
+      failure: HistoryFailure = { application, historyRecordId },
+    ) => {
+      if (!refuseHeld(failure)) {
+        items.push({ status: "error", reference, error });
+      }
+    };
+
     let lookup: HistoryRecordLookup;
     try {
       lookup = await readHistoryRecord(invocation.adapter.client, profile, {
-        historyRecordId: resolved.value.historyRecordId,
+        historyRecordId,
         mediaId: resolved.value.mediaId,
       });
     } catch (error) {
-      items.push({ status: "error", reference, error: toolErrorForThrown(error, application) });
+      refuse(toolErrorForThrown(error, application));
       continue;
     }
 
     const record = recordOrError(application, lookup, "history record");
     if (!record.ok) {
-      items.push({ status: "error", reference, error: record.error });
+      refuse(record.error);
       continue;
     }
 
-    // Asked before the checks below, whose refusals would send a caller to mark
-    // the grab failed elsewhere while that may already have happened.
-    const hold = invocation.state.historyFailures.heldBy(failureOf(application, record.record));
-    if (hold !== undefined) {
-      items.push({ status: "error", reference, error: heldError(application, hold), held: true });
+    const failure = failureOf(application, record.record);
+    if (refuseHeld(failure)) {
       continue;
     }
 
@@ -380,7 +397,7 @@ async function readHistoryPreconditions(
         scope.grabbedEventType,
       );
       if (!extent.ok) {
-        items.push({ status: "error", reference, error: extent.error });
+        refuse(extent.error, failure);
         continue;
       }
       downloadGrab = extent.grab;

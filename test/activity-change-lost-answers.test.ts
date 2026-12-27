@@ -519,6 +519,26 @@ describe("a mark-failed whose answer was lost", () => {
       expect(requests.sent).toBe(1);
     });
 
+    it("reports the hold where the record is out of reach since", async () => {
+      const { markFailed, reference, requests } = await losing([event(application, 1, "grabbed")], {
+        read: (route, query, sent) =>
+          sent > 0 && route.startsWith("history") && query.get("eventType") === null
+            ? route === "history"
+              ? history[application].page([event(application, 2, "grabbed")], {
+                  totalRecords: cutTotal,
+                })
+              : []
+            : undefined,
+      });
+      const fresh = await reference(1);
+      await markFailed([await reference(1)]);
+
+      const result = await markFailed([fresh]);
+
+      expect(onlyOutcome(result).items).toMatchObject([heldBack]);
+      expect(requests.sent).toBe(1);
+    });
+
     it("reports the hold where the download has been grabbed again since", async () => {
       const { held, markFailed, reference, requests } = await losing([
         event(application, 1, "grabbed"),
@@ -609,7 +629,7 @@ describe("a mark-failed whose answer was lost", () => {
         message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for it`,
         recoverable: true,
         remediation: expect.stringMatching(
-          /^Once that other call has finished, read arr_activity_query, view history, to see whether the download was marked failed\.$/,
+          /^Once that other call has finished, read every page of arr_activity_query, view history, to see whether the download was marked failed\.$/,
         ),
       });
       const read = await call(activity, context, {
@@ -618,6 +638,27 @@ describe("a mark-failed whose answer was lost", () => {
       });
       expect(JSON.stringify(read.applications)).toContain("download_failed");
     });
+  });
+
+  it("reports a hold taken while the extent of a Lidarr download is read", async () => {
+    const failure = { application: "lidarr", historyRecordId: 1 } as const;
+    const given = await one("lidarr", {
+      read: (_route, query) => {
+        if (query.get("eventType") !== "1") {
+          return undefined;
+        }
+        given.context.state.historyFailures.settle(failure, true);
+        return history.lidarr.page([1, 2].map((id) => event("lidarr", id, "grabbed")));
+      },
+    });
+
+    const result = await given.markFailed([await given.reference(1)]);
+
+    expect(onlyOutcome(result).items?.[0]?.error).toMatchObject({
+      recoverable: false,
+      remediation: unknownOutcomeAdvice("arr_activity_change", "mark_history_failed"),
+    });
+    expect(given.requests.sent).toBe(0);
   });
 
   // Lidarr takes one grab per call.
