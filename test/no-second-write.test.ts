@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
+import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import {
   type Fate,
   importable,
@@ -496,7 +497,10 @@ describe("a queue item an earlier call sent, named again beside another", () => 
           expect.stringContaining("could not establish what it did"),
           "the outcome of this exact item is not known; its existing receipt is repeated and nothing was sent again",
         ],
-        error: { code: "unavailable_application" },
+        error: {
+          code: "unavailable_application",
+          remediation: unknownOutcomeAdvice("arr_queue_resolve", "ignore_tracking"),
+        },
       },
       { status: "ok" },
     ]);

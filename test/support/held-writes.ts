@@ -8,6 +8,7 @@ import {
   instanceEnvironment,
   startFixtureInstance,
 } from "./instance-server.js";
+import { jsonResponse } from "./library.js";
 import { call, onlyOutcome } from "./mutation-matrix/activity-cases.js";
 import { createTestToolContext } from "./tool-context.js";
 
@@ -18,10 +19,18 @@ import { createTestToolContext } from "./tool-context.js";
 
 export type Args = Record<string, unknown>;
 export type Tool = (typeof operationDefinitions)[number]["tool"];
-/** What happens to a write: answered, or never arrived. */
-export type Fate = "answered" | "vanished";
+/** What happens to a write: answered, never arrived, or not yet. */
+export type Fate = "answered" | "vanished" | "late";
 export interface Row extends Args {
   readonly reference: string;
+}
+
+interface Listed {
+  readonly id: number;
+}
+
+interface Title extends Partial<Listed> {
+  readonly tvdbId: number;
 }
 
 const started: FixtureInstance[] = [];
@@ -46,12 +55,14 @@ export async function upstream(application: MediaApplication = "sonarr") {
     /** A write must then lose its answer before the test ends. */
     set fate(next) {
       fate = next;
-      if (next === "vanished") {
-        lost = watchFailure("a write that never arrived");
+      if (next !== "answered") {
+        lost = watchFailure(`a write whose answer was lost: ${next}`);
       }
     },
     /** Every write sent, by method and route. A scan re-decided is a read. */
     writes: [] as string[],
+    /** Carries out the writes that had not arrived yet. */
+    arrive: async () => {},
     /** What a request waits for before it is sent, if anything. */
     waits: undefined as ((route: string, method: string) => Promise<void> | undefined) | undefined,
     /** Answers requests in place of the instance, and must answer at least one. */
@@ -62,6 +73,7 @@ export async function upstream(application: MediaApplication = "sonarr") {
       }
     },
   };
+  const commands: unknown[] = [];
   const context = createTestToolContext({
     environment: instanceEnvironment([instance]),
     fetch: async (input, init) => {
@@ -78,11 +90,52 @@ export async function upstream(application: MediaApplication = "sonarr") {
         answered();
         return replaced;
       }
-      if (write && fate === "vanished") {
+      const episode = /^episode\/(\d+)$/u.exec(route)?.[1];
+      if (!write && episode !== undefined) {
+        // The stand-in serves its episodes in lists only.
+        const listed = async (route: string) =>
+          (await fetch(new URL(`${prefix}${route}`, url), init)).json();
+        const every = (await listed("episode")) as readonly Listed[];
+        return jsonResponse(every.find(({ id }) => id === Number(episode)));
+      }
+      if (!write) {
+        const answer = await fetch(input, init);
+        const sought = /^tvdb:(\d+)$/u.exec(url.searchParams.get("term") ?? "")?.[1];
+        if (route === "series/lookup" && sought !== undefined) {
+          // The stand-in answers every term alike, and names no series it holds.
+          const read = async (from: Response) => (await from.json()) as readonly Title[];
+          const held = await read(await fetch(new URL(`${prefix}series`, url), init));
+          return jsonResponse(
+            (await read(answer))
+              .filter(({ tvdbId }) => tvdbId === Number(sought))
+              .map((title) => ({
+                ...title,
+                id: held.find(({ tvdbId }) => tvdbId === title.tvdbId)?.id,
+              })),
+          );
+        }
+        // The stand-in keeps a started command apart from the ones it lists.
+        return route === "command"
+          ? jsonResponse([...((await answer.json()) as unknown[]), ...commands])
+          : answer;
+      }
+      if (fate === "vanished") {
         lost();
         throw new Error("connection reset");
       }
-      return fetch(input, init);
+      const carryOut = async () => {
+        const answer = await fetch(input, init);
+        if (route === "command") {
+          commands.push(await answer.clone().json());
+        }
+        return answer;
+      };
+      if (fate === "late") {
+        lost();
+        wire.arrive = async () => void (await carryOut());
+        throw new Error("connection reset");
+      }
+      return carryOut();
     },
   });
   const run = (tool: Tool, args: Args) => {
