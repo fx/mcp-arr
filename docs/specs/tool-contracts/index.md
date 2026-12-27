@@ -279,7 +279,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 
 - **GIVEN** a caller edits the series "Example Series" and the answer is lost
 - **WHEN** the result reports the outcome as unknown
-- **THEN** it tells the caller to read the series again, says that repeating the call sends nothing, and allows the edit through a new reference only where the series is still unchanged after a few minutes
+- **THEN** it tells the caller to read the series again, says that repeating the call sends nothing, and allows a new edit only once it is clear that this one had no effect
 
 #### Scenario: Two identical calls overlap
 

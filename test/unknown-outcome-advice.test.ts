@@ -90,22 +90,8 @@ async function upstream(application: MediaApplication = "sonarr") {
         // The stand-in serves its episodes in lists only.
         const listed = async (route: string) =>
           (await fetch(new URL(`${prefix}${route}`, url), init)).json();
-        const { records } = (await listed("wanted/missing")) as { records: readonly Listed[] };
-        const every = [...((await listed("episode")) as readonly Listed[]), ...records];
+        const every = (await listed("episode")) as readonly Listed[];
         return jsonResponse(every.find(({ id }) => id === Number(episode)));
-      }
-      const wanted = /^(?:album|movie)\/(\d+)$/u.exec(route)?.[1];
-      const cutoff = application === "lidarr" && route === "wanted/cutoff";
-      if (!write && (wanted !== undefined || cutoff)) {
-        // The stand-in serves most wanted items as one page only, and records no
-        // album below the cutoff.
-        const page = (await (
-          await fetch(new URL(`${prefix}wanted/missing`, url), init)
-        ).json()) as { records: readonly Listed[] };
-        const found = page.records.find(({ id }) => id === Number(wanted));
-        if (cutoff || found !== undefined) {
-          return jsonResponse(found ?? page);
-        }
       }
       if (!write) {
         const answer = await fetch(input, init);
@@ -205,17 +191,6 @@ const artist = async (given: Upstream) =>
   first(await library(given, { view: "artists" }), (row) => row.id === "17");
 const queued = async (given: Upstream, id: string) =>
   first(await activity(given, { view: "queue" }), (row) => row.id === id);
-/** A file as inspected now, with the mapping the caller corrected validated for it. */
-const correctedCandidate = async (given: Upstream) => {
-  const [validated, ...others] = await given.rows("arr_import_inspect", {
-    source: "candidate_reprocess",
-    candidate: (await importable(given)).reference,
-    mapping: { releaseGroup: "ExampleGroup" },
-  });
-  expect(others).toEqual([]);
-  expect((validated?.decision as { importable: boolean }).importable).toBe(true);
-  return first(validated === undefined ? [] : [validated]);
-};
 const importable = async (given: Upstream) =>
   first(
     await given.rows("arr_import_inspect", {
@@ -235,12 +210,8 @@ interface Case {
   readonly args: (given: Upstream) => Promise<Args>;
   /** Whether the named views show the write. */
   readonly shown?: (given: Upstream) => Promise<boolean>;
-  /** Whether this server settles by itself what a write that arrived did. */
-  readonly settled?: boolean;
-  /** Whether the advice leaves the write to a person instead of naming a new call. */
+  /** Whether the advice leaves the write to a person instead of allowing a new call. */
   readonly person?: boolean;
-  /** The call the advice names where the write did nothing, if it is not the same one. */
-  readonly instead?: (given: Upstream) => Promise<Args>;
 }
 
 const search = (target: string, args: Case["args"], extra: Partial<Case> = {}): Case => ({
@@ -259,31 +230,14 @@ function namedViews(advice: string) {
   });
 }
 
-/** The records one item of a wanted search is replaced by, per application. */
-const wantedItems = {
-  sonarr: { name: "Sonarr", target: "sonarr_episode", field: "episodes" },
-  radarr: { name: "Radarr", target: "radarr_movie", field: "movies" },
-  lidarr: { name: "Lidarr", target: "lidarr_album", field: "albums" },
-} as const;
-
-const wanted = (target: "missing" | "cutoff_unmet", application: MediaApplication): Case => {
-  const { name, target: single, field } = wantedItems[application];
-  return search(target, async () => ({ application, monitoredOnly: true }), {
+const wanted = (target: "missing" | "cutoff_unmet", application: MediaApplication): Case =>
+  search(target, async () => ({ application, monitoredOnly: true }), {
     application,
     shown: async (given) =>
       (await activity(given, { view: "commands" })).some((row) =>
         String(row.name).startsWith(target === "missing" ? "Missing" : "CutoffUnmet"),
       ),
-    instead: async (given) => {
-      // The view the advice names for this application, and no other.
-      const advice = unknownOutcomeAdvice("arr_search_start", target) ?? "";
-      const view = new RegExp(`${name} in view (\\w+)`, "u").exec(advice)?.[1];
-      const media = (await library(given, { view })).map((row) => (row.media as Row).reference);
-      expect(media).not.toEqual([]);
-      return { target: single, mode: "apply", [field]: media };
-    },
   });
-};
 
 /** Older than any request of these tests, and newer than any recorded row. */
 const testsBegan = Date.now();
@@ -316,8 +270,6 @@ const resolve = (intent: string, id: string, extra: Args = {}): Case => ({
     ...extra,
   }),
   person: true,
-  // A write that did land is settled by this server's own read of the queue.
-  settled: true,
   shown: async (given) => !(await activity(given, { view: "queue" })).some((row) => row.id === id),
 });
 
@@ -333,18 +285,6 @@ const change = (
   args: async (given) => ({ intent, mode: "apply", ...(await args(given)) }),
   ...(shown === undefined ? {} : { shown }),
 });
-
-const adding = async (given: Upstream, { reference }: Row) => {
-  const { rootFolder, qualityProfile } = await series(given);
-  return {
-    application: "sonarr",
-    lookup: reference,
-    rootFolder: named(rootFolder),
-    qualityProfile: named(qualityProfile),
-    monitor: "none",
-    searchOnAdd: false,
-  };
-};
 
 /** The title that was added, looked up by its metadata id in the form the text names. */
 async function lookedUpById(given: Upstream): Promise<Row> {
@@ -424,7 +364,6 @@ const cases: readonly Case[] = [
       mode: "apply",
       records: [first(await activity(given, { view: "blocklist" })).reference],
     }),
-    settled: true,
     shown: async (given) =>
       !(await activity(given, { view: "blocklist" })).some((row) => row.id === "7001"),
   },
@@ -432,23 +371,26 @@ const cases: readonly Case[] = [
     tool: "arr_import_execute",
     args: async (given) => ({
       mode: "apply",
-      candidates: [(await correctedCandidate(given)).reference],
+      candidates: [(await importable(given)).reference],
       importMode: "copy",
     }),
     shown: commandNamed("ManualImport"),
   },
-  {
-    ...change(
-      "add_media",
-      async (given) => adding(given, await candidate(given)),
-      async (given) => (await lookedUpById(given)).existing !== undefined,
-    ),
-    instead: async (given) => ({
-      intent: "add_media",
-      mode: "apply",
-      ...(await adding(given, await lookedUpById(given))),
-    }),
-  },
+  change(
+    "add_media",
+    async (given) => {
+      const { rootFolder, qualityProfile } = await series(given);
+      return {
+        application: "sonarr",
+        lookup: (await candidate(given)).reference,
+        rootFolder: named(rootFolder),
+        qualityProfile: named(qualityProfile),
+        monitor: "none",
+        searchOnAdd: false,
+      };
+    },
+    async (given) => (await lookedUpById(given)).existing !== undefined,
+  ),
   change(
     "set_monitoring",
     async (given) => {
@@ -457,27 +399,15 @@ const cases: readonly Case[] = [
     },
     async (given) => !monitored((await series(given)).monitoring),
   ),
-  {
-    ...change(
-      "set_monitoring",
-      async (given) => {
-        const { reference, monitoring } = await artist(given);
-        return { items: [reference], monitored: !monitored(monitoring) };
-      },
-      async (given) => !monitored((await artist(given)).monitoring),
-      "lidarr",
-    ),
-    instead: async (given) => {
-      expect(await commandNamed("MoveArtist")(given)).toBe(false);
+  change(
+    "set_monitoring",
+    async (given) => {
       const { reference, monitoring } = await artist(given);
-      return {
-        intent: "set_monitoring",
-        mode: "apply",
-        items: [reference],
-        monitored: !monitored(monitoring),
-      };
+      return { items: [reference], monitored: !monitored(monitoring) };
     },
-  },
+    async (given) => !monitored((await artist(given)).monitoring),
+    "lidarr",
+  ),
   change(
     "edit_media",
     async (given) => ({
@@ -509,22 +439,11 @@ const cases: readonly Case[] = [
     async (given) => ({ files: [first(await episodeFiles(given)).reference] }),
     async (given) => (await episodeFiles(given)).length < 2,
   ),
-  {
-    ...change(
-      "rename",
-      async (given) => ({ media: (await series(given)).reference }),
-      commandNamed("RenameFiles"),
-    ),
-    instead: async (given) => {
-      const planned = await given.run("arr_library_change", {
-        intent: "rename",
-        mode: "plan",
-        media: (await series(given)).reference,
-      });
-      expect(planned.mutation?.predictedEffects).not.toEqual([]);
-      return { mode: "apply", plan: planned.mutation?.plan };
-    },
-  },
+  change(
+    "rename",
+    async (given) => ({ media: (await series(given)).reference }),
+    commandNamed("RenameFiles"),
+  ),
   change(
     "move_media",
     async (given) => ({
@@ -556,6 +475,7 @@ const hintsOf = (result: ToolResult<unknown>) =>
   ]);
 
 const repeatsNothing = "Repeating this call sends nothing";
+const newRequest = "Make a new request only once it is clear that this one had no effect.";
 const personChecks =
   / If an item is still listed after a few minutes, someone has to check it in the application and the download client\.$/u;
 
@@ -612,15 +532,8 @@ describe("the advice of a write whose answer was lost", () => {
 
       if (each.person) {
         expectPerson(lost, each.variant ?? "");
-        return;
-      }
-      const again = await given.run(each.tool, await (each.instead ?? each.args)(given));
-      expect(given.wire.writes.length).toBeGreaterThan(sent);
-      expect(again.mutation?.receipt?.state).toBe("succeeded");
-      if (each.tool === "arr_import_execute") {
-        expect(given.instance.commands.at(-1)?.body.files).toEqual([
-          expect.objectContaining({ releaseGroup: "ExampleGroup" }),
-        ]);
+      } else {
+        expect(advice).toContain(`${repeatsNothing}. ${newRequest}`);
       }
     },
   );
@@ -676,37 +589,24 @@ describe("the advice of a write whose answer was lost", () => {
 
   it.each(
     cases.flatMap((each) =>
-      each.shown === undefined || each.settled ? [] : [[nameOf(each), each, each.shown] as const],
-    ),
-  )("names what shows %s that did arrive", async (_name, each, shown) => {
-    const given = await upstream(each.application);
-    const args = await each.args(given);
-    given.wire.fate = "landed";
-
-    const lost = await given.run(each.tool, args);
-
-    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-    expect(await shown(given)).toBe(true);
-  });
-
-  it.each(
-    cases.flatMap((each) =>
       each.shown === undefined ? [] : [[nameOf(each), each, each.shown] as const],
     ),
-  )("has %s waited for, which can still arrive after a first look", async (_name, each, shown) => {
-    const given = await upstream(each.application);
-    const args = await each.args(given);
-    given.wire.fate = "late";
+  )(
+    "names what shows %s, which can still arrive after a first look",
+    async (_name, each, shown) => {
+      const given = await upstream(each.application);
+      const args = await each.args(given);
+      given.wire.fate = "late";
 
-    const lost = await given.run(each.tool, args);
+      const lost = await given.run(each.tool, args);
 
-    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-    expect(await shown(given)).toBe(false);
-    expect(hintsOf(lost)[0]?.remediation).toContain("after a few minutes");
-    await given.wire.arrive();
-    expect(await shown(given)).toBe(true);
-    expect(given.wire.writes).toHaveLength(1);
-  });
+      expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(await shown(given)).toBe(false);
+      await given.wire.arrive();
+      expect(await shown(given)).toBe(true);
+      expect(given.wire.writes).toHaveLength(1);
+    },
+  );
 
   it("names only views the read tools publish", () => {
     const texts = operationDefinitions.flatMap(
@@ -730,12 +630,21 @@ describe("the advice of a write whose answer was lost", () => {
     }
     for (const intent of ["set_monitoring", "edit_media"]) {
       expect(unknownOutcomeAdvice("arr_library_change", intent)).toContain(
-        "Before writing a Lidarr artist again, check arr_activity_query, view commands, for a move the first write may have queued.",
+        "A write to a Lidarr artist also queues a move: check arr_activity_query, view commands, for it.",
       );
     }
     expect(unknownOutcomeAdvice("arr_import_execute", undefined)).toMatch(
-      /import the new candidates, applying any corrected mapping again first\.$/u,
+      / A new import starts from a new inspection, with any corrected mapping applied again\.$/u,
     );
+  });
+
+  it("has every page read wherever it reads something from what is not listed", () => {
+    for (const { tool, variant } of operationDefinitions) {
+      const advice = unknownOutcomeAdvice(tool, variant) ?? "";
+      if (/no longer listed|if there is none|view commands/iu.test(advice)) {
+        expect(advice, keyOf({ tool, variant })).toMatch(/every page/u);
+      }
+    }
   });
 
   it("covers every operation that changes something", () => {
@@ -756,10 +665,6 @@ describe("the advice of a write whose answer was lost", () => {
       // A lost mark-failed is held back for good, which its advice says instead.
       expect(advice?.includes(repeatsNothing), keyOf({ tool, variant })).toBe(
         variant !== "mark_history_failed",
-      );
-      // A slow request can still arrive, so nothing is sent again at once.
-      expect(advice?.toLowerCase().includes("after a few minutes"), keyOf({ tool, variant })).toBe(
-        tool !== "arr_job_cancel",
       );
       for (const code of ["timeout", "unavailable_application", "conflict"] as ToolErrorCode[]) {
         expect(advice).not.toBe(toolErrorPolicy(code).remediation);

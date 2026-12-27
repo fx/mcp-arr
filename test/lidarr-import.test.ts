@@ -3415,35 +3415,6 @@ describe("Lidarr album import", () => {
     expect(target.commands).toHaveLength(2);
   });
 
-  it("imports again as advised after an unreadable answer once every listed command has ended", async () => {
-    const clock = createManualClock();
-    const state = createWorkflowState({ clock });
-    let status = "started";
-    let command: "unreadable" | "accepted" = "unreadable";
-    const target = stub(byDownload({ "example-download-1": [row(3), row(4)] }), state, {
-      get command() {
-        return command;
-      },
-      commandList: () => [{ id: 5, name: "RefreshArtist", status }],
-    });
-    const inspected = async () => references(await inspectDownload(target, 501));
-    const lost = await importAll(target, await inspected());
-    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-    expect(onlyOutcome(lost).error?.remediation).toContain(
-      "If neither shows it after a few minutes and every listed command has ended, inspect the files again and import the new candidates",
-    );
-    command = "accepted";
-    clock.advance(2 * uncertainCommandWindowMs);
-
-    expect(onlyOutcome(await importAll(target, await inspected())).error?.code).toBe("conflict");
-    expect(target.commands).toHaveLength(1);
-
-    status = "completed";
-    const again = await importAll(target, await inspected());
-    expect(again.mutation?.receipt?.state).toBe("succeeded");
-    expect(target.commands).toHaveLength(2);
-  });
-
   it("imports the missing tracks of a partly held album without the library's own", async () => {
     const download = [row(3), row(4), row(5)];
     const held = [row(1, { context: true }), row(2, { context: true })];
