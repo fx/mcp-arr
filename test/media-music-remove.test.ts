@@ -50,11 +50,12 @@ afterEach(async () => {
   await lidarr.close();
 });
 
-/** What a call is told that meets a change still running here or in the application. */
+/** What a call is told that meets a change that may still be unfinished here or in the application. */
 const stillRunning = {
   code: "conflict",
   recoverable: true,
-  remediation: "An earlier change is still running. Wait for it to finish, then retry.",
+  remediation:
+    "An earlier change may not have finished. Retry later; if it persists, ask this server's operator to check it.",
 };
 
 function writes() {

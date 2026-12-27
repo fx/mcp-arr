@@ -9,6 +9,7 @@ import { findToolDefinition, type ToolDefinition } from "../src/tools/definition
 import { addTitle } from "../src/tools/media/add.js";
 import {
   downloadReasons,
+  sourceBarriers,
   uncertainCommandWindowMs,
   uncertainHoldMs,
 } from "../src/tools/media/downloads.js";
@@ -2262,6 +2263,51 @@ describe("media_fix importing an album", () => {
       expect(downloadReasons.fixesUnanswered).toBe(
         "Too many earlier changes went unanswered, so nothing more can be fixed until this server's operator clears them.",
       );
+    },
+  );
+
+  it.each([
+    ["import", "downloadFailed"],
+    ["remove", "downloadFailed"],
+    ["replace", "downloadFailed"],
+    ["replace", "importBlocked"],
+  ] as const)(
+    "names every kind of unanswered change to verify where they share the slots (%s first, %s)",
+    async (first, state) => {
+      const actions = ["import", "remove", "replace"] as const;
+      claims = createDownloadClaims(actions.length);
+      for (const action of [first, ...actions.filter((other) => other !== first)]) {
+        const owner = `lidarr\u0000id:${action}`;
+        claims.tryClaim(owner);
+        const held = action === "replace" ? [sourceBarriers("lidarr", "replace").shared] : [];
+        claims.tryClaimTargets(owner, [], held);
+        claims.markPending(
+          owner,
+          action === "remove"
+            ? { action, application: "lidarr" }
+            : {
+                action,
+                application: "lidarr",
+                kind: "album",
+                attemptedAt: clock.now(),
+                mediaId: artistId,
+                unitIds: [],
+              },
+        );
+      }
+      staged.queue = [queueRow(503, { state })];
+      const remediation =
+        "Unanswered changes hold every write slot until this server restarts. Ask this server's " +
+        "operator to verify that all imports have ended and no outstanding request can still take " +
+        "effect before restarting it.";
+
+      const read = await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(read.downloads).toMatchObject([
+        { remedy: "none", reason: downloadReasons.fixesUnanswered },
+      ]);
+      expect(read.warnings.join(" ")).toContain(remediation);
+      expect((await fix()).errors).toMatchObject([{ recoverable: false, remediation }]);
+      expect(writes()).toEqual([]);
     },
   );
 
