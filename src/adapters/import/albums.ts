@@ -70,6 +70,10 @@ export type AlbumReprocessResult =
     }
   | { readonly status: "absent" | "unmapped" | "refused"; readonly error: ToolError };
 
+/** The hint of an album that no tool of this server can import. */
+export const importByHandRemediation =
+  "Someone has to import this album in the application itself.";
+
 function refused(
   application: MediaApplication,
   code: "stale_reference" | "invalid_input" | "conflict",
@@ -88,33 +92,39 @@ function refused(
  * the request does not name.
  */
 function albumChanged(
+  application: MediaApplication,
   found: Extract<RecoverRowsResult, { readonly status: "ok" }>,
   named: ReadonlySet<string>,
   identities: Iterable<string>,
   targets: readonly (number | undefined)[],
-): { readonly code: "conflict" | "stale_reference"; readonly message: string } | undefined {
-  if (found.cut) {
-    return {
+): ToolError | undefined {
+  const byHand = (message: string): ToolError => ({
+    ...createToolError({
       code: "conflict",
-      message:
-        "this download or folder holds more files than one scan reads, so an album of it cannot be shown whole; import it from the application itself",
-    };
+      message: `${application}: ${message}`,
+      application,
+      remediation: importByHandRemediation,
+    }),
+    recoverable: false,
+  });
+  if (found.cut) {
+    return byHand(
+      "this download or folder holds more files than one scan reads, so an album of it cannot be shown whole; import it from the application itself",
+    );
   }
   const albums = new Set([...[...identities].map((id) => found.candidates.get(id)), ...targets]);
   if ([...albums].some((album) => found.pathless.has(album))) {
-    return {
-      code: "conflict",
-      message:
-        "the application names a file of this album without a path, so the album cannot be shown whole; import it from the application itself",
-    };
+    return byHand(
+      "the application names a file of this album without a path, so the album cannot be shown whole; import it from the application itself",
+    );
   }
   for (const [identity, album] of found.candidates) {
     if (albums.has(album) && !named.has(identity)) {
-      return {
+      return createToolError({
         code: "stale_reference",
-        message:
-          "a file of this album that the request does not name is now there; inspect it again",
-      };
+        message: `${application}: a file of this album that the request does not name is now there; inspect it again`,
+        application,
+      });
     }
   }
   return undefined;
@@ -166,9 +176,11 @@ export async function reprocessAlbumGroup(
       "this album's queue row names another download than the one it was inspected from; inspect it again",
     );
   }
-  const changed = albumChanged(found, new Set(identities), identities, [patch.albumId]);
+  const changed = albumChanged(application, found, new Set(identities), identities, [
+    patch.albumId,
+  ]);
   if (changed !== undefined) {
-    return refused(application, changed.code, changed.message);
+    return { status: changed.code === "stale_reference" ? "absent" : "refused", error: changed };
   }
   // In the order the re-scan lists them, which is the instance's own.
   const members = [...found.rows.values()];
@@ -555,6 +567,7 @@ export async function validateAlbumImport(
       return { status: "refused", error: found.error };
     }
     const changed = albumChanged(
+      application,
       found,
       named,
       entry.identities,
@@ -563,7 +576,7 @@ export async function validateAlbumImport(
         .map((group) => group.albumId),
     );
     if (changed !== undefined) {
-      return refusal(application, changed.code, changed.message);
+      return { status: "refused", error: changed };
     }
     if (
       options.wholeDownload !== undefined &&

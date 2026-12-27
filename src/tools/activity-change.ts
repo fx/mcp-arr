@@ -224,11 +224,15 @@ function recordOrError<TRecord>(
     default:
       return {
         ok: false,
-        error: createToolError({
-          code: "conflict",
-          message: `${application}: that ${subject} is further back than this server will page for; act on it through the instance directly`,
-          application,
-        }),
+        error: {
+          ...createToolError({
+            code: "conflict",
+            message: `${application}: that ${subject} is further back than this server will page for; act on it through the instance directly`,
+            application,
+            remediation: "Someone has to make this change in the application itself.",
+          }),
+          recoverable: false,
+        },
       };
   }
 }
@@ -527,9 +531,23 @@ async function readDownload(
     );
   }
   const [only, ...rest] = grabs.records.map(grabOf);
-  if (only?.historyRecordId !== own.historyRecordId || rest.length > 0) {
+  if (rest.length > 0) {
+    return {
+      ok: false,
+      error: {
+        ...createToolError({
+          code: "conflict",
+          message: `${invocation.application}: this record's download names ${grabs.records.length} grabs, not this one alone, so failing it acts on more than this grab; mark it failed in Lidarr directly`,
+          application: invocation.application,
+          remediation: "Someone has to mark this download failed in Lidarr itself.",
+        }),
+        recoverable: false,
+      },
+    };
+  }
+  if (only?.historyRecordId !== own.historyRecordId) {
     return refuse(
-      `this record's download names ${grabs.records.length} grab(s), not this one alone, so failing it acts on more than this grab; mark it failed in Lidarr directly`,
+      "the read of this record's download did not hold this grab, so what failing it acts on is not established; nothing was sent",
     );
   }
   if (only.albumId !== own.albumId || only.mediaId !== own.mediaId) {

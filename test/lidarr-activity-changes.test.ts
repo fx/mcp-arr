@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { readDownloadHistory } from "../src/adapters/activity/changes.js";
+import { maxRecordScanPages, readDownloadHistory } from "../src/adapters/activity/changes.js";
 import { profileFor } from "../src/adapters/activity/media.js";
 import { withheldTextMarker } from "../src/http/secrets.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -19,7 +19,11 @@ import {
   recordedHistory,
   referenceOf,
 } from "./support/mutation-matrix/activity-cases.js";
-import { createTestToolContext } from "./support/tool-context.js";
+import {
+  createTestToolContext,
+  lidarrEnvironment,
+  loadStatusFixtures,
+} from "./support/tool-context.js";
 
 /**
  * Lidarr history and blocklist changes through the `arr` tools.
@@ -179,9 +183,98 @@ describe("marking a Lidarr grab failed", () => {
       const item = onlyOutcome(result).items?.[0];
       expect(item?.error?.code, mode).toBe("conflict");
       expect(item?.error?.message, mode).toContain("mark it failed in Lidarr directly");
+      expect(item?.error?.remediation, mode).toBe(
+        "Someone has to mark this download failed in Lidarr itself.",
+      );
+      expect(item?.error?.recoverable, mode).toBe(false);
     }
     expect(lidarr.failedHistory).toEqual([]);
   });
+
+  it("does not leave a grab to a person because the read of its download missed it", async () => {
+    const records = await recordedHistory();
+    let missed = 0;
+    const { lidarr, context } = await lidarrContext({
+      historyRows: (query) => {
+        if (!query.has("downloadId")) {
+          return records;
+        }
+        missed += 1;
+        return [];
+      },
+    });
+    const reference = await referenceOf(context, "history", grab);
+
+    const result = await call(activityChange, context, {
+      intent: "mark_history_failed",
+      mode: "apply",
+      records: [reference],
+    });
+    const item = onlyOutcome(result).items?.[0];
+    expect(missed).toBeGreaterThan(0);
+    expect(item?.error?.code).toBe("conflict");
+    expect(item?.error?.message).toContain("did not hold this grab");
+    expect(item?.error?.message).not.toContain("in Lidarr directly");
+    expect(item?.error?.recoverable).toBe(true);
+    expect(lidarr.failedHistory).toEqual([]);
+  });
+
+  it.each([
+    ["history", "mark_history_failed", "history record"],
+    ["blocklist", "remove_blocklist_record", "blocklist record"],
+  ] as const)(
+    "leaves a %s record beyond the scan bound to a person",
+    async (view, intent, subject) => {
+      const [own] = await recordedHistory();
+      const row = (id: number) => ({ ...own, id, eventType: "grabbed" });
+      let beyond = false;
+      const pages: string[] = [];
+      const writes: string[] = [];
+      const statuses = await loadStatusFixtures();
+      const context = createTestToolContext({
+        environment: lidarrEnvironment,
+        fetch: async (input, init) => {
+          const url = new URL(input);
+          const route = url.pathname.replace(/^.*\/api\/v1\//u, "");
+          if (init.method !== "GET") {
+            writes.push(route);
+          }
+          if (route === "system/status") {
+            return jsonResponse(statuses.get("lidarr")?.body);
+          }
+          if (route !== view) {
+            return jsonResponse({ message: "not found" }, 404);
+          }
+          if (!beyond) {
+            return jsonResponse({ page: 1, pageSize: 100, totalRecords: 1, records: [row(1)] });
+          }
+          // Every page is full and no total is reported, so only the bound ends the walk.
+          const page = Number(url.searchParams.get("page"));
+          pages.push(String(page));
+          return jsonResponse({
+            page,
+            pageSize: 100,
+            records: Array.from({ length: 100 }, (_, index) => row(page * 1_000 + index)),
+          });
+        },
+      });
+      const reference = await referenceOf(context, view, 1);
+      beyond = true;
+
+      const result = await call(activityChange, context, {
+        intent,
+        mode: "apply",
+        records: [reference],
+      });
+      const error = onlyOutcome(result).items?.[0]?.error;
+      expect(pages).toHaveLength(maxRecordScanPages);
+      expect(error?.code).toBe("conflict");
+      expect(error?.message).toContain(`that ${subject} is further back`);
+      expect(error?.remediation).toBe("Someone has to make this change in the application itself.");
+      expect(error?.recoverable).toBe(false);
+      expect(writes).toEqual([]);
+    },
+  );
 
   it("refuses a grab the read of its download files under another album, sending nothing", async () => {
     const records = await recordedHistory();

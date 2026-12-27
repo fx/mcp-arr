@@ -480,14 +480,21 @@ async function readFromQueue(
         );
       }
       if ((ofDownload.get(identity) ?? 0) > 1) {
-        return refuse(
-          reference,
-          "conflict",
-          // Routing to manual import has a supported next step of its own.
-          intent.intent === "route_to_manual_import"
-            ? "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference"
-            : "this download spans several queue items (albums or artists); resolve it in Lidarr directly",
-        );
+        // Routing to manual import has a supported next step of its own.
+        const routed = intent.intent === "route_to_manual_import";
+        const error = createToolError({
+          code: "conflict",
+          message: `${application}: ${
+            routed
+              ? "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference"
+              : "this download spans several queue items (albums or artists); resolve it in Lidarr directly"
+          }`,
+          application,
+          remediation: routed
+            ? "Inspect this download with arr_import_inspect, source queue_item, using the same queue reference."
+            : "Someone has to resolve this download in Lidarr itself.",
+        });
+        return { status: "error", reference, error: { ...error, recoverable: routed } };
       }
       // Only the row acted on has its state read and checked.
       let current: QueueItem;

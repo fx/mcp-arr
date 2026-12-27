@@ -318,6 +318,8 @@ describe("Lidarr downloads of several albums", () => {
       const error = outcome.items?.[0]?.error ?? outcome.error;
       expect(error?.code, mode).toBe("conflict");
       expect(error?.message).toContain("spans several queue items");
+      expect(error?.remediation).toBe("Someone has to resolve this download in Lidarr itself.");
+      expect(error?.recoverable).toBe(false);
     }
     // Nothing was read scoped to an artist, which would answer one row of the
     // download's two: the row and its download come from the one read.
