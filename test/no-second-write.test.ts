@@ -581,3 +581,143 @@ describe("a call whose twin applies while it is still being validated", () => {
     expect(given.wire.writes).toEqual(["POST command"]);
   });
 });
+
+describe("a repeat while the application cannot serve the call", () => {
+  const unreachable = () => Promise.reject(new Error("connection reset"));
+  const refused = () => Promise.resolve(jsonResponse({ message: "Unauthorized" }, 401));
+  const outdated = () =>
+    Promise.resolve(jsonResponse({ appName: "Sonarr", version: "1.0.0.0" }, 200));
+
+  const searching = async (given: Upstream) => ({
+    target: "sonarr_series",
+    mode: "apply",
+    series: (await series(given)).reference,
+  });
+  /** Notes every request from here on, reads included. */
+  const noteRequests = (given: Upstream) => {
+    const requests: string[] = [];
+    given.wire.waits = (route, method) => {
+      requests.push(`${method} ${route}`);
+      return undefined;
+    };
+    return requests;
+  };
+  const probeAnswers = (given: Upstream, status: () => Promise<Response>) => {
+    given.wire.answer = (route) => (route === "system/status" ? status() : undefined);
+  };
+
+  it.each([
+    ["direct", "answered", "succeeded", "unavailable_application", unreachable],
+    ["direct", "vanished", "outcome_unknown", "unavailable_application", unreachable],
+    ["planned", "answered", "succeeded", "unavailable_application", unreachable],
+    ["planned", "vanished", "outcome_unknown", "unavailable_application", unreachable],
+    ["direct", "answered", "succeeded", "upstream_authentication", refused],
+    ["direct", "answered", "succeeded", "unsupported_capability", outdated],
+  ] as const)(
+    "is answered from the receipt without a request: %s, %s, %s, %s",
+    async (how, fate, state, code, status) => {
+      const given = await upstream();
+      const direct = await searching(given);
+      const planned = await given.run("arr_search_start", { ...direct, mode: "plan" });
+      const args = how === "direct" ? direct : { mode: "apply", plan: planned.mutation?.plan };
+      given.wire.fate = fate;
+      const applied = await given.run("arr_search_start", args);
+      expect(applied.mutation?.receipt?.state).toBe(state);
+      probeAnswers(given, status);
+      const requests = noteRequests(given);
+
+      const repeated = await given.run("arr_search_start", args);
+
+      expect(requests).toEqual([]);
+      expect(repeated.mutation?.receipt).toEqual(applied.mutation?.receipt);
+      expect(repeated.mutation?.job).toBe(applied.mutation?.job);
+      expect(onlyOutcome(repeated).status).toBe(state === "succeeded" ? "ok" : "error");
+      expect(onlyOutcome(repeated).error).toEqual(onlyOutcome(applied).error);
+      // A call no receipt answers does meet the injected answer.
+      const other = await given.run("arr_search_start", { ...direct, mode: "plan" });
+      expect(onlyOutcome(other).error?.code).toBe(code);
+      expect(requests).toEqual(["GET system/status"]);
+      expect(given.wire.writes).toEqual(["POST command"]);
+    },
+  );
+
+  it("is told without a request that the first call is still in progress", async () => {
+    const given = await upstream();
+    const args = await searching(given);
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    given.wire.waits = (_route, method) => (method === "POST" ? released : undefined);
+    const running = given.run("arr_search_start", args);
+    await vi.waitFor(() => expect(given.wire.writes).toEqual(["POST command"]));
+    const requests = noteRequests(given);
+
+    const repeated = await given.run("arr_search_start", args);
+
+    expect(requests).toEqual([]);
+    expect(repeated.mutation?.receipt?.state).toBe("applying");
+    expect(onlyOutcome(repeated).error?.code).toBe("conflict");
+    release();
+    expect((await running).mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toEqual(["POST command"]);
+  });
+
+  it.each(["direct", "planned"])(
+    "is probed, validated and sent again after a failed receipt where it is %s",
+    async (how) => {
+      const given = await upstream();
+      const direct = await searching(given);
+      const planned = await given.run("arr_search_start", { ...direct, mode: "plan" });
+      const args = how === "direct" ? direct : { mode: "apply", plan: planned.mutation?.plan };
+      given.wire.answer = (route, method) =>
+        route === "command" && method === "POST"
+          ? Promise.resolve(jsonResponse({ message: "refused" }, 400))
+          : undefined;
+      const failed = await given.run("arr_search_start", args);
+      expect(onlyOutcome(failed).error?.code).toBe("upstream_rejection");
+      expect(failed.mutation?.receipt?.state).toBe("failed");
+      probeAnswers(given, unreachable);
+
+      const stopped = await given.run("arr_search_start", args);
+
+      expect(onlyOutcome(stopped)).toMatchObject({
+        status: "unavailable",
+        error: { code: "unavailable_application" },
+      });
+      expect(given.wire.writes).toEqual(["POST command"]);
+      given.wire.answer = undefined;
+      const requests = noteRequests(given);
+
+      const retried = await given.run("arr_search_start", args);
+
+      expect(retried.mutation?.receipt?.state).toBe("succeeded");
+      expect(requests[0]).toBe("GET system/status");
+      expect(requests.slice(1, -1)).toContainEqual(expect.stringMatching(/^GET series/u));
+      expect(requests.at(-1)).toBe("POST command");
+      expect(given.wire.writes).toEqual(["POST command", "POST command"]);
+    },
+  );
+
+  it("leaves no receipt where the first call could not reach the application", async () => {
+    const given = await upstream();
+    const args = await searching(given);
+    probeAnswers(given, unreachable);
+
+    const stopped = await given.run("arr_search_start", args);
+
+    expect(onlyOutcome(stopped)).toMatchObject({
+      status: "unavailable",
+      error: { code: "unavailable_application" },
+    });
+    expect(stopped.mutation?.receipt).toBeUndefined();
+    expect(given.wire.writes).toEqual([]);
+    given.wire.answer = undefined;
+
+    const sent = await given.run("arr_search_start", args);
+
+    expect(onlyOutcome(sent).status).toBe("ok");
+    expect(sent.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toEqual(["POST command"]);
+  });
+});
