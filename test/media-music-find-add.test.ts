@@ -598,17 +598,24 @@ describe("adding an album", () => {
     ]);
   });
 
-  // An undefined value leaves the field out of the last read.
-  it.each([false, true, undefined])(
-    "sends a limited search to the operator where its reads disagree on the artist (last read monitored: %s)",
-    async (last) => {
-      missingAlbum(!last);
+  // An undefined value leaves the field out of that read.
+  it.each([
+    [true, false],
+    [false, true],
+    [true, undefined],
+    [undefined, true],
+  ])(
+    "sends a limited search to the operator where its reads disagree on the artist (monitored with the album: %s, by itself: %s)",
+    async (first, last) => {
+      missingAlbum();
+      const artist = lidarr.artists().find((record) => record.id === heldArtistId);
+      if (artist === undefined) throw new Error("Expected the recorded artist");
       lidarr.onRequest(({ method }) => {
         if (method !== "PUT") return;
         // The album is read with its artist first, then the artist by itself.
+        artist.monitored = first;
         lidarr.onRequest(({ route }) => {
-          const artist = lidarr.artists().find((record) => record.id === heldArtistId);
-          if (artist !== undefined && route === `artist/${heldArtistId}`) artist.monitored = last;
+          if (route === `artist/${heldArtistId}`) artist.monitored = last;
         });
       });
       lidarr.fail({ method: "POST", route: "command", status: 429, body: {}, times: 1 });
@@ -643,7 +650,8 @@ describe("adding an album", () => {
       {
         ...partialAdd,
         recoverable: true,
-        remediation: "Wait before retrying, then use media_search_again to start the search.",
+        remediation:
+          "Wait for the rate limit to clear, then use media_search_again to start the search.",
       },
     ]);
     expect(await searchAgain(context, { kind: "album", id: heldAlbum })).toMatchObject({

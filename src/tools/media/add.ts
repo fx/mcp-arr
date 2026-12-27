@@ -682,7 +682,8 @@ function refusedSearch(
   return found
     ? {
         recoverable: true,
-        remediation: "Wait before retrying, then use media_search_again to start the search.",
+        remediation:
+          "Wait for the rate limit to clear, then use media_search_again to start the search.",
       }
     : { recoverable: false, remediation: operatorSearch };
 }
