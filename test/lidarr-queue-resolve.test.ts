@@ -825,6 +825,39 @@ describe("Lidarr downloads of several albums", () => {
     }
   });
 
+  it("sends only the release that failed its check when the call that sent nothing is repeated", async () => {
+    let rows: Row[] = [pending(501, 7, 32), pending(502, 9, 41)];
+    const { context, lidarr } = await stub(() => rows);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+    const alone = { intent: "remove_pending", mode: "apply", items: [first] };
+    const both = { ...alone, items: [first, second] };
+    await call(queueResolve, context, alone);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+
+    // Another row carries the second release's id, so it is not acted on.
+    rows = [...rows, row(502, 30, 118, "example-download-30")];
+    const failed = await call(queueResolve, context, both);
+    expect(onlyOutcome(failed).items).toMatchObject([
+      { status: "ok" },
+      {
+        status: "error",
+        error: {
+          code: "conflict",
+          message: expect.stringContaining("more than one queue item carries this queue item's id"),
+        },
+      },
+    ]);
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+
+    rows = rows.slice(0, 2);
+    const repeated = await call(queueResolve, context, both);
+    expect(onlyOutcome(repeated).items?.map((item) => item.status)).toEqual(["ok", "ok"]);
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+    expect(queueWrites(lidarr)).toEqual(["queue/501", "queue/502"]);
+  });
+
   it("refuses a pending release naming no artist that a read of the queue's first page cannot find", async () => {
     const held: Row = { ...pending(501, 7, 32), artistId: null, albumId: null };
     let rows = [held];

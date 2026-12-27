@@ -803,6 +803,8 @@ interface AppliedItems {
   readonly unresolved?: ToolError | undefined;
   /** The error of an item still in progress in another call, which this one left alone. */
   readonly inFlight?: ToolError | undefined;
+  /** Whether this call went on to send any item's request, refused or not. */
+  readonly sent: boolean;
 }
 
 /**
@@ -915,6 +917,7 @@ async function applyItems(
   const outcomes: ItemOutcome[] = [];
   let unresolved: ToolError | undefined;
   let inFlight: ToolError | undefined;
+  let attempted = false;
   const { applies, downloadWrites } = invocation.state;
   const replay = (reference: string, record: ApplyRecord) => {
     const replayed = replayedItemOutcome(reference, record);
@@ -977,6 +980,7 @@ async function applyItems(
       });
     }
 
+    attempted ||= item.transition.action.kind === "upstream";
     const sent = await sendTransition(invocation, item, write);
 
     // A failure the instance demonstrably refused is that item's error and
@@ -1003,7 +1007,7 @@ async function applyItems(
     outcomes.push(outcome);
   }
 
-  return { outcomes, unresolved, inFlight };
+  return { outcomes, unresolved, inFlight, sent: attempted };
 }
 
 /**
@@ -1307,16 +1311,21 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   const failed = context.items.filter(
     (item, index) => item.status === "error" && applied.outcomes[index]?.error === item.error,
   ).length;
-  // Every item failed, and no answer was lost, so nothing happened that this
-  // call has to keep. It then settles `failed`, the one state that lets the same
-  // call run again: it sends a refused item again, and reads the receipt of one
-  // still in progress in another call, whose own claim keeps it from being sent
-  // twice. Which failure is reported does not decide this, as the code of one
-  // whose read timed out would not show that nothing happened.
+  // No answer was lost, and every item failed, or some did and this call sent
+  // nothing, so nothing happened that this call has to keep. It then settles
+  // `failed`, the one state that lets the same call run again: it tries a failed
+  // item again, and answers one an earlier call resolved, or one still in
+  // progress in another call, from its own receipt, so neither is sent twice.
+  // Which failure is reported does not decide this, as the code of one whose
+  // read timed out would not show that nothing happened.
+  const succeeded = applied.outcomes.some((item) => item.status === "ok");
   const unattempted =
-    applied.unresolved === undefined && applied.outcomes.every((item) => item.status === "error")
-      ? (inFlight ?? applied.outcomes[0]?.error)
+    applied.unresolved === undefined && (!succeeded || (!applied.sent && inFlight === undefined))
+      ? (inFlight ?? applied.outcomes.find((item) => item.error !== undefined)?.error)
       : undefined;
+  // A routed item is answered by this call, which sends nothing for it.
+  const nothingDone =
+    unattempted !== undefined && !(succeeded && context.intent === "route_to_manual_import");
   const outcomeUnknown =
     applied.unresolved ??
     (inFlight === undefined || unattempted !== undefined
@@ -1326,12 +1335,12 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   return {
     status: "ok",
     items: applied.outcomes,
-    effects: unattempted === undefined ? context.effects : [],
-    // The rest says what follows, and nothing does where nothing was resolved.
+    effects: nothingDone ? [] : context.effects,
+    // The rest says what follows, and nothing does where this call did nothing.
     warnings: [
       ...unresolvableWarnings(failed),
       ...context.repeated,
-      ...(unattempted === undefined ? context.warnings : []),
+      ...(nothingDone ? [] : context.warnings),
     ],
     ...(outcomeUnknown === undefined ? {} : { outcomeUnknown }),
     ...(unattempted === undefined ? {} : { unattempted }),

@@ -463,6 +463,132 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     expect(given.wire.writes).toHaveLength(1);
   });
 
+  describe("beside an item that failed its check", () => {
+    const readFailed = () => Promise.reject(new Error("connection reset"));
+    /** Fails the `nth` read of the queue from now on, and no other. */
+    const failRead = (given: Upstream, nth: number) => {
+      let reads = 0;
+      given.wire.answer = (route, method) => {
+        if (method !== "GET" || !route.startsWith("queue")) {
+          return undefined;
+        }
+        reads += 1;
+        return reads === nth ? readFailed() : undefined;
+      };
+    };
+
+    it("settles failed where it sent nothing, so a repeat sends the failed item only", async () => {
+      const given = await upstream();
+      const alone = await ignoring(given, "502");
+      const both = { ...alone, items: [...alone.items, ...(await ignoring(given, "501")).items] };
+      await given.run("arr_queue_resolve", alone);
+      expect(given.wire.writes).toEqual(["DELETE queue/502"]);
+      failRead(given, 2);
+
+      const failed = await given.run("arr_queue_resolve", both);
+
+      expect(itemsOf(failed)).toMatchObject([
+        { status: "ok", warnings: [expect.stringContaining("already applied")] },
+        { status: "error", error: { code: "unavailable_application" } },
+      ]);
+      expect(failed.mutation?.receipt?.state).toBe("failed");
+      expect(failed.mutation?.requestedEffects).toEqual([]);
+      expect(onlyOutcome(failed).status).toBe("error");
+      expect(onlyOutcome(failed).error).toEqual(itemsOf(failed)[1]?.error);
+      expect(onlyOutcome(failed).warnings).toEqual([
+        "1 selected queue item(s) cannot be resolved; see the per-item outcomes",
+      ]);
+      expect(given.wire.writes).toEqual(["DELETE queue/502"]);
+      given.wire.answer = undefined;
+
+      const repeated = await given.run("arr_queue_resolve", both);
+
+      expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+      expect(itemsOf(repeated)).toMatchObject([
+        { status: "ok", warnings: [expect.stringContaining("already applied")] },
+        { status: "ok", warnings: [] },
+      ]);
+      expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+      const again = await given.run("arr_queue_resolve", both);
+      expect(again.mutation?.receipt).toEqual(repeated.mutation?.receipt);
+      expect(given.wire.writes).toHaveLength(2);
+    });
+
+    it("stays succeeded where every item was resolved by an earlier call", async () => {
+      const given = await upstream();
+      const [one, other] = [await ignoring(given, "502"), await ignoring(given, "501")];
+      await given.run("arr_queue_resolve", one);
+      await given.run("arr_queue_resolve", other);
+
+      const both = await given.run("arr_queue_resolve", {
+        ...one,
+        items: [...one.items, ...other.items],
+      });
+
+      expect(codesOf(both)).toEqual([undefined, undefined]);
+      expect(both.mutation?.receipt?.state).toBe("succeeded");
+      expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+    });
+
+    it("stays succeeded where it sent another item itself", async () => {
+      const given = await upstream();
+      const both = await ignoring(given, "502", "501");
+      failRead(given, 2);
+
+      const result = await given.run("arr_queue_resolve", both);
+
+      expect(codesOf(result)).toEqual([undefined, "unavailable_application"]);
+      expect(result.mutation?.receipt?.state).toBe("succeeded");
+      expect(result.mutation?.requestedEffects).not.toEqual([]);
+      expect(given.wire.writes).toEqual(["DELETE queue/502"]);
+    });
+
+    it("stays succeeded where the instance refused what it sent beside a resolved item", async () => {
+      const given = await upstream();
+      const alone = await ignoring(given, "502");
+      const both = { ...alone, items: [...alone.items, ...(await ignoring(given, "501")).items] };
+      await given.run("arr_queue_resolve", alone);
+      given.wire.answer = (_route, method) =>
+        method === "DELETE"
+          ? Promise.resolve(jsonResponse({ message: "refused" }, 400))
+          : undefined;
+
+      const result = await given.run("arr_queue_resolve", both);
+
+      expect(codesOf(result)).toEqual([undefined, "upstream_rejection"]);
+      expect(result.mutation?.receipt?.state).toBe("succeeded");
+      expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+    });
+
+    it("stays unknown where a third item is still in progress in another call", async () => {
+      const given = await upstream();
+      const [resolved, running, pending] = [
+        await ignoring(given, "502"),
+        await ignoring(given, "501"),
+        await ignoring(given, "503"),
+      ];
+      await given.run("arr_queue_resolve", resolved);
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      given.wire.waits = (_route, method) => (method === "DELETE" ? released : undefined);
+      const other = given.run("arr_queue_resolve", running);
+      await vi.waitFor(() => expect(given.wire.writes).toHaveLength(2));
+
+      const result = await given.run("arr_queue_resolve", {
+        ...resolved,
+        items: [...resolved.items, ...running.items, ...pending.items],
+      });
+      release();
+      await other;
+
+      expect(codesOf(result)).toEqual([undefined, "conflict", "invalid_input"]);
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+    });
+  });
+
   it("reports the current state of an item that was only routed to an import before", async () => {
     const given = await upstream();
     const items = [(await queued(given, "502")).reference, (await queued(given, "501")).reference];
