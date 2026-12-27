@@ -118,12 +118,14 @@ const toolErrorPolicies: Readonly<Record<ToolErrorCode, ToolErrorPolicy>> = {
   },
   partial_failure: {
     recoverable: true,
-    remediation: "Inspect the per-application and per-item outcomes and retry only the failures.",
+    remediation:
+      "Follow the remediation of each failed application or item. If that means calling again, name only what failed.",
     provesNoEffect: false,
   },
   unexpected_response: {
     recoverable: false,
-    remediation: "Check the application version against arr_capabilities and report the mismatch.",
+    remediation:
+      "The application's operator has to check its version and the address this server uses for it.",
     provesNoEffect: false,
   },
   not_found: {
@@ -211,6 +213,27 @@ export function createToolError(input: ToolErrorInput): ToolError {
 }
 
 /**
+ * Sums up several failures without naming a step of its own: each failure
+ * carries its remediation, so the summary points there, and it is recoverable
+ * only where one of them is.
+ */
+export function createSummaryError(
+  input: Omit<ToolErrorInput, "remediation">,
+  failures: readonly (ToolError | undefined)[],
+): ToolError {
+  const { remediation } = toolErrorPolicies.partial_failure;
+  return {
+    ...createToolError({ ...input, remediation }),
+    recoverable: failures.some((failure) => failure?.recoverable === true),
+  };
+}
+
+/** Whether an error sends the caller to the remediation of each failure, also after its own. */
+export function pointsToEachFailure(error: ToolError): boolean {
+  return error.remediation.includes(toolErrorPolicies.partial_failure.remediation);
+}
+
+/**
  * Maps the upstream boundary's failure kinds onto the public codes.
  *
  * `not-found` becomes `stale_reference` because an upstream resource that no
@@ -273,6 +296,65 @@ export function toolErrorForUpstreamFailure(
 }
 
 /**
+ * Routes that name no record: lists, lookups by text, and settings.
+ *
+ * Filters on them select rows, so a 404 says that the route is missing and not
+ * that something a reference named is gone. A route asked for one record's
+ * details by a query parameter, such as `episode`, `release`, or `rename`, is
+ * not listed, because an application may answer 404 for that record.
+ */
+const recordlessRoutes: ReadonlySet<string> = new Set([
+  "artist",
+  "blocklist",
+  "calendar",
+  "collection",
+  "command",
+  "diskspace",
+  "health",
+  "history",
+  "history/since",
+  "indexer",
+  "indexerflag",
+  "indexerstats",
+  "indexerstatus",
+  "language",
+  "metadataprofile",
+  "movie",
+  "qualitydefinition",
+  "qualityprofile",
+  "queue",
+  "queue/status",
+  "rootfolder",
+  "series",
+  "tag",
+  "wanted/cutoff",
+  "wanted/missing",
+  "album/lookup",
+  "artist/lookup",
+  "movie/lookup",
+  "series/lookup",
+]);
+
+/**
+ * Normalizes a thrown value as {@link toolErrorForThrown} does, taking the
+ * origin of a request from its route.
+ *
+ * For a read, or a write whose receipt is settled without this error's code,
+ * since `unexpected_response` alone leaves a write's outcome unknown.
+ */
+export function toolErrorForRoute(error: unknown, application: ApplicationId): ToolError {
+  const recordless =
+    isUpstreamError(error) &&
+    error.operation !== undefined &&
+    recordlessRoutes.has(error.operation);
+  return toolErrorForThrown(
+    error,
+    application,
+    recordless ? "server_composed" : "caller_reference",
+  );
+}
+
+/**
  * Explains why a process-local reference did not resolve.
  *
  * Every reason maps onto one of two codes, because every reason has one of two
@@ -280,6 +362,9 @@ export function toolErrorForUpstreamFailure(
  * The messages differ so a caller learns whether its reference is simply gone,
  * belongs to a previous process lifetime, or was never one this server issued —
  * without any of those distinctions becoming a new code to branch on.
+ *
+ * A write produces a job reference, so `toolErrorForJobReference` in
+ * `jobs.ts` replaces the hint for that kind.
  */
 export function toolErrorForReferenceFailure(
   reason: ReferenceFailureReason,

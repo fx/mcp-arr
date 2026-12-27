@@ -724,6 +724,34 @@ describe("arr_library_change add_media", () => {
   );
 
   it.each(["sonarr", "radarr"] as const)(
+    "settles a %s add answered 404 failed as an unexpected response, and sends it again on retry",
+    async (application) => {
+      const { route } = adds[application];
+      const intent = await addIntent(application);
+      instances.failRoute(application, route, 404, "POST");
+
+      const refused = await change(intent);
+      expect(outcomeFor(refused, application).error).toMatchObject({
+        code: "unexpected_response",
+        recoverable: false,
+        remediation:
+          "The application's operator has to check its version and the address this server uses for it.",
+      });
+      expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+      expect(refused.mutation?.requestedEffects).toEqual([]);
+
+      instances.healRoute(application, route);
+      const retried = await change(intent);
+      expect(retried.status).toBe("ok");
+      expect(retried.mutation?.receipt).toMatchObject({ state: "succeeded" });
+      expect(writes(application).map((write) => `${write.method} ${write.route}`)).toEqual([
+        `POST ${route}`,
+        `POST ${route}`,
+      ]);
+    },
+  );
+
+  it.each(["sonarr", "radarr"] as const)(
     "leaves a %s add answered 500 unknown, and sends nothing on a repeat",
     async (application) => {
       const { route } = adds[application];
@@ -1706,9 +1734,20 @@ describe("arr_library_change delete_media", () => {
         status: "ok",
         warnings: ["the record was removed; its files were left on disk"],
       }),
-      expect.objectContaining({ reference: gone.reference, status: "error", warnings: [] }),
+      expect.objectContaining({
+        reference: gone.reference,
+        status: "error",
+        warnings: [],
+        error: expect.objectContaining({ code: "stale_reference" }),
+      }),
     ]);
+    expect(instances.requests).toContainEqual(
+      expect.objectContaining({ method: "GET", route: "series/13" }),
+    );
     expect(outcomeFor(applied, "sonarr").warnings).toEqual([]);
+    expect(applied.mutation?.requestedEffects.map((effect) => effect.summary)).toEqual([
+      "remove 1 record(s) from the library",
+    ]);
     expect(writes("sonarr")).toEqual([
       expect.objectContaining({ method: "DELETE", route: "series/14" }),
     ]);
@@ -2575,6 +2614,24 @@ describe("arr_library_change writes the instance refuses", () => {
     return { apply: { ...prepared.intent, mode: "apply" }, routes: prepared.routes };
   }
 
+  /** What each intent of {@link pairs} reports as requested for this many things. */
+  const pairEffects: Readonly<Record<string, (count: number) => string>> = {
+    set_monitoring: (count) => `stop monitoring ${count} record(s)`,
+    edit_media: (count) =>
+      `re-point ${count} record(s) at a different root folder without moving files`,
+    update_file_metadata: (count) => `set the recorded release group of ${count} file(s)`,
+  };
+  const requested = (result: ToolResult<unknown>) =>
+    result.mutation?.requestedEffects.map((effect) => effect.summary);
+
+  /** The code each selected thing failed with, if it did. */
+  const codes = (result: ToolResult<unknown>) =>
+    outcomeFor(result, "sonarr").items?.map((item) => item.error?.code);
+
+  /** The writes sent so far were one to each of these routes, in order. */
+  const expectPuts = (...routes: readonly string[]) =>
+    expect(sentTo("sonarr")).toEqual(routes.map((route) => `PUT ${route}`));
+
   const statuses = (result: ToolResult<unknown>) =>
     outcomeFor(result, "sonarr").items?.map((item) => item.status);
 
@@ -2585,12 +2642,15 @@ describe("arr_library_change writes the instance refuses", () => {
       for (const route of routes) instances.failRoute("sonarr", route, 400, "PUT");
 
       const refused = await change(apply);
-      expect(statuses(refused)).toEqual(["error", "error"]);
+      expect(codes(refused)).toEqual(["upstream_rejection", "upstream_rejection"]);
+      expectPuts(...routes);
       expect(refused.mutation?.receipt).toMatchObject({ state: "failed" });
+      expect(requested(refused)).toEqual([]);
+      expect(outcomeFor(refused, "sonarr").warnings).toEqual([]);
 
       for (const route of routes) instances.healRoute("sonarr", route);
       expect((await change(apply)).status).toBe("ok");
-      expect(writes("sonarr")).toHaveLength(4);
+      expectPuts(...routes, ...routes);
     },
   );
 
@@ -2607,14 +2667,18 @@ describe("arr_library_change writes the instance refuses", () => {
 
       const first = await change(apply);
       expect(first.status).toBe("partial");
-      expect(statuses(first)).toEqual(refused === 0 ? ["error", "ok"] : ["ok", "error"]);
+      expect(codes(first)).toEqual(
+        refused === 0 ? ["upstream_rejection", undefined] : [undefined, "upstream_rejection"],
+      );
+      expectPuts(...routes);
       expect(first.mutation?.receipt).toMatchObject({ state: "succeeded" });
+      expect(requested(first)).toEqual([pairEffects[name]?.(1)]);
 
       instances.healRoute("sonarr", routes[refused] ?? "");
       const repeated = await change(apply);
       expect(repeated.mutation?.receipt).toEqual(first.mutation?.receipt);
-      expect(statuses(repeated)).toEqual(statuses(first));
-      expect(writes("sonarr")).toHaveLength(2);
+      expect(codes(repeated)).toEqual(codes(first));
+      expectPuts(...routes);
     },
   );
 
@@ -2635,14 +2699,18 @@ describe("arr_library_change writes the instance refuses", () => {
       }
 
       const first = await change(apply);
-      const otherStatus = other === "refused" ? "error" : "ok";
-      expect(statuses(first)).toEqual(lost === 0 ? ["error", otherStatus] : [otherStatus, "error"]);
+      const lostCode = "unavailable_application";
+      const otherCode = other === "refused" ? "upstream_rejection" : undefined;
+      expect(codes(first)).toEqual(lost === 0 ? [lostCode, otherCode] : [otherCode, lostCode]);
+      expectPuts(...routes);
       expect(first.mutation?.receipt).toMatchObject({ state: "outcome_unknown" });
+      // A request whose answer was lost was still requested.
+      expect(requested(first)).toEqual([pairEffects[name]?.(other === "refused" ? 1 : 2)]);
 
       instances.healRoute("sonarr", routes[1 - lost] ?? "");
       const repeated = await change(apply);
       expect(repeated.mutation?.receipt?.reference).toBe(first.mutation?.receipt?.reference);
-      expect(writes("sonarr")).toHaveLength(2);
+      expectPuts(...routes);
     },
   );
 
@@ -2669,6 +2737,26 @@ describe("arr_library_change writes the instance refuses", () => {
       instances.healRoute(application, route);
       expect((await change(apply)).status).toBe("ok");
       expect(sentTo(application)).toEqual([`PUT ${route}`, `PUT ${route}`]);
+    },
+  );
+
+  it.each(Object.keys(pairs))(
+    "lists no effect of %s once every selected thing already matches",
+    async (name) => {
+      const { apply, routes } = await pairOf(name);
+      const first = await change(apply);
+      expect(statuses(first)).toEqual(["ok", "ok"]);
+      expect(requested(first)).toEqual([pairEffects[name]?.(2)]);
+
+      // Its references are new, so this call is not answered from the first one's receipt.
+      const applied = await change((await pairOf(name)).apply);
+
+      expect(statuses(applied)).toEqual(["ok", "ok"]);
+      expect(applied.mutation?.receipt).toMatchObject({ state: "succeeded" });
+      expect(applied.mutation?.receipt?.reference).not.toBe(first.mutation?.receipt?.reference);
+      expect(requested(applied)).toEqual([]);
+      expect(outcomeFor(applied, "sonarr").warnings).toEqual([]);
+      expectPuts(...routes);
     },
   );
 

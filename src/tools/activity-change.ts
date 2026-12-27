@@ -30,8 +30,10 @@ import type { HistoryFailure, HistoryFailureHold } from "../state/history-failur
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { resolveBlocklistReference, resolveHistoryReference } from "./activity-references.js";
 import {
+  createSummaryError,
   createToolError,
   type ToolError,
+  toolErrorForRoute,
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
@@ -224,11 +226,15 @@ function recordOrError<TRecord>(
     default:
       return {
         ok: false,
-        error: createToolError({
-          code: "conflict",
-          message: `${application}: that ${subject} is further back than this server will page for; act on it through the instance directly`,
-          application,
-        }),
+        error: {
+          ...createToolError({
+            code: "conflict",
+            message: `${application}: that ${subject} is further back than this server will page for; act on it through the instance directly`,
+            application,
+            remediation: "Someone has to make this change in the application itself.",
+          }),
+          recoverable: false,
+        },
       };
   }
 }
@@ -354,7 +360,7 @@ async function readHistoryPreconditions(
         mediaId: resolved.value.mediaId,
       });
     } catch (error) {
-      refuse(toolErrorForThrown(error, application));
+      refuse(toolErrorForRoute(error, application));
       continue;
     }
 
@@ -514,7 +520,7 @@ async function readDownload(
       name: "grabbed",
     });
   } catch (error) {
-    return { ok: false, error: toolErrorForThrown(error, invocation.application) };
+    return { ok: false, error: toolErrorForRoute(error, invocation.application) };
   }
   if (grabs.status === "incomplete") {
     return refuse(
@@ -526,18 +532,35 @@ async function readDownload(
       "the read of this record's download answered a record of another download or event, so what failing it acts on is not established; nothing was sent",
     );
   }
-  const [only, ...rest] = grabs.records.map(grabOf);
-  if (only?.historyRecordId !== own.historyRecordId || rest.length > 0) {
+  const read = grabs.records
+    .map(grabOf)
+    .find((candidate) => candidate.historyRecordId === own.historyRecordId);
+  if (read === undefined) {
     return refuse(
-      `this record's download names ${grabs.records.length} grab(s), not this one alone, so failing it acts on more than this grab; mark it failed in Lidarr directly`,
+      "the read of this record's download did not hold this grab, so what failing it acts on is not established; nothing was sent",
     );
   }
-  if (only.albumId !== own.albumId || only.mediaId !== own.mediaId) {
+  if (read.albumId !== own.albumId || read.mediaId !== own.mediaId) {
     return refuse(
       "this grab names another album or artist in the read of its download than it did when it was read, so what failing it acts on is not established; nothing was sent",
     );
   }
-  return { ok: true, grab: only };
+  if (grabs.records.length > 1) {
+    return {
+      ok: false,
+      error: {
+        ...createToolError({
+          code: "conflict",
+          message: `${invocation.application}: this record's download names ${grabs.records.length} grabs, not this one alone, so failing it acts on more than this grab; nothing was sent`,
+          application: invocation.application,
+          remediation:
+            "Someone has to decide in Lidarr whether to mark the whole download failed, since that covers every grab of it.",
+        }),
+        recoverable: false,
+      },
+    };
+  }
+  return { ok: true, grab: read };
 }
 
 function grabOf(record: HistoryRecord): DownloadGrab {
@@ -628,7 +651,7 @@ async function readBlocklistPreconditions(
         resolved.value.blocklistRecordId,
       );
     } catch (error) {
-      items.push({ status: "error", reference, error: toolErrorForThrown(error, application) });
+      items.push({ status: "error", reference, error: toolErrorForRoute(error, application) });
       continue;
     }
 
@@ -640,16 +663,12 @@ async function readBlocklistPreconditions(
     items.push({ status: "ok", reference, record: record.record });
   }
 
-  const usable = items.flatMap((item) => (item.status === "ok" ? [item.record] : []));
   const context: BlocklistContext = {
     kind: contextKind,
     intent: "remove_blocklist_record",
     application,
     items,
-    effects:
-      usable.length === 0
-        ? { requested: [], predicted: [], warnings: [] }
-        : blocklistRemovalEffects(application, usable),
+    effects: blocklistEffects(application, items),
   };
 
   return {
@@ -658,6 +677,17 @@ async function readBlocklistPreconditions(
     warnings: selection.warnings,
     observations: itemObservations(items, blocklistRecordState),
   };
+}
+
+/** What removing the usable ones of these blocklist records does. */
+function blocklistEffects(
+  application: MediaApplication,
+  items: readonly ItemValidation<ValidatedBlocklistItem>[],
+): MutationEffects {
+  const usable = items.flatMap((item) => (item.status === "ok" ? [item.record] : []));
+  return usable.length === 0
+    ? { requested: [], predicted: [], warnings: [] }
+    : blocklistRemovalEffects(application, usable);
 }
 
 /**
@@ -753,8 +783,8 @@ function itemOutcome(
 
 interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
-  /** The records held back right before their request. */
-  readonly withheld: ReadonlySet<string>;
+  /** The records whose request was held back or refused, so nothing was changed. */
+  readonly unchanged: ReadonlySet<string>;
   /** The failure, if any, that leaves this mutation's outcome unknown. */
   readonly unresolved?: ToolError | undefined;
   /**
@@ -895,7 +925,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
   // as one that never happened.
   let unproven = 0;
   const holds: ToolError[] = [];
-  const withheld = new Set<string>();
+  const unchanged = new Set<string>();
 
   for (const item of items) {
     if (item.status === "error") {
@@ -913,7 +943,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
     if (held !== undefined) {
       outcomes.push(itemOutcome(item.reference, held));
       holds.push(held);
-      withheld.add(item.reference);
+      unchanged.add(item.reference);
       continue;
     }
     dispatched += 1;
@@ -926,6 +956,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
       const failure = toolErrorForThrown(error, application);
       if (toolErrorProvesNoEffect(failure.code)) {
         outcomes.push(itemOutcome(item.reference, failure));
+        unchanged.add(item.reference);
         continue;
       }
 
@@ -954,25 +985,21 @@ async function applyEach<TItem extends { readonly reference: string }>(
   }
 
   const provenNoEffect = outcomes.length > 0 && succeeded === 0 && unproven === 0;
-  // Where a call sent nothing and holds are part of why, one of them says what
-  // to do. A call can be repeated for any that clears by itself, so that one
-  // goes first.
-  const first =
-    dispatched === 0 ? (holds.find((error) => error.recoverable) ?? holds[0]) : undefined;
+  // One reason that holds back every record is the answer; anything else is
+  // summed up, so that no failure hides what helps for another.
+  const [first] = holds;
   const hold =
-    first === undefined || holds.length === outcomes.length
+    holds.length === outcomes.length &&
+    holds.every((error) => error.remediation === first?.remediation)
       ? first
-      : {
-          ...first,
-          message: `${application}: nothing was sent: earlier requests hold back ${holds.length} of ${outcomes.length} selected record(s), and the rest failed validation; the per-item outcomes say why each record failed`,
-        };
+      : undefined;
   return {
     outcomes,
-    withheld,
+    unchanged,
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
-      ? { noEffect: hold ?? describeNoEffect(application, dispatched, outcomes.length) }
+      ? { noEffect: hold ?? describeNoEffect(application, dispatched, holds.length, outcomes) }
       : {}),
   };
 }
@@ -984,22 +1011,29 @@ async function applyEach<TItem extends { readonly reference: string }>(
  * was sent, or the instance refused every write that was. Both are safe to
  * retry, which is why they settle the same way — but saying which one happened
  * is the difference between a receipt a caller can reason about and one that
- * merely asserts.
+ * merely asserts. Whether a retry can help is for the items' own errors to say.
  */
 function describeNoEffect(
   application: MediaApplication,
   dispatched: number,
-  total: number,
+  held: number,
+  outcomes: readonly ItemOutcome[],
 ): ToolError {
+  const total = outcomes.length;
   const detail =
-    dispatched === 0
-      ? `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`
-      : `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`;
-  return createToolError({
-    code: "conflict",
-    message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
-    application,
-  });
+    dispatched > 0
+      ? `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`
+      : held > 0
+        ? `nothing was sent: earlier requests hold back ${held} of ${total} selected record(s)${held < total ? ", and the rest failed validation" : ""}`
+        : `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`;
+  return createSummaryError(
+    {
+      code: "conflict",
+      message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
+      application,
+    },
+    outcomes.map((outcome) => outcome.error),
+  );
 }
 
 function planFor(context: ActivityChangeContext): {
@@ -1063,15 +1097,13 @@ export const activityChangeHandler: OperationHandler = async (invocation) => {
   // a single write that timed out, and recording that would turn "we may have
   // written and do not know" into "we definitely did not".
   const unattempted = applied.noEffect;
-  // A record another request came to hold after validation was not sent.
+  // Nothing follows from a request that was held back or refused.
+  const requested = (item: { readonly reference: string }) =>
+    !applied.unchanged.has(item.reference);
   const effects =
-    context.intent === "mark_history_failed" && applied.withheld.size > 0
-      ? historyEffects(
-          context.items.filter((item) => !applied.withheld.has(item.reference)),
-          context.policy,
-          context.policyWarnings,
-        )
-      : context.effects;
+    context.intent === "mark_history_failed"
+      ? historyEffects(context.items.filter(requested), context.policy, context.policyWarnings)
+      : blocklistEffects(context.application, context.items.filter(requested));
 
   return {
     status: "ok",
