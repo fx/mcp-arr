@@ -153,7 +153,7 @@ describe("artist removal", () => {
         message: "that artist may be in the library under another id",
         recoverable: true,
         remediation:
-          "Find the title again and make sure it is the intended one. If media_find returns it with another id, retry with that one. Otherwise ask this server's operator to check it.",
+          "Find the title again and make sure it is the intended one. If it is in the library with another id, retry with that one. Otherwise ask this server's operator to check it.",
       },
     ]);
     expect(result.outcome).toBeUndefined();
@@ -184,7 +184,7 @@ describe("artist removal", () => {
       message: "that artist may be in the library under another id",
       recoverable: true,
       remediation:
-        "Find the title again and make sure it is the intended one. If media_find returns it with another id, retry with that one. Otherwise ask this server's operator to check it.",
+        "Find the title again and make sure it is the intended one. If it is in the library with another id, retry with that one. Otherwise ask this server's operator to check it.",
     };
     expect((await removeArtist(context, previous, true)).errors).toEqual([refused]);
 

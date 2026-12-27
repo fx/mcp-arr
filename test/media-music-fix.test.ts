@@ -934,7 +934,7 @@ describe("media_fix for an artist id the library does not hold", () => {
     message: "no artist in the library has that id",
     recoverable: true,
     remediation:
-      "Find the title again and make sure it is the intended one. If media_find returns it with another id, retry with that one. If it is in the library with the id you used, ask this server's operator to check it. If it is not in the library, add it with media_add first.",
+      "Find the title again and make sure it is the intended one. If it is not in the library, add it with media_add first. If it is in the library with another id, retry with that one. If it is in the library with the id you used, ask this server's operator to check it.",
   };
   const find = () => findTitles(context(), { kind: "artist", text: "Example Artist" });
   const artistReads = () => instance.requests.filter(({ route }) => route === "artist").length;
@@ -984,6 +984,27 @@ describe("media_fix for an artist id the library does not hold", () => {
       { kind: "artist", id: previous, albums: "all" },
     );
     expect(added).toMatchObject({ outcome: "added", errors: [] });
+  });
+
+  it("leads to media_add for one that is not in the library and has another id", async () => {
+    const current = "abcdefff-0000-4000-8000-000000000084";
+    const row = { ...candidate(artistId), foreignArtistId: current };
+    instance.answerRead("artist/lookup", () => [row]);
+    const result = await fixTitle(context(), { kind: "artist", id: previous });
+    expect(result.errors).toEqual([refused]);
+
+    const [found] = (await find()).titles;
+    expect(found).toMatchObject({ id: current, in_library: false });
+    const id = String(found?.id);
+    // Retrying with that id before adding it would only meet the same conflict.
+    expect((await fixTitle(context(), { kind: "artist", id })).errors).toEqual([refused]);
+    const defaults = { ...noMediaDefaults, artist: { qualityProfile: "Any" } };
+    const added = await addTitle({ ...context(), defaults }, { kind: "artist", id, albums: "all" });
+    expect(added).toMatchObject({ outcome: "added", errors: [] });
+    expect(await fixTitle(context(), { kind: "artist", id })).toMatchObject({
+      downloads: [],
+      errors: [],
+    });
   });
 });
 
