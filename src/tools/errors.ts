@@ -340,6 +340,9 @@ export function toolErrorForRoute(error: unknown, application: ApplicationId): T
  * The messages differ so a caller learns whether its reference is simply gone,
  * belongs to a previous process lifetime, or was never one this server issued —
  * without any of those distinctions becoming a new code to branch on.
+ *
+ * A write produces a job reference, so `toolErrorForJobReference` in
+ * `jobs.ts` replaces the hint for that kind.
  */
 export function toolErrorForReferenceFailure(
   reason: ReferenceFailureReason,
