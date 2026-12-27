@@ -676,6 +676,7 @@ export const albumImportHandler = async (
     retain();
     return {
       status: "ok",
+      effects,
       outcomeUnknown:
         albumReplyAt === undefined
           ? { ...failure, recoverable: false, remediation: albumRestartRemediation }

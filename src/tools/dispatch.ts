@@ -719,9 +719,13 @@ async function validateAndApply(
     return replayReceipt(options, attempt.record);
   }
 
+  const sent: Effect[] = [];
   const outcome = await invokeHandler(options.operation, {
     ...invocation,
     validated: preconditions.validated,
+    onSend: (effects) => {
+      sent.push(...effects);
+    },
   });
   // Applied before the receipt settles, so a repeat is told the same.
   const advised = (error: ToolError) =>
@@ -735,7 +739,7 @@ async function validateAndApply(
       settlementFor(error),
     );
     return runFor(errorOutcome(options.application, error, outcome.items), {
-      requestedEffects: [],
+      requestedEffects: noEffect ? [] : sent,
       predictedEffects: [],
       receipt: { reference: attempt.record.reference, state: settled?.state ?? "failed" },
     });

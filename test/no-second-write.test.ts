@@ -44,6 +44,7 @@ describe("an import whose scan failed before its command", () => {
     expect(scans).toBe(2);
     expect(onlyOutcome(failed).error?.code).toBe("unavailable_application");
     expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(failed.mutation?.requestedEffects).toEqual([]);
     expect(given.wire.writes).toEqual([]);
 
     const retried = await given.run("arr_import_execute", args);
