@@ -49,6 +49,8 @@ One table holds the advice for each operation that writes. The dispatcher applie
 - **Decision:** Let nothing in this process release a lost grab.
   - **Why:** A history without a failure does not show that the request never arrived. The application itself can still mark the grab failed.
   - **Alternatives considered:** Allowing it again once the history shows no failure, rejected because the request may still be in progress.
+- **Decision:** Leave a queue item that is still listed to a person.
+  - **Why:** An item can stay listed after the request worked, so nothing the caller can read makes a second request safe.
 - **Decision:** Name an error code twice in a summary where its hints differ.
   - **Why:** A failed read's "retry once" could hide what to check for a lost write beside it.
 

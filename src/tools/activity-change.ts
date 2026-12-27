@@ -167,10 +167,7 @@ function heldError(application: MediaApplication, hold: HistoryFailureHold): Too
 
 /** A lost mark-failed is held back from then on, so only the application can repeat it. */
 function lostFailure(error: ToolError): ToolError {
-  return {
-    ...withUnknownOutcomeAdvice(error, "arr_activity_change", "mark_history_failed"),
-    recoverable: false,
-  };
+  return withUnknownOutcomeAdvice(error, "arr_activity_change", "mark_history_failed");
 }
 
 function unsupported(invocation: OperationInvocation, message: string): ToolError {

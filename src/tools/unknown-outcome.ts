@@ -8,7 +8,8 @@ import type { ProjectedToolName } from "./names.js";
  * on a read, while a repeat of the write is only answered from its receipt.
  * Each text names what shows the outcome, that a repeat sends nothing, and,
  * where a new call may follow, what has to be ruled out before it and how long
- * to wait, since a slow request can still arrive after the first look.
+ * to wait, since a slow request can still arrive after the first look. Where
+ * nothing it names can rule that out, it sends a person to look instead.
  */
 
 export const repeatSendsNothing = "Repeating this call sends nothing.";
@@ -21,9 +22,12 @@ const targetedSearch = `${search} ${repeat} If neither shows it after a few minu
 const wantedSearch = (list: "missing" | "cutoff_unmet") =>
   `${search} ${repeat} If neither shows it after a few minutes, search for the wanted items by the references arr_library_query lists: Sonarr in view ${list}_episodes, Radarr in view ${list}_movies, Lidarr in view ${list}_albums.`;
 
-/** A queue item also leaves the queue by itself, so its absence shows only that. */
+/**
+ * A queue item also leaves the queue by itself, so its absence shows only that,
+ * and it can stay listed after the request worked, so no second one is advised.
+ */
 const queue = (gone: string) =>
-  `Read arr_activity_query, view queue, again. ${gone} ${repeat} If an item is still listed after a few minutes and nothing named here shows that the request arrived, resolve it with its new reference.`;
+  `Read arr_activity_query, view queue, again. ${gone} ${repeat} If an item is still listed after a few minutes, someone has to check it in the application and the download client.`;
 const left = "An item no longer listed has left the queue, by this request or by itself.";
 const dataUnknown = "That does not show whether its data was deleted from the download client.";
 const blocklisted = "View blocklist shows whether its release was blocklisted.";
@@ -103,7 +107,8 @@ export function unknownOutcomeAdvice(
  * The error of a write whose outcome is unknown, advising what fits that state.
  *
  * Advice the handler wrote for the failure itself is more specific and stays;
- * only the hint of the error's code is replaced.
+ * only the hint of the error's code is replaced. Advice that leaves the write to
+ * a person makes the error unrecoverable.
  */
 export function withUnknownOutcomeAdvice(
   error: ToolError,
@@ -114,5 +119,6 @@ export function withUnknownOutcomeAdvice(
   if (remediation === undefined || error.remediation !== toolErrorPolicy(error.code).remediation) {
     return error;
   }
-  return { ...error, remediation };
+  const person = tool === "arr_queue_resolve" || variant === "mark_history_failed";
+  return { ...error, remediation, ...(person ? { recoverable: false } : {}) };
 }

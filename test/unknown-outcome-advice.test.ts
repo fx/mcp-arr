@@ -237,6 +237,8 @@ interface Case {
   readonly shown?: (given: Upstream) => Promise<boolean>;
   /** Whether this server settles by itself what a write that arrived did. */
   readonly settled?: boolean;
+  /** Whether the advice leaves the write to a person instead of naming a new call. */
+  readonly person?: boolean;
   /** The call the advice names where the write did nothing, if it is not the same one. */
   readonly instead?: (given: Upstream) => Promise<Args>;
 }
@@ -304,21 +306,16 @@ async function namedElsewhere(given: Upstream, intent: string, id: string): Prom
     );
 }
 
-const resolving = async (given: Upstream, intent: string, id: string, extra: Args) => ({
-  intent,
-  mode: "apply",
-  items: [(await queued(given, id)).reference],
-  ...extra,
-});
-
 const resolve = (intent: string, id: string, extra: Args = {}): Case => ({
   tool: "arr_queue_resolve",
   variant: intent,
-  args: (given) => resolving(given, intent, id, extra),
-  instead: async (given) => {
-    expect(await namedElsewhere(given, intent, id)).toBe(false);
-    return resolving(given, intent, id, extra);
-  },
+  args: async (given) => ({
+    intent,
+    mode: "apply",
+    items: [(await queued(given, id)).reference],
+    ...extra,
+  }),
+  person: true,
   // A write that did land is settled by this server's own read of the queue.
   settled: true,
   shown: async (given) => !(await activity(given, { view: "queue" })).some((row) => row.id === id),
@@ -559,6 +556,20 @@ const hintsOf = (result: ToolResult<unknown>) =>
   ]);
 
 const repeatsNothing = "Repeating this call sends nothing";
+const personChecks =
+  / If an item is still listed after a few minutes, someone has to check it in the application and the download client\.$/u;
+
+/** Asserts that every hint of a lost queue write leaves it to a person. */
+function expectPerson(result: ToolResult<unknown>, intent: string) {
+  const advice = unknownOutcomeAdvice("arr_queue_resolve", intent) ?? "";
+  expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+  expect(advice).toMatch(personChecks);
+  expect(advice).not.toContain("reference");
+  expect(hintsOf(result)).not.toEqual([]);
+  for (const error of hintsOf(result)) {
+    expect(error).toMatchObject({ remediation: advice, recoverable: false });
+  }
+}
 
 describe("the advice of a write whose answer was lost", () => {
   it.each(cases.map((each) => [nameOf(each), each] as const))(
@@ -599,6 +610,10 @@ describe("the advice of a write whose answer was lost", () => {
         expect(await each.shown(given)).toBe(false);
       }
 
+      if (each.person) {
+        expectPerson(lost, each.variant ?? "");
+        return;
+      }
       const again = await given.run(each.tool, await (each.instead ?? each.args)(given));
       expect(given.wire.writes.length).toBeGreaterThan(sent);
       expect(again.mutation?.receipt?.state).toBe("succeeded");
@@ -610,32 +625,54 @@ describe("the advice of a write whose answer was lost", () => {
     },
   );
 
-  it("has a pending item left alone whose release the history shows grabbed", async () => {
-    const given = await upstream();
-    const args = await resolving(given, "force_pending_grab", "503", {});
-    const { title } = await queued(given, "503");
-    given.wire.fate = "vanished";
-    const lost = await given.run("arr_queue_resolve", args);
-    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-    const { page, row } = await recordedPages("sonarr", "history");
-    const grabbed = row({
-      eventType: "grabbed",
-      sourceTitle: title,
-      date: new Date().toISOString(),
-    });
-    given.wire.answer = (route) =>
-      route === "history" ? Promise.resolve(jsonResponse(page([grabbed]))) : undefined;
+  it.each([
+    ["force_pending_grab", "503", "history", { eventType: "grabbed" }],
+    ["blocklist_pending", "503", "blocklist", {}],
+    ["blocklist_and_remove", "502", "blocklist", {}],
+  ] as const)(
+    "shows %s of an item still queued in the view it names",
+    async (intent, id, route, fields) => {
+      const given = await upstream();
+      const extra = intent === "blocklist_and_remove" ? { replacementSearch: "suppress" } : {};
+      const args = await resolve(intent, id, extra).args(given);
+      const { title } = await queued(given, id);
+      given.wire.fate = "vanished";
+      expectPerson(await given.run("arr_queue_resolve", args), intent);
+      expect(await namedElsewhere(given, intent, id)).toBe(false);
 
-    // Still queued and grabbed all the same, so the text names no second call.
-    expect(await namedElsewhere(given, "force_pending_grab", "503")).toBe(true);
-    for (const { tool, variant } of operationDefinitions) {
-      if (tool === "arr_queue_resolve" && unknownOutcomeAdvice(tool, variant) !== undefined) {
-        expect(unknownOutcomeAdvice(tool, variant)).toMatch(
-          / If an item is still listed after a few minutes and nothing named here shows that the request arrived, resolve it with its new reference\.$/u,
-        );
-      }
-    }
-  });
+      const { page, row } = await recordedPages("sonarr", route);
+      const shown = row({ ...fields, sourceTitle: title, date: new Date().toISOString() });
+      given.wire.answer = (asked) =>
+        asked === route ? Promise.resolve(jsonResponse(page([shown]))) : undefined;
+
+      expect(await namedElsewhere(given, intent, id)).toBe(true);
+    },
+  );
+
+  it.each([
+    ["remove_from_client_and_delete_data", {}],
+    ["blocklist_and_remove", { replacementSearch: "suppress" }],
+  ] as const)(
+    "leaves a Lidarr %s whose answer was unreadable to a person",
+    async (intent, extra) => {
+      const given = await upstream("lidarr");
+      const { id } = first(await activity(given, { view: "queue" }));
+      const args = await resolve(intent, String(id), extra).args(given);
+      given.wire.answer = (_route, method) =>
+        method === "DELETE"
+          ? Promise.resolve(new Response("not JSON", { status: 200 }))
+          : undefined;
+
+      const lost = await given.run("arr_queue_resolve", args);
+
+      expectPerson(lost, intent);
+      expect(given.wire.writes).toHaveLength(1);
+      expect((await queued(given, String(id))).id).toBe(id);
+      const repeated = await given.run("arr_queue_resolve", args);
+      expect(hintsOf(repeated)).toEqual(hintsOf(lost));
+      expect(given.wire.writes).toHaveLength(1);
+    },
+  );
 
   it.each(
     cases.flatMap((each) =>
