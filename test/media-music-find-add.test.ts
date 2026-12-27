@@ -126,7 +126,7 @@ const unknownMonitoring = {
 };
 
 const checkStatus =
-  "check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again.";
+  "check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again; if it has no files but does not count as missing, ask this server's operator to search for it.";
 
 const albumChanged = {
   recoverable: true,
@@ -502,9 +502,15 @@ describe("adding an album", () => {
     },
   );
 
-  it.each([429, 400])(
+  it.each([
+    [429, ""],
+    [
+      400,
+      "Sending the same request again will not help. Ask this server's operator to check why the source of albums refused it. ",
+    ],
+  ])(
     "sends the refused search of an unmonitored artist's album to the operator (HTTP %i)",
-    async (status) => {
+    async (status, first) => {
       missingAlbum(false);
       lidarr.fail({ method: "POST", route: "command", status, body: {}, times: 1 });
 
@@ -515,7 +521,7 @@ describe("adding an album", () => {
         {
           code: "partial_failure",
           recoverable: false,
-          remediation: `Its artist is not monitored, so media_search_again finds nothing to search for. ${operatorSearch}`,
+          remediation: `${first}${operatorSearch}`,
         },
       ]);
       expect((await searchAgain(context, { kind: "album", id: heldAlbum })).searched).toBe(0);
@@ -1046,6 +1052,35 @@ describe("what a music find and add rest on", () => {
       expect(sent("POST", "command")).toHaveLength(1);
     },
   );
+
+  it("sends a monitored album media_status does not count as missing to the operator", async () => {
+    missingAlbum(false);
+    lidarr.onRequest(({ method }) => {
+      if (method === "PUT")
+        lidarr.fail({ method: "GET", route: "artist/17", status: 429, body: {}, times: 1 });
+    });
+    expect((await add("album", heldAlbum)).errors).toMatchObject([
+      { code: "rate_limit", ...searchLater },
+    ]);
+
+    // The limit is over, and the album's artist is still not monitored.
+    expect(await statusOf(heldAlbum)).toMatchObject({ in_library: true, have: 0, missing: 0 });
+    expect((await searchAgain(context, { kind: "album", id: heldAlbum })).searched).toBe(0);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("sends an album still read as unmonitored to the operator, whatever fails next", async () => {
+    missingAlbum();
+    lidarr.monitorOnly([]);
+    lidarr.onRequest(({ method }) => {
+      if (method === "PUT")
+        lidarr.fail({ method: "GET", route: "artist/17", status: 429, body: {}, times: 1 });
+    });
+    expect((await add("album", heldAlbum)).errors).toMatchObject([
+      { code: "rate_limit", ...unknownMonitoring },
+    ]);
+    expect(writesSince(0).map(({ route }) => route)).toEqual(["album/monitor"]);
+  });
 
   it.each(["album", "artist"])(
     "checks an album whose %s was gone after it was monitored",

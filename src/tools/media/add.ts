@@ -105,7 +105,7 @@ const unknownMonitoring = {
  * media_status counts it as missing exactly where media_search_again searches for it.
  */
 const checkStatus =
-  "check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again.";
+  "check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again; if it has no files but does not count as missing, ask this server's operator to search for it.";
 
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
@@ -662,15 +662,8 @@ function searchLater(
 /** What to do where the application refused the search, which proves that none was started. */
 function refusedSearch(
   refusal: MediaError,
-  artistMonitored: boolean,
   found: boolean,
 ): Pick<MediaError, "recoverable" | "remediation"> {
-  if (!artistMonitored) {
-    return {
-      recoverable: false,
-      remediation: `Its artist is not monitored, so media_search_again finds nothing to search for. ${operatorSearch}`,
-    };
-  }
   // A rate limit is the one refusal that ends by itself.
   if (refusal.code !== "rate_limit") {
     return { recoverable: false, remediation: `${refusal.remediation} ${operatorSearch}` };
@@ -1267,8 +1260,8 @@ async function monitorChild(
   ) {
     return skipped(mediaError(kind, "conflict"));
   }
-  // The same album read as monitored settles a request whose answer was lost.
-  if (checked.held) unconfirmed = false;
+  // The same album's own state settles it, whether or not the request was answered.
+  unconfirmed = !checked.held;
   const artistId = filed.id;
   const title = await settledTitle(adapter, kind, route.add.parent, artistId, filed.externalId);
   if ("error" in title) return skipped(title.error, title.missing);
@@ -1293,11 +1286,7 @@ async function monitorChild(
     const refusal = mediaErrorFor(kind, error);
     const refused = toolErrorProvesNoEffect(refusal.code);
     const advice = refused
-      ? refusedSearch(
-          refusal,
-          title.resource.monitored !== false,
-          await reachedAgain(context, adapter, kind, current),
-        )
+      ? refusedSearch(refusal, await reachedAgain(context, adapter, kind, current))
       : unconfirmedSearch;
     return {
       ...succeeded(request, candidate, "added", undefined, [
