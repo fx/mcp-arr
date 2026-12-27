@@ -15,7 +15,7 @@ import type { MediaApplication, MediaKind } from "../adapters/library/model.js";
 import { isMediaApplication } from "../adapters/library/model.js";
 import { decodePageCursor, encodePageCursor, queryDigest } from "../adapters/library/paging.js";
 import { present } from "../adapters/library/parse.js";
-import { mediaApplicationProfiles } from "../adapters/media-application.js";
+import { episodesOf, mediaApplicationProfiles } from "../adapters/media-application.js";
 import { associatedAlbumKinds, associatedRecordKinds, createMediaMinter } from "./activity.js";
 import { resolveQueueReference } from "./activity-references.js";
 import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
@@ -46,20 +46,50 @@ import type { Continuation } from "./schemas/common.js";
 
 const contextKind = "import-inspect";
 
-function unsupported(invocation: OperationInvocation, message: string): ToolError {
-  return createToolError({
-    code: "unsupported_capability",
-    message: `${invocation.application}: ${message}`,
-    application: invocation.application,
-  });
-}
-
-function invalid(invocation: OperationInvocation, message: string): ToolError {
+function invalid(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "invalid_input",
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
+    remediation,
   });
+}
+
+type Mapping = NonNullable<InspectInput["mapping"]>;
+
+/**
+ * Refuses a correction naming fields the application does not take. Leaving
+ * them out is advised only where another correction remains.
+ */
+function checkCorrections(
+  invocation: OperationInvocation,
+  mapping: Mapping,
+  untaken: readonly (keyof Mapping)[],
+): ToolError | undefined {
+  const named = untaken.filter((field) => mapping[field] !== undefined);
+  if (named.length === 0) {
+    return undefined;
+  }
+  // An empty language list clears the languages; an empty episode list is not
+  // applied, so it corrects nothing.
+  const { episodes, ...applied } = mapping;
+  const others = Object.entries({ ...applied, ...(episodes?.length ? { episodes } : {}) }).some(
+    ([field, value]) => value !== undefined && !named.some((refused) => refused === field),
+  );
+  const message = `this application takes no correction of a file's ${named.join(" or ")}`;
+  const paths = named.map((field) => `mapping.${field}`).join(" and ");
+  return others
+    ? invalid(invocation, message, `Leave out ${paths}.`)
+    : createToolError({
+        code: "unsupported_capability",
+        message: `${invocation.application}: ${message}`,
+        application: invocation.application,
+        remediation: `This application does not take ${paths}.`,
+      });
 }
 
 type Resolved<TValue> =
@@ -459,18 +489,15 @@ async function reprocess(
   }
 
   const mapping = input.mapping ?? {};
-  if (
-    mapping.album !== undefined ||
-    mapping.releaseOf !== undefined ||
-    mapping.tracks !== undefined
-  ) {
-    return {
-      status: "error",
-      error: unsupported(
-        invocation,
-        "this application maps a file to no album, release, or tracks",
-      ),
-    };
+  const takesEpisodes = episodesOf(mediaApplicationProfiles[application]) !== undefined;
+  const refused = checkCorrections(invocation, mapping, [
+    "album",
+    "releaseOf",
+    "tracks",
+    ...(takesEpisodes || !mapping.episodes?.length ? [] : (["episodes"] as const)),
+  ]);
+  if (refused !== undefined) {
+    return { status: "error", error: refused };
   }
   const mediaId = mapping.media === undefined ? undefined : mediaIdOf(invocation, mapping.media);
   if (mediaId !== undefined && !mediaId.ok) {
@@ -560,29 +587,23 @@ async function reprocessAlbum(
   retained: CandidateReferenceContext,
 ): Promise<Awaited<ReturnType<OperationHandler>>> {
   const mapping = input.mapping ?? {};
-  if (mapping.tracks !== undefined) {
-    return {
-      status: "error",
-      error: unsupported(
-        invocation,
-        "this application discards a track mapping a reprocess is sent and maps the tracks itself; correct the album or the release instead",
-      ),
-    };
-  }
-  if (mapping.episodes !== undefined || mapping.languages !== undefined) {
-    return {
-      status: "error",
-      error: unsupported(invocation, "this application maps a file to no episodes or languages"),
-    };
-  }
+  // Checked first: no correction of the mapping gets past it.
   if (retained.groupMembers === undefined) {
     return {
       status: "error",
-      error: invalid(
-        invocation,
-        "that candidate's album group could not be read whole — it is too large, or its scan was cut short — so it cannot be reprocessed as one",
-      ),
+      error: {
+        ...invalid(
+          invocation,
+          "that candidate's album group could not be read whole — it is too large, or its scan was cut short — so it cannot be reprocessed as one",
+          "This server cannot reprocess that candidate, whatever mapping names.",
+        ),
+        recoverable: false,
+      },
     };
+  }
+  const refused = checkCorrections(invocation, mapping, ["tracks", "episodes", "languages"]);
+  if (refused !== undefined) {
+    return { status: "error", error: refused };
   }
 
   const record = mediaApplicationProfiles[application].record.kind;

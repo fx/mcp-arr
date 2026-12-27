@@ -350,6 +350,36 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
   });
 });
 
+describe("a correction naming episodes for a movie", () => {
+  it("is refused, and goes ahead with what else it corrects", async () => {
+    const { reference } = await inspected("radarr");
+    const movie = await referenceOf("radarr", libraryTool, { view: "movies" }, 9);
+    const sent: Row[] = [];
+    answered = (row) => {
+      sent.push(row);
+      return row;
+    };
+    const correct = (mapping: Row) =>
+      run("radarr", inspectTool, { source: "candidate_reprocess", candidate: reference, mapping });
+
+    expect((await correct({ episodes: [movie] })).error).toMatchObject({
+      code: "unsupported_capability",
+      recoverable: false,
+      remediation: "This application does not take mapping.episodes.",
+    });
+    const releaseGroup = "OtherGroup";
+    expect((await correct({ episodes: [movie], releaseGroup })).error).toMatchObject({
+      code: "invalid_input",
+      recoverable: true,
+      remediation: "Leave out mapping.episodes.",
+    });
+    expect(sent).toEqual([]);
+
+    expect((await correct({ releaseGroup })).error).toBeUndefined();
+    expect(sent.map((row) => row.releaseGroup)).toEqual([releaseGroup]);
+  });
+});
+
 describe("an episode a row names without identifying it", () => {
   const unidentified = [
     ["missing", {}],

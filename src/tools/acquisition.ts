@@ -850,7 +850,13 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     };
   });
 
-  const effects = sendable.map((release) => grabEffect(application, release));
+  // A release held back, or whose grab was refused, was not grabbed.
+  const effects = releases
+    .filter((release) => {
+      const outcome = byReference.get(release.reference);
+      return outcome?.state === "accepted" || isLost(outcome?.error);
+    })
+    .map((release) => grabEffect(application, release));
   // Settled as unknown even where nothing was accepted, so that the receipt
   // keeps the items and a repeated call reports them. The published data can
   // only call a release accepted or failed, and nothing established either for a
@@ -1088,9 +1094,10 @@ function readSearchStart(invocation: OperationInvocation): Resolved<SearchStartI
     return {
       ok: false,
       error: createToolError({
-        code: "unsupported_capability",
-        message: `${invocation.application}: the ${input.target} search covers monitored media only on this application; ask for monitoredOnly: true`,
+        code: "invalid_input",
+        message: `${invocation.application}: the ${input.target} search covers monitored media only on this application`,
         application: invocation.application,
+        remediation: "Set monitoredOnly to true; the search then covers monitored media only.",
       }),
     };
   }
