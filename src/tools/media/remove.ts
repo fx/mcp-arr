@@ -403,9 +403,13 @@ function removalFailure(kind: TitleKind, error: unknown, deleteFiles: boolean): 
   return deleteFiles ? { ...conflict, remediation: retryDeletion } : conflict;
 }
 
+/** Whether a retry right now would be stopped by the same failure again. */
+function stopsRetry(error: MediaError): boolean {
+  return !error.recoverable || error.remediation === waitForChange || error.code === "rate_limit";
+}
+
 /** What stopped the removal decides the next step, unless a retry can get past it now. */
 function partial(named: Named, deleted: boolean, cause?: MediaError): RemoveResult {
-  const blocked = cause && (!cause.recoverable || cause.remediation === waitForChange);
   const message = deleted
     ? "The files were deleted, but removal from the library could not be confirmed."
     : "Some or all requested files are gone. This call did not stop monitoring.";
@@ -418,9 +422,10 @@ function partial(named: Named, deleted: boolean, cause?: MediaError): RemoveResu
         ...mediaError(named.kind, "partial_failure"),
         message,
         recoverable: cause?.recoverable ?? true,
-        remediation: blocked
-          ? `${cause.remediation} Some or all files are already deleted, so remove the title again afterwards to finish.`
-          : retryDeletion,
+        remediation:
+          cause && stopsRetry(cause)
+            ? `${cause.remediation} Some or all files are already deleted, so remove the title again afterwards to finish.`
+            : retryDeletion,
       },
       ...(cause ? [cause] : []),
     ],
@@ -497,17 +502,24 @@ async function unmonitor(
         }
         // A synchronous failure can follow earlier deletions. Compare ids,
         // since new files could hide a partial failure from a count.
-        let result = failed(removalFailure(kind, error, true), named);
+        const stopped = removalFailure(kind, error, true);
+        let result = failed(stopped, named);
         try {
           const left = new Set((await list()).map((file) => file.id));
           if (files.some((file) => !left.has(file.id))) {
-            result = uncertain ? partial(named, false, failure) : partial(named, false);
+            result = partial(named, false, uncertain || stopsRetry(stopped) ? stopped : undefined);
           } else if (!uncertain) write.cancelDeletion(deletion);
-        } catch {
+        } catch (unlisted) {
+          // The retry repeats both requests, so either failure can stop it.
+          const cause = stopsRetry(stopped) ? stopped : mediaErrorFor(kind, unlisted);
+          const remediation = stopsRetry(cause)
+            ? `${cause.remediation} Then remove the title again to delete any remaining files and stop monitoring.`
+            : retryDeletion;
           result = {
-            ...result,
+            ...named,
+            errors: [{ ...stopped, recoverable: cause.recoverable, remediation }],
             warnings: [
-              `Some files may already have been deleted. This call did not stop monitoring. ${retryDeletion}`,
+              `Some files may already have been deleted. This call did not stop monitoring. ${remediation}`,
             ],
           };
         }

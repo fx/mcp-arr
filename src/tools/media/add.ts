@@ -49,6 +49,7 @@ import {
   mediaError,
   mediaErrorFor,
   stillRunningError,
+  unconfirmedSearch,
 } from "./errors.js";
 import { type KindProfile, profileForKind, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
@@ -87,13 +88,16 @@ const searchNotStartedWarning = "it is now monitored, but the search for it coul
 const unconfirmedSearchWarning =
   "it is now monitored, but the search for it could not be confirmed";
 
-/** A repeated add starts no search once the album is monitored. */
+/**
+ * A repeated add starts no search once the album is monitored. media_status
+ * counts an album as missing exactly where media_search_again searches for it.
+ */
 const albumSearchRecovery =
-  "Use media_search_again only if the album is released, track files are confirmed missing, and both the album and its artist are monitored. Otherwise, start an album search directly in the application.";
+  "If media_status counts the album as missing, use media_search_again. Otherwise, ask this server's operator to start an album search in the application.";
 
 /** No media tool monitors an artist, and nothing searches for its albums until something does. */
 const unmonitoredArtistRecovery =
-  "Its artist is not monitored, so media_search_again finds nothing to search for. Ask this server's operator to start an album search in the application";
+  "Its artist is not monitored, so media_search_again finds nothing to search for. Ask this server's operator to start an album search in the application.";
 
 /** Where the album may be monitored by now, or not, and no search was started. */
 const recheckAlbum = `Check the album with media_status. If it is not in the library, add it again. If it is, adding it again starts no search. ${albumSearchRecovery}`;
@@ -1128,8 +1132,8 @@ async function settleChild(
 /**
  * Monitors a record the application holds unmonitored and searches for it,
  * changing nothing else. Once it is monitored it is in the library, so a
- * search that could not be started fails the call partly, and the warning
- * says how to start it.
+ * search that could not be started fails the call partly. What refused that
+ * search would refuse the next one too, so its remedy comes first.
  */
 async function monitorChild(
   context: MediaContext,
@@ -1216,24 +1220,22 @@ async function monitorChild(
   try {
     await startSearchCommand(adapter.client, route.application, search, name);
   } catch (error) {
-    const refused = toolErrorProvesNoEffect(mediaErrorFor(kind, error).code);
-    const unmonitoredArtist = title.resource.monitored === false;
+    const refusal = mediaErrorFor(kind, error);
+    const refused = toolErrorProvesNoEffect(refusal.code);
+    const advice = !refused
+      ? unconfirmedSearch
+      : title.resource.monitored === false
+        ? { recoverable: false, remediation: unmonitoredArtistRecovery }
+        : {
+            recoverable: refusal.recoverable,
+            remediation: `${refusal.remediation} ${albumSearchRecovery}`,
+          };
     return {
       ...succeeded(request, candidate, "added", undefined, [
         ...warnings,
         refused ? searchNotStartedWarning : unconfirmedSearchWarning,
       ]),
-      errors: [
-        {
-          ...mediaError(kind, "partial_failure"),
-          recoverable: !unmonitoredArtist,
-          remediation: unmonitoredArtist
-            ? `${unmonitoredArtistRecovery}${refused ? "" : ", unless the one this call asked for did start"}.`
-            : refused
-              ? albumSearchRecovery
-              : `Check whether the search started before trying again. ${albumSearchRecovery}`,
-        },
-      ],
+      errors: [{ ...mediaError(kind, "partial_failure"), ...advice }],
     };
   }
   return succeeded(request, candidate, "added", undefined, warnings);

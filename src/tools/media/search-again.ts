@@ -1,7 +1,13 @@
 import { searchCommandName, startSearchCommand } from "../../adapters/acquisition/commands.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
-import { type MediaError, mediaError, mediaErrorFor, notInLibraryError } from "./errors.js";
+import {
+  type MediaError,
+  mediaError,
+  mediaErrorFor,
+  notInLibraryError,
+  unconfirmedSearch,
+} from "./errors.js";
 import { kindProfiles, type TitleKind } from "./kinds.js";
 import type { SearchAgainInput, SearchAgainResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
@@ -12,24 +18,13 @@ export type SearchAgainRequest = SearchAgainInput;
 const nothingInScopeWarning =
   "this series has no such season or episode, so nothing was searched for";
 
-/**
- * Only a failure that proves the search did not start keeps its code's own
- * hint. After any other, only the operator can settle what became of it:
- * media_status shows the title's downloads, not which search they came from or
- * whether one is running.
- */
+/** Only a failure that proves the search did not start keeps its code's own hint. */
 function searchFailure(kind: TitleKind, error: unknown): MediaError {
   const failure = mediaErrorFor(kind, error);
   if (toolErrorProvesNoEffect(failure.code)) {
     return failure;
   }
-  return {
-    ...failure,
-    recoverable: false,
-    remediation:
-      "The search may have started. Check media_status to see what the title is downloading, " +
-      "and ask this server's operator to check what became of the search before searching again.",
-  };
+  return { ...failure, ...unconfirmedSearch };
 }
 
 /**

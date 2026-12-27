@@ -117,6 +117,9 @@ function heldBy(musicBrainzId: string): Row {
   return artist;
 }
 
+const searchHelp =
+  "If media_status counts the album as missing, use media_search_again. Otherwise, ask this server's operator to start an album search in the application.";
+
 /** An album's status over an empty queue, which the double has no answer for by itself. */
 function statusOf(id: string) {
   lidarr.answerRead("queue/details", () => []);
@@ -443,51 +446,110 @@ describe("adding an album", () => {
     ["unknown release", undefined, { trackCount: 1, trackFileCount: 0 }],
     ["unknown files", "2020-01-01T00:00:00Z", undefined],
   ] as const)(
-    "offers a direct album search when search again skips the album (%s)",
+    "sends the album to the operator when search again skips it (%s)",
     async (_, releaseDate, statistics) => {
       lidarr.patchAlbum(heldAlbumId, { monitored: false, releaseDate, statistics });
       lidarr.fail({ method: "POST", route: "command", status: 400, body: {}, times: 1 });
       const result = await add("album", heldAlbum);
       expect(result.outcome).toBe("added");
-      expect(codes(result)).toEqual(["partial_failure"]);
+      expect(result.errors).toMatchObject([
+        {
+          code: "partial_failure",
+          recoverable: false,
+          remediation: expect.stringContaining(searchHelp),
+        },
+      ]);
+      expect(await statusOf(heldAlbum)).toMatchObject({ in_library: true, missing: 0 });
       const before = lidarr.requests.length;
       expect(await searchAgain(context, { kind: "album", id: heldAlbum })).toMatchObject({
         searched: 0,
         errors: [],
       });
       expect(writesSince(before)).toEqual([]);
-      expect(result.errors[0]?.remediation).toContain("album search directly in the application");
+    },
+  );
+
+  /** An unmonitored album that was released and has no files, whose artist may be unmonitored. */
+  function missingAlbum(artistMonitored: boolean) {
+    lidarr.patchAlbum(heldAlbumId, {
+      monitored: false,
+      releaseDate: "2020-01-01T00:00:00Z",
+      statistics: { trackCount: 1, trackFileCount: 0 },
+    });
+    const artist = lidarr.artists().find((record) => record.id === heldArtistId);
+    if (artist === undefined) throw new Error("Expected the recorded artist");
+    artist.monitored = artistMonitored;
+  }
+
+  it("sends the refused search of an unmonitored artist's album to the operator", async () => {
+    missingAlbum(false);
+    lidarr.fail({ method: "POST", route: "command", status: 400, body: {}, times: 1 });
+
+    const result = await add("album", heldAlbum);
+
+    expect(result.outcome).toBe("added");
+    expect(result.errors).toMatchObject([
+      {
+        code: "partial_failure",
+        recoverable: false,
+        remediation:
+          "Its artist is not monitored, so media_search_again finds nothing to search for. Ask this server's operator to start an album search in the application.",
+      },
+    ]);
+    expect((await searchAgain(context, { kind: "album", id: heldAlbum })).searched).toBe(0);
+  });
+
+  it.each([true, false])(
+    "does not advise another search after one that may have started (artist monitored: %s)",
+    async (artistMonitored) => {
+      missingAlbum(artistMonitored);
+      lidarr.fail({ method: "POST", route: "command", status: 500, body: {}, times: 1 });
+
+      const result = await add("album", heldAlbum);
+
+      expect(result.outcome).toBe("added");
+      expect(result.warnings).toContain(
+        "it is now monitored, but the search for it could not be confirmed",
+      );
+      expect(result.errors).toMatchObject([
+        {
+          code: "partial_failure",
+          recoverable: false,
+          remediation:
+            "The search may have started. Check media_status to see what the title is downloading, " +
+            "and ask this server's operator to check what became of the search before searching again.",
+        },
+      ]);
     },
   );
 
   it.each([
-    [400, ""],
-    [500, ", unless the one this call asked for did start"],
+    [401, false, "Ask this server's operator to correct the credentials for the source of albums."],
+    [
+      400,
+      false,
+      "Sending the same request again will not help. Ask this server's operator to check why the source of albums refused it.",
+    ],
+    [429, true, "Wait before retrying."],
   ])(
-    "sends the search of an unmonitored artist's album to the operator after HTTP %i",
-    async (status, unless) => {
-      const released = { trackCount: 1, trackFileCount: 0 };
-      lidarr.patchAlbum(heldAlbumId, {
-        monitored: false,
-        releaseDate: "2020-01-01T00:00:00Z",
-        statistics: released,
-      });
-      const artist = lidarr.artists().find((record) => record.id === heldArtistId);
-      if (artist === undefined) throw new Error("Expected the recorded artist");
-      artist.monitored = false;
+    "advises a search again only once HTTP %i no longer refuses it",
+    async (status, recoverable, first) => {
+      missingAlbum(true);
       lidarr.fail({ method: "POST", route: "command", status, body: {}, times: 1 });
 
       const result = await add("album", heldAlbum);
 
       expect(result.outcome).toBe("added");
       expect(result.errors).toMatchObject([
-        {
-          code: "partial_failure",
-          recoverable: false,
-          remediation: `Its artist is not monitored, so media_search_again finds nothing to search for. Ask this server's operator to start an album search in the application${unless}.`,
-        },
+        { code: "partial_failure", recoverable, remediation: `${first} ${searchHelp}` },
       ]);
-      expect((await searchAgain(context, { kind: "album", id: heldAlbum })).searched).toBe(0);
+      // The refusal is over, and the album still has no files.
+      expect(await statusOf(heldAlbum)).toMatchObject({ in_library: true, missing: 1 });
+      expect(await searchAgain(context, { kind: "album", id: heldAlbum })).toMatchObject({
+        searched: 1,
+        errors: [],
+      });
+      expect(sent("POST", "command")).toHaveLength(2);
     },
   );
 
@@ -500,9 +562,6 @@ describe("adding an album", () => {
 
     expect(result.outcome).toBe("added");
     expect(codes(result)).toEqual(["partial_failure"]);
-    expect(result.errors[0]?.remediation).toMatch(
-      /media_search_again only if.*released.*confirmed missing.*artist.*monitored.*album search directly in the application/u,
-    );
     expect(result.warnings).toContain(
       "it is now monitored, but the search for it could not be started",
     );
@@ -921,8 +980,9 @@ describe("what a music find and add rest on", () => {
       const advice = result.errors[0]?.remediation;
       expect(advice).toContain(remediation);
       expect(advice).toMatch(
-        /Check the album with media_status.*If it is, adding it again starts no search.*media_search_again.*album search directly/u,
+        /Check the album with media_status.*If it is, adding it again starts no search/u,
       );
+      expect(advice).toContain(searchHelp);
       expect(advice).not.toMatch(/Retry|retry/u);
       expect(result.warnings).toEqual([expect.stringMatching(/no search was started/u)]);
       expect(JSON.stringify(result)).not.toContain("private response");
@@ -954,9 +1014,7 @@ describe("what a music find and add rest on", () => {
         {
           code: "unexpected_response",
           recoverable: true,
-          remediation: expect.stringMatching(
-            /^Check the album with media_status\. If it is not in the library, add it again\. If it is, adding it again starts no search\. Use media_search_again only if/u,
-          ),
+          remediation: `Check the album with media_status. If it is not in the library, add it again. If it is, adding it again starts no search. ${searchHelp}`,
         },
       ]);
       lidarr.monitorOnly(undefined);
@@ -1030,9 +1088,12 @@ describe("what a music find and add rest on", () => {
           : [expect.stringMatching(/it is now monitored.*search.*could not be confirmed/u)],
       );
       if (!search)
-        expect(result.errors[0]?.remediation).toMatch(
-          /check.*search.*start.*media_search_again only if.*released.*confirmed missing.*artist.*monitored.*album search directly in the application/iu,
-        );
+        expect(result.errors).toMatchObject([
+          {
+            recoverable: false,
+            remediation: expect.stringMatching(/^The search may have started\. .*operator/u),
+          },
+        ]);
       expect(sent("PUT", "album/monitor")).toHaveLength(1);
       expect(sent("POST", "command")).toHaveLength(1);
 

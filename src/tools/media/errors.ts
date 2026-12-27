@@ -187,6 +187,18 @@ export function searchError(kind: TitleKind, code: ToolErrorCode, byId: boolean)
     : error;
 }
 
+/**
+ * What to do about a search whose failure does not prove that it did not
+ * start. Only the operator can settle what became of it: media_status shows the
+ * title's downloads, not which search they came from or whether one is running.
+ */
+export const unconfirmedSearch = {
+  recoverable: false,
+  remediation:
+    "The search may have started. Check media_status to see what the title is downloading, " +
+    "and ask this server's operator to check what became of the search before searching again.",
+} as const;
+
 /** What to do about a hold that ends by itself, which finding the title again does not show. */
 export const waitForChange =
   "An earlier change is still running. Wait for it to finish, then retry.";

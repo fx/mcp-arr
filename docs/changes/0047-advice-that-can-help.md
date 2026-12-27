@@ -11,7 +11,8 @@ Several `media` errors and reasons named a step that could not change the state 
 ## Motivation
 
 - A retry was advised where it meets the same refusal or the same hold, or starts nothing: after a refused request, during a change still running, after a lost answer to a fix, after an album was monitored but not searched for, and after a removal the source stopped halfway.
-- A search again was advised for an album whose artist is not monitored, and a search by id where that very lookup had failed.
+- A search again was advised for an album whose artist is not monitored, after a search that may still be running, and after a refusal that would refuse the next search too; and a search by id where that very lookup had failed.
+- An album search was to be started in the application, which the caller cannot reach.
 - An artist merged into another was reported as missing, with the advice to add it.
 - A missing default quality profile was sent to the operator alone, although the same add works with, or without, a resolution.
 - A full set of fixes said to try again later although only a restart frees it, and ambiguous file paths were explained with steps no `media` tool offers.
@@ -67,7 +68,7 @@ A hint shared by an error code changes only where it is wrong in every state tha
   - [x] Refused requests, running changes, and a failing metadata service
   - [x] Adds with a missing profile, and albums monitored but not searched for
   - [x] Fixes with a lost answer, no free slot, ambiguous paths, or a merged artist
-  - [x] Removals of a merged artist, and removals stopped halfway
+  - [x] Removals of a merged artist, and removals stopped halfway, also where the remaining files cannot be listed
 - [x] Test each in the state it reports
 - [x] Add the requirements and a changelog row to [Media Toolset](../specs/media-toolset/) and [Tool Contracts](../specs/tool-contracts/), and this change to `docs/index.yml` and `docs/index.md`
 
