@@ -114,6 +114,9 @@ function parseInput(invocation: OperationInvocation): DirectInput | undefined {
   return parsed.data as DirectInput;
 }
 
+const mapRemediation =
+  "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.";
+
 /** Advises importing the files apart only where one of them fits by itself. */
 function noRoom(invocation: OperationInvocation, room: FreeSpaceCheck, message: string): ToolError {
   return room.oneFits
@@ -347,7 +350,7 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
           invocation,
           "conflict",
           "that candidate is mapped to no title, so there is no destination to check",
-          "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.",
+          mapRemediation,
         ),
       );
     }
@@ -387,7 +390,13 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
       ],
     });
     if (validated.status !== "ok") {
-      return blocked(refusalError(invocation, validated.refusal));
+      const error = refusalError(invocation, validated.refusal);
+      // A scan of one title's folder can return a file mapped to none.
+      return blocked(
+        retained.mediaId === undefined && validated.refusal.kind === "rejected"
+          ? { ...error, remediation: mapRemediation }
+          : error,
+      );
     }
 
     files.push({

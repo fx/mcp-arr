@@ -703,6 +703,29 @@ describe.each(applications)("a %s file mapped to no title", (application) => {
   });
 });
 
+describe.each(applications)("a %s file its title's own scan maps to no title", (application) => {
+  it("is sent back to its mapping when the application rejects it", async () => {
+    const rejections = [{ reason: "Example rejection", type: "permanent" }];
+    scanned = (row) => ({ ...row, movie: null, series: null, episodes: null, rejections });
+    answered = (row) => ({ ...row, rejections });
+    const [view, id] = application === "sonarr" ? ["series", 12] : ["movies", 9];
+    const media = await referenceOf(application, libraryTool, { view }, Number(id));
+    const { data } = await run(application, inspectTool, { source: "library_context", media });
+    const [candidate] = data?.candidates ?? [];
+
+    const { error, sent } = await traced(application, candidate?.reference ?? "");
+    expect(sent.at(-1)).toBe("POST manualimport");
+    expect(error?.message).toContain("Example rejection");
+    expect(error).toMatchObject({
+      code: "upstream_rejection",
+      recoverable: true,
+      remediation:
+        "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.",
+    });
+    expect(imported()).toEqual([]);
+  });
+});
+
 describe("an episode a row names without identifying it", () => {
   const unidentified = [
     ["missing", {}],
