@@ -24,7 +24,6 @@ import { findToolDefinition, type ToolDefinition } from "../src/tools/definition
 import type { ToolContext } from "../src/tools/dispatch.js";
 import { toolErrorPolicy } from "../src/tools/errors.js";
 import {
-  albumRestartRemediation,
   type Download,
   downloadConflict,
   downloadReasons,
@@ -1217,21 +1216,44 @@ describe("Lidarr album reprocessing", () => {
     expect(sentSince(target, before).every((request) => request.startsWith("GET"))).toBe(true);
   });
 
-  it("refuses a correction naming tracks as unsupported, before any request", async () => {
+  it("refuses a correction naming what an album takes none of, before any request", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1)] }));
     const [candidate] = (await inspectDownload(target, 501)).candidates;
     const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const releaseGroup = "EXAMPLEGRP1";
     const before = target.requests.length;
+    const correct = async (mapping: Record<string, unknown>) =>
+      onlyOutcome(
+        await call(inspect, target.context, {
+          source: "candidate_reprocess",
+          candidate: candidate?.reference,
+          mapping,
+        }),
+      );
 
-    const outcome = onlyOutcome(
-      await call(inspect, target.context, {
-        source: "candidate_reprocess",
-        candidate: candidate?.reference,
-        mapping: { tracks: [artist] },
-      }),
-    );
-    expect(outcome.error?.code).toBe("unsupported_capability");
+    for (const [field, value] of [
+      ["tracks", [artist]],
+      ["episodes", [artist]],
+      ["languages", ["English"]],
+    ] as const) {
+      // Alone, leaving it out would leave no correction.
+      expect((await correct({ [field]: value })).error, field).toMatchObject({
+        code: "unsupported_capability",
+        recoverable: false,
+        remediation: `This application does not take mapping.${field}.`,
+      });
+      expect((await correct({ [field]: value, releaseGroup })).error, field).toMatchObject({
+        code: "invalid_input",
+        recoverable: true,
+        remediation: `Leave out mapping.${field}.`,
+      });
+    }
     expect(sentSince(target, before)).toEqual([]);
+
+    expect((await correct({ releaseGroup })).status).toBe("ok");
+    expect(target.reprocessed.map((rows) => rows.map((sent) => sent.releaseGroup))).toEqual([
+      [releaseGroup],
+    ]);
   });
 
   it("refuses a release named by a candidate of another album, before any request", async () => {
@@ -1328,20 +1350,27 @@ describe("Lidarr album reprocessing", () => {
     }
   });
 
-  it("refuses, sending nothing, an album group too large to reprocess as one", async () => {
+  it("refuses, sending nothing, an album group too large to reprocess as one, whatever it is corrected to", async () => {
     const files = Array.from({ length: maxAlbumGroupMembers + 1 }, (_, index) => row(index + 1));
     const target = stub(byDownload({ "example-download-1": files }));
     const [candidate] = (await inspectDownload(target, 501)).candidates;
     const before = target.requests.length;
 
-    const outcome = onlyOutcome(
-      await call(inspect, target.context, {
-        source: "candidate_reprocess",
-        candidate: candidate?.reference,
-        mapping: { releaseGroup: "EXAMPLEGRP1" },
-      }),
-    );
-    expect(outcome.error?.code).toBe("invalid_input");
+    // A field the application does not take is not named: leaving it out would not help.
+    for (const extra of [{}, { languages: ["English"] }]) {
+      const outcome = onlyOutcome(
+        await call(inspect, target.context, {
+          source: "candidate_reprocess",
+          candidate: candidate?.reference,
+          mapping: { releaseGroup: "EXAMPLEGRP1", ...extra },
+        }),
+      );
+      expect(outcome.error).toMatchObject({
+        code: "invalid_input",
+        recoverable: false,
+        remediation: "This server cannot reprocess that candidate, whatever mapping names.",
+      });
+    }
     expect(sentSince(target, before)).toEqual([]);
   });
 
@@ -1514,6 +1543,15 @@ function mediaContext(target: Stub) {
   };
 }
 
+const unansweredImportAdvice =
+  "An unanswered album import holds its album and files and blocks replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.";
+const unansweredReplacementAdvice =
+  "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.";
+
+/** Waiting comes first; the operator verifies everything a restart would forget. */
+const missingCommandAdvice =
+  /Retry in a minute\. If the import command record stays missing, ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server\./;
+
 describe("Lidarr album import", () => {
   const album = { kind: "album", id: "00000000-0000-4000-8000-000000000005" } as const;
 
@@ -1550,6 +1588,40 @@ describe("Lidarr album import", () => {
     expect((await readStatus(media, album)).warnings.join(" ")).toMatch(advice);
     expect(target.commands).toEqual([]);
   });
+  it("names every write a restart would forget, not only the import that blocks", async () => {
+    // An unanswered removal of another album is held beside the import before it answers.
+    const target: Stub = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      command: "lost",
+      onCommand: async () => {
+        const media = mediaContext(target);
+        const adapter = media.registry.adapter("lidarr");
+        if (!adapter) throw new Error("Expected adapter");
+        const other = await reserveAlbumRemoval(
+          media,
+          adapter,
+          "00000000-0000-4000-8000-000000000099",
+          { id: albumId + 1000, parent: { id: artistId, externalId: "example-artist" } },
+          false,
+        );
+        if (!other.ok) throw new Error("Expected album reservation");
+        other.retain();
+        expect(media.claims.pending()).toHaveLength(1);
+      },
+    });
+    const tokens = references(await inspectDownload(target, 501));
+
+    const result = await importAll(target, tokens);
+
+    expect(target.commands).toHaveLength(1);
+    expect(target.context.state.downloadClaims.pending()).toHaveLength(2);
+    expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(onlyOutcome(result).error).toMatchObject({
+      code: "unavailable_application",
+      recoverable: false,
+      remediation: unansweredImportAdvice,
+    });
+  });
+
   async function recordDeletion(
     target: Stub,
     kind: string,
@@ -1988,15 +2060,11 @@ describe("Lidarr album import", () => {
         expect(target.commands).toHaveLength(0);
         if (deleteStatus === 500) {
           // Reconciliation confirms the queue effect but cannot rule out a late client delete.
-          expect(onlyOutcome(deleted).items?.[0]?.warnings.join(" ")).toMatch(
-            /outstanding replacement or queue deletion.*before restarting/i,
-          );
+          expect(onlyOutcome(deleted).items?.[0]?.warnings).toContain(unansweredReplacementAdvice);
           expect(onlyOutcome(await importAll(target, files)).error).toMatchObject({
             code: "conflict",
             recoverable: false,
-            remediation: expect.stringMatching(
-              /outstanding replacement or queue deletion.*before restarting/i,
-            ),
+            remediation: unansweredReplacementAdvice,
           });
           return;
         }
@@ -2536,13 +2604,16 @@ describe("Lidarr album import", () => {
       const retry = await importAll(target, next);
       const fixed = await fixTitle(mediaContext(target), album);
       expect(onlyOutcome(retry).error?.code).toBe("conflict");
+      expect(fixed.errors.map(({ code }) => code)).toEqual(
+        condition === "mixed" ? [] : ["conflict"],
+      );
       for (const text of [
         status.warnings.join(" "),
         onlyOutcome(retry).error?.remediation ?? "",
         fixed.errors[0]?.remediation ?? "",
       ]) {
         if (condition === "mixed") expect(text).not.toContain("restart");
-        else expect(text).toMatch(condition === "missing" ? /missing.*restart/i : /restart/i);
+        else expect(text).toMatch(condition === "missing" ? missingCommandAdvice : /restart/i);
       }
       expect(target.commands).toHaveLength(1);
     },
@@ -2591,7 +2662,7 @@ describe("Lidarr album import", () => {
       const context = mediaContext(target);
       const status = () => readStatus(context, album);
       const fix = () => fixTitle(context, album);
-      expect((await status()).warnings.join(" ")).toMatch(/missing.*restart/i);
+      expect((await status()).warnings.join(" ")).toMatch(missingCommandAdvice);
       for (const error of [
         onlyOutcome(await importAll(target, next)).error,
         (await fix()).errors[0],
@@ -2599,13 +2670,14 @@ describe("Lidarr album import", () => {
         expect(error).toMatchObject({
           code: "conflict",
           recoverable: true,
-          remediation: expect.stringMatching(/missing.*restart/i),
+          remediation: expect.stringMatching(missingCommandAdvice),
         });
       }
       // A replacement, unlike another import, needs both holders to settle.
       queue[0] = failedDownload();
       expect((await status()).warnings.join(" ")).toMatch(/unanswered.*restart/i);
       expect((await fix()).errors[0]).toMatchObject({
+        code: "conflict",
         recoverable: false,
         remediation: expect.stringMatching(/unanswered.*restart/i),
       });
@@ -2615,7 +2687,8 @@ describe("Lidarr album import", () => {
       queue[0] = { ...queueRows[0] };
       commands.push({ id: 77, name: "ManualImport", status: "completed" });
       clock.advance(60_000);
-      if (caller === "explicit") expect((await importAll(target, next)).status).toBe("ok");
+      if (caller === "explicit")
+        expect((await importAll(target, next)).mutation?.receipt?.state).toBe("succeeded");
       else expect((await fix()).downloads).toMatchObject([{ action: "import_started" }]);
       expect(target.commands).toHaveLength(2);
       expect(claims.size).toBe(2);
@@ -2624,6 +2697,7 @@ describe("Lidarr album import", () => {
       queue[0] = failedDownload();
       expect((await status()).warnings.join(" ")).toMatch(/unanswered.*restart/i);
       expect((await fix()).errors[0]).toMatchObject({
+        code: "conflict",
         recoverable: false,
         remediation: expect.stringMatching(/unanswered.*restart/i),
       });
@@ -2744,7 +2818,7 @@ describe("Lidarr album import", () => {
       expect((await importAll(target, tokens)).status).toBe(reply === "lost" ? "error" : "ok");
       const status = await readStatus(mediaContext(target), album);
       const result = await fixTitle(mediaContext(target), album);
-      const advice = reply === "missing" ? /missing.*restart/i : /unanswered.*restart/i;
+      const advice = reply === "missing" ? missingCommandAdvice : /unanswered.*restart/i;
       expect(status.warnings.join(" ")).toMatch(advice);
       expect(result.errors).toMatchObject([
         {
@@ -2818,7 +2892,7 @@ describe("Lidarr album import", () => {
               code: "conflict",
               recoverable: reply === "missing",
               remediation: expect.stringMatching(
-                reply === "missing" ? /missing.*restart/i : /unanswered.*restart/i,
+                reply === "missing" ? missingCommandAdvice : /unanswered.*restart/i,
               ),
             },
           ]);
@@ -2939,9 +3013,12 @@ describe("Lidarr album import", () => {
         expect(result.downloads).toHaveLength(10);
         if (reply !== "missing" && reply !== "lost") expect(result.errors).toEqual([]);
         else
-          expect(result.errors[0]?.remediation).toMatch(
-            reply === "lost" ? /unanswered.*restart/i : /missing.*restart/i,
-          );
+          expect(result.errors[0]).toMatchObject({
+            code: "conflict",
+            remediation: expect.stringMatching(
+              reply === "lost" ? /unanswered.*restart/i : missingCommandAdvice,
+            ),
+          });
         return result;
       };
       await fix(23);
@@ -2984,7 +3061,7 @@ describe("Lidarr album import", () => {
       expect(target.reprocessed).toHaveLength(before);
       if (reply === "lost" || reply === "missing") {
         expect(status.warnings.join(" ")).toMatch(
-          reply === "lost" ? /unanswered.*restart/i : /missing.*restart/i,
+          reply === "lost" ? /unanswered.*restart/i : missingCommandAdvice,
         );
       }
       overlap = reply === "concurrent retry";
@@ -3065,9 +3142,12 @@ describe("Lidarr album import", () => {
       const fixed = await fixTitle(context, album);
       if (change === "second command missing" || change === "second request unanswered") {
         const advice =
-          change === "second command missing" ? /missing.*restart/i : /unanswered.*restart/i;
+          change === "second command missing" ? missingCommandAdvice : /unanswered.*restart/i;
         expect(status.warnings.join(" ")).toMatch(advice);
-        expect(fixed.errors[0]?.remediation).toMatch(advice);
+        expect(fixed.errors[0]).toMatchObject({
+          code: "conflict",
+          remediation: expect.stringMatching(advice),
+        });
       } else {
         const reason =
           change === "incomplete" ? downloadReasons.extentUnread : downloadReasons.severalEntries;
@@ -3298,14 +3378,15 @@ describe("Lidarr album import", () => {
       const context = mediaContext(target);
       const status = () => readStatus(context, album);
       const fix = () => fixTitle(context, album);
-      const advice = command === "accepted" ? /missing.*restart/i : /restart/i;
+      const advice = command === "accepted" ? missingCommandAdvice : /restart/i;
+      const refusal = { code: "conflict", remediation: expect.stringMatching(advice) };
       expect((await status()).warnings.join(" ")).toMatch(advice);
-      expect((await fix()).errors[0]?.remediation).toMatch(advice);
+      expect((await fix()).errors[0]).toMatchObject(refusal);
       const retry = await importAll(target, await tokens());
-      expect(onlyOutcome(retry).error?.remediation).toMatch(advice);
+      expect(onlyOutcome(retry).error).toMatchObject(refusal);
       queue[0] = failedDownload();
       expect((await status()).warnings.join(" ")).toMatch(advice);
-      expect((await fix()).errors[0]?.remediation).toMatch(advice);
+      expect((await fix()).errors[0]).toMatchObject(refusal);
       expect(target.requests.some((r) => r.startsWith("DELETE"))).toBe(false);
       expect(target.commands).toHaveLength(1);
       if (command === "accepted") {
@@ -3349,7 +3430,10 @@ describe("Lidarr album import", () => {
     const tokens = async () => references(await inspectDownload(target, 501));
     expect((await importAll(target, await tokens())).status).toBe("ok");
     const blocked = await importAll(target, await tokens());
-    expect(onlyOutcome(blocked).error?.remediation).toMatch(/missing.*restart/i);
+    expect(onlyOutcome(blocked).error).toMatchObject({
+      code: "conflict",
+      remediation: expect.stringMatching(missingCommandAdvice),
+    });
     expect(target.requests.filter((route) => route.startsWith("GET command/"))).toEqual([
       "GET command/77",
       "GET command/78",
@@ -4113,9 +4197,18 @@ describe("Lidarr album import", () => {
       failReprocess: 2,
     });
     const scanned = await inspectDownload(target, 501);
+    const [repeated] = references(scanned);
 
-    const failed = await importAll(target, references(scanned));
+    const failed = await importAll(target, [...references(scanned), repeated]);
+    expect(target.reprocessed).toHaveLength(2);
+    expect(target.requests.at(-1)).toBe("POST manualimport");
+    expect(onlyOutcome(failed).error?.code).toBe("unexpected_response");
     expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(failed.mutation?.requestedEffects).toEqual([]);
+    // It does not say that anything was imported.
+    expect(onlyOutcome(failed).warnings).toEqual([
+      "a candidate was named more than once and counts once",
+    ]);
     expect(target.context.state.downloadClaims.size).toBe(0);
     expect(target.commands).toEqual([]);
 
@@ -4170,12 +4263,12 @@ describe("Lidarr album import", () => {
             ? {
                 code: "metadata_unavailable",
                 recoverable: false,
-                remediation: `${metadataFailedRemediation} ${albumRestartRemediation}`,
+                remediation: `${metadataFailedRemediation} ${unansweredImportAdvice}`,
               }
             : {
                 code: answer === "lost" ? "unavailable_application" : "unexpected_response",
                 recoverable: false,
-                remediation: albumRestartRemediation,
+                remediation: unansweredImportAdvice,
               },
       );
       expect(target.commands).toHaveLength(1);
@@ -4196,7 +4289,7 @@ describe("Lidarr album import", () => {
 
     const first = await importAll(target, references(scanned));
     const repeated = await importAll(target, references(scanned));
-    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already applied");
+    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already settled as succeeded");
     expect(target.commands).toHaveLength(1);
     const job = first.mutation?.job;
     const read = await call(findToolDefinition("arr_job_get") as ToolDefinition, target.context, {

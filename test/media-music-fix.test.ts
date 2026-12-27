@@ -295,7 +295,7 @@ const unansweredChange =
   "An unanswered change blocks other changes until this server restarts. Ask this server's operator to verify that all imports have ended and that no outstanding request can still start an import, change records or delete files before restarting it.";
 /** What a status says of a replacement that got no answer. */
 const unansweredReplacement =
-  "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.";
+  "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.";
 
 describe("media_fix for an album", () => {
   it.each(["downloadFailed", "downloadFailedPending"])(

@@ -485,7 +485,9 @@ describe("arr_search_start apply mode", () => {
 
     expect(second.mutation?.receipt).toEqual(first.mutation?.receipt);
     expect(second.mutation?.job).toBe(first.mutation?.job);
-    expect(outcomeFor(second, "sonarr").warnings.join(" ")).toContain("already applied");
+    expect(outcomeFor(second, "sonarr").warnings.join(" ")).toContain(
+      "already settled as succeeded",
+    );
     expect(instance.requests.filter((request) => request.method === "POST")).toHaveLength(1);
   });
 });
