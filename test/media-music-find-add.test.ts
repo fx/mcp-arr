@@ -10,6 +10,7 @@ import type { MediaContext } from "../src/tools/media/context.js";
 import { findTitles } from "../src/tools/media/find.js";
 import type { AddResult } from "../src/tools/media/schemas.js";
 import { searchAgain } from "../src/tools/media/search-again.js";
+import { readStatus } from "../src/tools/media/status.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
   type LidarrInstance,
@@ -1467,6 +1468,82 @@ describe("a lost music create the library does not confirm", () => {
     expect(codes(result)).toEqual(["unavailable_application"]);
     expect(writesSince(0).map(({ route }) => route)).toEqual(["artist"]);
     expect(lidarr.requests.at(-1)?.route).toBe("artist/lookup");
+  });
+});
+
+describe("a failing metadata service", () => {
+  const later = {
+    code: "metadata_unavailable",
+    message: "the metadata source of albums is failing",
+    recoverable: true,
+    remediation:
+      "Retry later. media_status can still check a title by its id if it is already in the library.",
+  };
+  const outage = () =>
+    lidarr.fail({
+      method: "GET",
+      route: "album/lookup",
+      status: 503,
+      body: { message: "LidarrAPI down" },
+      times: 1,
+    });
+  const find = (text: string) => findTitles(context, { kind: "album", text });
+
+  it.each(["Example Album", `Example: ${heldAlbum}`])(
+    "offers the id after a search by name, which still finds a title the library holds (%s)",
+    async (name) => {
+      // The application answers an id it holds without its metadata service.
+      lidarr.onRequest(({ route, query }) => {
+        if (route === "album/lookup" && query.term !== `lidarr:${heldAlbum}`) outage();
+      });
+      expect((await find(name)).errors).toEqual([
+        {
+          ...later,
+          remediation:
+            "Retry later. If the title is already in the library, media_find with the MusicBrainz id as text can still find it.",
+        },
+      ]);
+      expect(await find(heldAlbum)).toMatchObject({
+        titles: [{ id: heldAlbum, in_library: true }],
+        errors: [],
+      });
+      lidarr.onRequest(undefined);
+      const found = await find(name);
+      expect(found.errors).toEqual([]);
+      expect(found.titles).not.toEqual([]);
+    },
+  );
+
+  it("offers a status by id while the lookup of an id fails", async () => {
+    lidarr.answerRead("queue/details", () => []);
+    lidarr.onRequest(({ route }) => {
+      if (route === "album/lookup") outage();
+    });
+    expect((await find(newAlbum)).errors).toEqual([later]);
+    const before = lidarr.requests.length;
+    expect(await readStatus(context, { kind: "album", id: heldAlbum })).toMatchObject({
+      id: heldAlbum,
+      title: expect.stringMatching(/./u),
+      in_library: true,
+      errors: [],
+    });
+    const reads = lidarr.requests.slice(before).map(({ route }) => route);
+    expect(reads).toContain("album");
+    expect(reads).not.toContain("album/lookup");
+  });
+
+  it("does not offer a search by id where the id was looked up", async () => {
+    for (const text of [newAlbum, `lidarr:${newAlbum}`, `LIDARR:${newAlbum}`]) {
+      outage();
+      expect((await find(text)).errors, text).toEqual([later]);
+      const found = await find(text);
+      expect(found.errors, text).toEqual([]);
+      // The double takes the upper-case prefix for a name, so it lists other albums too.
+      expect(found.titles, text).toContainEqual(expect.objectContaining({ id: newAlbum }));
+    }
+    outage();
+    expect((await add("album", newAlbum)).errors).toEqual([later]);
+    expect((await add("album", newAlbum)).outcome).toBe("added");
   });
 });
 

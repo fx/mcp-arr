@@ -94,7 +94,8 @@ const remediations: Readonly<Record<ToolErrorCode, (kind: TitleKind) => string>>
     `Retry later; if it persists, ask this server's operator to check the source of ${kindProfiles[kind].plural}.`,
   upstream_authentication: (kind) =>
     `Ask this server's operator to correct the credentials for the source of ${kindProfiles[kind].plural}.`,
-  upstream_rejection: () => "Find the title again and retry with the kind and id it returned.",
+  upstream_rejection: (kind) =>
+    `Sending the same request again will not help. Ask this server's operator to check why the source of ${kindProfiles[kind].plural} refused it.`,
   rate_limit: () => "Wait before retrying.",
   timeout: () => "Retry once; if it persists, wait before trying again.",
   stale_reference: (kind) =>
@@ -108,7 +109,9 @@ const remediations: Readonly<Record<ToolErrorCode, (kind: TitleKind) => string>>
   not_found: () => "Search for the title again and use an id the search returned.",
   deployment_configuration: () =>
     "Ask this server's operator to correct its configuration before retrying.",
-  metadata_unavailable: () => "Retry later, or use media_find with the MusicBrainz id as text.",
+  // A status finds the title in the application's own library, without its metadata service.
+  metadata_unavailable: () =>
+    "Retry later. media_status can still check a title by its id if it is already in the library.",
 };
 
 /**
@@ -128,12 +131,21 @@ export function unexpectedFailure(message: string, readOnly: boolean): MediaErro
   };
 }
 
+/**
+ * Whether the caller can change what each code reports. A refusal is one more
+ * thing only the operator can: this server composes every request from a title's
+ * id, so the same call is refused again.
+ */
+function isRecoverable(code: ToolErrorCode): boolean {
+  return code !== "upstream_rejection" && toolErrorPolicy(code).recoverable;
+}
+
 /** A failure of one code for one kind of title. */
 export function mediaError(kind: TitleKind, code: ToolErrorCode): MediaError {
   return {
     code,
     message: messages[code](kindProfiles[kind].plural),
-    recoverable: toolErrorPolicy(code).recoverable,
+    recoverable: isRecoverable(code),
     remediation: remediations[code](kind),
   };
 }
@@ -151,6 +163,29 @@ export function mediaErrorForCode(kind: TitleKind, code: ToolErrorCode): MediaEr
     kind,
     code === "stale_reference" || code === "stale_plan" ? "unexpected_response" : code,
   );
+}
+
+/**
+ * A lookup of the text a caller chose that failed. Other text can avoid a
+ * refusal. A search by id needs no metadata source for a title the library
+ * holds, so it is offered where the text looked up was not an id.
+ */
+export function searchError(kind: TitleKind, code: ToolErrorCode, byId: boolean): MediaError {
+  const error = mediaErrorForCode(kind, code);
+  if (code === "upstream_rejection") {
+    return {
+      ...error,
+      recoverable: true,
+      remediation: `Search with different text. If that is refused too, ask this server's operator to check the source of ${kindProfiles[kind].plural}.`,
+    };
+  }
+  return code === "metadata_unavailable" && !byId
+    ? {
+        ...error,
+        remediation:
+          "Retry later. If the title is already in the library, media_find with the MusicBrainz id as text can still find it.",
+      }
+    : error;
 }
 
 /**

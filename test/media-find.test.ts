@@ -222,6 +222,33 @@ describe("media_find", () => {
     expect(summary).toContain("unavailable_application (");
   });
 
+  it("advises other text where the source refuses the one searched for", async () => {
+    const refused: string[] = [];
+    const over: MediaInstances = {
+      ...instances,
+      fetch: async (input, init) => {
+        const url = new URL(input);
+        if (url.searchParams.get("term") !== "Example (") return instances.fetch(input, init);
+        refused.push(`${init.method ?? "GET"} ${url.pathname}`);
+        return new Response("{}", { status: 400 });
+      },
+    };
+    const search = (text: string) =>
+      callMediaTool<FindResult>("media_find", createMediaContext(over), { text, kind: "movie" });
+
+    expect((await search("Example (")).content.errors).toEqual([
+      {
+        code: "upstream_rejection",
+        message: "the source of movies refused the request",
+        recoverable: true,
+        remediation:
+          "Search with different text. If that is refused too, ask this server's operator to check the source of movies.",
+      },
+    ]);
+    expect(refused).toEqual(["GET /api/v3/movie/lookup"]);
+    expect((await search("Example")).content.titles).not.toEqual([]);
+  });
+
   it("refuses a named kind this deployment does not serve, without naming what serves it", async () => {
     const { result, content, summary } = await find({ text: "Example", kind: "movie" }, sonarrOnly);
 

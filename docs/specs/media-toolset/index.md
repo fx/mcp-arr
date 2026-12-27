@@ -27,6 +27,8 @@ Related behavior:
 - A `media` tool's name, title, description, input properties, and result fields MUST NOT name Sonarr, Radarr, Lidarr, Prowlarr, or any of their concepts that a caller would have to understand to use the tool: application, quality profile, metadata profile, root folder, indexer, download client, tag, command, plan, or opaque reference.
 - Text an upstream application wrote MAY be carried in a result only as explanatory detail, never as a value a caller must interpret to choose its next call.
 - When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying and be recoverable. Any other tool MUST NOT be recoverable, and MUST say that the outcome is unknown, not to repeat the call, and to ask the operator to check what it did.
+- When a source refuses a request, the `upstream_rejection` error MUST send the caller to the operator and MUST NOT be recoverable, because the same call sends the same request again. The one exception is a `media_find` lookup, whose error MUST say to search with different text.
+- When the metadata service fails a read, the remediation MUST say to retry later, and MUST name `media_status`, which can still check a title by its id if the library holds it. A `media_find` by a name instead follows [Find](#find).
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
 #### Scenario: List the media toolset
@@ -176,6 +178,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Each returned title MUST carry exactly its kind, id, title, year when known, and `in_library`. An album's title MUST name its artist and the album, so two albums of one name can be told apart.
 - `media_find` MUST return at most 5 titles per kind, in the order the metadata source ranked them.
 - A kind that could not be searched MUST be named in the result as unavailable, with its normalized error, beside the titles of the kinds that could, rather than failing the call.
+- When the metadata service fails the lookup of a text that is not a MusicBrainz id, with or without the prefix that makes the lookup one by id, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id, as one that can still find a title already in the library.
 - `media_find` MUST NOT change any upstream state.
 
 #### Scenario: Find a title that exists as both a film and a show
@@ -497,3 +500,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-27 | After an unexpected failure of a call that can change something, or an artist file deletion whose answer was lost, the error sends the caller to the operator and is not recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | After a search whose answer was lost, `media_search_again` says not to search again and sends the caller to the operator, and is not recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | A `media_add` that fails only for want of a quality profile names the same add with the resolutions that would find one, or without a `resolution`, and is then recoverable | [Tasks](../../tasks.md) |
+| 2026-12-27 | A request its source refuses sends the caller of a `media` tool to the operator, or, for a `media_find` lookup, to other text, and a failing metadata service's error names what can still be read | [Tasks](../../tasks.md) |
