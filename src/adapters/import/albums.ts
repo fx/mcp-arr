@@ -957,9 +957,9 @@ export type HeldTracksReading =
  * leaves the old release's tracks linked to their files. An album of more
  * than {@link maxAlbumReleases} releases is not read. An album with a release
  * that does not say plainly whether it is selected, a track that does not say
- * plainly whether it has a file, or a held one that names no file leaves the
- * answer unstated; an album that does not name exactly one selected release,
- * or a track the import maps that its release does not list, leaves it unknown.
+ * plainly whether it has a file, a held one that names no file, or a track the
+ * import maps that its release does not list leaves the answer unstated; an
+ * album that does not name exactly one selected release leaves it unknown.
  */
 export async function readHeldTracks(
   client: UpstreamClient,
@@ -1022,7 +1022,7 @@ export async function readHeldTracks(
       release.id === releaseId &&
       !mapped.every((id) => tracks.some((entry) => entry.id === id))
     ) {
-      return { status: "unknown" };
+      return { status: "unstated" };
     }
     for (const entry of tracks) {
       const file = count(entry.trackFileId);

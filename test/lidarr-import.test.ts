@@ -4545,10 +4545,17 @@ describe("Lidarr album import", () => {
       },
     });
     const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
 
-    expect(onlyOutcome(await importAll(target, references(scanned))).error?.code).toBe(
-      "stale_reference",
-    );
+    // The reprocess names the track its release's list leaves out.
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(target.reprocessed).toHaveLength(2);
+    expect(lastSince(target, before)).toBe("GET track?albumReleaseId=105");
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: "The application's operator has to check that album in the application.",
+    });
     expect(target.commands).toEqual([]);
   });
 
