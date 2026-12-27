@@ -107,18 +107,18 @@ function leaveUnresolved(scope: FixScope, error: MediaError): void {
 
 /**
  * The call's errors, none of which asks for another call once the outcome of
- * one of its writes is unknown. A failure of the same code then reads the same.
+ * one of its writes is unknown. One advice covers them, a restart's if needed.
  */
 function settledAdvice({ errors, unresolved }: FixScope): readonly MediaError[] {
-  const [first] = unresolved;
-  if (first === undefined) return errors;
-  return errors.map((error) => {
-    if (unresolved.includes(error)) return error;
-    const same = unresolved.find(({ code }) => code === error.code);
-    return same || error.recoverable
-      ? { ...error, recoverable: false, remediation: (same ?? first).remediation }
-      : error;
-  });
+  const restart = unresolved.find(({ remediation }) => remediation !== unknownFix.remediation);
+  const advice = restart ?? unresolved[0];
+  if (advice === undefined) return errors;
+  const { recoverable, remediation } = advice;
+  return errors.map((error) =>
+    error.recoverable || unresolved.includes(error)
+      ? { ...error, recoverable, remediation }
+      : error,
+  );
 }
 
 /**

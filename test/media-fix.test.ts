@@ -881,6 +881,19 @@ describe("media_fix keeping two imports out of one episode", () => {
   });
 });
 
+/** What a call is told whose write to the source of TV series got no usable answer. */
+const unknownFix = {
+  recoverable: false,
+  remediation:
+    "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
+    "this server's operator has checked what became of it.",
+};
+const unreachable = {
+  code: "unavailable_application",
+  message: "the source of TV series could not be reached",
+  ...unknownFix,
+};
+
 describe("media_fix with an import whose answer was lost", () => {
   beforeEach(() => {
     instances.state("sonarr").queue = [structuredClone(blocked)];
@@ -980,15 +993,8 @@ describe("media_fix with an import whose answer was lost", () => {
   it("releases the claim at the hold bound when nothing settles it", async () => {
     loseImportAnswer(true);
     const { content } = await fix();
-    expect(content.errors).toMatchObject([
-      {
-        code: "unavailable_application",
-        recoverable: false,
-        remediation:
-          "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
-          "this server's operator has checked what became of it.",
-      },
-    ]);
+    expect(content.errors).toEqual([unreachable]);
+    expect(commandPosts()).toBe(1);
 
     clock.advance(uncertainHoldMs - 1);
     await status();
@@ -1169,15 +1175,8 @@ describe("media_fix with a replacement whose answer was lost", () => {
     });
 
     const first = await fix();
-    expect(first.content.errors).toMatchObject([
-      {
-        code: "unavailable_application",
-        recoverable: false,
-        remediation:
-          "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
-          "this server's operator has checked what became of it.",
-      },
-    ]);
+    expect(first.content.errors).toEqual([unreachable]);
+    expect(deletes()).toBe(1);
     expect(first.content.downloads?.[0]).toMatchObject({
       action: "none",
       reason: fixReasons.replaceUncertain,
@@ -1198,21 +1197,23 @@ describe("media_fix with a replacement whose answer was lost", () => {
   });
 
   it.each([
-    ["timeout", 1],
-    ["rate-limit", 2],
+    ["timeout", []],
+    ["rate-limit", [["rate_limit", "the source of TV series is limiting requests"]]],
   ] as const)(
     "advises no retry of a call that also failed to read another download (%s)",
-    async (kind, reported) => {
+    async (kind, others) => {
       instances.state("sonarr").queue = [failedRow(502, "one"), failedRow(503, "two")];
       const shared = context();
       const client = shared.registry.adapter("sonarr")?.client;
       if (client === undefined) throw new Error("Expected the source of TV series");
       const fail = (failure: UpstreamErrorKind, path: string) =>
         new UpstreamError(failure, { application: "sonarr", operation: path });
+      let failedReads = 0;
       const get = client.get;
       client.get = async (path, query) => {
         if (path !== "queue/details" || deletes() === 0) return get(path, query);
         client.get = get;
+        failedReads += 1;
         throw fail(kind, path);
       };
       const remove = client.delete;
@@ -1230,16 +1231,16 @@ describe("media_fix with a replacement whose answer was lost", () => {
         fixReasons.replaceUncertain,
         fixReasons.requestFailed,
       ]);
-      expect(content.errors).toHaveLength(reported);
-      for (const error of content.errors) {
-        expect(error).toMatchObject({
-          recoverable: false,
-          remediation:
-            "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
-            "this server's operator has checked what became of it.",
-        });
-      }
+      expect(content.errors).toEqual([
+        {
+          code: "timeout",
+          message: "the source of TV series did not answer in time",
+          ...unknownFix,
+        },
+        ...others.map(([code, message]) => ({ code, message, ...unknownFix })),
+      ]);
       expect(deletes()).toBe(1);
+      expect(failedReads).toBe(1);
     },
   );
 
@@ -1255,14 +1256,7 @@ describe("media_fix with a replacement whose answer was lost", () => {
       fixReasons.replaceUncertain,
       fixReasons.tooManyFixes,
     ]);
-    expect(content.errors).toMatchObject([
-      {
-        recoverable: false,
-        remediation:
-          "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
-          "this server's operator has checked what became of it.",
-      },
-    ]);
+    expect(content.errors).toEqual([unreachable]);
     expect(deletes()).toBe(1);
   });
 

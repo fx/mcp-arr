@@ -200,6 +200,11 @@ function fix(kind: "artist" | "album" = "album") {
   return fixTitle(context(), { kind, id: kind === "album" ? albumMbid : artistMbid });
 }
 
+/** The queue entries a deletion was asked for, answered or not. */
+function deletionsSent(): string[] {
+  return instance.requests.filter(({ method }) => method === "DELETE").map(({ route }) => route);
+}
+
 /** Both toolsets share the process claims and the artist locks. */
 async function libraryChanges() {
   const media = context();
@@ -274,6 +279,18 @@ function outcomes(result: FixResult) {
 function writes(): string[] {
   return instance.writes.map((write) => `${write.method} ${write.route}`);
 }
+
+/** What a call is told whose write was answered in a way that leaves its outcome unknown. */
+const unusableAnswer = {
+  code: "unexpected_response",
+  message: "the source of albums answered in a way this server cannot use",
+  recoverable: false,
+  remediation:
+    "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
+    "this server's operator has checked what became of it.",
+};
+const unansweredReplacement =
+  "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.";
 
 describe("media_fix for an album", () => {
   it.each(["downloadFailed", "downloadFailedPending"])(
@@ -602,14 +619,8 @@ describe("media_fix for an album", () => {
       });
       const lost = await fix();
       staged.queue = [queueRow(502, { artist: 7, album: 32 })];
-      expect(lost.errors).toMatchObject([
-        {
-          recoverable: false,
-          remediation:
-            "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
-            "this server's operator has checked what became of it.",
-        },
-      ]);
+      expect(lost.errors).toEqual([unusableAnswer]);
+      expect(deletionsSent()).toEqual(["queue/501"]);
 
       expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.replaceUncertain }]);
       expect(claims.pending()).toHaveLength(1);
@@ -629,6 +640,32 @@ describe("media_fix for an album", () => {
       await fix();
       expect(claims.pending()).toHaveLength(0);
       expect(writes()).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["second", 404, 502],
+    ["first", 502, 404],
+  ])(
+    "gives only the advice for a restart where one of two unanswered replacements needs it (the %s)",
+    async (_, first, second) => {
+      staged.queue = [queueRow(501), queueRow(502, { download: "example-download-2" })];
+      for (const [id, status] of [
+        [501, first],
+        [502, second],
+      ] as const) {
+        const route = `queue/${String(id)}`;
+        instance.fail({ method: "DELETE", route, status, body: {}, times: 1 });
+      }
+
+      const result = await fix();
+
+      expect(outcomes(result)).toEqual([
+        { action: "none", reason: fixReasons.replaceUncertain },
+        { action: "none", reason: fixReasons.replaceUncertain },
+      ]);
+      expect(result.errors).toEqual([{ ...unusableAnswer, remediation: unansweredReplacement }]);
+      expect(deletionsSent()).toEqual(["queue/501", "queue/502"]);
     },
   );
 
@@ -1123,11 +1160,17 @@ describe("media_fix importing an album", () => {
   });
 
   it.each([
-    ["replacement", "downloadFailed", "DELETE", "queue/501"],
-    ["import", "importBlocked", "POST", "command"],
+    ["replacement", "downloadFailed", "DELETE", "queue/501", unansweredReplacement],
+    [
+      "import",
+      "importBlocked",
+      "POST",
+      "command",
+      "An unanswered album import holds its album and files and blocks replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.",
+    ],
   ])(
     "advises no retry of the %s the metadata service's failure answered",
-    async (_, state, method, route) => {
+    async (_, state, method, route, remediation) => {
       staged.queue = [queueRow(501, { state })];
       instance.fail({
         method,
@@ -1136,15 +1179,15 @@ describe("media_fix importing an album", () => {
         body: { message: "LidarrAPI down" },
         times: 1,
       });
-      expect((await fix()).errors).toMatchObject([
+      expect((await fix()).errors).toEqual([
         {
           code: "metadata_unavailable",
+          message: "the metadata source of albums is failing",
           recoverable: false,
-          remediation: expect.stringMatching(
-            /^An unanswered .* restarts\. Ask the operator to verify/u,
-          ),
+          remediation,
         },
       ]);
+      expect(sent(method, route)).toHaveLength(1);
     },
   );
 
@@ -1972,14 +2015,8 @@ describe("media_fix importing an album", () => {
     instance.replaceCommands([]);
     const lost = await fix();
     expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
-    expect(lost.errors).toMatchObject([
-      {
-        recoverable: false,
-        remediation:
-          "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
-          "this server's operator has checked what became of it.",
-      },
-    ]);
+    expect(lost.errors).toEqual([unusableAnswer]);
+    expect(sent("POST", "command")).toHaveLength(1);
     clock.advance(uncertainCommandWindowMs - 1);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
     expect(sent("GET", "command")).toHaveLength(0);
@@ -2317,8 +2354,7 @@ describe("media_fix importing an album", () => {
 
   const unanswered = {
     recoverable: false,
-    remediation:
-      "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
+    remediation: unansweredReplacement,
   };
 
   it.each([
