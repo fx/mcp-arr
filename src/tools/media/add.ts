@@ -49,6 +49,7 @@ import {
   mediaError,
   mediaErrorFor,
   stillRunningError,
+  waitForChange,
 } from "./errors.js";
 import { type KindProfile, profileForKind, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
@@ -90,6 +91,20 @@ const unconfirmedSearchWarning =
 /** A repeated add starts no search once the album is monitored. */
 const albumSearchRecovery =
   "Use media_search_again only if the album is released, track files are confirmed missing, and both the album and its artist are monitored. Otherwise, start an album search directly in the application.";
+
+/** After a monitoring request that failed without proving it did nothing, and was not seen to work. */
+const unknownMonitoring = {
+  recoverable: false,
+  remediation:
+    "The album may still become monitored, and no search was started. Ask this server's operator to check the album.",
+} as const;
+
+/**
+ * An album can have left the library again since it was monitored, and
+ * media_status counts it as missing exactly where media_search_again searches for it.
+ */
+const checkStatus =
+  "check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again; if it does not count as missing although files are missing, ask this server's operator to check why.";
 
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
@@ -613,17 +628,42 @@ async function settleAdd(
   );
 }
 
-/** Keep the read failure and its remedy when verification could not finish. */
-function skippedSearch(error: MediaError): AddResult {
-  const remedy = error.code === "conflict" ? "" : `${error.remediation} `;
+/** The read failure that kept the search from being sent, with what is safe to do next. */
+function skippedSearch(
+  error: MediaError,
+  advice: Pick<MediaError, "recoverable" | "remediation">,
+): AddResult {
   return {
-    errors: [
-      {
-        ...error,
-        remediation: `${remedy}Recheck the album, its artist and the folder. If the album is unmonitored, retry the add. If it is monitored, repeating the add starts no search. ${albumSearchRecovery}`,
-      },
-    ],
+    errors: [{ ...error, ...advice }],
     warnings: ["Monitoring may have changed, but no search was started."],
+  };
+}
+
+/**
+ * What to do about an album that is monitored but was not searched for. No
+ * search was started, so one can be once what stopped the reading is over.
+ */
+function searchLater(
+  error: MediaError,
+  gone: boolean,
+): Pick<MediaError, "recoverable" | "remediation"> {
+  if (gone || (error.code === "conflict" && error.remediation !== waitForChange)) {
+    return {
+      recoverable: true,
+      remediation: `The album or its artist changed, and no search was started, so ${checkStatus}`,
+    };
+  }
+  if (!error.recoverable) {
+    return { recoverable: false, remediation: `${error.remediation} Then ${checkStatus}` };
+  }
+  // The one change these reads can find unfinished is the artist's own setup.
+  const wait =
+    error.remediation === waitForChange
+      ? "Wait until the application has finished setting up the artist"
+      : "Wait";
+  return {
+    recoverable: true,
+    remediation: `No search was started. ${wait}, then ${checkStatus}`,
   };
 }
 
@@ -1170,6 +1210,9 @@ async function monitorChild(
       return failed(failure);
     }
   }
+  let unconfirmed = failure !== undefined;
+  const skipped = (error: MediaError, gone = false) =>
+    skippedSearch(error, unconfirmed ? unknownMonitoring : searchLater(error, gone));
   // After a server failure give the search one more chance to verify its
   // original destination. Never retry a malformed or contradictory record.
   let checked: Awaited<ReturnType<typeof readChild>>;
@@ -1177,36 +1220,38 @@ async function monitorChild(
     checked = await readChild(adapter, request, candidate);
   } catch (error) {
     if (!isUpstreamError(error) || error.status === undefined || error.status < 500) {
-      return skippedSearch(mediaErrorFor(kind, error));
+      return skipped(mediaErrorFor(kind, error));
     }
     const retry = await attempt(kind, () => readChild(adapter, request, candidate));
-    if (!retry.ok) return skippedSearch(retry.error);
+    if (!retry.ok) return skipped(retry.error);
     checked = retry.value;
   }
-  if (!checked) return skippedSearch(mediaError(kind, "conflict"));
+  if (!checked) return skipped(mediaError(kind, "conflict"));
   const current = checked.record;
+  const same = current.id === record.id && current.externalId === record.externalId;
+  // The same album's own state settles it, whether or not the request was
+  // answered, and whichever artist the album is filed under by now.
+  if (same) unconfirmed = !checked.held;
   const filed = current.parent;
   if (filed?.externalId === undefined) {
-    return skippedSearch(mediaError(kind, "unexpected_response"));
+    return skipped(mediaError(kind, "unexpected_response"));
   }
-  if (
-    current.id !== record.id ||
-    current.externalId !== record.externalId ||
-    filed.id !== record.parent?.id ||
-    filed.externalId !== record.parent.externalId
-  ) {
-    return skippedSearch(mediaError(kind, "conflict"));
+  if (!same || filed.id !== record.parent?.id || filed.externalId !== record.parent.externalId) {
+    return skipped(mediaError(kind, "conflict"));
   }
   const artistId = filed.id;
   const title = await settledTitle(adapter, kind, route.add.parent, artistId, filed.externalId);
-  if ("error" in title) return skippedSearch(title.error);
+  if ("error" in title) return skipped(title.error, title.missing);
   const folder = title.resource.path;
   if (typeof folder !== "string" || !folder.trim()) {
-    return skippedSearch(mediaError(kind, "unexpected_response"));
+    return skipped(mediaError(kind, "unexpected_response"));
   }
-  if (folder !== destination.path) return skippedSearch(mediaError(kind, "conflict"));
+  if (folder !== destination.path) return skipped(mediaError(kind, "conflict"));
   if (!checked.held) {
-    return failed(failure ?? mediaError(kind, "unexpected_response"));
+    return failed({
+      ...(failure ?? mediaError(kind, "unexpected_response")),
+      ...unknownMonitoring,
+    });
   }
   // The search reply cannot confirm where the album is now. Even after
   // confirmed monitoring, its reservation lasts for the whole overlap.

@@ -20,6 +20,8 @@ import {
   sourceBarriers,
 } from "../src/tools/media/downloads.js";
 import { removeTitle } from "../src/tools/media/remove.js";
+import { searchAgain } from "../src/tools/media/search-again.js";
+import { readStatus } from "../src/tools/media/status.js";
 import type { ToolResult } from "../src/tools/results.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
@@ -4722,8 +4724,11 @@ describe("artist folder reuse by a different artist", () => {
 
   it.each([
     ["another album", "conflict"],
+    ["another album after a lost reply", "conflict"],
     ["another artist", "conflict"],
     ["another artist after a lost reply", "conflict"],
+    ["another artist, unmonitored", "conflict"],
+    ["another artist, unmonitored after a lost reply", "conflict"],
     ["changed artist identity", "conflict"],
     ["changed folder", "conflict"],
     ["missing folder", "unexpected_response"],
@@ -4737,11 +4742,19 @@ describe("artist folder reuse by a different artist", () => {
   ] as const)(
     "skips the search and retains the monitoring reservation after a change (%s)",
     async (changeAfterPut, code) => {
+      const unmonitored = changeAfterPut.includes("unmonitored");
+      // Another record under the same id does not show what became of the first.
+      const unknown = unmonitored || changeAfterPut === "another album after a lost reply";
       const remove = await deletion();
       const id = String(lidarr.albums().find((row) => row.id === albumOne)?.foreignAlbumId);
       const old = heldArtist();
       old.path = "/music/before";
-      lidarr.patchAlbum(albumOne, { monitored: false });
+      lidarr.patchAlbum(albumOne, {
+        monitored: false,
+        releaseDate: "2020-01-01T00:00:00Z",
+        statistics: { trackCount: 1, trackFileCount: 0 },
+      });
+      let changed: typeof old = {};
       let added: Awaited<ReturnType<typeof addTitle>> | undefined;
       lidarr.onRequest(async ({ route }) => {
         if (route !== "artist/17") return;
@@ -4750,12 +4763,13 @@ describe("artist folder reuse by a different artist", () => {
           if (changeAfterPut.endsWith("lost reply")) lidarr.loseWriteAnswers(true);
           lidarr.onRequest(() => {
             lidarr.onRequest(undefined);
-            if (changeAfterPut === "another album") lidarr.patchAlbum(albumOne, { id: 500 });
+            if (changeAfterPut.startsWith("another album"))
+              lidarr.patchAlbum(albumOne, { id: 500 });
             if (changeAfterPut.startsWith("another artist")) {
               const next = lidarr.artists().find((artist) => artist.id === 18);
               if (!next) throw new Error("Expected another artist");
               next.path = "/music/elsewhere";
-              lidarr.patchAlbum(albumOne, { artistId: 18 });
+              lidarr.patchAlbum(albumOne, { artistId: 18, monitored: !unmonitored });
             }
             if (changeAfterPut === "changed artist identity") old.foreignArtistId = newArtist;
             if (changeAfterPut === "missing parent identity") delete old.foreignArtistId;
@@ -4798,6 +4812,18 @@ describe("artist folder reuse by a different artist", () => {
         const artist = { ...old };
         added = await addTitle(mediaContext(), { kind: "album", id });
         lidarr.loseWriteAnswers(false);
+        if (changeAfterPut.startsWith("another album")) {
+          // The monitored album the read after the request was answered with.
+          const sentAt = lidarr.requests.findIndex(({ method }) => method === "PUT");
+          expect(lidarr.requests.slice(sentAt + 1)).toMatchObject([
+            { method: "GET", route: "album", query: { foreignAlbumId: id } },
+          ]);
+          expect(lidarr.albums().find((row) => row.foreignAlbumId === id)).toMatchObject({
+            id: 500,
+            monitored: true,
+          });
+        }
+        changed = { ...old };
         Object.assign(old, artist);
         lidarr.settle(17);
       });
@@ -4805,19 +4831,54 @@ describe("artist folder reuse by a different artist", () => {
       expect(sent("PUT", "album/monitor")).toHaveLength(1);
       expect(sent("POST", "command")).toEqual([]);
       expect(added?.outcome).toBeUndefined();
-      expect(added?.errors).toMatchObject([
-        {
-          code,
-          recoverable: code === "conflict",
-          remediation: expect.stringMatching(
-            /album.*artist.*folder.*retry the add.*media_search_again only if.*released.*confirmed missing.*artist.*monitored.*album search directly in the application/u,
-          ),
-        },
-      ]);
-      expect(added?.warnings).toEqual([expect.stringMatching(/no search was started/u)]);
+      const checkStatus =
+        "check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again; if it does not count as missing although files are missing, ask this server's operator to check why.";
+      const [recoverable, remediation] = unknown
+        ? [
+            false,
+            "The album may still become monitored, and no search was started. Ask this server's operator to check the album.",
+          ]
+        : code === "unexpected_response"
+          ? [
+              false,
+              `Ask this server's operator to check the version of the source of albums. Then ${checkStatus}`,
+            ]
+          : changeAfterPut === "pending artist"
+            ? [
+                true,
+                `No search was started. Wait until the application has finished setting up the artist, then ${checkStatus}`,
+              ]
+            : [
+                true,
+                `The album or its artist changed, and no search was started, so ${checkStatus}`,
+              ];
+      const message =
+        code === "conflict"
+          ? "the source of albums reported a conflicting change"
+          : "the source of albums answered in a way this server cannot use";
+      expect(added?.errors).toEqual([{ code, message, recoverable, remediation }]);
+      expect(added?.warnings).toEqual(["Monitoring may have changed, but no search was started."]);
       expect(JSON.stringify(added)).not.toContain("/music/");
       expect(outcome(result).items).toMatchObject([{ error: { code: "conflict" } }]);
       expect(sent("DELETE", /./u)).toEqual([]);
+      if (unknown || code !== "conflict" || changeAfterPut === "pending artist") return;
+
+      // Follow the advice where the change is still in place.
+      Object.assign(old, changed);
+      lidarr.answerRead("queue/details", () => []);
+      const { in_library, missing } = await readStatus(mediaContext(), { kind: "album", id });
+      const searched = () => sent("POST", "command").map(({ body }) => body);
+      if (changeAfterPut === "missing album") {
+        expect(in_library).toBe(false);
+        expect((await addTitle(mediaContext(), { kind: "album", id })).outcome).toBe("added");
+        expect(sent("POST", "album")).toMatchObject([{ body: { foreignAlbumId: id } }]);
+        expect(searched()).toEqual([]);
+      } else {
+        expect({ in_library, missing }).toEqual({ in_library: true, missing: 1 });
+        expect((await searchAgain(mediaContext(), { kind: "album", id })).searched).toBe(1);
+        const intended = lidarr.albums().find((row) => row.foreignAlbumId === id)?.id;
+        expect(searched()).toMatchObject([{ albumIds: [intended] }]);
+      }
     },
   );
 
