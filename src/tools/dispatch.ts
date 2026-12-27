@@ -354,8 +354,9 @@ interface RunOptions {
  * Runs the handler, turning what it throws into its outcome.
  *
  * A command names its targets in its body, so a 404 to it says that the route
- * is missing and not that a reference is stale. It still proves that nothing
- * was started, which the error's code does not say, so the outcome does.
+ * is missing and not that a reference is stale. One thrown here settles the
+ * receipt as failed, which the error's code alone would leave unknown. A Lidarr
+ * album import settles its own command and throws none.
  */
 async function invokeHandler(
   operation: OperationDefinition,

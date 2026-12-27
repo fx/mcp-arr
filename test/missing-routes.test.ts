@@ -350,7 +350,7 @@ describe.each([
 });
 
 /** A command names its targets in its body, so a 404 to it says nothing of them. */
-describe("a command answered 404", () => {
+describe("a search, rename, or file import command answered 404", () => {
   async function searchArguments() {
     return { target: "sonarr_series", mode: "apply", series: await seriesReference() };
   }

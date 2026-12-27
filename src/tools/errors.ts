@@ -317,8 +317,8 @@ const recordlessRoutes: ReadonlySet<string> = new Set([
  * Normalizes a thrown value as {@link toolErrorForThrown} does, taking the
  * origin of a request from its route.
  *
- * For a read, or a write whose receipt is settled without this error's code: a
- * 404 proves that a write did nothing, which `unexpected_response` does not say.
+ * For a read, or a write whose receipt is settled without this error's code,
+ * since `unexpected_response` alone leaves a write's outcome unknown.
  */
 export function toolErrorForRoute(error: unknown, application: ApplicationId): ToolError {
   const recordless =
