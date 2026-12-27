@@ -200,7 +200,7 @@ The applications that own a media library — Sonarr, Radarr, and Lidarr — dif
 - Where a change adds or alters advice that is specific to a state, as the [Error Contract](../tool-contracts/#error-contract) governs it, a test MUST show that the advice holds in that state:
   - Advice for the caller to make a call now MUST be tested by making that call against the same stub state and asserting its effect.
   - Advice to wait, also where it names the call to make afterwards, MUST be tested by clearing the condition in the stub, then making the call.
-  - Advice for the operator, also where it names a call, MUST be tested by asserting its text and, on an error, `recoverable: false`.
+  - Advice for the operator, also where it names a call, MUST be tested by asserting its text and, on an error, `recoverable: false`. Where the Error Contract has the remediation also name another form of the same call, the test MUST make that call and assert `recoverable: true` instead.
 - The shared hint of an error code in `src/tools/errors.ts` needs no test at each call site that returns it.
 - The full build, type check, lint, and test suite MUST run in CI and failures MUST block merge.
 - Committed tests MUST NOT be focused, skipped, or dependent on live personal *arr instances.
@@ -361,3 +361,4 @@ None.
 | 2026-12-25 | A read that decides a write required to tell "no" from "not known", with the write refused when the answer is not known and a lost write left unknown until a read settles it | [0044-unknown-is-not-no](../../changes/0044-unknown-is-not-no.md) |
 | 2026-12-25 | An absent `id` on a Sonarr or Radarr lookup result named as the "not in the library" answer, as zero is, since both applications leave a zero id out; a null one says nothing | [Tasks](../../tasks.md) |
 | 2026-12-27 | State-specific advice a change adds or alters required to be tested in the state it is given in | [0045-advice-fits-the-reported-state](../../changes/0045-advice-fits-the-reported-state.md) |
+| 2026-12-27 | Operator advice that also names another form of the same call tested by making that call, on a recoverable error | [Tasks](../../tasks.md) |
