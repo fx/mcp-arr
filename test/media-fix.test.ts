@@ -486,11 +486,11 @@ describe("media_fix replacing a download", () => {
   });
 
   it.each([
-    [404, fixReasons.noLongerQueued, 0],
-    [500, fixReasons.replaceUncertain, 1],
+    [404, "It is no longer in the queue.", []],
+    [500, fixReasons.replaceUncertain, ["unexpected_response"]],
   ])(
     "tells a download that left the queue before its replacement arrived from a failure (HTTP %i)",
-    async (status, reason, held) => {
+    async (status, reason, codes) => {
       instances.state("sonarr").queue = [failedRow(502, "one")];
       instances.intercept(({ method }) => {
         if (method !== "DELETE") return undefined;
@@ -521,19 +521,25 @@ describe("media_fix replacing a download", () => {
         { title: "Example Series", episodes: "S02E01", action: "none", reason },
       ]);
       expect(content).toMatchObject({ remaining: 0, warnings: [] });
-      expect(content.errors.map(({ code }) => code)).toEqual(
-        held === 0 ? [] : ["unexpected_response"],
-      );
-      expect(result.isError === true).toBe(held > 0);
-      expect(claims.size).toBe(held);
+      expect(content.errors.map(({ code }) => code)).toEqual(codes);
+      expect(result.isError === true).toBe(codes.length > 0);
+      // Either answer leaves the download held and its write counted.
+      expect(claims.size).toBe(1);
       const later = {
         application: "sonarr",
         mediaId: 12,
         downloadIdentity: downloadIdentity("one"),
       } as const;
-      expect(shared.downloadWrites.isOnly(later)).toBe(held === 0);
+      expect(shared.downloadWrites.isOnly(later)).toBe(false);
 
+      // Listed again, it is still held.
+      instances.state("sonarr").queue = [failedRow(502, "one")];
+      const listed = await replace();
+      expect(listed.content.downloads?.[0]?.reason).toBe(fixReasons.alreadyFixing);
+      expect(listed.content.errors).toEqual([]);
+      instances.state("sonarr").queue = [];
       expect((await replace()).content.downloads).toEqual([]);
+      expect(claims.size).toBe(0);
       expect(answers).toEqual([status]);
     },
   );

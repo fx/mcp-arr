@@ -896,7 +896,7 @@ async function sendTransition(
     }
     if (owner !== undefined) {
       const replied = hasReplacementReply(error);
-      // A 404 remains a stale reference for the receipt. Unlike media_fix,
+      // A 404 remains a stale reference for the receipt. As in media_fix,
       // wait for both identities to disappear before releasing its source.
       if (replied || !toolErrorProvesNoEffect(failure.code)) {
         claims.markPending(owner, {

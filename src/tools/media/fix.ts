@@ -243,9 +243,12 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
  * leaves whether it took effect unknown.
  *
  * A refusal that proves nothing was done is thrown for {@link fixOne} to
- * release. A 404 means the entry just read has left the queue since, so there
- * is nothing left to replace. A whole-download replacement without a direct reply can
+ * release. A whole-download replacement without a direct reply can
  * outlive the queue row, so the claim lasts for this process.
+ *
+ * A 404 is reported as the entry having left the queue, which is no error. The
+ * claim is still kept for {@link refreshPending} to release, because the
+ * download's files can be in use after its entry is gone.
  */
 async function replace(
   scope: FixScope,
@@ -266,11 +269,6 @@ async function replace(
   try {
     await adapter.client.delete(action.path, action.query);
   } catch (error) {
-    if (isUpstreamError(error) && error.kind === "not-found") {
-      context.downloadWrites.takeBack(write);
-      context.claims.release(key);
-      return none(fixReasons.noLongerQueued);
-    }
     const failure = mediaErrorFor(kind, error);
     if (toolErrorProvesNoEffect(failure.code)) {
       context.downloadWrites.takeBack(write);
@@ -292,6 +290,9 @@ async function replace(
       },
       target ? [target.unit, target.folder] : [],
     );
+    if (isUpstreamError(error) && error.kind === "not-found") {
+      return none(fixReasons.noLongerQueued);
+    }
     leaveUnresolved(scope, {
       ...failure,
       ...(whole && !replied ? restartFix : unknownFix),
