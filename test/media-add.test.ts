@@ -494,8 +494,13 @@ describe("media_add", () => {
       };
 
       const without = await add({ kind: "series", id: newSeries }, folderOnly);
-      expect(without.content.errors.map((error) => error.remediation)).toEqual([
-        "Ask this server's operator to set ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE to the quality profile new TV series should use.",
+      expect(without.content.errors).toMatchObject([
+        {
+          code: "deployment_configuration",
+          recoverable: true,
+          remediation:
+            "Ask this server's operator to set ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE to the quality profile new TV series should use. Or add it again with a resolution, which does not need this.",
+        },
       ]);
       expect(instances.writes()).toEqual([]);
 
@@ -508,6 +513,25 @@ describe("media_add", () => {
         rootFolderPath: "/media/example/archive",
         qualityProfileId: 2,
       });
+    });
+
+    it("offers neither form of the add where the other one fails as well", async () => {
+      // Two recorded profiles, neither with a resolution, and none configured.
+      for (const input of [{}, { resolution: "1080p" }]) {
+        const { content } = await add({ kind: "movie", id: newMovie, ...input });
+        expect(content.errors).toMatchObject([
+          { code: "deployment_configuration", recoverable: false },
+        ]);
+        expect(content.errors[0]?.remediation).not.toContain("Or add it again");
+      }
+      // A profile a resolution would choose, beside another setting that is missing.
+      instances.serve("sonarr", "qualityprofile", [
+        qualityProfileBody(1, "Example HD", 720),
+        qualityProfileBody(2, "Example Full HD", 1080),
+      ]);
+      const { content } = await add({ kind: "series", id: newSeries });
+      expect(content.errors.map((error) => error.recoverable)).toEqual([false, false]);
+      expect(instances.writes()).toEqual([]);
     });
 
     it("uses the only quality profile when there is one and none is configured", async () => {
@@ -622,7 +646,7 @@ describe("media_add", () => {
       expect(onlyCreate()).toMatchObject({ qualityProfileId: 2 });
     });
 
-    it("fails when no profile states a resolution, telling the operator what to change", async () => {
+    it("fails when no profile states a resolution, saying the add works without one", async () => {
       const { result, content } = await add(
         { kind: "movie", id: newMovie, resolution: "1080p" },
         movieDefaults,
@@ -633,12 +657,15 @@ describe("media_add", () => {
         {
           code: "deployment_configuration",
           message: "no quality profile for movies has a cutoff with a known resolution",
-          recoverable: false,
+          recoverable: true,
           remediation:
-            "Ask this server's operator to give a quality profile for movies a cutoff quality with a known resolution.",
+            "Ask this server's operator to give a quality profile for movies a cutoff quality with a known resolution. Or add it again without a resolution, which does not need this.",
         },
       ]);
       expect(instances.writes()).toEqual([]);
+
+      const without = await add({ kind: "movie", id: newMovie }, movieDefaults);
+      expect(without.content).toMatchObject({ outcome: "added", errors: [] });
     });
 
     it("reports no resolution for a profile whose cutoff states none", async () => {

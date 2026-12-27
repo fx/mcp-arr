@@ -52,7 +52,13 @@ import {
 import { type KindProfile, profileForKind, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
 import { publishedText } from "./published-text.js";
-import { chooseProfile, type RatedProfile, type Resolution, ratedOn } from "./resolution.js";
+import {
+  chooseProfile,
+  type RatedProfile,
+  type Resolution,
+  ratedOn,
+  resolutions,
+} from "./resolution.js";
 import type { AddInput, AddOutcome, AddResult } from "./schemas.js";
 import { canPublishTitleId } from "./titles.js";
 import type { TitleId } from "./units.js";
@@ -474,10 +480,27 @@ export async function chooseDefaults(
       .map((setting) => [setting, settingChoosers[setting](input(setting))]),
   );
   if (problems.length > 0 || settings.some((setting) => chosen[setting] === undefined)) {
+    // The one thing missing may be a profile that the same add with, or
+    // without, a resolution would find among the profiles just read.
+    const finds = (other: Resolution | undefined): boolean => {
+      const unmet: SettingProblem[] = [];
+      const profile = chooseQualityProfile({
+        ...input("qualityProfile"),
+        resolution: other,
+        problems: unmet,
+      });
+      return profile !== undefined && unmet.length === 0;
+    };
+    const avoidable =
+      qualityAxis !== undefined &&
+      problems.length === 1 &&
+      settings.every((setting) => setting === "qualityProfile" || chosen[setting] !== undefined) &&
+      (resolution === undefined ? resolutions.every(finds) : finds(undefined));
+    const otherForm = !avoidable ? undefined : resolution === undefined ? "with" : "without";
     const errors = problems.map((problem) =>
       problem === "not_known"
         ? mediaError(kind, "unexpected_response")
-        : deploymentError(kind, problem),
+        : deploymentError(kind, problem, otherForm),
     );
     return { ok: false, errors: distinctErrors(errors) };
   }
