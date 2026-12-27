@@ -663,16 +663,12 @@ async function readBlocklistPreconditions(
     items.push({ status: "ok", reference, record: record.record });
   }
 
-  const usable = items.flatMap((item) => (item.status === "ok" ? [item.record] : []));
   const context: BlocklistContext = {
     kind: contextKind,
     intent: "remove_blocklist_record",
     application,
     items,
-    effects:
-      usable.length === 0
-        ? { requested: [], predicted: [], warnings: [] }
-        : blocklistRemovalEffects(application, usable),
+    effects: blocklistEffects(application, items),
   };
 
   return {
@@ -681,6 +677,17 @@ async function readBlocklistPreconditions(
     warnings: selection.warnings,
     observations: itemObservations(items, blocklistRecordState),
   };
+}
+
+/** What removing the usable ones of these blocklist records does. */
+function blocklistEffects(
+  application: MediaApplication,
+  items: readonly ItemValidation<ValidatedBlocklistItem>[],
+): MutationEffects {
+  const usable = items.flatMap((item) => (item.status === "ok" ? [item.record] : []));
+  return usable.length === 0
+    ? { requested: [], predicted: [], warnings: [] }
+    : blocklistRemovalEffects(application, usable);
 }
 
 /**
@@ -776,8 +783,8 @@ function itemOutcome(
 
 interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
-  /** The records held back right before their request. */
-  readonly withheld: ReadonlySet<string>;
+  /** The records whose request was held back or refused, so nothing was changed. */
+  readonly unchanged: ReadonlySet<string>;
   /** The failure, if any, that leaves this mutation's outcome unknown. */
   readonly unresolved?: ToolError | undefined;
   /**
@@ -924,7 +931,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
   // as one that never happened.
   let unproven = 0;
   const holds: ToolError[] = [];
-  const withheld = new Set<string>();
+  const unchanged = new Set<string>();
 
   for (const item of items) {
     if (item.status === "error") {
@@ -942,7 +949,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
     if (held !== undefined) {
       outcomes.push(itemOutcome(item.reference, held));
       holds.push(held);
-      withheld.add(item.reference);
+      unchanged.add(item.reference);
       continue;
     }
     dispatched += 1;
@@ -955,6 +962,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
       const failure = toolErrorForThrown(error, application);
       if (toolErrorProvesNoEffect(failure.code)) {
         outcomes.push(itemOutcome(item.reference, failure));
+        unchanged.add(item.reference);
         continue;
       }
 
@@ -989,7 +997,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
       : undefined;
   return {
     outcomes,
-    withheld,
+    unchanged,
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
@@ -1091,15 +1099,13 @@ export const activityChangeHandler: OperationHandler = async (invocation) => {
   // a single write that timed out, and recording that would turn "we may have
   // written and do not know" into "we definitely did not".
   const unattempted = applied.noEffect;
-  // A record another request came to hold after validation was not sent.
+  // Nothing follows from a request that was held back or refused.
+  const requested = (item: { readonly reference: string }) =>
+    !applied.unchanged.has(item.reference);
   const effects =
-    context.intent === "mark_history_failed" && applied.withheld.size > 0
-      ? historyEffects(
-          context.items.filter((item) => !applied.withheld.has(item.reference)),
-          context.policy,
-          context.policyWarnings,
-        )
-      : context.effects;
+    context.intent === "mark_history_failed"
+      ? historyEffects(context.items.filter(requested), context.policy, context.policyWarnings)
+      : blocklistEffects(context.application, context.items.filter(requested));
 
   return {
     status: "ok",

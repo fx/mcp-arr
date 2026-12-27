@@ -804,6 +804,29 @@ describe("arr_release_grab", () => {
       });
       expect(outcomeFor(result, "sonarr").items?.[1]?.warnings).toEqual([]);
     });
+
+    it.each([
+      ["accepted", "refused", "lost"],
+      ["expired", "lost", "accepted"],
+    ] as const)("lists the effects of what %s, %s and %s may have grabbed", async (...outcomes) => {
+      const titles = (searchBodies.get("sonarr/release") as readonly { title: string }[]).map(
+        (release) => release.title,
+      );
+
+      const { result } = await grabWith(...outcomes);
+
+      expect(outcomeFor(result, "sonarr").items?.map((item) => item.error?.code)).toEqual(
+        outcomes.map((answer) => codes[answer]),
+      );
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(result.mutation?.requestedEffects.map((effect) => effect.summary)).toEqual(
+        outcomes.flatMap((answer, index) =>
+          answer === "accepted" || answer === "lost"
+            ? [`send ${titles[index]} to the download client`]
+            : [],
+        ),
+      );
+    });
   });
 
   it("reports an unreachable application rather than a grab it cannot have sent", async () => {

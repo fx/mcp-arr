@@ -252,12 +252,15 @@ function expectEnded(
   const { application } = change;
   const refused = answered.every(([, , failed]) => failed !== undefined);
   const partial = !refused && answered.some(([, , failed]) => failed !== undefined);
-  // A record already gone is not acted on, so no effect is disclosed for it.
-  const acted = answered.filter(([, , failed]) => failed !== "stale_reference");
-  const effects = effectsOf(
-    change,
-    acted.map(([, id]) => id),
-  );
+  // A record already gone, or whose write was refused, has no effect to disclose.
+  const acted = answered.filter(([, , failed]) => failed === undefined);
+  const effects =
+    acted.length === 0
+      ? []
+      : effectsOf(
+          change,
+          acted.map(([, id]) => id),
+        );
   expectEnvelope(result, {
     status: refused ? "error" : partial ? "partial" : "ok",
     applications: [
@@ -269,7 +272,9 @@ function expectEnded(
             ? [
                 "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again",
               ]
-            : warningsOf(change),
+            : refused
+              ? []
+              : warningsOf(change),
         items: answered.map(([reference, , failed]) => ({
           reference,
           status: failed === undefined ? "ok" : "error",
@@ -318,6 +323,8 @@ interface CaseContext {
   readonly attempts: readonly string[];
   /** Drops the grab from every later read of Lidarr's history. */
   lose(): void;
+  /** Ends the refusals of `quoteKey`: later writes reach the instance. */
+  accept(): void;
 }
 
 /** The reference of a record a case acts on, read before the case writes and sending no write. */
@@ -348,7 +355,7 @@ async function quotingKey(response: Response, id: number): Promise<Response> {
  * so that a download's reads answer complete; `unrecorded` adds to it. With
  * `quoteKey`, every read answers the record with the configured key in its
  * title, and every write is refused, quoting the key, before it reaches the
- * instance.
+ * instance, until the case has it accepted.
  */
 async function withChange(
   change: ActivityChange,
@@ -361,6 +368,7 @@ async function withChange(
   const { application, intent, id } = change;
   const records = [...(await recordedHistory()), ...unrecorded];
   let held = true;
+  let refusing = quoteKey;
   const instance: FixtureInstance = await startFixtureInstance(application, {
     apiKey: configuredKey,
     ...(application === "lidarr"
@@ -378,11 +386,13 @@ async function withChange(
           const body = init.body === undefined ? "" : ` ${String(init.body)}`;
           attempts.push(`${init.method} ${pathname.replace(prefix, "")}${search}${body}`);
         }
-        if (quoteKey && init.method !== "GET") {
+        if (refusing && init.method !== "GET") {
           return jsonResponse({ message: `refused for ${configuredKey}` }, 400);
         }
         const response = await fetch(input, init);
-        return quoteKey && response.ok ? quotingKey(response, id) : response;
+        return quoteKey && init.method === "GET" && response.ok
+          ? quotingKey(response, id)
+          : response;
       },
     });
     const reference = await readReference({ context, attempts }, change, id);
@@ -394,6 +404,9 @@ async function withChange(
       attempts,
       lose: () => {
         held = false;
+      },
+      accept: () => {
+        refusing = false;
       },
     });
   } finally {
@@ -588,8 +601,8 @@ export async function refusesTwoLidarrGrabs(pair: ServedPair): Promise<void> {
 
 /**
  * Withholds whole a record's title that quotes the configured key, from the
- * plan's effects and the apply's, and keeps the key out of the refusal of the
- * write.
+ * plan's effects and those of an accepted apply, and keeps the key out of the
+ * refusal of the write.
  */
 export function redaction(id: number): CaseFunction {
   return (pair) => {
@@ -597,17 +610,20 @@ export function redaction(id: number): CaseFunction {
     return withChange(
       change,
       async (given) => {
-        const { context, reference, written, attempts } = given;
+        const { context, reference, written, attempts, accept } = given;
         await planOf(given, change);
-        const result = await call(activityChange, context, {
-          intent: change.intent,
-          mode: "apply",
-          records: [reference],
-        });
+        const args = { intent: change.intent, mode: "apply", records: [reference] };
+        const result = await call(activityChange, context, args);
         // The refusal quoting the key really answered this write, once.
         expect(attempts).toEqual([writeOf(change)]);
         expect(written()).toEqual([]);
         expectEnded(result, change, "apply", [[reference, id, "upstream_rejection"]]);
+
+        accept();
+        const applied = await call(activityChange, context, args);
+        expect(attempts).toEqual([writeOf(change), writeOf(change)]);
+        expect(written()).toEqual([id]);
+        expectEnded(applied, change, "apply", [[reference, id]]);
       },
       { quoteKey: true },
     );

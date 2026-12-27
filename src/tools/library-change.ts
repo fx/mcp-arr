@@ -219,9 +219,10 @@ interface ItemsContext {
   readonly intent: "set_monitoring" | "edit_media";
   readonly items: readonly ItemValidation[];
   readonly writes: readonly ResourceWrite[];
-  /** Call-level notes the plan and the apply both repeat, such as a root move. */
+  /** Call-level notes the plan and an apply that sent something both repeat, such as a root move. */
   readonly warnings: readonly string[];
-  readonly effects: readonly Effect[];
+  /** What the change requests of the given items. */
+  readonly effectsOf: (items: readonly ItemValidation[]) => readonly Effect[];
 }
 
 /**
@@ -278,7 +279,8 @@ interface RequestsContext {
    * itself, so a refused request claims nothing.
    */
   readonly planWarnings: readonly string[];
-  readonly effects: readonly Effect[];
+  /** What the change requests of the given items. */
+  readonly effectsOf: (items: readonly SelectedItem[]) => readonly Effect[];
 }
 
 /**
@@ -1933,7 +1935,7 @@ async function readItemPreconditions(
       rootFolder === undefined
         ? []
         : [
-            "the selected records are re-pointed under the new root folder; no file is moved on disk by this change",
+            "each record this change re-points is filed under the new root folder; no file is moved on disk by this change",
             // The move job such an application queues on the update is sent
             // without moving files: it leaves them, and still re-points the
             // file records it finds under the old folder at the new one.
@@ -1943,7 +1945,7 @@ async function readItemPreconditions(
                 ]
               : []),
           ],
-    effects: describeEffects(application, intent, read.items, metadataProfileId),
+    effectsOf: (items) => describeEffects(application, intent, items, metadataProfileId),
   };
 
   return {
@@ -2391,24 +2393,26 @@ async function readDeletePreconditions(
     );
   }
 
-  const scope = describeSelection(items, "record");
-  const effects: Effect[] = [
-    effect(application, `remove ${scope} from the library`, "destructive"),
-    ...(!choices.deleteFiles
-      ? []
-      : unconfirmedFiles
-        ? [
-            effect(
-              application,
-              `request that the application delete the files of ${scope} from disk after it answers; this server cannot confirm that they are deleted`,
-              "destructive",
-            ),
-          ]
-        : [effect(application, `delete the files of ${scope} from disk`, "destructive")]),
-    ...(choices.addImportListExclusion
-      ? [effect(application, `exclude ${scope} from future import-list additions`)]
-      : []),
-  ];
+  const effectsOf = (removed: readonly SelectedItem[]): readonly Effect[] => {
+    const scope = describeSelection(removed, "record");
+    return [
+      effect(application, `remove ${scope} from the library`, "destructive"),
+      ...(!choices.deleteFiles
+        ? []
+        : unconfirmedFiles
+          ? [
+              effect(
+                application,
+                `request that the application delete the files of ${scope} from disk after it answers; this server cannot confirm that they are deleted`,
+                "destructive",
+              ),
+            ]
+          : [effect(application, `delete the files of ${scope} from disk`, "destructive")]),
+      ...(choices.addImportListExclusion
+        ? [effect(application, `exclude ${scope} from future import-list additions`)]
+        : []),
+    ];
+  };
 
   const titleKind = profile.record.kind;
   const warnings = [
@@ -2444,7 +2448,7 @@ async function readDeletePreconditions(
     // wording, which no refused or failed record may borrow, is the plan's.
     warnings: [],
     planWarnings: warnings,
-    effects,
+    effectsOf,
   };
 
   return {
@@ -2871,7 +2875,6 @@ async function readFilePreconditions(
     return { ...item, requestPath: path };
   });
 
-  const scope = describeSelection(items, "file", intent.intent === "delete_file");
   const context: RequestsContext = {
     kind: contextKind,
     form: "requests",
@@ -2883,10 +2886,12 @@ async function readFilePreconditions(
       intent.intent === "delete_file"
         ? ["the selected files are deleted from disk by this change"]
         : [],
-    effects:
-      intent.intent === "delete_file"
+    effectsOf: (changed) => {
+      const scope = describeSelection(changed, "file", intent.intent === "delete_file");
+      return intent.intent === "delete_file"
         ? [effect(application, `delete ${scope} from disk`, "destructive")]
-        : fileChangeEffects(application, intent.changes, scope),
+        : fileChangeEffects(application, intent.changes, scope);
+    },
   };
 
   return {
@@ -3435,6 +3440,12 @@ function sentFailure(failure: ToolError, intent: LibraryChangeContext["intent"])
 interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
   /**
+   * What this call requested, of the items whose request was accepted or lost
+   * its answer. Nothing was changed for the others: nothing was sent for them,
+   * or the application refused it.
+   */
+  readonly effects: readonly Effect[];
+  /**
    * The failure, if any, that leaves this mutation's outcome unknown.
    *
    * Only a failed *write* can qualify, and only one that does not prove the
@@ -3529,6 +3540,8 @@ async function sendItems(
   let unresolved: ToolError | undefined;
   let accepted = 0;
   const confirmed = new Map<string, ReadonlySet<number>>();
+  /** The resources whose write was accepted, or lost its answer. */
+  const requested = new Set<string>();
 
   for (const write of context.writes) {
     if (!write.changed) {
@@ -3546,11 +3559,13 @@ async function sendItems(
     try {
       await writeResource(invocation.adapter.client, write.path, write.payload);
       accepted += 1;
+      requested.add(write.path);
     } catch (error) {
       const failure = sentFailure(toolErrorForThrown(error, application), context.intent);
       failures.set(write.path, failure);
-      if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
-        unresolved = failure;
+      if (!toolErrorProvesNoEffect(failure.code)) {
+        requested.add(write.path);
+        unresolved ??= failure;
       }
       continue;
     }
@@ -3617,7 +3632,21 @@ async function sendItems(
     );
   });
 
-  return { outcomes, unresolved, accepted };
+  const effects = effectsOfRequested(
+    context,
+    context.items.filter(
+      (item) => item.status === "ok" && item.changed && requested.has(item.resourcePath),
+    ),
+  );
+  return { outcomes, effects, unresolved, accepted };
+}
+
+/** The effects of the items a call requested something of, and none where there are none. */
+function effectsOfRequested<TItem>(
+  context: { readonly effectsOf: (items: readonly TItem[]) => readonly Effect[] },
+  items: readonly TItem[],
+): readonly Effect[] {
+  return items.length === 0 ? [] : context.effectsOf(items);
 }
 
 /**
@@ -3637,6 +3666,8 @@ async function applyRequests(
   let unresolved: ToolError | undefined;
   let accepted = 0;
 
+  /** The requests that were accepted, or lost their answer. */
+  const requested = new Set<string>();
   const uncertain = new Map<string, string>();
   for (const request of context.requests) {
     if (request.importConflict) {
@@ -3678,6 +3709,7 @@ async function applyRequests(
         );
       }
     }
+    requested.add(request.path);
     // Active reservations protect the request itself. Keep the target for
     // overlapping imports after the reservation is released, except when
     // the upstream response proved no effect and continued above.
@@ -3701,7 +3733,13 @@ async function applyRequests(
     );
   });
 
-  return { outcomes, unresolved, accepted };
+  const effects = effectsOfRequested(
+    context,
+    context.items.filter(
+      (item) => item.requestPath !== undefined && requested.has(item.requestPath),
+    ),
+  );
+  return { outcomes, effects, unresolved, accepted };
 }
 
 /**
@@ -3778,12 +3816,13 @@ function planForItems(context: ItemsContext): {
 } {
   const changing = context.items.filter((item) => item.status === "ok" && item.changed).length;
   const failing = context.items.filter((item) => item.status === "error").length;
+  const effects = context.effectsOf(context.items);
   return {
-    requestedEffects: context.effects,
+    requestedEffects: effects,
     // Nothing is predicted for a selection that is already in the requested
     // state: an apply would send nothing, and predicting the effect anyway
     // would overstate what the plan is going to do.
-    predictedEffects: changing === 0 ? [] : context.effects,
+    predictedEffects: changing === 0 ? [] : effects,
     warnings: [
       ...context.warnings,
       ...(changing === 0 ? ["every selected record already matches the requested state"] : []),
@@ -3807,9 +3846,10 @@ function planForRequests(context: RequestsContext): {
   warnings: readonly string[];
 } {
   const failing = context.items.filter((item) => item.error !== undefined).length;
+  const effects = context.effectsOf(context.items);
   return {
-    requestedEffects: context.effects,
-    predictedEffects: context.requests.length === 0 ? [] : context.effects,
+    requestedEffects: effects,
+    predictedEffects: context.requests.length === 0 ? [] : effects,
     warnings: [
       ...context.planWarnings,
       ...context.warnings,
@@ -3987,7 +4027,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     return {
       status: "ok",
       items: sent.outcomes,
-      effects: context.effects,
+      effects: sent.effects,
       warnings: context.warnings,
       ...(sent.unresolved === undefined ? {} : { outcomeUnknown: sent.unresolved }),
       ...(unattempted === undefined ? {} : { unattempted }),
@@ -4013,8 +4053,9 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
   return {
     status: "ok",
     items: applied.outcomes,
-    effects: context.effects,
-    warnings: context.warnings,
+    effects: applied.effects,
+    // They say what follows a change, and nothing does where none was requested.
+    warnings: applied.effects.length === 0 ? [] : context.warnings,
     ...(applied.unresolved === undefined ? {} : { outcomeUnknown: applied.unresolved }),
     ...(unattempted === undefined ? {} : { unattempted }),
   };

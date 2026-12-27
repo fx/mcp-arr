@@ -81,7 +81,7 @@ interface Upstream extends FixtureInstanceOptions {
   /** Whether the answer to a write is lost; it is by default. */
   readonly loses?: false | ((route: string) => boolean);
   /** Whether a write is refused, with nothing done, or the answer to refuse it with. */
-  readonly refuses?: () => boolean | Response;
+  readonly refuses?: (route: string) => boolean | Response;
   /** What a request waits for before it is sent, if anything. */
   readonly waits?: (
     method: string,
@@ -127,7 +127,7 @@ async function upstream(application: MediaApplication, options: Upstream = {}) {
         return answer instanceof Response ? answer : jsonResponse(answer);
       }
       requests.sent += 1;
-      const refusal = refuses?.() ?? false;
+      const refusal = refuses?.(route) ?? false;
       if (refusal !== false) {
         served.refusal?.();
         return refusal === true ? jsonResponse({ message: "refused" }, 400) : refusal;
@@ -275,6 +275,50 @@ describe("a blocklist removal whose answer was lost", () => {
     },
   );
 });
+
+describe("a blocklist removal the instance refused", () => {
+  it.each([
+    ["one of two", ["blocklist/7001"]],
+    ["both", ["blocklist/7001", "blocklist/7002"]],
+  ])("is left out of the reported effects where it refused %s", async (_, refused) => {
+    const { context, instance, requests } = await upstream("sonarr", {
+      loses: false,
+      refuses: (route) => refused.includes(route),
+    });
+    const records = [
+      await referenceOf(context, "blocklist", 7001, "sonarr"),
+      await referenceOf(context, "blocklist", 7002, "sonarr"),
+    ];
+
+    const result = await call(activityChange, context, {
+      intent: "remove_blocklist_record",
+      mode: "apply",
+      records,
+    });
+
+    const accepted = refused.length === 1;
+    expect(codesOf(result)).toEqual([
+      "upstream_rejection",
+      accepted ? undefined : "upstream_rejection",
+    ]);
+    expect(writesOf(requests)).toEqual(["DELETE blocklist/7001", "DELETE blocklist/7002"]);
+    expect(instance.removedBlocklist).toEqual(accepted ? [7002] : []);
+    expect(result.mutation?.receipt?.state).toBe(accepted ? "succeeded" : "failed");
+    expect(result.mutation?.requestedEffects.map(({ summary }) => summary)).toEqual(
+      accepted
+        ? [
+            "remove the blocklist record for “Example Anime S01E14 WEBDL-720p”",
+            "allow “Example Anime S01E14 WEBDL-720p” to be considered and grabbed again by search and by automatic acquisition",
+            "no media file, download-client payload, or queue item is removed by this change",
+          ]
+        : [],
+    );
+  });
+});
+
+/** Every write sent, in order. */
+const writesOf = (requests: Requests) =>
+  requests.log.filter((request) => !request.startsWith("GET "));
 
 /** The code each selected record failed with, if it did. */
 const codesOf = (result: ToolResult<unknown>) =>
@@ -773,6 +817,33 @@ describe("a mark-failed whose answer was lost", () => {
       const other = await markFailed(both.slice(1));
       expect(other.mutation?.receipt?.state).toBe("succeeded");
       expect(requests.sent).toBe(3);
+    },
+  );
+
+  it.each(["sonarr", "radarr"] as const)(
+    "reports on %s only the effects of the grab whose answer was lost, beside a refused one",
+    async (application) => {
+      const { markFailed, reference, requests } = await holding(
+        application,
+        [1, 2].map((id) => ({
+          ...event(application, id, "grabbed"),
+          downloadId: `example-download-${String(id)}`,
+          sourceTitle: `Example Release ${String(id)}`,
+        })),
+        {
+          applies: () => false,
+          refuses: (route) => route === "history/failed/1",
+        },
+      );
+
+      const result = await markFailed([await reference(1), await reference(2)]);
+
+      expect(codesOf(result)).toEqual(["upstream_rejection", "unavailable_application"]);
+      expect(writesOf(requests)).toEqual(["POST history/failed/1", "POST history/failed/2"]);
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      const effects = result.mutation?.requestedEffects.map(({ summary }) => summary) ?? [];
+      expect(effects).toContain("mark the grab of “Example Release 2” failed");
+      expect(effects.join(" ")).not.toMatch(/Example Release 1|2 grabbed releases/u);
     },
   );
 
