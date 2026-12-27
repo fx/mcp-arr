@@ -453,7 +453,9 @@ describe("arr_activity_change reconciliation", () => {
 
     const outcome = outcomeFor(result, "sonarr");
     expect(outcome.items?.[0]?.status).toBe("ok");
-    expect(outcome.items?.[0]?.warnings.join(" ")).toContain("confirmed it applied");
+    expect(outcome.items?.[0]?.warnings.join(" ")).toContain(
+      "blocklist read afterwards does not list the record",
+    );
     // Confirmed means succeeded: the receipt must not stay open for a retry of
     // a mutation this server has established already happened.
     expect(mutation(result).receipt?.state).toBe("succeeded");

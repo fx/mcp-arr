@@ -166,7 +166,7 @@ describe("a blocklist removal whose answer was lost", () => {
       expect(onlyOutcome(result).items?.[0]).toMatchObject({
         status: "ok",
         warnings: [
-          "the answer to this write was lost, and re-reading the instance confirmed it applied",
+          "the answer to this write was lost, and the blocklist read afterwards does not list the record",
         ],
       });
       expect(result.mutation?.receipt?.state).toBe("succeeded");
@@ -340,7 +340,7 @@ describe("a mark-failed whose answer was lost", () => {
     expect(onlyOutcome(result).items?.[0]).toMatchObject({
       status: "ok",
       warnings: [
-        "the answer to this write was lost, and re-reading the instance confirmed it applied",
+        "the answer to this write was lost, and a later read of the history shows a new failure of this download, though not which request caused it",
       ],
     });
     expect(result.mutation?.receipt?.state).toBe("succeeded");
