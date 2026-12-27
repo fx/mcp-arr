@@ -1257,6 +1257,20 @@ function unresolvableWarnings(count: number): readonly string[] {
     : [`${String(count)} selected queue item(s) cannot be resolved; see the per-item outcomes`];
 }
 
+/** How the failed items of a call that settled `failed` are reached again. */
+const failedItemsRemediation =
+  "Make a new call that names only the failed items; each item's own hint says what has to clear first. An applied plan needs a new plan for them.";
+
+/** An item's error as its call's, whose own hint stays first where a retry alone cannot help. */
+function withFailedItemsAdvice(error: ToolError): ToolError {
+  return {
+    ...error,
+    remediation: error.recoverable
+      ? failedItemsRemediation
+      : `${error.remediation} ${failedItemsRemediation}`,
+  };
+}
+
 /**
  * Plans and applies queue transitions.
  *
@@ -1321,10 +1335,15 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   // Which failure is reported does not decide this, as the code of one whose
   // read timed out would not show that nothing happened.
   const succeeded = applied.outcomes.some((item) => item.status === "ok");
-  const unattempted =
+  const failure =
     applied.unresolved === undefined && (!succeeded || (!applied.sent && inFlight === undefined))
       ? (inFlight ?? applied.outcomes.find((item) => item.error !== undefined)?.error)
       : undefined;
+  // A repeat of the same input can meet an expired reference or a stale plan. A
+  // direct call of one item keeps that item's own hint.
+  const alone =
+    failure === undefined || (context.items.length === 1 && invocation.plan === undefined);
+  const unattempted = alone ? failure : withFailedItemsAdvice(failure);
   // A routed item is answered by this call, which sends nothing for it.
   const nothingDone =
     unattempted !== undefined && !(succeeded && context.intent === "route_to_manual_import");

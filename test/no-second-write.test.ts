@@ -201,6 +201,8 @@ describe("a queue item an earlier call sent, named again beside another", () => 
   });
   const inFlight =
     "This call sent nothing for this item, and the outcome of the other call was not known yet when it ran. Once that other call has finished, resolve this item alone: that reports what is known of the other call, or sends the item if that call is known to have had no effect.";
+  const onlyFailed =
+    "Make a new call that names only the failed items; each item's own hint says what has to clear first. An applied plan needs a new plan for them.";
   const itemsOf = (result: ToolResult<unknown>) => onlyOutcome(result).items ?? [];
   const codesOf = (result: ToolResult<unknown>) => itemsOf(result).map((item) => item.error?.code);
 
@@ -377,7 +379,10 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(result.mutation?.receipt?.state).toBe("failed");
       expect(result.mutation?.requestedEffects).toEqual([]);
       expect(codesOf(result)).toEqual(["conflict", "upstream_rejection"]);
-      expect(onlyOutcome(result).error).toMatchObject({ code: "conflict", remediation: inFlight });
+      expect(onlyOutcome(result).error).toMatchObject({
+        code: "conflict",
+        remediation: onlyFailed,
+      });
       // Nothing it would have done is said to follow.
       expect(onlyOutcome(result).warnings).toEqual([]);
       expect(repeated.mutation?.receipt?.state).toBe("succeeded");
@@ -393,7 +398,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
 
       expect(result.mutation?.receipt?.state).toBe("failed");
       expect(codesOf(result)).toEqual(["conflict", "invalid_input"]);
-      expect(onlyOutcome(result).error?.remediation).toBe(inFlight);
+      expect(onlyOutcome(result).error?.remediation).toBe(onlyFailed);
       expect(onlyOutcome(result).warnings).toEqual([
         "1 selected queue item(s) cannot be resolved; see the per-item outcomes",
       ]);
@@ -494,7 +499,10 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(failed.mutation?.receipt?.state).toBe("failed");
       expect(failed.mutation?.requestedEffects).toEqual([]);
       expect(onlyOutcome(failed).status).toBe("error");
-      expect(onlyOutcome(failed).error).toEqual(itemsOf(failed)[1]?.error);
+      expect(onlyOutcome(failed).error).toEqual({
+        ...itemsOf(failed)[1]?.error,
+        remediation: onlyFailed,
+      });
       expect(onlyOutcome(failed).warnings).toEqual([
         "1 selected queue item(s) cannot be resolved; see the per-item outcomes",
       ]);
@@ -512,6 +520,66 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       const again = await given.run("arr_queue_resolve", both);
       expect(again.mutation?.receipt).toEqual(repeated.mutation?.receipt);
       expect(given.wire.writes).toHaveLength(2);
+    });
+
+    it("sends the failed item from a new plan for it once its read recovers", async () => {
+      const given = await upstream();
+      const alone = await ignoring(given, "502");
+      const other = await ignoring(given, "501");
+      await given.run("arr_queue_resolve", alone);
+      failRead(given, 2);
+      const planned = await given.run("arr_queue_resolve", {
+        ...alone,
+        mode: "plan",
+        items: [...alone.items, ...other.items],
+      });
+      expect(codesOf(planned)).toEqual(["stale_reference", "unavailable_application"]);
+      const applying = { mode: "apply", plan: planned.mutation?.plan };
+      failRead(given, 2);
+
+      const failed = await given.run("arr_queue_resolve", applying);
+
+      expect(codesOf(failed)).toEqual([undefined, "unavailable_application"]);
+      expect(failed.mutation?.receipt?.state).toBe("failed");
+      expect(onlyOutcome(failed).error).toMatchObject({
+        code: "unavailable_application",
+        recoverable: true,
+        remediation: onlyFailed,
+      });
+      given.wire.answer = undefined;
+      // The plan recorded the item as unreadable, so it no longer applies.
+      const again = await given.run("arr_queue_resolve", applying);
+      expect(onlyOutcome(again).error?.code).toBe("stale_plan");
+      expect(given.wire.writes).toEqual(["DELETE queue/502"]);
+
+      const replanned = await given.run("arr_queue_resolve", { ...other, mode: "plan" });
+      const applied = await given.run("arr_queue_resolve", {
+        mode: "apply",
+        plan: replanned.mutation?.plan,
+      });
+
+      expect(applied.mutation?.receipt?.state).toBe("succeeded");
+      expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+    });
+
+    it("keeps the hint of a failure only the operator can correct first", async () => {
+      const given = await upstream();
+      const both = await ignoring(given, "502", "501");
+      given.wire.answer = (route, method) =>
+        method === "GET" && route.startsWith("queue")
+          ? Promise.resolve(jsonResponse({ message: "unauthorized" }, 401))
+          : undefined;
+
+      const failed = await given.run("arr_queue_resolve", both);
+
+      const own = itemsOf(failed)[0]?.error;
+      expect(own?.code).toBe("upstream_authentication");
+      expect(onlyOutcome(failed).error).toEqual({
+        ...own,
+        recoverable: false,
+        remediation: `Correct that application's API-key environment variable and restart the server. ${onlyFailed}`,
+      });
+      expect(given.wire.writes).toEqual([]);
     });
 
     it("stays succeeded where every item was resolved by an earlier call", async () => {

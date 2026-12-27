@@ -866,11 +866,10 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(lidarr)).toEqual(["queue/501", "queue/502"]);
   });
 
-  it("sends a download another write held once a call that sent nothing runs again", async () => {
+  it("sends a download another write held once it is named alone after the hold clears", async () => {
     const clock = createManualClock();
     const state = createWorkflowState({ clock });
     let elapses = 0;
-    let handed: OperationInvocation | undefined;
     const watched = operationDefinitions.map((operation) =>
       operation.tool === "arr_queue_resolve"
         ? {
@@ -878,10 +877,6 @@ describe("Lidarr downloads of several albums", () => {
             readPreconditions: (invocation: OperationInvocation) => {
               clock.advance(elapses);
               return queueResolvePreconditions(invocation);
-            },
-            handler: (invocation: OperationInvocation) => {
-              handed = invocation;
-              return queueResolveHandler(invocation);
             },
           }
         : operation,
@@ -919,14 +914,20 @@ describe("Lidarr downloads of several albums", () => {
         },
       },
     ]);
+    expect(onlyOutcome(failed).error).toMatchObject({
+      code: "conflict",
+      remediation:
+        "Make a new call that names only the failed items; each item's own hint says what has to clear first. An applied plan needs a new plan for them.",
+    });
     expect(failed.mutation?.receipt?.state).toBe("failed");
     expect(failed.mutation?.requestedEffects).toEqual([]);
     expect(queueWrites(lidarr)).toEqual(["queue/501"]);
 
-    // The expired reference stops a new call, so what the handler was given runs again.
     state.downloadClaims.release(held.owner);
-    const repeated = await queueResolveHandler(handed as OperationInvocation);
-    expect(repeated).toMatchObject({ status: "ok", items: [{ status: "ok" }, { status: "ok" }] });
+    elapses = 0;
+    const retried = await call(queueResolve, context, { ...alone, items: [second] });
+    expect(onlyOutcome(retried).items).toMatchObject([{ status: "ok", warnings: [] }]);
+    expect(retried.mutation?.receipt?.state).toBe("succeeded");
     expect(queueWrites(lidarr)).toEqual(["queue/501", "queue/502"]);
   });
 
