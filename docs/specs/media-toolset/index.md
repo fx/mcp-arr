@@ -28,7 +28,7 @@ Related behavior:
 - Text an upstream application wrote MAY be carried in a result only as explanatory detail, never as a value a caller must interpret to choose its next call.
 - When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying and be recoverable. Any other tool MUST NOT be recoverable, and MUST say that the outcome is unknown, not to repeat the call, and to ask the operator to check what it did.
 - When a source refuses a request, the `upstream_rejection` error MUST send the caller to the operator and MUST NOT be recoverable, because the same call sends the same request again. The one exception is a `media_find` lookup, whose error MUST say to search with different text.
-- When the metadata service fails a read, the remediation MUST say to retry later, and MUST name `media_status`, which can still check a title by its id if the library holds it. A `media_find` of artists or albums by a name instead follows [Find](#find).
+- When a read fails with `metadata_unavailable`, the remediation MUST say to retry later, and MUST name `media_status`, which can still check a title by its id if the library holds it. A `media_find` of artists or albums by a name instead follows [Find](#find).
 - When a call is stopped because an earlier change may not have finished, the error MUST say to retry later and, if that persists, to ask the operator to check it. Where only a restart ends the hold, it MUST name the operator instead and MUST NOT be recoverable.
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
