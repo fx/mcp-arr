@@ -117,6 +117,65 @@ function heldBy(musicBrainzId: string): Row {
   return artist;
 }
 
+const unknownMonitoring = {
+  recoverable: false,
+  remediation:
+    "The album may still become monitored, and no search was started. Ask this server's operator to check the album.",
+};
+
+const checkStatus =
+  "check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again; if it does not count as missing although files are missing, ask this server's operator to check why.";
+
+const unusableAnswer = {
+  code: "unexpected_response",
+  message: "the source of albums answered in a way this server cannot use",
+};
+
+const conflicting = {
+  code: "conflict",
+  message: "the source of albums reported a conflicting change",
+};
+
+const limited = {
+  code: "rate_limit",
+  message: "the source of albums is limiting requests",
+};
+
+const albumChanged = {
+  recoverable: true,
+  remediation: `The album or its artist changed, and no search was started, so ${checkStatus}`,
+};
+
+const searchLater = {
+  recoverable: true,
+  remediation: `No search was started. Wait, then ${checkStatus}`,
+};
+
+const artistSetup = {
+  recoverable: true,
+  remediation: `No search was started. Wait until the application has finished setting up the artist, then ${checkStatus}`,
+};
+
+const noSearchWarning = "Monitoring may have changed, but no search was started.";
+
+/** An album's status over an empty queue, which the double has no answer for by itself. */
+function statusOf(id: string) {
+  lidarr.answerRead("queue/details", () => []);
+  return readStatus(context, { kind: "album", id });
+}
+
+/** An unmonitored album that was released and has no files, whose artist may be unmonitored. */
+function missingAlbum(artistMonitored = true): void {
+  lidarr.patchAlbum(heldAlbumId, {
+    monitored: false,
+    releaseDate: "2020-01-01T00:00:00Z",
+    statistics: { trackCount: 1, trackFileCount: 0 },
+  });
+  const artist = lidarr.artists().find((record) => record.id === heldArtistId);
+  if (artist === undefined) throw new Error("Expected the recorded artist");
+  artist.monitored = artistMonitored;
+}
+
 function codes(result: AddResult): readonly string[] {
   return result.errors.map((error) => error.code);
 }
@@ -845,14 +904,16 @@ describe("what a music find and add rest on", () => {
   );
 
   it.each([
-    ["album", 401, "upstream_authentication", false, "credentials"],
-    ["album retry", 429, "rate_limit", true, "Wait before retrying"],
-    ["artist/17", 403, "upstream_authentication", false, "credentials"],
-    ["artist/17", "timeout", "timeout", true, "Retry once"],
+    ["album", 401, "upstream_authentication", "refused this server's credentials"],
+    ["album retry", 429, "rate_limit", "is limiting requests"],
+    ["artist/17", 403, "upstream_authentication", "refused this server's credentials"],
+    ["artist/17", "timeout", "timeout", "did not answer in time"],
   ] as const)(
     "keeps the %s verification error after monitoring (%s)",
-    async (read, status, code, recoverable, remediation) => {
-      lidarr.patchAlbum(heldAlbumId, { monitored: false });
+    async (read, status, code, problem) => {
+      const recoverable = code !== "upstream_authentication";
+      let timedOut = false;
+      missingAlbum();
       lidarr.onRequest(({ method, route }) => {
         if (method !== "PUT" || route !== "album/monitor") return;
         if (status === "timeout") {
@@ -861,6 +922,8 @@ describe("what a music find and add rest on", () => {
           const get = client.get;
           client.get = async (path, query) => {
             if (path !== read) return get(path, query);
+            client.get = get;
+            timedOut = true;
             throw new UpstreamError("timeout", { application: "lidarr", operation: path });
           };
           return;
@@ -877,13 +940,171 @@ describe("what a music find and add rest on", () => {
         });
       });
       const result = await add("album", heldAlbum);
-      expect(result.errors).toMatchObject([{ code, recoverable }]);
-      expect(result.errors[0]?.remediation).toContain(remediation);
-      expect(result.errors[0]?.remediation).toMatch(
-        /Recheck the album.*media_search_again.*album search directly/u,
-      );
-      expect(result.warnings).toEqual([expect.stringMatching(/no search was started/u)]);
+      const first = recoverable
+        ? "No search was started. Wait, then"
+        : "Ask this server's operator to correct the credentials for the source of albums. Then";
+      expect(result.errors).toEqual([
+        {
+          code,
+          message: `the source of albums ${problem}`,
+          recoverable,
+          remediation: `${first} ${checkStatus}`,
+        },
+      ]);
+      expect(result.warnings).toEqual([noSearchWarning]);
+      expect(timedOut).toBe(status === "timeout");
       expect(JSON.stringify(result)).not.toContain("private response");
+      expect(writesSince(0).map(({ route }) => route)).toEqual(["album/monitor"]);
+
+      // The failure is over, and the album is monitored and still missing.
+      expect(await statusOf(heldAlbum)).toMatchObject({ in_library: true, missing: 1 });
+      expect(await searchAgain(context, { kind: "album", id: heldAlbum })).toMatchObject({
+        searched: 1,
+        errors: [],
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "waits for the artist's setup before the album is searched for (left monitored: %s)",
+    async (monitored) => {
+      missingAlbum();
+      lidarr.onRequest(({ method }) => {
+        if (method === "PUT") lidarr.rearm(heldArtistId);
+      });
+      const result = await add("album", heldAlbum);
+      lidarr.onRequest(undefined);
+      expect(result.errors).toEqual([{ ...conflicting, ...artistSetup }]);
+      expect(sent("POST", "command")).toEqual([]);
+
+      lidarr.settle(heldArtistId);
+      lidarr.patchAlbum(heldAlbumId, { monitored });
+      const status = await statusOf(heldAlbum);
+      if (monitored) {
+        expect(status).toMatchObject({ in_library: true, missing: 1 });
+        expect((await searchAgain(context, { kind: "album", id: heldAlbum })).searched).toBe(1);
+      } else {
+        expect(status.in_library).toBe(false);
+        expect((await add("album", heldAlbum)).outcome).toBe("added");
+      }
+      expect(sent("POST", "command")).toHaveLength(1);
+    },
+  );
+
+  it("sends a monitored album without files that does not count as missing to the operator", async () => {
+    missingAlbum(false);
+    lidarr.onRequest(({ method }) => {
+      if (method === "PUT")
+        lidarr.fail({ method: "GET", route: "artist/17", status: 429, body: {}, times: 1 });
+    });
+    expect((await add("album", heldAlbum)).errors).toEqual([{ ...limited, ...searchLater }]);
+
+    // The limit is over, and the album's artist is still not monitored.
+    expect(await statusOf(heldAlbum)).toMatchObject({ in_library: true, have: 0, missing: 0 });
+    expect((await searchAgain(context, { kind: "album", id: heldAlbum })).searched).toBe(0);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("sends an album still read as unmonitored to the operator, whatever fails next", async () => {
+    missingAlbum();
+    lidarr.monitorOnly([]);
+    lidarr.onRequest(({ method }) => {
+      if (method === "PUT")
+        lidarr.fail({ method: "GET", route: "artist/17", status: 429, body: {}, times: 1 });
+    });
+    expect((await add("album", heldAlbum)).errors).toEqual([{ ...limited, ...unknownMonitoring }]);
+    expect(writesSince(0).map(({ route }) => route)).toEqual(["album/monitor"]);
+  });
+
+  it.each(["album", "artist"])(
+    "checks an album whose %s was gone after it was monitored",
+    async (gone) => {
+      missingAlbum();
+      lidarr.onRequest(({ method }) => {
+        if (method !== "PUT") return;
+        lidarr.onRequest(({ route }) => {
+          lidarr.onRequest(undefined);
+          if (gone === "album" && route === "album")
+            lidarr.patchAlbum(heldAlbumId, { foreignAlbumId: newAlbum });
+          else lidarr.fail({ method: "GET", route: "artist/17", status: 404, body: {}, times: 1 });
+        });
+      });
+      const result = await add("album", heldAlbum);
+      expect(result.errors).toEqual([
+        { ...(gone === "album" ? conflicting : unusableAnswer), ...albumChanged },
+      ]);
+      expect(sent("POST", "command")).toEqual([]);
+
+      const status = await statusOf(heldAlbum);
+      if (gone === "album") {
+        expect(status.in_library).toBe(false);
+        expect((await add("album", heldAlbum)).outcome).toBe("added");
+      } else {
+        expect(status).toMatchObject({ in_library: true, missing: 1 });
+        expect((await searchAgain(context, { kind: "album", id: heldAlbum })).searched).toBe(1);
+      }
+    },
+  );
+
+  it.each([
+    ["the artist check is limited", { ...limited, ...searchLater }],
+    ["the artist is setting up", { ...conflicting, ...artistSetup }],
+    ["the folder changed", { ...conflicting, ...albumChanged }],
+  ])(
+    "takes a monitoring change whose answer was lost as made once the album reads so (%s)",
+    async (then, error) => {
+      missingAlbum();
+      const artist = lidarr.artists().find((record) => record.id === heldArtistId);
+      if (artist === undefined) throw new Error("Expected the recorded artist");
+      lidarr.onRequest(({ method }) => {
+        if (method !== "PUT") return;
+        lidarr.onRequest(undefined);
+        lidarr.loseWriteAnswers(true);
+        if (then === "the artist is setting up") lidarr.rearm(heldArtistId);
+        else if (then === "the folder changed") artist.path = "/music/elsewhere";
+        else lidarr.fail({ method: "GET", route: "artist/17", status: 429, body: {}, times: 1 });
+      });
+      expect((await add("album", heldAlbum)).errors).toEqual([error]);
+      expect(writesSince(0).map(({ route }) => route)).toEqual(["album/monitor"]);
+
+      lidarr.loseWriteAnswers(false);
+      lidarr.settle(heldArtistId);
+      expect(await statusOf(heldAlbum)).toMatchObject({ in_library: true, missing: 1 });
+      expect((await searchAgain(context, { kind: "album", id: heldAlbum })).searched).toBe(1);
+    },
+  );
+
+  it.each(["unreadable", "unmonitored", "gone", "answered by the metadata service"])(
+    "sends a monitoring change whose answer was lost to the operator (album then %s)",
+    async (then) => {
+      missingAlbum();
+      if (then === "unmonitored") lidarr.monitorOnly([]);
+      lidarr.onRequest(({ method }) => {
+        if (method !== "PUT") return;
+        if (then === "answered by the metadata service") {
+          const body = { message: "LidarrAPI down" };
+          lidarr.fail({ method: "PUT", route: "album/monitor", status: 503, body, times: 1 });
+          return;
+        }
+        lidarr.loseWriteAnswers(true);
+        if (then === "gone") lidarr.answerRead("album", () => []);
+        if (then === "unreadable")
+          lidarr.fail({ method: "GET", route: "album", status: 429, body: {} });
+      });
+      const result = await add("album", heldAlbum);
+      const failure = {
+        unreadable: limited,
+        unmonitored: {
+          code: "unavailable_application",
+          message: "the source of albums could not be reached",
+        },
+        gone: conflicting,
+      }[then] ?? {
+        code: "metadata_unavailable",
+        message: "the metadata source of albums is failing",
+      };
+      expect(result.errors).toEqual([{ ...failure, ...unknownMonitoring }]);
+      expect(result.outcome).toBeUndefined();
       expect(writesSince(0).map(({ route }) => route)).toEqual(["album/monitor"]);
     },
   );
@@ -894,7 +1115,7 @@ describe("what a music find and add rest on", () => {
     lidarr.monitorOnly([]);
 
     const unapplied = await add("album", heldAlbum);
-    expect(codes(unapplied)).toEqual(["unexpected_response"]);
+    expect(unapplied.errors).toEqual([{ ...unusableAnswer, ...unknownMonitoring }]);
     expect(sent("POST", "command")).toEqual([]);
     lidarr.monitorOnly(undefined);
 
