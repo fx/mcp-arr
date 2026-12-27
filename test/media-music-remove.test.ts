@@ -541,6 +541,7 @@ describe("adds and removals of one artist", () => {
           route: "album/lookup",
           status: 503,
           body: { message: "LidarrAPI down" },
+          neverServed: true,
         });
         return remove();
       },

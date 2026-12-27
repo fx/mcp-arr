@@ -17,6 +17,7 @@ import { mediaToolDefinitions } from "../../src/tools/media/definitions.js";
 import { removeTitle } from "../../src/tools/media/remove.js";
 import type { MediaToolName } from "../../src/tools/names.js";
 import { runMediaTool } from "../../src/tools/register.js";
+import { watchFailure } from "./injected-failures.js";
 import { fixtureBody } from "./library.js";
 import { allApplicationsEnvironment, jsonResponse, loadStatusFixtures } from "./tool-context.js";
 
@@ -48,7 +49,11 @@ export interface MediaInstances {
   readonly requests: readonly RecordedMediaRequest[];
   /** Replaces one route's answer. */
   serve(application: MediaApplication, route: string, body: unknown): void;
-  /** Makes a route answer with a status; narrowed to a method when given. */
+  /**
+   * Makes a route answer with a status; narrowed to a method when given. The
+   * test fails unless this answers a request before another call for the same
+   * route and method replaces it.
+   */
   failRoute(application: MediaApplication, route: string, status: number, method?: string): void;
   /** Makes every request to one instance fail as an unreachable host does. */
   stop(application: MediaApplication): void;
@@ -139,7 +144,7 @@ export async function createMediaInstances(): Promise<MediaInstances> {
   }
 
   const requests: RecordedMediaRequest[] = [];
-  const failures = new Map<string, number>();
+  const failures = new Map<string, { status: number; served: () => void }>();
   const stopped = new Set<ApplicationId>();
   const silenced = new Set<ApplicationId>();
   const lostAnswers = new Set<ApplicationId>();
@@ -192,7 +197,8 @@ export async function createMediaInstances(): Promise<MediaInstances> {
     const failure =
       failures.get(`${method} ${key(application, route)}`) ?? failures.get(key(application, route));
     if (failure !== undefined) {
-      return jsonResponse({ message: "an instance-side failure" }, failure);
+      failure.served();
+      return jsonResponse({ message: "an instance-side failure" }, failure.status);
     }
     if (route === "system/status") {
       return jsonResponse(routes.get(key(application, route)) ?? statuses.get(application)?.body);
@@ -273,10 +279,12 @@ export async function createMediaInstances(): Promise<MediaInstances> {
       routes.set(key(application, route), body);
     },
     failRoute(application, route, status, method) {
-      failures.set(
-        method === undefined ? key(application, route) : `${method} ${key(application, route)}`,
+      const failed =
+        method === undefined ? key(application, route) : `${method} ${key(application, route)}`;
+      failures.set(failed, {
         status,
-      );
+        served: watchFailure(`${method ?? "any method"} ${key(application, route)} ${status}`),
+      });
     },
     stop(application) {
       stopped.add(application);

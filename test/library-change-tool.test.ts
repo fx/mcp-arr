@@ -8,6 +8,7 @@ import type { ToolContext } from "../src/tools/dispatch.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import type { LibraryViewResult } from "../src/tools/schemas/library-results.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
+import { watchFailure } from "./support/injected-failures.js";
 import {
   allApplicationsEnvironment,
   createTestToolContext,
@@ -101,7 +102,9 @@ interface Instances {
   ): void;
   /**
    * Makes one route answer with a status, as a struggling instance would.
-   * Narrow it to one method to fail a write while its read still works.
+   * Narrow it to one method to fail a write while its read still works. The
+   * test fails unless this answers a request before the route is healed or
+   * given another status.
    */
   failRoute(application: ApplicationId, route: string, status: number, method?: string): void;
   /** Accepts a create but answers with no body, so nothing confirms it. */
@@ -151,7 +154,10 @@ async function createInstances(): Promise<Instances> {
 
   const requests: RecordedRequest[] = [];
   const stopped = new Set<ApplicationId>();
-  const failing = new Map<string, { status: number; method?: string | undefined }>();
+  const failing = new Map<
+    string,
+    { status: number; method?: string | undefined; served: () => void }
+  >();
   const silent = new Set<ApplicationId>();
   const dropped = new Set<string>();
   const key = (application: ApplicationId, route: string) => `${application}/${route}`;
@@ -194,6 +200,7 @@ async function createInstances(): Promise<Instances> {
 
     const failure = failing.get(key(application, route));
     if (failure !== undefined && (failure.method === undefined || failure.method === method)) {
+      failure.served();
       return jsonResponse({ message: "instance error" }, failure.status);
     }
 
@@ -286,7 +293,11 @@ async function createInstances(): Promise<Instances> {
       stored[index] = { ...current, ...fields };
     },
     failRoute: (application, route, status, method) => {
-      failing.set(key(application, route), { status, method });
+      failing.set(key(application, route), {
+        status,
+        method,
+        served: watchFailure(`${method ?? "any method"} ${key(application, route)} ${status}`),
+      });
     },
     silenceCreates: (application) => {
       silent.add(application);

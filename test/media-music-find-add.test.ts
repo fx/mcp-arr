@@ -1558,6 +1558,7 @@ describe("a music create answered 409", () => {
             route: "artist",
             status: library === "holds it" ? 200 : 500,
             body: [merged],
+            neverServed: status === 400,
           });
         },
         status,
