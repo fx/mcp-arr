@@ -319,6 +319,44 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     expect(given.wire.writes).toEqual(["DELETE queue/502"]);
   });
 
+  const resolved = (count: number) =>
+    `${String(count)} queue item(s) will be resolved, each independently`;
+
+  it("counts as resolved only items whose request was not refused", async () => {
+    const given = await upstream();
+    const both = await ignoring(given, "502", "501");
+    given.wire.answer = (route, method) =>
+      method === "DELETE" && route === "queue/502"
+        ? Promise.resolve(jsonResponse({ message: "refused" }, 400))
+        : undefined;
+
+    const result = await given.run("arr_queue_resolve", both);
+
+    expect(codesOf(result)).toEqual(["upstream_rejection", undefined]);
+    expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+    expect(result.mutation?.requestedEffects).toHaveLength(1);
+    expect(onlyOutcome(result).warnings).toContain(resolved(1));
+  });
+
+  it("counts as resolved no item a receipt answers, also while it is still queued", async () => {
+    const given = await upstream();
+    const alone = await ignoring(given, "502");
+    const both = { ...alone, items: [...alone.items, ...(await ignoring(given, "501")).items] };
+    // Accepted, with the row left in the queue for now.
+    given.wire.answer = (route, method) =>
+      method === "DELETE" && route === "queue/502" ? Promise.resolve(jsonResponse({})) : undefined;
+    await given.run("arr_queue_resolve", alone);
+
+    const result = await given.run("arr_queue_resolve", both);
+
+    expect(itemsOf(result)).toMatchObject([
+      { status: "ok", warnings: [expect.stringContaining("already applied")] },
+      { status: "ok", warnings: [] },
+    ]);
+    expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+    expect(onlyOutcome(result).warnings).toContain(resolved(1));
+  });
+
   it("counts as failed only items no receipt answers", async () => {
     const given = await upstream();
     const alone = await ignoring(given, "502");
@@ -409,6 +447,9 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
       expect(codesOf(result)).toEqual(["conflict", "unavailable_application"]);
       expect(onlyOutcome(result).error?.code).toBe("unavailable_application");
+      // A request whose answer was lost was still requested.
+      expect(result.mutation?.requestedEffects).toHaveLength(1);
+      expect(onlyOutcome(result).warnings).toContain(resolved(1));
       expect(repeated.mutation?.receipt).toEqual(result.mutation?.receipt);
       expect(writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
     });
