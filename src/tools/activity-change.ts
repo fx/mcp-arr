@@ -30,6 +30,7 @@ import type { HistoryFailure, HistoryFailureHold } from "../state/history-failur
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { resolveBlocklistReference, resolveHistoryReference } from "./activity-references.js";
 import {
+  createSummaryError,
   createToolError,
   type ToolError,
   toolErrorForThrown,
@@ -962,25 +963,21 @@ async function applyEach<TItem extends { readonly reference: string }>(
   }
 
   const provenNoEffect = outcomes.length > 0 && succeeded === 0 && unproven === 0;
-  // Where a call sent nothing and holds are part of why, one of them says what
-  // to do. A call can be repeated for any that clears by itself, so that one
-  // goes first.
-  const first =
-    dispatched === 0 ? (holds.find((error) => error.recoverable) ?? holds[0]) : undefined;
+  // One reason that holds back every record is the answer; anything else is
+  // summed up, so that no failure hides what helps for another.
+  const [first] = holds;
   const hold =
-    first === undefined || holds.length === outcomes.length
+    holds.length === outcomes.length &&
+    holds.every((error) => error.remediation === first?.remediation)
       ? first
-      : {
-          ...first,
-          message: `${application}: nothing was sent: earlier requests hold back ${holds.length} of ${outcomes.length} selected record(s), and the rest failed validation; the per-item outcomes say why each record failed`,
-        };
+      : undefined;
   return {
     outcomes,
     unchanged,
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
-      ? { noEffect: hold ?? describeNoEffect(application, dispatched, outcomes.length) }
+      ? { noEffect: hold ?? describeNoEffect(application, dispatched, holds.length, outcomes) }
       : {}),
   };
 }
@@ -992,22 +989,29 @@ async function applyEach<TItem extends { readonly reference: string }>(
  * was sent, or the instance refused every write that was. Both are safe to
  * retry, which is why they settle the same way — but saying which one happened
  * is the difference between a receipt a caller can reason about and one that
- * merely asserts.
+ * merely asserts. Whether a retry can help is for the items' own errors to say.
  */
 function describeNoEffect(
   application: MediaApplication,
   dispatched: number,
-  total: number,
+  held: number,
+  outcomes: readonly ItemOutcome[],
 ): ToolError {
+  const total = outcomes.length;
   const detail =
-    dispatched === 0
-      ? `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`
-      : `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`;
-  return createToolError({
-    code: "conflict",
-    message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
-    application,
-  });
+    dispatched > 0
+      ? `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`
+      : held > 0
+        ? `nothing was sent: earlier requests hold back ${held} of ${total} selected record(s)${held < total ? ", and the rest failed validation" : ""}`
+        : `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`;
+  return createSummaryError(
+    {
+      code: "conflict",
+      message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
+      application,
+    },
+    outcomes.map((outcome) => outcome.error),
+  );
 }
 
 function planFor(context: ActivityChangeContext): {

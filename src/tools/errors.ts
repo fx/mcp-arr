@@ -118,7 +118,8 @@ const toolErrorPolicies: Readonly<Record<ToolErrorCode, ToolErrorPolicy>> = {
   },
   partial_failure: {
     recoverable: true,
-    remediation: "Inspect the per-application and per-item outcomes and retry only the failures.",
+    remediation:
+      "Follow the remediation of each failed application or item. If that means calling again, name only what failed.",
     provesNoEffect: false,
   },
   unexpected_response: {
@@ -211,6 +212,27 @@ export function createToolError(input: ToolErrorInput): ToolError {
 }
 
 /**
+ * Sums up several failures without naming a step of its own: each failure
+ * carries its remediation, so the summary points there, and it is recoverable
+ * only where one of them is.
+ */
+export function createSummaryError(
+  input: Omit<ToolErrorInput, "remediation">,
+  failures: readonly (ToolError | undefined)[],
+): ToolError {
+  const { remediation } = toolErrorPolicies.partial_failure;
+  return {
+    ...createToolError({ ...input, remediation }),
+    recoverable: failures.some((failure) => failure?.recoverable === true),
+  };
+}
+
+/** Whether an error sends the caller to the remediation of each failure it sums up. */
+export function pointsToEachFailure(error: ToolError): boolean {
+  return error.remediation === toolErrorPolicies.partial_failure.remediation;
+}
+
+/**
  * Maps the upstream boundary's failure kinds onto the public codes.
  *
  * `not-found` becomes `stale_reference` because an upstream resource that no
@@ -280,6 +302,9 @@ export function toolErrorForUpstreamFailure(
  * The messages differ so a caller learns whether its reference is simply gone,
  * belongs to a previous process lifetime, or was never one this server issued —
  * without any of those distinctions becoming a new code to branch on.
+ *
+ * A write produces a job reference, so `toolErrorForJobReference` in
+ * `jobs.ts` replaces the hint for that kind.
  */
 export function toolErrorForReferenceFailure(
   reason: ReferenceFailureReason,

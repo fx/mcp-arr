@@ -576,6 +576,51 @@ describe("arr_release_grab", () => {
     expect(instance.requests.filter((request) => request.method === "POST")).toHaveLength(1);
   });
 
+  it("grabs the refused release alone once a new call names only that one", async () => {
+    const fixture = searchBodies.get("sonarr/release") as readonly Record<string, unknown>[];
+    const [acceptedGuid, limitedGuid] = fixture.map((release) => String(release.guid));
+    const answered: [guid: string, status: number][] = [];
+    let limited = true;
+    const { context, releases } = await searched({
+      grab: (request) => {
+        const { guid } = request.body as { guid: string };
+        const status = limited && guid === limitedGuid ? 429 : 200;
+        answered.push([guid, status]);
+        return jsonResponse({}, status);
+      },
+    });
+    const selected = releases.slice(0, 2).map((release) => release.reference);
+
+    const result = await call(grabTool, context, { mode: "apply", releases: selected });
+
+    expect(answered.splice(0)).toEqual([
+      [acceptedGuid, 200],
+      [limitedGuid, 429],
+    ]);
+    expect(outcomeFor(result, "sonarr").items?.map((item) => item.error?.code)).toEqual([
+      undefined,
+      "rate_limit",
+    ]);
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        code: "partial_failure",
+        recoverable: true,
+        remediation:
+          "Follow the remediation of each failed application or item. If that means calling again, name only what failed.",
+      }),
+    ]);
+
+    limited = false;
+    const repeated = await call(grabTool, context, { mode: "apply", releases: [selected[1]] });
+
+    expect(answered).toEqual([[limitedGuid, 200]]);
+    expect(outcomeFor(repeated, "sonarr").items).toEqual([
+      { reference: selected[1], status: "ok", warnings: [] },
+    ]);
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+  });
+
   it("reports each release's own outcome when only some are accepted", async () => {
     const fixture = searchBodies.get("sonarr/release") as readonly Record<string, unknown>[];
     const refused = String(fixture[1]?.guid);
@@ -632,14 +677,20 @@ describe("arr_release_grab", () => {
       },
     } as const;
 
-    /** Grabs one release per answer, in order, then repeats the same call. */
+    /**
+     * Grabs one release per answer, in order, then repeats the same call. Each
+     * answer has to reach the release it is meant for, and no other is sent.
+     */
     async function grabWith(...outcomes: readonly (keyof typeof answers)[]) {
       const fixture = searchBodies.get("sonarr/release") as readonly { guid: string }[];
-      const { context, instance, releases } = await searched({
+      const intended = outcomes.map((answer, index) => [fixture[index]?.guid, answer]);
+      const answered: [guid: string, answer: string][] = [];
+      const { context, releases } = await searched({
         grab: (request) => {
           const { guid } = request.body as { guid: string };
-          const index = fixture.findIndex((release) => release.guid === guid);
-          return answers[outcomes[index] ?? "refused"]();
+          const answer = outcomes[fixture.findIndex((release) => release.guid === guid)];
+          answered.push([guid, answer ?? "unexpected"]);
+          return answer === undefined ? jsonResponse({}, 500) : answers[answer]();
         },
       });
       const args = {
@@ -647,14 +698,9 @@ describe("arr_release_grab", () => {
         releases: releases.slice(0, outcomes.length).map((release) => release.reference),
       };
       const result = await call(grabTool, context, args);
-      const posts = () => instance.requests.filter((request) => request.method === "POST");
-      const sent = posts().map(({ route, body }) => [route, (body as { guid: string }).guid]);
-      // Each release was sent once, and so got the answer meant for it.
-      expect(sent).toEqual(
-        fixture.slice(0, outcomes.length).map((release) => ["release", release.guid]),
-      );
+      expect(answered.splice(0)).toEqual(intended);
       const repeated = await call(grabTool, context, args);
-      return { result, repeated, posts: posts().length };
+      return { result, repeated, intended, answeredAgain: answered };
     }
 
     const codes = {
@@ -675,7 +721,7 @@ describe("arr_release_grab", () => {
       [["lost", "lost"]],
       [["lost"]],
     ] as const)("keeps the outcome of %j unknown and sends nothing again", async (outcomes) => {
-      const { result, repeated, posts } = await grabWith(...outcomes);
+      const { result, repeated, answeredAgain } = await grabWith(...outcomes);
 
       const outcome = outcomeFor(result, "sonarr");
       const items = outcome.items ?? [];
@@ -704,7 +750,7 @@ describe("arr_release_grab", () => {
 
       expect(outcomeFor(repeated, "sonarr").items).toEqual(items);
       expect(repeated.mutation?.receipt).toEqual(result.mutation?.receipt);
-      expect(posts).toBe(outcomes.length);
+      expect(answeredAgain).toEqual([]);
     });
 
     it("names only places every application has to check, Prowlarr included", async () => {
@@ -729,12 +775,13 @@ describe("arr_release_grab", () => {
     });
 
     it("says no release was accepted when each was refused for its own reason", async () => {
-      const { result, posts } = await grabWith("refused", "expired");
+      const { result, intended, answeredAgain } = await grabWith("refused", "expired");
 
       const { status, error, items } = outcomeFor(result, "sonarr");
       expect(status).toBe("error");
       expect(error?.code).toBe("partial_failure");
       expect(error?.message).toContain("no release was accepted");
+      expect(error?.recoverable).toBe(true);
       expect(items?.map((item) => item.error?.code)).toEqual([
         "upstream_rejection",
         "stale_reference",
@@ -742,7 +789,7 @@ describe("arr_release_grab", () => {
       expect(result.mutation?.requestedEffects).toEqual([]);
       // Neither had an effect, so the same call again sends both again.
       expect(result.mutation?.receipt?.state).toBe("failed");
-      expect(posts).toBe(4);
+      expect(answeredAgain).toEqual(intended);
     });
 
     it("still succeeds when the others were refused", async () => {

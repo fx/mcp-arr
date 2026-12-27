@@ -3,14 +3,24 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer } from "../src/server.js";
-import { createManualClock } from "../src/state/clock.js";
-import type { CancellationAcknowledgement, JobCancellationSupport } from "../src/state/jobs.js";
+import { createApplyRecordStore } from "../src/state/apply-records.js";
+import { createManualClock, systemClock } from "../src/state/clock.js";
+import {
+  type CancellationAcknowledgement,
+  createJobStore,
+  type JobCancellationSupport,
+} from "../src/state/jobs.js";
+import { createPlanStore } from "../src/state/plans.js";
+import { createReferenceStore } from "../src/state/references.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import { createToolError } from "../src/tools/errors.js";
 import type { ItemOutcome, ToolResult } from "../src/tools/results.js";
 import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
+import { recordedPages } from "./support/activity.js";
+import { activity, library, series, upstream } from "./support/held-writes.js";
+import { fixtureBody } from "./support/library.js";
 import {
   allApplicationsEnvironment,
   arrToolset,
@@ -929,6 +939,240 @@ describe("arr_job_cancel", () => {
     expect(second.mutation?.receipt).toEqual(first.mutation?.receipt);
     expect(second.applications[0]?.warnings.join(" ")).toContain("nothing was sent again");
   });
+});
+
+describe("the advice for a job reference that does not resolve", () => {
+  const checks =
+    "Do not start the work again to get a new reference. arr_activity_query, views commands and history, and the library can show what it did, but none of them names the job, so a match is only a candidate. If they do not settle it, someone has to check in the application.";
+  const person =
+    "This server cannot cancel a job without its reference. Someone has to identify it in the application and cancel it there, if the application allows that. Do not start the work again to get a new reference.";
+  const exact =
+    "Use the job reference exactly as it was returned. Do not start the work again to get a new one.";
+
+  const calls = [
+    ["arr_job_get", {}, checks, true],
+    ["arr_job_cancel", { mode: "plan" }, person, false],
+    ["arr_job_cancel", { mode: "apply" }, person, false],
+  ] as const;
+
+  const earlier = "2026-01-01T00:00:00Z";
+  const searchId = 90077;
+
+  /**
+   * An instance on which this server started one search, and the job it
+   * returned. The instance lists that search and what it led to beside an
+   * older search, one queued at the same time, and an older grab.
+   */
+  async function searched() {
+    const given = await upstream();
+    // Small enough for a test to have the search's job evicted.
+    const clock = systemClock;
+    const references = createReferenceStore({ clock, maxDurableEntries: 3 });
+    const state: WorkflowState = {
+      ...createWorkflowState({ clock }),
+      references,
+      plans: createPlanStore(references, clock),
+      applies: createApplyRecordStore(references, clock),
+      jobs: createJobStore(references, clock),
+    };
+    Object.assign(given.context, { state });
+    const target = (await series(given)).reference;
+
+    const requestedAt = Date.now();
+    const queued = new Date(requestedAt + 1_000).toISOString();
+    const found = new Date(requestedAt + 2_000).toISOString();
+    const search = (id: number, at: string) =>
+      commandRecord({ id, name: "SeriesSearch", commandName: "Series Search", queued: at });
+    const { page, row } = await recordedPages("sonarr", "history");
+    const history = page([
+      row({
+        eventType: "downloadFolderImported",
+        id: 9003,
+        sourceTitle: "Example.New",
+        date: found,
+      }),
+      row({ eventType: "grabbed", id: 9002, sourceTitle: "Example.New", date: found }),
+      row({ eventType: "grabbed", id: 9001, sourceTitle: "Example.Old", date: earlier }),
+    ]);
+    given.wire.answer = (route, method) => {
+      const body =
+        route === "history"
+          ? history
+          : route === `command/${searchId}` || (route === "command" && method === "POST")
+            ? search(searchId, queued)
+            : route === "command"
+              ? [search(90001, earlier), search(searchId, queued), search(90078, queued)]
+              : undefined;
+      return body === undefined ? undefined : Promise.resolve(jsonResponse(body));
+    };
+
+    const result = await given.run("arr_search_start", {
+      target: "sonarr_series",
+      mode: "apply",
+      series: target,
+    });
+    expect(given.wire.writes).toEqual(["POST command"]);
+    const job = result.mutation?.job;
+    if (job === undefined) {
+      throw new Error("The search returned no job reference");
+    }
+    return { given, state, job, requestedAt, queued, found };
+  }
+
+  const losses = [
+    [
+      "a restart",
+      "that job reference was issued before this server process started",
+      // The instance keeps its state, and this server loses all of its own.
+      ({ given }: Awaited<ReturnType<typeof searched>>) =>
+        Object.assign(given.context, { state: createWorkflowState() }),
+    ],
+    [
+      "its eviction",
+      "this server no longer holds that job reference",
+      ({ state, job }: Awaited<ReturnType<typeof searched>>) => {
+        expect(state.jobs.resolve(job).ok).toBe(true);
+        for (const upstreamId of ["78", "79"]) {
+          state.jobs.project({
+            application: "sonarr",
+            command: { name: command.name, upstreamId },
+            observation: { state: "started" },
+            cancellation: { supported: false },
+          });
+        }
+      },
+    ],
+  ] as const;
+
+  it.each(
+    losses.flatMap(([loss, message, lose]) =>
+      calls.map(
+        ([tool, args, remediation, recoverable]) =>
+          [tool, args, loss, { message, lose, remediation, recoverable }] as const,
+      ),
+    ),
+  )(
+    "has %s %o start nothing again after %s",
+    async (tool, args, _loss, { message, lose, remediation, recoverable }) => {
+      const before = await searched();
+      const { given, job, requestedAt, queued, found } = before;
+      lose(before);
+
+      const result = await callTool(given.context, tool, { ...args, job });
+
+      expect(result.errors).toEqual([
+        { code: "stale_reference", message, recoverable, remediation },
+      ]);
+      expect(result.mutation?.receipt).toBeUndefined();
+      if (recoverable) {
+        // The views list this search, and another one that time does not tell apart.
+        const since = (at: unknown) => Date.parse(String(at)) >= requestedAt;
+        const commands = await activity(given, { view: "commands" });
+        expect(commands.map((row) => row.name)).toEqual([
+          "SeriesSearch",
+          "SeriesSearch",
+          "SeriesSearch",
+        ]);
+        expect(commands.filter((row) => since(row.queued))).toEqual([
+          expect.objectContaining({ id: String(searchId), status: "started", queued }),
+          expect.objectContaining({ id: "90078", status: "started", queued }),
+        ]);
+        expect(result.errors[0]?.remediation).toContain("a match is only a candidate");
+        const history = await activity(given, { view: "history" });
+        expect(history).toHaveLength(3);
+        expect(history.filter((row) => since(row.date))).toEqual([
+          expect.objectContaining({
+            id: "9003",
+            eventType: "download_folder_imported",
+            title: "Example.New",
+            date: found,
+          }),
+          expect.objectContaining({
+            id: "9002",
+            eventType: "grabbed",
+            title: "Example.New",
+            date: found,
+          }),
+        ]);
+      }
+      expect(given.wire.writes).toEqual(["POST command"]);
+    },
+  );
+
+  it("shows a rename whose command is no longer listed in the files it renamed", async () => {
+    const given = await upstream();
+    const paths = async () =>
+      (
+        await library(given, {
+          view: "episode_files",
+          series: (await series(given)).reference,
+          detail: "full",
+        })
+      ).map((row) => row.relativePath);
+    const before = await paths();
+    const applied = await given.run("arr_library_change", {
+      intent: "rename",
+      mode: "apply",
+      media: (await series(given)).reference,
+    });
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toEqual(["POST command"]);
+    const listed = await fixtureBody("sonarr", "command");
+    const files = (await fixtureBody("sonarr", "episodefile")) as readonly Record<
+      string,
+      unknown
+    >[];
+    const renamed = files.map((file, index) => ({
+      ...file,
+      relativePath: `Season 01/Example Renamed ${String(index)}.mkv`,
+    }));
+    given.wire.answer = (route) => {
+      const body = route === "command" ? listed : route === "episodefile" ? renamed : undefined;
+      return body === undefined ? undefined : Promise.resolve(jsonResponse(body));
+    };
+    Object.assign(given.context, { state: createWorkflowState() });
+
+    const result = await callTool(given.context, "arr_job_get", { job: applied.mutation?.job });
+
+    expect(result.errors).toEqual([
+      {
+        code: "stale_reference",
+        message: "that job reference was issued before this server process started",
+        recoverable: true,
+        remediation: checks,
+      },
+    ]);
+    expect((await activity(given, { view: "commands" })).map((row) => row.name)).not.toContain(
+      "RenameFiles",
+    );
+    const after = await paths();
+    expect(after).toContain("Season 01/Example Renamed 0.mkv");
+    expect(before).not.toContain("Season 01/Example Renamed 0.mkv");
+    expect(given.wire.writes).toEqual(["POST command"]);
+  });
+
+  it.each(calls)(
+    "has %s %o use the reference as it was returned where it was cut short",
+    async (tool, args) => {
+      const { given, job } = await searched();
+
+      const refused = await callTool(given.context, tool, { ...args, job: job.slice(0, -1) });
+
+      expect(refused.errors).toEqual([
+        {
+          code: "stale_reference",
+          message: "that value was never issued as a job reference by this server",
+          recoverable: true,
+          remediation: exact,
+        },
+      ]);
+      expect(given.wire.writes).toEqual(["POST command"]);
+
+      const answered = await callTool(given.context, tool, { ...args, job });
+      expect(answered.errors).toEqual([]);
+      expect(projectionOf(answered).job).toBe(job);
+    },
+  );
 });
 
 describe("job tools over the MCP protocol", () => {

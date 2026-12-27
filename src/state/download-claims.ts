@@ -10,9 +10,11 @@ import type { MusicTarget } from "./title-locks.js";
  * thing that stops two calls acting on one download is this map. A call
  * claims a download before it reads it, with a synchronous check-and-set, so
  * two overlapping calls cannot both hold it; the claim is released once a
- * replacement's request has returned, and an import's claim is kept until the
- * import is seen to finish. Where the answer to either was lost, the claim is
- * kept until there is evidence of what happened, or an applicable bound passes.
+ * replacement's request has returned, and an import's claim is kept until its
+ * command is seen to end or, for a movie or series, has no record left. Where
+ * the answer to either was lost, the claim is kept until there are signs of
+ * what happened, or an applicable bound passes. An album's claim can last for
+ * the life of the process.
  *
  * An import also claims every movie, episode or album it is for, so two
  * downloads cannot be imported into the same one at once. Those claims belong to the
@@ -52,7 +54,7 @@ export interface PendingDownload {
    * that still holds it under no download identifier still shows present.
    */
   readonly queueItemId?: number | undefined;
-  /** When the action was sent, by the context's clock. */
+  /** When the action was sent, or a file import's last checks began, by the context's clock. */
   readonly attemptedAt: number;
   /** Monotonic milliseconds at the album reply. No reply means no safe retry window. */
   readonly albumReplyAt?: number | undefined;
@@ -94,7 +96,7 @@ export interface DownloadClaims {
   refusal(key: string): ClaimRefusal | undefined;
   /** Releases a claim, whatever it held, and every target it claimed. */
   release(key: string): void;
-  /** Keeps a held claim until the outcome of what it sent is known. */
+  /** Keeps a held claim after its call, with what it waits on, until it is released. */
   markPending(key: string, claimed: PendingOutcome, releaseTargets?: readonly string[]): void;
   /** What a claim is waiting on, where it is waiting on anything. */
   pendingOf(key: string): PendingOutcome | undefined;
