@@ -19,9 +19,9 @@ export interface HistoryFailure {
  * apply receipt answers a repeat of the same selection only. This tells the
  * grab itself apart, by its record and by its download, since an application
  * can fail the whole download a grab belongs to, which makes another grab of it
- * possibly the same write. So neither another reference, another selection, nor
- * another grab of the same download sends it again while the first is
- * unfinished or unknown.
+ * possibly the same write. So neither another reference nor another selection
+ * sends it again while the first is unfinished or unknown, nor does another
+ * grab of the same download where a call for the held one knew that download.
  *
  * Nothing expires, as no later reference shows that a lost one did nothing.
  */

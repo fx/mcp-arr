@@ -43,7 +43,7 @@ A process-local store records each grab being marked failed, by its history reco
 ### Decisions
 
 - **Decision:** Hold a grab by its history record and by its download.
-  - **Why:** An application can fail the whole download, so another grab of it may be the same write. The record holds a grab whose download is not known.
+  - **Why:** An application can fail the whole download, so another grab of it may be the same write. It is held where the history names the download when the request is made. The record holds a grab whose download is not known.
 - **Decision:** Let nothing in this process release a grab whose loss was not settled by its own call.
   - **Why:** A history without a failure does not show that the request never arrived. The application itself can still mark the grab failed.
   - **Alternatives considered:** Allowing it again once the history shows no failure, rejected because the request may still be in progress.
