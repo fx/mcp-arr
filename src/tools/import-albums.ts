@@ -5,9 +5,12 @@ import {
   heldKey,
   importByHandRemediation,
   maxAlbumReleases,
+  otherArtist,
   readHeldTracks,
   sourcePathRemediation,
   submitAlbumImport,
+  unlistedRelease,
+  unstatedTracks,
   validateAlbumImport,
 } from "../adapters/import/albums.js";
 import { type CandidateOrigin, readMediaFolder } from "../adapters/import/candidates.js";
@@ -19,6 +22,7 @@ import { folderTarget } from "../state/download-claims.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { createToolError, toolErrorForThrown, toolErrorProvesNoEffect } from "./errors.js";
 import { type CandidateReferenceContext, resolveCandidateReference } from "./import-references.js";
+import { operatorConflict } from "./import-refusals.js";
 import { projectJob } from "./jobs.js";
 import {
   albumRestartRemediation,
@@ -363,6 +367,18 @@ export async function albumImportPreconditions(
       `this album has too many releases (more than ${String(maxAlbumReleases)}) to establish which files the import replaces; import it from the application itself`,
     );
   }
+  if (read.status === "other_artist") {
+    return fail(invocation, "conflict", otherArtist.message, otherArtist.remediation);
+  }
+  if (read.status === "unlisted_release") {
+    return fail(invocation, "stale_reference", unlistedRelease);
+  }
+  if (read.status === "unstated") {
+    return {
+      status: "blocked",
+      error: operatorConflict(invocation, "tracks", unstatedTracks),
+    };
+  }
   if (read.status !== "ok") {
     return fail(
       invocation,
@@ -424,17 +440,26 @@ async function checkRoom(
   application: MediaApplication,
   selected: readonly Mapped[],
 ): Promise<PreconditionRead | undefined> {
+  const refuse = (...reason: [Parameters<typeof operatorConflict>[1], string]) => ({
+    status: "blocked" as const,
+    error: operatorConflict(invocation, ...reason),
+  });
   const sizes = selected.map(({ retained }) => retained.sizeBytes);
   const [first] = selected;
   const destination =
     first === undefined
       ? undefined
       : await readMediaFolder(invocation.adapter.client, application, first.retained.mediaId);
-  if (sizes.includes(undefined) || destination === undefined) {
-    return fail(
-      invocation,
-      "conflict",
-      "this application reports no size for one of these files, or no folder for their artist, so there is no evidence they fit",
+  if (destination === undefined) {
+    return refuse(
+      "folder",
+      "this application reports no folder for the artist of these files, so there is no destination to check",
+    );
+  }
+  if (sizes.includes(undefined)) {
+    return refuse(
+      "size",
+      "this application reports no size for one of these files, so there is no evidence they fit",
     );
   }
   const bytes = sizes.reduce<number>((total, size) => total + (size ?? 0), 0);
@@ -444,13 +469,12 @@ async function checkRoom(
   if (space.status === "sufficient") {
     return undefined;
   }
-  return fail(
-    invocation,
-    "conflict",
-    space.status === "insufficient"
-      ? "the destination does not have room for these files; free space before importing them"
-      : "this application did not report free space for the destination, so there is no evidence these files fit",
-  );
+  return space.status === "insufficient"
+    ? refuse("space", "the destination does not have room for these files")
+    : refuse(
+        "unstatedSpace",
+        "this application did not report free space for the destination, so there is no evidence these files fit",
+      );
 }
 
 /**

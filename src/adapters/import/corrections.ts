@@ -251,7 +251,10 @@ export function staleFacts(
   };
 
   compare("file", retained.fileIdentity, context.fileIdentity);
-  compare("size", retained.sizeBytes, context.sizeBytes);
+  // A size left out is not one that changed; the space check refuses it.
+  if (context.sizeBytes !== undefined) {
+    compare("size", retained.sizeBytes, context.sizeBytes);
+  }
   compare("media", retained.mediaId, context.mediaId);
   compare("season", retained.seasonNumber, context.seasonNumber);
   compare(

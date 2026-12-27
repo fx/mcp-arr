@@ -293,6 +293,11 @@ const unusableAnswer = {
 /** The advice of every result of a fix in which only a restart ends a hold. */
 const unansweredChange =
   "An unanswered change blocks other changes until this server restarts. Ask this server's operator to verify that all imports have ended and that no outstanding request can still start an import, change records or delete files before restarting it.";
+/** The reason given after a replacement was answered with this status and is held. */
+function unconfirmedReason(status: number): string {
+  return status === 404 ? fixReasons.noLongerQueued : fixReasons.replaceUncertain;
+}
+
 /** What a status says of a replacement that got no answer. */
 const unansweredReplacement =
   "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.";
@@ -624,10 +629,10 @@ describe("media_fix for an album", () => {
       });
       const lost = await fix();
       staged.queue = [queueRow(502, { artist: 7, album: 32 })];
-      expect(lost.errors).toEqual([unusableAnswer]);
+      expect(lost.errors).toEqual(status === 404 ? [] : [unusableAnswer]);
       expect(deletionsSent()).toEqual(["queue/501"]);
 
-      expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.replaceUncertain }]);
+      expect(outcomes(lost)).toEqual([{ action: "none", reason: unconfirmedReason(status) }]);
       expect(claims.pending()).toHaveLength(1);
 
       // Still in the whole queue, under the other artist: the claim is kept.
@@ -666,13 +671,44 @@ describe("media_fix for an album", () => {
       const result = await fix();
 
       expect(outcomes(result)).toEqual([
-        { action: "none", reason: fixReasons.replaceUncertain },
-        { action: "none", reason: fixReasons.replaceUncertain },
+        { action: "none", reason: unconfirmedReason(first) },
+        { action: "none", reason: unconfirmedReason(second) },
       ]);
       expect(result.errors).toEqual([{ ...unusableAnswer, remediation: unansweredChange }]);
       expect(deletionsSent()).toEqual(["queue/501", "queue/502"]);
     },
   );
+
+  it("reports a download that left the queue before its replacement arrived as gone", async () => {
+    staged.queue = [queueRow(501), queueRow(502, { download: "example-download-2" })];
+    instance.onRequest(({ method, route }) => {
+      if (method === "DELETE" && route === "queue/501") {
+        staged.queue = staged.queue.filter((row) => row.id !== 501);
+      }
+    });
+    instance.fail({
+      method: "DELETE",
+      route: "queue/501",
+      status: 404,
+      body: { message: "NotFound" },
+      times: 1,
+    });
+
+    const result = await fix();
+
+    expect(outcomes(result)).toEqual([
+      { action: "none", reason: "Its source answered that it is no longer in the queue." },
+      { action: "replaced" },
+    ]);
+    expect(result).toMatchObject({ remaining: 0, warnings: [], errors: [] });
+    expect(claims.pending()).toHaveLength(1);
+
+    const again = await fix();
+    expect(outcomes(again)).toEqual([]);
+    expect(again.errors).toEqual([]);
+    expect(claims.size).toBe(0);
+    expect(deletionsSent()).toEqual(["queue/501", "queue/502"]);
+  });
 
   it("gives a metadata outage met after an unanswered replacement the operator's advice", async () => {
     staged.queue = [queueRow(501), queueRow(502, { download: "example-download-2" })];
@@ -715,9 +751,13 @@ describe("media_fix for an album", () => {
   });
 
   it.each([
-    ["an earlier replacement", 502, unansweredChange],
-    ["no earlier change", undefined, unusableAnswer.remediation],
-  ] as const)("advises on a replacement answered 404 beside %s", async (_, held, remediation) => {
+    [
+      "an earlier replacement",
+      502,
+      [{ code: "conflict", recoverable: false, remediation: unansweredChange }],
+    ],
+    ["no earlier change", undefined, []],
+  ] as const)("advises on a replacement answered 404 beside %s", async (_, held, advice) => {
     if (held !== undefined) {
       staged.queue = [queueRow(held, { download: "example-download-2" })];
       instance.fail({ method: "DELETE", route: "queue/502", status: 502, body: {}, times: 1 });
@@ -726,11 +766,13 @@ describe("media_fix for an album", () => {
     staged.queue = [...(held === undefined ? [] : staged.queue), queueRow(501)];
     instance.fail({ method: "DELETE", route: "queue/501", status: 404, body: {}, times: 1 });
 
-    const { errors } = await fix();
+    const result = await fix();
 
-    expect(errors).toContainEqual({ ...unusableAnswer, remediation });
-    expect(errors).toHaveLength(held === undefined ? 1 : 2);
-    for (const error of errors) expect(error).toMatchObject({ recoverable: false, remediation });
+    expect(outcomes(result)).toEqual([
+      ...(held === undefined ? [] : [{ action: "none", reason: fixReasons.alreadyFixing }]),
+      { action: "none", reason: fixReasons.noLongerQueued },
+    ]);
+    expect(result.errors).toMatchObject(advice);
     expect(deletionsSent().at(-1)).toBe("queue/501");
   });
 
@@ -1888,6 +1930,31 @@ describe("media_fix importing an album", () => {
     expect(sent("POST", "command")).toEqual([]);
   });
 
+  it("does not call a size left out before sending a change", async () => {
+    instance.onRequest(({ route }) => {
+      if (route === "diskspace") {
+        scan = scan.map((row) => ({ ...row, size: null }));
+      }
+    });
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.unverifiedSpace },
+    ]);
+    expect(sent("GET", "manualimport").length).toBeGreaterThan(2);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("does not call a release's selection left out before sending a change", async () => {
+    duringFinalTrackRead(() => {
+      instance.patchAlbum(albumId, {
+        releases: [{ id: selected, monitored: true }, { id: other }],
+      });
+    });
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.tracksUnknown },
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
   it.each([
     ["a file of another album", scanRow(6, { album: 65 })],
     ["a file of no album", scanRow(6, { album: null })],
@@ -2291,10 +2358,10 @@ describe("media_fix importing an album", () => {
     instance.fail({ method: "DELETE", route: "queue/502", status: 404, body: {} });
     const result = await fix();
     expect(outcomes(result)).toEqual([
-      { action: "none", reason: fixReasons.replaceUncertain },
+      { action: "none", reason: fixReasons.noLongerQueued },
       { action: "none", reason: downloadReasons.sourceInUse },
     ]);
-    expect(result.errors).toHaveLength(1);
+    expect(result.errors).toEqual([]);
     const status = await readStatus(context(), { kind: "album", id: albumMbid });
     expect(status.downloads?.[1]).toMatchObject({
       remedy: "none",

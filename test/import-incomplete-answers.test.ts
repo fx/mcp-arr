@@ -104,6 +104,7 @@ interface Outcome {
     readonly items?: readonly { readonly reference: string; readonly id?: string }[];
     readonly candidates?: readonly {
       readonly reference: string;
+      readonly sizeBytes?: number;
       readonly episodes?: unknown;
       readonly decision: {
         readonly importable: boolean;
@@ -111,7 +112,17 @@ interface Outcome {
       };
     }[];
   };
-  readonly error?: { readonly code: string; readonly message: string };
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+    readonly recoverable: boolean;
+    readonly remediation: string;
+  };
+}
+
+/** What a refused import says that only the application's operator can put right. */
+function operatorRefusal(remediation: string) {
+  return { code: "conflict", recoverable: false, remediation };
 }
 
 /** The one application's outcome of a call made as a caller makes it. */
@@ -165,12 +176,23 @@ async function inspected(application: ActivityApplication) {
   return candidate;
 }
 
-function execute(application: ActivityApplication, reference: string) {
+function execute(application: ActivityApplication, ...candidates: readonly string[]) {
   return run(application, executeTool, {
     mode: "apply",
-    candidates: [reference],
+    candidates,
     importMode: "auto",
   });
+}
+
+/**
+ * An apply with the requests it sent. A refused one stops at the answer that
+ * decided it, which is its last request.
+ */
+async function traced(application: ActivityApplication, ...candidates: readonly string[]) {
+  const before = instances.requests.length;
+  const { error } = await execute(application, ...candidates);
+  const sent = instances.requests.slice(before).map(({ method, route }) => `${method} ${route}`);
+  return { error, sent };
 }
 
 async function fix(application: ActivityApplication) {
@@ -303,7 +325,8 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
   async function importsWith(mounts: readonly Row[]) {
     instances.state(application).diskspace = [...mounts];
     const { reference } = await inspected(application);
-    return { explicit: await execute(application, reference), fixed: await fix(application) };
+    const explicit = await traced(application, reference);
+    return { explicit, fixed: await fix(application) };
   }
 
   it.each([
@@ -317,7 +340,13 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
     ["path is relative", { path: "media/example" }],
   ])("sends nothing on the mount above it when its %s", async (_case, mount) => {
     const { explicit, fixed } = await importsWith([parent, mount]);
+    expect(explicit.sent.at(-1)).toBe("GET diskspace");
     expect(explicit.error?.message).toContain("did not report free space");
+    expect(explicit.error).toMatchObject(
+      operatorRefusal(
+        "The application's operator has to check the disk space the application reports.",
+      ),
+    );
     expect(fixed).toEqual([{ action: "none", reason: downloadReasons.unverifiedSpace }]);
     expect(imported()).toEqual([]);
   });
@@ -327,6 +356,7 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
     ["path is not text", { ...nested, path: 7 }],
   ])("fails the read when its %s", async (_case, mount) => {
     const { explicit, fixed } = await importsWith([parent, mount]);
+    expect(explicit.sent.at(-1)).toBe("GET diskspace");
     expect(explicit.error?.code).toBe("unexpected_response");
     expect(fixed?.[0]?.action).toBe("none");
     expect(imported()).toEqual([]);
@@ -334,7 +364,13 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
 
   it("reads a free space of zero as a full mount", async () => {
     const { explicit, fixed } = await importsWith([parent, { ...nested, freeSpace: 0 }]);
+    expect(explicit.sent.at(-1)).toBe("GET diskspace");
     expect(explicit.error?.message).toContain("does not have room");
+    expect(explicit.error).toMatchObject(
+      operatorRefusal(
+        "The application's operator has to make enough room available at the destination.",
+      ),
+    );
     expect(fixed).toEqual([{ action: "none", reason: downloadReasons.noSpace }]);
     expect(imported()).toEqual([]);
   });
@@ -347,6 +383,244 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
     expect(explicit.error).toBeUndefined();
     expect(fixed).toEqual([{ action: "import_started", reason: undefined }]);
     expect(imported()).toHaveLength(2);
+  });
+});
+
+describe.each(applications)("a %s import with something else left out", (application) => {
+  const route = {
+    sonarr: "series/12",
+    radarr: "movie/9",
+  } as const;
+
+  it("is left to the operator where the file's size is not stated", async () => {
+    scanned = (row) => ({ ...row, size: undefined });
+    const { reference } = await inspected(application);
+
+    const { error, sent } = await traced(application, reference);
+    // The scan that leaves the size out, then the reprocess, which states none.
+    expect(sent.slice(-2)).toEqual(["GET manualimport", "POST manualimport"]);
+    expect(error?.message).toContain("no size");
+    expect(error).toMatchObject(
+      operatorRefusal("The application's operator has to check these files in the application."),
+    );
+    expect(imported()).toEqual([]);
+  });
+
+  it("is left to the operator where a later scan leaves the size out", async () => {
+    const { reference, sizeBytes } = await inspected(application);
+    expect(sizeBytes).toBeGreaterThan(0);
+    let later = 0;
+    scanned = (row) => {
+      later += 1;
+      return { ...row, size: undefined };
+    };
+
+    const { error, sent } = await traced(application, reference);
+    expect(later).toBe(1);
+    expect(sent.slice(-2)).toEqual(["GET manualimport", "POST manualimport"]);
+    expect(error?.message).toContain("no size");
+    expect(error).toMatchObject(
+      operatorRefusal("The application's operator has to check these files in the application."),
+    );
+    expect(imported()).toEqual([]);
+
+    scanned = (row) => ({ ...row, size: (sizeBytes ?? 0) + 1 });
+    expect((await execute(application, reference)).error).toMatchObject({
+      code: "stale_reference",
+      recoverable: true,
+    });
+    expect(imported()).toEqual([]);
+  });
+
+  it("is left to the operator where the title has no folder", async () => {
+    const { reference } = await inspected(application);
+    let served = 0;
+    instances.intercept((request) => {
+      if (request.application !== application || request.route !== route[application]) {
+        return undefined;
+      }
+      served += 1;
+      return jsonResponse({ id: Number(route[application].split("/")[1]), path: null });
+    });
+
+    const { error, sent } = await traced(application, reference);
+    expect(served).toBe(1);
+    expect(sent.at(-1)).toBe(`GET ${route[application]}`);
+    expect(error?.message).toContain("no folder");
+    expect(error).toMatchObject(
+      operatorRefusal(
+        "The application's operator has to check the folder of that title in the application.",
+      ),
+    );
+    expect(imported()).toEqual([]);
+  });
+
+  it("is left to the operator where the download names no location any more", async () => {
+    const { reference } = await inspected(application);
+    const state = instances.state(application);
+    state.queue = state.queue.map((row) => ({ ...row, outputPath: null, downloadId: null }));
+
+    const { error, sent } = await traced(application, reference);
+    expect(sent.at(-1)).toBe("GET queue/details");
+    expect(error?.message).toContain("names no location");
+    expect(error).toMatchObject(
+      operatorRefusal(
+        "The application's operator has to check that download or title in the application.",
+      ),
+    );
+    expect(imported()).toEqual([]);
+  });
+
+  /** Inspects files of these sizes, and answers each with its reference. */
+  async function sized(sizes: readonly number[], change: (index: number) => Row = () => ({})) {
+    const state = instances.state(application);
+    const [row] = state.manualimport;
+    state.manualimport = sizes.map((size, index) => {
+      const path = file[application].replace(".mkv", ` - Part ${String(index + 1)}.mkv`);
+      return { ...row, size, path, relativePath: path.split("/").at(-1), ...change(index) };
+    });
+    const { data } = await inspect(application);
+    const candidates = data?.candidates ?? [];
+    expect(candidates.map(({ sizeBytes }) => sizeBytes)).toEqual(sizes);
+    return candidates;
+  }
+
+  /** Room for each file on its own, then what the read for all of them states, and any later one. */
+  function shrinkAfter(checks: number, freeSpace: number | undefined, before = 1_500) {
+    const reads = { served: 0 };
+    instances.intercept((request) => {
+      if (request.application !== application || request.route !== "diskspace") {
+        return undefined;
+      }
+      reads.served += 1;
+      return jsonResponse([
+        {
+          path: "/media",
+          freeSpace: reads.served > checks ? freeSpace : before,
+          totalSpace: 2e12,
+        },
+      ]);
+    });
+    return reads;
+  }
+
+  const noRoom = operatorRefusal(
+    "The application's operator has to make enough room available at the destination.",
+  );
+
+  // Importing part of a download can clean up the rest, so no text advises it.
+  it.each([
+    ["which fit apart", [1_000, 1_400], 1_500, 1_200, 3, "for these files together"],
+    ["whose first alone does not fit", [1_400, 1_000], 1_200, 1_200, 1, "for that file"],
+    ["whose last alone does not fit", [1_000, 1_400], 1_200, 1_200, 2, "for that file"],
+  ] as const)(
+    "is left to the operator for a batch of files %s",
+    async (_case, sizes, each, all, checks, message) => {
+      const candidates = await sized(sizes);
+      const reads = shrinkAfter(2, all, each);
+
+      const { error, sent } = await traced(application, ...candidates.map((one) => one.reference));
+      expect(reads.served).toBe(checks);
+      expect(sent.at(-1)).toBe("GET diskspace");
+      expect(error?.message).toBe(`${application}: the destination does not have room ${message}`);
+      expect(error).toMatchObject(noRoom);
+      expect(imported()).toEqual([]);
+    },
+  );
+
+  it.each([
+    [
+      "shrank until neither file fits",
+      500,
+      "these files together",
+      "make enough room available at the destination",
+    ],
+    [
+      "is no longer stated",
+      undefined,
+      "did not report free space",
+      "check the disk space the application reports",
+    ],
+  ])("is left to the operator where the space %s", async (_case, freeSpace, message, help) => {
+    const candidates = await sized([1_000, 1_000]);
+    const reads = shrinkAfter(2, freeSpace);
+
+    const { error, sent } = await traced(application, ...candidates.map((one) => one.reference));
+    expect(reads.served).toBe(3);
+    expect(sent.at(-1)).toBe("GET diskspace");
+    expect(error?.message).toContain(message);
+    expect(error).toMatchObject(operatorRefusal(`The application's operator has to ${help}.`));
+    expect(imported()).toEqual([]);
+  });
+
+  it("is left to the operator where two titles share a disk with room for neither file", async () => {
+    const otherId = application === "sonarr" ? 13 : 8;
+    const other =
+      application === "sonarr" ? { series: { id: otherId } } : { movie: { id: otherId } };
+    const candidates = await sized([1_000, 1_000], (index) => (index === 1 ? other : {}));
+    const folders = instances
+      .state(application)
+      .titles.filter(({ id }) => id === otherId || id === (application === "sonarr" ? 12 : 9))
+      .map(({ path }) => String(path));
+    expect(new Set(folders).size).toBe(2);
+    expect(folders.every((folder) => folder.startsWith("/media/"))).toBe(true);
+    const reads = shrinkAfter(2, 900);
+
+    const { error, sent } = await traced(application, ...candidates.map((one) => one.reference));
+    expect(reads.served).toBe(3);
+    expect(sent.at(-1)).toBe("GET diskspace");
+    expect(error?.message).toContain("these files together");
+    expect(error).toMatchObject(noRoom);
+    expect(imported()).toEqual([]);
+  });
+});
+
+describe.each(applications)("a %s file mapped to no title", (application) => {
+  /** The title as its caller names it, for a series with the episode. */
+  async function named(): Promise<Row> {
+    if (application === "radarr") {
+      return { media: await referenceOf(application, libraryTool, { view: "movies" }, 9) };
+    }
+    const series = await referenceOf(application, libraryTool, { view: "series" }, 12);
+    const view = { view: "episodes", series };
+    return {
+      media: series,
+      episodes: [await referenceOf(application, libraryTool, view, episode.id)],
+    };
+  }
+
+  it("is imported once its caller names one", async () => {
+    scanned = (row) => ({ ...row, movie: null, series: null, episodes: null });
+    const { reference } = await inspected(application);
+    const { error, sent } = await traced(application, reference);
+    // Refused for what its inspection stated, before the file is looked for.
+    expect(sent).not.toContain("GET manualimport");
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation:
+        "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.",
+    });
+    expect(error?.message).toContain("mapped to no title");
+    expect(imported()).toEqual([]);
+
+    const { data } = await run(application, inspectTool, {
+      source: "candidate_reprocess",
+      candidate: reference,
+      mapping: await named(),
+    });
+    const [corrected] = data?.candidates ?? [];
+    expect((await execute(application, corrected?.reference ?? "")).error).toBeUndefined();
+    expect(imported()).toEqual([
+      [
+        expect.objectContaining({
+          path: file[application],
+          ...(application === "sonarr"
+            ? { seriesId: 12, episodeIds: [episode.id] }
+            : { movieId: 9 }),
+        }),
+      ],
+    ]);
   });
 });
 

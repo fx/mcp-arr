@@ -5,6 +5,7 @@ import { type AlbumSubmission, submitAlbumImport } from "../../adapters/import/a
 import { submitManualImport } from "../../adapters/import/execute.js";
 import type { ApplicationAdapter } from "../../adapters/registry.js";
 import type { UpstreamQuery } from "../../http/client.js";
+import { isUpstreamError } from "../../http/errors.js";
 import { type TitleWrite, withTitleWrite } from "../../state/title-locks.js";
 import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
@@ -56,6 +57,7 @@ export const fixReasons = {
   alreadyFixing: claimReasons.held,
   tooManyFixes: claimReasons.full,
   noLongerStuck: "It is no longer stuck.",
+  noLongerQueued: "Its source answered that it is no longer in the queue.",
   notReplaceable: "It cannot be replaced by this server.",
   requestFailed: "The change could not be made because a request failed.",
   importUncertain: "Its import may have started, but no usable answer came back.",
@@ -243,6 +245,11 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
  * A refusal that proves nothing was done is thrown for {@link fixOne} to
  * release. A whole-download replacement without a direct reply can
  * outlive the queue row, so the claim lasts for this process.
+ *
+ * A 404 is reported as the source's answer that the entry is no longer in the
+ * queue, which is no error. The claim is still kept for {@link refreshPending}
+ * to release, because the download's files can be in use after its entry is
+ * gone.
  */
 async function replace(
   scope: FixScope,
@@ -284,6 +291,9 @@ async function replace(
       },
       target ? [target.unit, target.folder] : [],
     );
+    if (isUpstreamError(error) && error.kind === "not-found") {
+      return none(fixReasons.noLongerQueued);
+    }
     leaveUnresolved(scope, {
       ...failure,
       ...(whole && !replied ? restartFix : unknownFix),

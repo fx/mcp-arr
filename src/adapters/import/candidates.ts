@@ -274,11 +274,16 @@ function scanRefusal(application: MediaApplication, reason: "absent" | "unmapped
         message: `${application}: that record is no longer on this instance`,
         application,
       })
-    : createToolError({
-        code: "conflict",
-        message: `${application}: that record names no location on this instance, so there is nothing to scan`,
-        application,
-      });
+    : {
+        ...createToolError({
+          code: "conflict",
+          message: `${application}: that record names no location on this instance, so there is nothing to scan`,
+          application,
+          remediation:
+            "The application's operator has to check that download or title in the application.",
+        }),
+        recoverable: false,
+      };
 }
 
 /**
