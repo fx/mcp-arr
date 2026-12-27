@@ -4223,13 +4223,17 @@ describe("Lidarr album import", () => {
       queue: [failedDownload()],
     });
     const tokens = references(await inspectDownload(target, 501));
+    const planned = await importAll(target, tokens, "plan");
     const first = await importAll(target, tokens);
+    expect(target.commands).toHaveLength(1);
     expect(onlyOutcome(first).error).toMatchObject({
       code: "unexpected_response",
       recoverable: false,
       remediation: expect.stringContaining("restart"),
     });
     expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(first.mutation?.requestedEffects).not.toEqual([]);
+    expect(first.mutation?.requestedEffects).toEqual(planned.mutation?.requestedEffects);
     expect((await importAll(target, tokens)).mutation?.receipt).toEqual(first.mutation?.receipt);
     const fresh = references(await inspectDownload(target, 501));
     expect(onlyOutcome(await importAll(target, fresh)).error?.code).toBe("conflict");
@@ -4246,9 +4250,12 @@ describe("Lidarr album import", () => {
         command: answer,
       });
       const scanned = await inspectDownload(target, 501);
+      const planned = await importAll(target, references(scanned), "plan");
 
       const first = await importAll(target, references(scanned));
       expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(first.mutation?.requestedEffects).not.toEqual([]);
+      expect(first.mutation?.requestedEffects).toEqual(planned.mutation?.requestedEffects);
       // An unreadable answer is still one, so nothing is held until a restart.
       expect(onlyOutcome(first).error).toMatchObject(
         answer === "unreadable"
@@ -4274,6 +4281,7 @@ describe("Lidarr album import", () => {
       expect(target.commands).toHaveLength(1);
       const repeated = await importAll(target, references(scanned));
       expect(repeated.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(repeated.mutation?.requestedEffects).toEqual([]);
       expect(onlyOutcome(repeated).error).toEqual(onlyOutcome(first).error);
       expect(target.commands).toHaveLength(1);
     });

@@ -222,6 +222,7 @@ The requirements in this section, and in [Opaque References](#opaque-references)
 - Applying a plan reference MUST re-read every effect-relevant precondition and MUST fail with `stale_plan` when material state changed.
 - Direct apply MUST validate current state immediately before sending the mutation upstream.
 - Where an apply reports per-item outcomes, its requested effects MUST NOT list a change to an item it sent nothing for, or whose request was refused without effect. A change whose answer was lost MUST stay listed.
+- Where an apply sent a change whose outcome it reports as unknown, and its result reports no per-item outcomes, that result MUST list the effects a plan names for that change. An apply whose receipt settles as `failed` MUST list none. A repeat answered from a receipt sends nothing and MUST list none.
 - The server MUST NOT interpret plan mode as authorization or require a user-interface confirmation.
 - A mutation MUST target exactly one application, because the mutation envelope carries one plan reference, one job reference, and one receipt.
 - Where a mutation tool's input names the applications it targets, its published schema MUST NOT admit a selection the server refuses for naming more than one, and a schema whose default resolves to more than one MUST NOT publish that default as accepted.
@@ -234,6 +235,12 @@ No tool currently accepts a transient secret. The requirements governing one —
 - **GIVEN** the calling agent chooses apply and supplies a valid mutation intent
 - **WHEN** current upstream state passes validation
 - **THEN** the mutation executes without requiring a prior plan call
+
+#### Scenario: The answer to a rename is lost
+
+- **GIVEN** a plan to rename the files of "Example Movie" names that rename as its requested effect
+- **WHEN** the caller applies it and the connection breaks after the command was sent
+- **THEN** the receipt is `outcome_unknown` and the result still lists the rename as a requested effect, while a repeat answered from that receipt lists none
 
 #### Scenario: Planned apply becomes stale
 
@@ -385,4 +392,5 @@ None.
 | 2026-12-27 | An apply's requested effects required to leave out a change to an item it sent nothing for, or whose request was refused without effect | [Tasks](../../tasks.md) |
 | 2026-12-27 | A repeat that a receipt answers required to send no request to the application, the version check included | [Tasks](../../tasks.md) |
 | 2026-12-27 | An answer of 502, 503, or 504 to a `GET` request classified as an unavailable application instead of an unexpected response | [Tasks](../../tasks.md) |
+| 2026-12-27 | An apply that reports no per-item outcomes also required to list the effects of a change whose outcome it reports as unknown, and none where its receipt settles as failed | [Tasks](../../tasks.md) |
 | 2026-12-27 | A queue call that sent nothing settled as failed where an item failed beside one an earlier call resolved or one it only routed to an import, unless an earlier write is unresolved or an item is still in progress in another call | [Tasks](../../tasks.md) |

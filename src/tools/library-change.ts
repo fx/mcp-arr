@@ -3863,6 +3863,7 @@ async function applyCommand(
     return { status: "ok", items: [itemOutcome(context.reference, undefined, context.warnings)] };
   }
 
+  invocation.onSend?.(context.effects);
   const accepted: CommandAcceptance | undefined = await startCommand(
     invocation.adapter.client,
     application,
@@ -4027,20 +4028,17 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
         };
       }
     }
+    const payload =
+      child === undefined
+        ? addMediaPayload(application.value, context.candidate, context.request)
+        : child.profile.payload(context.candidate, child.parent, context.request);
+    invocation.onSend?.(effects);
     let created: Awaited<ReturnType<typeof createMedia>>;
     try {
       created =
         child === undefined
-          ? await createMedia(
-              invocation.adapter.client,
-              application.value,
-              addMediaPayload(application.value, context.candidate, context.request),
-            )
-          : await createChildRecord(
-              invocation.adapter.client,
-              child.profile.kind,
-              child.profile.payload(context.candidate, child.parent, context.request),
-            );
+          ? await createMedia(invocation.adapter.client, application.value, payload)
+          : await createChildRecord(invocation.adapter.client, child.profile.kind, payload);
     } catch (error) {
       if (isUpstreamError(error) && error.kind === "not-found") {
         // The route of an add names no record, so it is missing. The receipt

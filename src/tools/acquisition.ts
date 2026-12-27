@@ -1302,6 +1302,8 @@ export const searchStartHandler: OperationHandler = async (invocation) => {
     };
   }
 
+  const effects = [searchStartEffect(application, intent.value)];
+  invocation.onSend?.(effects);
   const started = await startSearchCommand(
     invocation.adapter.client,
     application,
@@ -1332,6 +1334,6 @@ export const searchStartHandler: OperationHandler = async (invocation) => {
     data,
     warnings: [...scopeWarnings(selection.request), ...(started.observation.warnings ?? [])],
     job: record.reference,
-    effects: [searchStartEffect(application, intent.value)],
+    effects,
   };
 };
