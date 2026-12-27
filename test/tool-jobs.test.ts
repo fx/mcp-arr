@@ -11,6 +11,8 @@ import type { ToolContext } from "../src/tools/dispatch.js";
 import { createToolError } from "../src/tools/errors.js";
 import type { ItemOutcome, ToolResult } from "../src/tools/results.js";
 import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
+import { recordedPages } from "./support/activity.js";
+import { activity, series, upstream } from "./support/held-writes.js";
 import {
   allApplicationsEnvironment,
   arrToolset,
@@ -929,6 +931,125 @@ describe("arr_job_cancel", () => {
     expect(second.mutation?.receipt).toEqual(first.mutation?.receipt);
     expect(second.applications[0]?.warnings.join(" ")).toContain("nothing was sent again");
   });
+});
+
+describe("the advice for a job reference that does not resolve", () => {
+  const checks =
+    "Do not start the work again to get a new reference. Check arr_activity_query, view commands, for it. A command that has finished may no longer be listed. For a search or an import, also check view history for recent grabs or imports. Only an entry newer than the request counts, and it does not show which request made it. A command names no target, so go by when it was queued or started. Entries can move between pages while you read, so read every page twice before taking something as not listed.";
+  const person =
+    "This server cannot cancel a job without its reference. If the job has not finished, someone has to cancel it in the application.";
+  const exact =
+    "Use the job reference exactly as it was returned. Do not start the work again to get a new one.";
+
+  const calls = [
+    ["arr_job_get", {}, checks, true],
+    ["arr_job_cancel", { mode: "plan" }, `${person} ${checks}`, false],
+    ["arr_job_cancel", { mode: "apply" }, `${person} ${checks}`, false],
+  ] as const;
+
+  /** An instance on which this server started one search, and the job it returned. */
+  async function searched() {
+    const given = await upstream();
+    const target = (await series(given)).reference;
+    expect((await activity(given, { view: "commands" })).map((row) => row.name)).not.toContain(
+      "SeriesSearch",
+    );
+    const result = await given.run("arr_search_start", {
+      target: "sonarr_series",
+      mode: "apply",
+      series: target,
+    });
+    expect(given.wire.writes).toEqual(["POST command"]);
+    const job = result.mutation?.job;
+    if (job === undefined) {
+      throw new Error("The search returned no job reference");
+    }
+    return { given, job };
+  }
+
+  it.each(calls)(
+    "has %s %o look for the work after a restart",
+    async (tool, args, remediation, recoverable) => {
+      const { given, job } = await searched();
+      // The instance keeps its state, and this server loses all of its own.
+      Object.assign(given.context, { state: createWorkflowState() });
+
+      const result = await callTool(given.context, tool, { ...args, job });
+
+      expect(result.errors).toEqual([
+        {
+          code: "stale_reference",
+          message: "that job reference was issued before this server process started",
+          recoverable,
+          remediation,
+        },
+      ]);
+      expect(result.mutation?.receipt).toBeUndefined();
+
+      expect((await activity(given, { view: "commands" })).map((row) => row.name)).toContain(
+        "SeriesSearch",
+      );
+      const { page, row } = await recordedPages("sonarr", "history");
+      const date = new Date().toISOString();
+      const events = ["grabbed", "downloadFolderImported"];
+      const published = ["grabbed", "download_folder_imported"];
+      given.wire.answer = (route) =>
+        route === "history"
+          ? Promise.resolve(
+              jsonResponse(
+                page(events.map((eventType, index) => row({ eventType, id: 9001 + index, date }))),
+              ),
+            )
+          : undefined;
+      expect(
+        (await activity(given, { view: "history" })).map((entry) => [entry.eventType, entry.date]),
+      ).toEqual(published.map((eventType) => [eventType, date]));
+      expect(given.wire.writes).toEqual(["POST command"]);
+    },
+  );
+
+  it.each(calls)(
+    "gives %s %o the same advice for a job this server no longer holds",
+    async (tool, args, remediation, recoverable) => {
+      const { context, state, requested } = harness();
+      const job = `job_${state.references.lifetimeId}${"a".repeat(22)}`;
+
+      const result = await callTool(context, tool, { ...args, job });
+
+      expect(result.errors).toEqual([
+        {
+          code: "stale_reference",
+          message: "this server no longer holds that job reference",
+          recoverable,
+          remediation,
+        },
+      ]);
+      expect(requested).toEqual([]);
+    },
+  );
+
+  it.each(calls)(
+    "has %s %o use the reference as it was returned where it was cut short",
+    async (tool, args) => {
+      const { given, job } = await searched();
+
+      const refused = await callTool(given.context, tool, { ...args, job: job.slice(0, -1) });
+
+      expect(refused.errors).toEqual([
+        {
+          code: "stale_reference",
+          message: "that value was never issued as a job reference by this server",
+          recoverable: true,
+          remediation: exact,
+        },
+      ]);
+      expect(given.wire.writes).toEqual(["POST command"]);
+
+      const answered = await callTool(given.context, tool, { ...args, job });
+      expect(answered.errors).toEqual([]);
+      expect(projectionOf(answered).job).toBe(job);
+    },
+  );
 });
 
 describe("job tools over the MCP protocol", () => {

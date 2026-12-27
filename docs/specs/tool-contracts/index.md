@@ -296,6 +296,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 - `arr_job_get` MUST expose normalized status, progress when known, upstream command identity, terminal result, and per-item outcomes.
 - `arr_job_cancel` MUST distinguish cancelled, cancellation requested, uncancellable, completed, and unknown outcomes.
 - Job state MUST be process-local and MUST degrade safely when the upstream command record expires or the server restarts.
+- The error for a job reference from a previous process lifetime, or one the server no longer holds, MUST tell the caller not to start the work again and MUST name the reads to look for it in. For `arr_job_cancel` it MUST also say that a person has to cancel the job in the application, and MUST NOT be recoverable.
 - Reading a job that has not reached a terminal state MUST refresh its projection from the upstream command record, so a projection never reports a state the command has already left.
 - A terminal status and result, once observed, MUST NOT be replaced by a later, less definite reading of the same command.
 
@@ -375,3 +376,4 @@ None.
 | 2026-12-27 | A `deployment_configuration` error names another form of the call that avoids the missing choice, and is then recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | A failure between the apply record and the first mutating request settled as failed, and so a queue call whose items all failed, also beside one still in progress in another call; a call overlapping its own twin barred from reporting it as applied | [0046-no-second-write](../../changes/0046-no-second-write.md) |
 | 2026-12-27 | An unknown outcome required to say what to check, that a repeat sends nothing, and when a new call may follow or a person has to check | [0047-unknown-outcome-advice](../../changes/0047-unknown-outcome-advice.md) |
+| 2026-12-27 | A job reference that no longer resolves required to advise looking for the work instead of starting it again, and its cancellation left to a person | [Tasks](../../tasks.md) |
