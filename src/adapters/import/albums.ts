@@ -648,7 +648,7 @@ export async function validateAlbumImport(
       // The scan's own quality and release group, wherever no correction
       // replaces them, are what the file was inspected with, or it is not
       // the file that was.
-      const size = count(found.row.size);
+      const size = fresh?.sizeBytes;
       const drifted =
         (size !== undefined && size !== member.sizeBytes) ||
         JSON.stringify(fresh?.revision ?? null) !== JSON.stringify(member.revision ?? null) ||

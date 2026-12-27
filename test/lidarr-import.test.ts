@@ -4352,6 +4352,25 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
+  it("sends an album file whose size is no byte count to the operator, whenever it is read", async () => {
+    for (const inspectedSize of [-1, 1_000]) {
+      const files = [{ ...row(1), size: inspectedSize }, row(2)];
+      const target = stub(byDownload({ "example-download-1": files }));
+      const scanned = await inspectDownload(target, 501);
+      files[0] = { ...row(1), size: -1 };
+      const scans = target.scans.length;
+
+      const { error } = onlyOutcome(await importAll(target, references(scanned)));
+      expect(target.scans.length, String(inspectedSize)).toBeGreaterThan(scans);
+      expect(error, String(inspectedSize)).toMatchObject({
+        code: "conflict",
+        recoverable: false,
+        remediation: "The application's operator has to check these files in the application.",
+      });
+      expect(target.commands).toEqual([]);
+    }
+  });
+
   it("sends an artist without a folder to the operator", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
       artistPath: null,
