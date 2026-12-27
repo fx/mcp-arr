@@ -384,6 +384,10 @@ interface StubOptions {
   /** Applies the write to the stub's own copy before dropping the answer. */
   readonly applyThenDrop?: boolean;
   readonly dropWrites?: boolean;
+  /** The status each blocklist record's removal is refused with, read per request. */
+  readonly refusals?: ReadonlyMap<number, number>;
+  /** Receives every blocklist removal that was sent, with the status it got. */
+  readonly answered?: [id: number, status: number][];
 }
 
 async function stubContext(options: StubOptions = {}): Promise<ToolContext> {
@@ -415,6 +419,15 @@ async function stubContext(options: StubOptions = {}): Promise<ToolContext> {
       if (options.dropWrites === true || options.applyThenDrop === true) {
         throw new Error("connection reset");
       }
+      if (blocklistId !== null) {
+        const id = Number(blocklistId[1]);
+        const status = options.refusals?.get(id) ?? 200;
+        options.answered?.push([id, status]);
+        if (status !== 200) {
+          return jsonResponse({ message: "refused" }, status);
+        }
+        removed.add(id);
+      }
       return new Response(null, { status: 200 });
     }
 
@@ -439,6 +452,70 @@ async function stubContext(options: StubOptions = {}): Promise<ToolContext> {
     state: createWorkflowState(),
   });
 }
+
+describe("arr_activity_change where every removal was refused", () => {
+  const remediation = "Follow the remediation of each failed application or item.";
+
+  async function removalRefusedWith(first: number, second: number) {
+    const refusals = new Map([
+      [7001, first],
+      [7002, second],
+    ]);
+    const answered: [number, number][] = [];
+    const context = await stubContext({ refusals, answered });
+    const records = [
+      await referenceFor(context, "sonarr", "blocklist", 7001),
+      await referenceFor(context, "sonarr", "blocklist", 7002),
+    ];
+    const remove = () =>
+      call(changeTool, context, { intent: "remove_blocklist_record", mode: "apply", records });
+    const result = await remove();
+    expect(answered.splice(0)).toEqual([
+      [7001, first],
+      [7002, second],
+    ]);
+    expect(mutation(result).receipt?.state).toBe("failed");
+    return { refusals, answered, remove, result };
+  }
+
+  const itemCodes = (result: ToolResult<unknown>) =>
+    outcomeFor(result, "sonarr").items?.map((item) => item.error?.code);
+
+  it("is not recoverable where only the operator can correct each refusal", async () => {
+    const { result } = await removalRefusedWith(401, 401);
+
+    expect(itemCodes(result)).toEqual(["upstream_authentication", "upstream_authentication"]);
+    expect(outcomeFor(result, "sonarr").error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation,
+    });
+  });
+
+  it("is recoverable where one refusal is, and following that one's advice removes its record", async () => {
+    const { refusals, answered, remove, result } = await removalRefusedWith(401, 429);
+
+    expect(itemCodes(result)).toEqual(["upstream_authentication", "rate_limit"]);
+    expect(outcomeFor(result, "sonarr").error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation,
+    });
+
+    refusals.delete(7002);
+    const repeated = await remove();
+
+    expect(answered).toEqual([
+      [7001, 401],
+      [7002, 200],
+    ]);
+    expect(itemCodes(repeated)).toEqual(["upstream_authentication", undefined]);
+    // What is left is only the operator's to correct.
+    expect(repeated.errors).toEqual([
+      expect.objectContaining({ code: "partial_failure", recoverable: false, remediation }),
+    ]);
+  });
+});
 
 describe("arr_activity_change reconciliation", () => {
   it("confirms a removal whose answer was lost by re-reading the blocklist", async () => {

@@ -30,6 +30,7 @@ import type { HistoryFailure, HistoryFailureHold } from "../state/history-failur
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { resolveBlocklistReference, resolveHistoryReference } from "./activity-references.js";
 import {
+  createSummaryError,
   createToolError,
   type ToolError,
   toolErrorForThrown,
@@ -972,7 +973,7 @@ async function applyEach<TItem extends { readonly reference: string }>(
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
-      ? { noEffect: hold ?? describeNoEffect(application, dispatched, outcomes.length) }
+      ? { noEffect: hold ?? describeNoEffect(application, dispatched, outcomes) }
       : {}),
   };
 }
@@ -984,22 +985,25 @@ async function applyEach<TItem extends { readonly reference: string }>(
  * was sent, or the instance refused every write that was. Both are safe to
  * retry, which is why they settle the same way — but saying which one happened
  * is the difference between a receipt a caller can reason about and one that
- * merely asserts.
+ * merely asserts. Whether a retry can help is for the items' own errors to say.
  */
 function describeNoEffect(
   application: MediaApplication,
   dispatched: number,
-  total: number,
+  outcomes: readonly ItemOutcome[],
 ): ToolError {
   const detail =
     dispatched === 0
-      ? `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`
+      ? `no upstream request was sent: all ${outcomes.length} selected record(s) failed validation before one could be`
       : `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`;
-  return createToolError({
-    code: "conflict",
-    message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
-    application,
-  });
+  return createSummaryError(
+    {
+      code: "conflict",
+      message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
+      application,
+    },
+    outcomes.map((outcome) => outcome.error),
+  );
 }
 
 function planFor(context: ActivityChangeContext): {

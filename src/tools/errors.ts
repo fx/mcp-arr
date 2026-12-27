@@ -118,7 +118,7 @@ const toolErrorPolicies: Readonly<Record<ToolErrorCode, ToolErrorPolicy>> = {
   },
   partial_failure: {
     recoverable: true,
-    remediation: "Inspect the per-application and per-item outcomes and retry only the failures.",
+    remediation: "Follow the remediation of each failed application or item.",
     provesNoEffect: false,
   },
   unexpected_response: {
@@ -207,6 +207,22 @@ export function createToolError(input: ToolErrorInput): ToolError {
     ...(input.application === undefined ? {} : { application: input.application }),
     recoverable: policy.recoverable,
     remediation: input.remediation ?? policy.remediation,
+  };
+}
+
+/**
+ * Sums up several failures without naming a step of its own: each failure
+ * carries its remediation, so the summary points there, and it is recoverable
+ * only where one of them is.
+ */
+export function createSummaryError(
+  input: Omit<ToolErrorInput, "remediation">,
+  failures: readonly (ToolError | undefined)[],
+): ToolError {
+  const { remediation } = toolErrorPolicies.partial_failure;
+  return {
+    ...createToolError({ ...input, remediation }),
+    recoverable: failures.some((failure) => failure?.recoverable === true),
   };
 }
 

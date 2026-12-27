@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ApplicationId } from "../applications.js";
-import { createToolError, type ToolError, toolErrorSchema } from "./errors.js";
+import { createSummaryError, type ToolError, toolErrorSchema } from "./errors.js";
 import type { ToolName } from "./names.js";
 import {
   applicationIdSchema,
@@ -280,11 +280,18 @@ export function buildToolResult<TData>(input: ToolResultInput<TData> = {}): Tool
   }
 
   if (status === "partial" && !errors.some((error) => error.code === "partial_failure")) {
+    const failures = applications.flatMap(({ error, items = [] }) => [
+      error,
+      ...items.map((item) => item.error),
+    ]);
     errors.push(
-      createToolError({
-        code: "partial_failure",
-        message: "some applications or items did not complete successfully",
-      }),
+      createSummaryError(
+        {
+          code: "partial_failure",
+          message: "some applications or items did not complete successfully",
+        },
+        [...errors, ...failures],
+      ),
     );
   }
 
