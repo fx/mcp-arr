@@ -3913,6 +3913,15 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
               child.profile.payload(context.candidate, child.parent, context.request),
             );
     } catch (error) {
+      if (isUpstreamError(error) && error.kind === "not-found") {
+        // The route of an add names no record, so it is missing. The receipt
+        // settles as failed, which the error's code alone would leave unknown.
+        invocation.titleWrite?.cancelAdd();
+        return {
+          status: "ok",
+          unattempted: toolErrorForThrown(error, application.value, "server_composed"),
+        };
+      }
       if (!isUpstreamError(error) || error.status !== 409) {
         throw error;
       }
