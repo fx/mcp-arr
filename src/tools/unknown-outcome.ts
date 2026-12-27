@@ -62,7 +62,7 @@ export const checkFailure =
 export const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
 
 /** Its operator has to act, and no lookup or retry settles anything meanwhile. */
-const metadataFailed = `The application's metadata source failed, so the outcome is unknown: its operator has to check what the request did. ${repeat}`;
+export const metadataFailedRemediation = `The application's metadata source failed, so the outcome is unknown: its operator has to check what the request did. ${repeat}`;
 
 type Advice = string | Readonly<Record<string, string>>;
 
@@ -122,8 +122,9 @@ export function unknownOutcomeAdvice(
  *
  * Advice the handler wrote for the failure itself is more specific and stays;
  * only the hint of the error's code is replaced. The error is recoverable unless
- * its advice leaves the write to a person, as it always does where the metadata
- * source failed.
+ * its advice leaves the write to a person. Where the metadata source failed it
+ * always does, and what the handler wrote, such as what is held until a restart,
+ * follows that.
  */
 export function withUnknownOutcomeAdvice(
   error: ToolError,
@@ -131,11 +132,22 @@ export function withUnknownOutcomeAdvice(
   variant: string | undefined,
 ): ToolError {
   const remediation = unknownOutcomeAdvice(tool, variant);
+  if (remediation !== undefined && error.code === "metadata_unavailable") {
+    // Applied to an item and then to its call, it says so once.
+    if (error.remediation.startsWith(metadataFailedRemediation)) {
+      return error;
+    }
+    const own = error.remediation === toolErrorPolicy(error.code).remediation;
+    return {
+      ...error,
+      remediation: own
+        ? metadataFailedRemediation
+        : `${metadataFailedRemediation} ${error.remediation}`,
+      recoverable: false,
+    };
+  }
   if (remediation === undefined || error.remediation !== toolErrorPolicy(error.code).remediation) {
     return error;
-  }
-  if (error.code === "metadata_unavailable") {
-    return { ...error, remediation: metadataFailed, recoverable: false };
   }
   const person = tool === "arr_queue_resolve" || variant === "mark_history_failed";
   return { ...error, remediation, recoverable: !person };

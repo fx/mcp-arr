@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { MediaApplication } from "../src/applications.js";
 import { findToolDefinition } from "../src/tools/definitions.js";
 import { type ToolErrorCode, toolErrorPolicy } from "../src/tools/errors.js";
+import { unansweredReplacement } from "../src/tools/media/downloads.js";
 import { operationDefinitions } from "../src/tools/operations.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
@@ -335,6 +336,14 @@ const newRequest = "Make a new request only once it is clear that this one had n
 const personChecks =
   / If an item is still listed after a few minutes, someone has to check it in the application and the download client\.$/u;
 
+const metadataFailedText =
+  "The application's metadata source failed, so the outcome is unknown: its operator has to check what the request did. While this server runs, repeating this call sends nothing.";
+const metadataFailure = () =>
+  jsonResponse(
+    { message: "Unable to communicate with LidarrAPI. example", description: "example" },
+    503,
+  );
+
 /** Asserts that every hint of a lost queue write leaves it to a person. */
 function expectPerson(
   result: ToolResult<unknown>,
@@ -483,14 +492,7 @@ describe("the advice of a write whose answer was lost", () => {
     const given = await upstream("lidarr");
     const args = await each.args(given);
     given.wire.answer = () =>
-      given.wire.writes.length > 0
-        ? Promise.resolve(
-            jsonResponse(
-              { message: "Unable to communicate with LidarrAPI. example", description: "example" },
-              503,
-            ),
-          )
-        : undefined;
+      given.wire.writes.length > 0 ? Promise.resolve(metadataFailure()) : undefined;
 
     const lost = await given.run(each.tool, args);
 
@@ -501,14 +503,40 @@ describe("the advice of a write whose answer was lost", () => {
       expect(error).toMatchObject({
         code: "metadata_unavailable",
         recoverable: false,
-        remediation:
-          "The application's metadata source failed, so the outcome is unknown: its operator has to check what the request did. While this server runs, repeating this call sends nothing.",
+        remediation: metadataFailedText,
       });
     }
     given.wire.answer = undefined;
     expect(hintsOf(await given.run(each.tool, args))).toEqual(hintsOf(lost));
     expect(given.wire.writes).toHaveLength(1);
   });
+
+  it.each([
+    ["remove_from_client_and_delete_data", {}],
+    ["blocklist_and_remove", { replacementSearch: "suppress" }],
+  ] as const)(
+    "leaves a Lidarr %s to the operator where the metadata source failed, and says what it holds",
+    async (intent, extra) => {
+      const given = await upstream("lidarr");
+      const { id } = first(await activity(given, { view: "queue" }));
+      const args = await resolve(intent, String(id), extra).args(given);
+      given.wire.answer = (_route, method) =>
+        method === "DELETE" ? Promise.resolve(metadataFailure()) : undefined;
+
+      const lost = await given.run("arr_queue_resolve", args);
+
+      expect(given.wire.writes).toHaveLength(1);
+      expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(hintsOf(lost)).toHaveLength(2);
+      for (const error of hintsOf(lost)) {
+        expect(error).toMatchObject({
+          code: "metadata_unavailable",
+          recoverable: false,
+          remediation: `${metadataFailedText} ${unansweredReplacement.remediation}`,
+        });
+      }
+    },
+  );
 
   it("names only views the read tools publish", () => {
     const texts = operationDefinitions.flatMap(
