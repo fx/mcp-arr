@@ -1326,6 +1326,42 @@ describe("album removal", () => {
     },
   );
 
+  it.each([
+    ["before", ["album/monitor"], "removed"],
+    ["after", [], "not_in_library"],
+  ] as const)(
+    "finishes a removal once the outage that answered 503 %s the monitoring change is over",
+    async (when, followUp, outcome) => {
+      const write = when === "before" ? "trackfile/bulk" : "album/monitor";
+      lidarr.onRequest(({ method, route }) => {
+        if (method !== "GET" && route === write)
+          lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 1 });
+      });
+      const stopped = await removeAlbum();
+      const advice = { recoverable: true, remediation: waitToFinish };
+      expect(stopped.errors).toEqual([
+        { ...unconfirmedRemoval, ...advice },
+        {
+          code: "unavailable_application",
+          message: "the source of albums is unavailable",
+          ...advice,
+        },
+      ]);
+      const sent = writes().length;
+      expect(writes().at(-1)?.route).toBe(write);
+
+      const finished = await removeOnceFound(stopped);
+
+      expect(finished).toMatchObject({ outcome, errors: [] });
+      expect(
+        writes()
+          .slice(sent)
+          .map(({ route }) => route),
+      ).toEqual(followUp);
+      expect(monitored()).toBe(false);
+    },
+  );
+
   it("does not report a removal the monitoring write left unapplied", async () => {
     lidarr.monitorOnly([]);
     const failed = await removeAlbum(false);

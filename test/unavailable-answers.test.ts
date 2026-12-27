@@ -46,7 +46,7 @@ describe("a read answered as unavailable", () => {
       application: "sonarr",
       recoverable: true,
       remediation:
-        "Confirm the instance is running and reachable, then retry; other applications are unaffected.",
+        "Wait before retrying. If it keeps failing, the application's operator has to check it.",
     });
 
     given.wire.answer = undefined;

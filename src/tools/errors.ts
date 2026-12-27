@@ -78,7 +78,7 @@ const toolErrorPolicies: Readonly<Record<ToolErrorCode, ToolErrorPolicy>> = {
   unavailable_application: {
     recoverable: true,
     remediation:
-      "Confirm the instance is running and reachable, then retry; other applications are unaffected.",
+      "Wait before retrying. If it keeps failing, the application's operator has to check it.",
     provesNoEffect: false,
   },
   upstream_authentication: {

@@ -155,7 +155,7 @@ describe("tool result envelope", () => {
     // the text alone, because a host that surfaces only the text would
     // otherwise show a failure it cannot act on.
     expect(summarizeToolResult("arr_activity_query", result)).toBe(
-      "arr_activity_query: partial; sonarr ok, radarr unavailable; errors: unavailable_application (Confirm the instance is running and reachable, then retry; other applications are unaffected.), partial_failure (Inspect the per-application and per-item outcomes and retry only the failures.); 1 warning(s)",
+      "arr_activity_query: partial; sonarr ok, radarr unavailable; errors: unavailable_application (Wait before retrying. If it keeps failing, the application's operator has to check it.), partial_failure (Inspect the per-application and per-item outcomes and retry only the failures.); 1 warning(s)",
     );
   });
 
@@ -168,7 +168,7 @@ describe("tool result envelope", () => {
     // cause lives on each application, and one shared code is named once.
     expect(result.errors).toEqual([]);
     expect(summarizeToolResult("arr_activity_query", result)).toBe(
-      "arr_activity_query: error; sonarr unavailable, radarr unavailable; errors: unavailable_application (Confirm the instance is running and reachable, then retry; other applications are unaffected.)",
+      "arr_activity_query: error; sonarr unavailable, radarr unavailable; errors: unavailable_application (Wait before retrying. If it keeps failing, the application's operator has to check it.)",
     );
   });
 
