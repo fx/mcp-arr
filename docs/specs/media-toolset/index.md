@@ -26,6 +26,7 @@ Related behavior:
 - The `media` toolset MUST publish `media_remove` if and only if `ARR_MCP_MEDIA_ALLOW_REMOVE` is `true`.
 - A `media` tool's name, title, description, input properties, and result fields MUST NOT name Sonarr, Radarr, Lidarr, Prowlarr, or any of their concepts that a caller would have to understand to use the tool: application, quality profile, metadata profile, root folder, indexer, download client, tag, command, plan, or opaque reference.
 - Text an upstream application wrote MAY be carried in a result only as explanatory detail, never as a value a caller must interpret to choose its next call.
+- When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying the call and be recoverable. Any other tool MUST say that the outcome is unknown and not to repeat the call, MUST point to `media_status` and the operator, and MUST NOT be recoverable.
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
 #### Scenario: List the media toolset
@@ -333,6 +334,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - It MUST NOT search for media the library already has or choose or download a specific release itself.
 - When nothing in scope is missing, it MUST start no search.
 - A title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
+- When the search was sent and its failure does not prove that it did not start, the error MUST be recoverable, and its remediation MUST say that the search may have started, to wait and then check `media_status`, and to search again only if nothing for the title is downloading or was imported.
 - The result MUST carry only the title, the scope, and how many units were searched for; the search's outcome is observed through [Status](#status).
 
 #### Scenario: Search one season again
@@ -367,6 +369,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Where removal deletes a title's files and takes it out of the library in separate requests, the files MUST be deleted first, and a deletion that fails, wholly or in part, MUST leave the title in the library and fail the call, so a retry still finds the title and finishes both.
 - Removing a title that is not in the library, including one another call removed in the meantime, MUST succeed with the outcome `not_in_library` and change nothing.
 - The result MUST carry the title, exactly one outcome, `removed` or `not_in_library`, and whether files were deleted, except that a `removed` result of a call with `delete_files: true`, for a kind whose declaration says its application deletes a title's files only after answering the request that removes it, as Lidarr does for an artist, MUST NOT report files deleted, and MUST instead warn that their deletion was requested and is carried out by the application, unconfirmed. A call without `delete_files: true` reports no files deleted and no such warning, and a `not_in_library` result requests no deletion and claims none.
+- When the answer to such an artist file deletion is lost and the title's absence cannot be confirmed, the error MUST NOT be recoverable, and its remediation MUST send the caller to the operator to verify completion.
 
 #### Scenario: Remove and keep the files
 
@@ -490,3 +493,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-23 | A title's `id` published as a plain string for every kind, with a movie's or a series' accepted as digits beside the integer, and a refusal that names the form the kind needs | [0043-string-title-ids](../../changes/0043-string-title-ids.md) |
 | 2026-12-25 | `media_fix` leaves a download alone where the queue does not say what is wrong with it or which download it is, imports nothing beside a download that may be importing into the same place, and no longer takes a queue row or a command it cannot identify as proof that a lost action is over | [Tasks](../../tasks.md) |
 | 2026-12-26 | `media_add` reports a conflict its source answers an add with as `conflict`, and says what the call may have added | [Tasks](../../tasks.md) |
+| 2026-12-27 | After a search, an artist file deletion, or an unexpected failure whose outcome is unknown, the error says what is safe to do next, and is recoverable only where the caller can settle it | [0046-advice-after-an-unknown-outcome](../../changes/0046-advice-after-an-unknown-outcome.md) |

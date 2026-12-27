@@ -3,7 +3,7 @@ import type { z } from "zod";
 import type { MediaToolName } from "../names.js";
 import { addTitle } from "./add.js";
 import type { MediaContext } from "./context.js";
-import { callError, type MediaError } from "./errors.js";
+import { type MediaError, mediaError } from "./errors.js";
 import { findTitles, maxFoundTitlesPerKind } from "./find.js";
 import { fixTitle } from "./fix.js";
 import { kindProfiles, titleKinds } from "./kinds.js";
@@ -88,7 +88,8 @@ function describeWarnings(result: MediaResult): string {
 }
 
 function invalidInput(): MediaError {
-  return callError("invalid_input", "the arguments were not accepted");
+  // Its wording is the same for every kind, and the kind may be what was refused.
+  return mediaError("movie", "invalid_input");
 }
 
 function isFindResult(result: MediaResult): result is FindResult {

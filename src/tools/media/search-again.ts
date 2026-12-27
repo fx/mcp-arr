@@ -1,7 +1,8 @@
 import { searchCommandName, startSearchCommand } from "../../adapters/acquisition/commands.js";
+import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
-import { mediaError, mediaErrorFor, notInLibraryError } from "./errors.js";
-import { kindProfiles } from "./kinds.js";
+import { type MediaError, mediaError, mediaErrorFor, notInLibraryError } from "./errors.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 import type { SearchAgainInput, SearchAgainResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
 
@@ -10,6 +11,21 @@ export type SearchAgainRequest = SearchAgainInput;
 
 const nothingInScopeWarning =
   "this series has no such season or episode, so nothing was searched for";
+
+/** Only a failure that proves the search did not start keeps its code's own hint. */
+function searchFailure(kind: TitleKind, error: unknown): MediaError {
+  const failure = mediaErrorFor(kind, error);
+  if (toolErrorProvesNoEffect(failure.code)) {
+    return failure;
+  }
+  return {
+    ...failure,
+    recoverable: true,
+    remediation:
+      "The search may have started. Wait a few minutes, then check media_status, and " +
+      "search again only if nothing for the title is downloading or was imported.",
+  };
+}
 
 /**
  * Searches again for exactly the released media in scope that the library
@@ -75,7 +91,11 @@ export async function searchAgain(
     if (name === undefined) {
       return { ...named, warnings: [], errors: [mediaError(kind, "unsupported_capability")] };
     }
-    await startSearchCommand(client, declared.application, search, name);
+    try {
+      await startSearchCommand(client, declared.application, search, name);
+    } catch (error) {
+      return { ...named, warnings: [], errors: [searchFailure(kind, error)] };
+    }
     return { ...named, searched: unitIds.length, warnings: [], errors: [] };
   } catch (error) {
     return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };

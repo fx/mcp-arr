@@ -337,7 +337,7 @@ describe("the media run path", () => {
         {
           code: "unexpected_response",
           message: "media_find: the call failed unexpectedly",
-          recoverable: false,
+          recoverable: true,
           remediation:
             "Retry the call; if it fails again, ask this server's operator to report it.",
         },
@@ -364,6 +364,43 @@ describe("the media run path", () => {
         text: "media_find: error; errors: unexpected_response (Retry the call; if it fails again, ask this server's operator to report it.)",
       },
     ]);
+  });
+
+  const writing = ["media_add", "media_fix", "media_search_again", "media_remove"];
+
+  it.each(
+    mediaToolDefinitions.flatMap((definition) => [
+      {
+        name: definition.name,
+        failure: "the call failed unexpectedly",
+        definition: { ...definition, handle: () => Promise.reject(new Error("unexpected")) },
+      },
+      {
+        name: definition.name,
+        failure: "produced a non-conforming result",
+        definition: { ...definition, handle: async () => ({ unexpected: true }) as never },
+      },
+    ]),
+  )("advises after $name: $failure what is safe for it", async ({ name, failure, definition }) => {
+    const result = await runMediaTool(definition, createMediaContext(instances), {});
+
+    const error = writing.includes(name)
+      ? {
+          recoverable: false,
+          remediation:
+            "The outcome is unknown, and the call may have taken effect. Do not repeat it: check " +
+            "the title with media_status and ask this server's operator to report the failure.",
+        }
+      : {
+          recoverable: true,
+          remediation:
+            "Retry the call; if it fails again, ask this server's operator to report it.",
+        };
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      errors: [{ code: "unexpected_response", message: `${name}: ${failure}`, ...error }],
+    });
+    expect(result.content).toMatchObject([{ text: expect.stringContaining(error.remediation) }]);
   });
 });
 

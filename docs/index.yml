@@ -359,3 +359,11 @@ changes:
     spec: tool-contracts
     status: complete
     depends_on: []
+
+  - id: "0046"
+    name: advice-after-an-unknown-outcome
+    path: changes/0046-advice-after-an-unknown-outcome.md
+    description: After a search, an artist file deletion, or an unexpected failure whose outcome is unknown, name a step that is safe, and call the error recoverable only where the caller can settle it
+    spec: media-toolset
+    status: complete
+    depends_on: ["0045"]

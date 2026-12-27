@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { UpstreamError, type UpstreamErrorKind } from "../src/http/errors.js";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims } from "../src/state/download-claims.js";
-import type { SearchAgainResult } from "../src/tools/media/schemas.js";
+import type { SearchAgainResult, StatusResult } from "../src/tools/media/schemas.js";
 import { callMediaTool, createMediaContext, noMediaDefaults } from "./support/media.js";
 import { type ActivityInstances, createActivityInstances } from "./support/media-activity.js";
 import { allApplicationsEnvironment } from "./support/tool-context.js";
@@ -22,15 +23,15 @@ beforeEach(async () => {
   clock = createManualClock(Date.parse("2026-11-07T00:00:00Z"));
 });
 
-function search(input: unknown) {
-  return callMediaTool<SearchAgainResult>(
-    "media_search_again",
-    createMediaContext(instances, noMediaDefaults, allApplicationsEnvironment, {
-      claims: createDownloadClaims(),
-      clock,
-    }),
-    input,
-  );
+function createContext() {
+  return createMediaContext(instances, noMediaDefaults, allApplicationsEnvironment, {
+    claims: createDownloadClaims(),
+    clock,
+  });
+}
+
+function search(input: unknown, context = createContext()) {
+  return callMediaTool<SearchAgainResult>("media_search_again", context, input);
 }
 
 function commands() {
@@ -208,6 +209,104 @@ describe("media_search_again", () => {
     const { content, result } = await search({ kind: "series", id: 100_001 });
 
     expect(result.isError).toBe(true);
-    expect(content.errors.map((error) => error.code)).toEqual(["upstream_rejection"]);
+    expect(content.errors).toMatchObject([
+      {
+        code: "upstream_rejection",
+        recoverable: true,
+        remediation: "Find the title again and retry with the kind and id it returned.",
+      },
+    ]);
+  });
+
+  it("does not say a search may have started when reading the library failed", async () => {
+    instances.intercept((request) =>
+      request.route === "episode" ? new Response("{}", { status: 500 }) : undefined,
+    );
+
+    const { content } = await search({ kind: "series", id: 100_001 });
+
+    expect(content.errors).toMatchObject([
+      {
+        code: "unexpected_response",
+        recoverable: false,
+        remediation: "Ask this server's operator to check the version of the source of TV series.",
+      },
+    ]);
+    expect(instances.mutations()).toEqual([]);
+  });
+
+  describe.each<[UpstreamErrorKind, number | undefined, string, string]>([
+    ["timeout", undefined, "timeout", "the source of movies did not answer in time"],
+    [
+      "unavailable",
+      undefined,
+      "unavailable_application",
+      "the source of movies could not be reached",
+    ],
+    [
+      "unexpected-response",
+      500,
+      "unexpected_response",
+      "the source of movies answered in a way this server cannot use",
+    ],
+  ])("when the answer to the search is lost (%s)", (kind, status, code, message) => {
+    const input = { kind: "movie", id: 200_002 };
+
+    /** Loses one search's answer, whether or not the instance got the search. */
+    async function loseSearch(arrives: boolean) {
+      const radarr = instances.state("radarr");
+      const [row] = radarr.queue.splice(0);
+      const movie = radarr.titles.find((record) => record.id === 9);
+      const context = createContext();
+      const client = context.registry.adapter("radarr")?.client;
+      if (row === undefined || movie === undefined || client === undefined) {
+        throw new Error("Expected the recorded movie, its queue row, and its source");
+      }
+      movie.isAvailable = true;
+      const post = client.post;
+      client.post = async (path, body) => {
+        client.post = post;
+        if (arrives) {
+          await post(path, body);
+          radarr.queue.push({
+            ...row,
+            status: "downloading",
+            trackedDownloadState: "downloading",
+            trackedDownloadStatus: "ok",
+          });
+        }
+        throw new UpstreamError(kind, { application: "radarr", operation: path, status });
+      };
+
+      const { content } = await search(input, context);
+      expect(content.errors).toEqual([
+        {
+          code,
+          message,
+          recoverable: true,
+          remediation:
+            "The search may have started. Wait a few minutes, then check media_status, and " +
+            "search again only if nothing for the title is downloading or was imported.",
+        },
+      ]);
+      const read = await callMediaTool<StatusResult>("media_status", context, input);
+      return { context, downloads: read.content.downloads };
+    }
+
+    it("lets media_status show the download the search started", async () => {
+      const { downloads } = await loseSearch(true);
+
+      expect(downloads).toMatchObject([{ id: 200_002, state: "downloading" }]);
+      expect(commands()).toEqual([{ name: "MoviesSearch", movieIds: [9] }]);
+    });
+
+    it("searches once more where media_status shows nothing", async () => {
+      const { context, downloads } = await loseSearch(false);
+
+      expect(downloads).toEqual([]);
+      expect(commands()).toEqual([]);
+      expect((await search(input, context)).content).toMatchObject({ searched: 1, errors: [] });
+      expect(commands()).toEqual([{ name: "MoviesSearch", movieIds: [9] }]);
+    });
   });
 });
