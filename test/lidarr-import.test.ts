@@ -519,7 +519,40 @@ async function inspectDownload(target: Stub, queueItemId: number, pageSize?: num
   );
 }
 
+/** The hint of an album that no tool of this server can import. */
+const importByHand = "Someone has to import this album in the application itself.";
+
 describe("Lidarr import inspection", () => {
+  it("inspects a download of several queue rows by the reference its routing was refused for", async () => {
+    // Rows 501, 503, and 505 are one download.
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }));
+    const reference = await queueReference(target.context, 501);
+    const before = target.requests.length;
+    const refused = onlyOutcome(
+      await call(resolve, target.context, {
+        intent: "route_to_manual_import",
+        mode: "apply",
+        items: [reference],
+      }),
+    ).items?.[0]?.error;
+    const served = target.requests.slice(before);
+    expect(served.filter((request) => request.startsWith("GET queue?"))).toHaveLength(1);
+    expect(refused?.code).toBe("conflict");
+    expect(refused?.message).toContain("spans several queue items");
+    expect(refused?.remediation).toBe(
+      "Inspect this download with arr_import_inspect, source queue_item, using the same queue reference.",
+    );
+    expect(refused?.recoverable).toBe(true);
+
+    const inspected = inspection(
+      await call(inspect, target.context, { source: "queue_item", queue: reference }),
+    );
+    expect(inspected.candidates.map((candidate) => candidate.fileName)).toEqual([
+      "example-1.flac",
+      "example-2.flac",
+    ]);
+  });
+
   it("inspects the recorded download as one album group, every candidate naming its release", async () => {
     const target = stub(() => recorded);
     const result = await inspectDownload(target, 503);
@@ -1121,20 +1154,30 @@ describe("Lidarr album reprocessing", () => {
   });
 
   it("refuses, sending nothing, a reprocess once the album is no longer the group it was", async () => {
-    // A scan now cut short by the limit, and one holding a new file of the album.
-    for (const grow of [
-      (files: Row[]) =>
-        files.push(
-          ...Array.from({ length: defaultScanLimit }, (_, index) =>
-            row(index + 10, { album: 10_000 + index }),
-          ),
-        ),
-      (files: Row[]) => files.push(row(3)),
+    // A scan now cut short by the limit, one naming a file of the album without a
+    // path, and one holding a new file of it.
+    const cut = Array.from({ length: defaultScanLimit }, (_, index) =>
+      row(index + 10, { album: 10_000 + index }),
+    );
+    const byHand = { code: "conflict", recoverable: false, remediation: importByHand };
+    for (const { added, message, error } of [
+      { added: cut, message: "more files than one scan reads", error: byHand },
+      {
+        added: [{ ...row(3), path: null, relativePath: null }],
+        message: "without a path",
+        error: byHand,
+      },
+      {
+        added: [row(3)],
+        message: "is now there",
+        error: { code: "stale_reference", recoverable: true },
+      },
     ]) {
       const files = [row(1), row(2)];
       const target = stub(byDownload({ "example-download-1": files }));
       const [candidate] = (await inspectDownload(target, 501)).candidates;
-      grow(files);
+      files.push(...added);
+      const scans = target.scans.length;
 
       const outcome = onlyOutcome(
         await call(inspect, target.context, {
@@ -1143,8 +1186,11 @@ describe("Lidarr album reprocessing", () => {
           mapping: { releaseGroup: "EXAMPLEGRP1" },
         }),
       );
-      expect(["conflict", "stale_reference"]).toContain(outcome.error?.code);
+      expect(outcome.error).toMatchObject(error);
+      expect(outcome.error?.message).toContain(message);
+      expect(target.scans).toHaveLength(scans + 1);
       expect(target.reprocessed).toEqual([]);
+      expect(target.commands).toEqual([]);
     }
   });
 
@@ -3647,6 +3693,8 @@ describe("Lidarr album import", () => {
     const outcome = onlyOutcome(await importAll(target, references(scanned)));
     expect(outcome.error?.code).toBe("invalid_input");
     expect(outcome.error?.message).toContain("more than 50");
+    expect(outcome.error?.remediation).toBe(importByHand);
+    expect(outcome.error?.recoverable).toBe(false);
     expect(sentSince(target, before)).toEqual([]);
   });
 
@@ -3763,10 +3811,17 @@ describe("Lidarr album import", () => {
           files.push(missing);
         }
         const before = target.requests.length;
+        const scans = target.scans.length;
 
         const outcome = onlyOutcome(await importAll(target, references(scanned)));
         const label = `${String(missing.relativePath)} ${String(late)}`;
         expect(outcome.error?.code, label).toBe(late ? "conflict" : "invalid_input");
+        if (late) {
+          expect(target.scans, label).toHaveLength(scans + 1);
+          expect(outcome.error?.message, label).toContain("without a path");
+          expect(outcome.error?.remediation, label).toBe(importByHand);
+          expect(outcome.error?.recoverable, label).toBe(false);
+        }
         expect(writesSince(target, before)).toEqual([]);
       }
     }
@@ -4192,6 +4247,27 @@ describe("Lidarr album import", () => {
     expect(writesSince(target, before)).toEqual([]);
   });
 
+  it("leaves an album to a person, sending nothing, when its scan is cut short since", async () => {
+    const files = [row(1), row(2)];
+    const target = stub(byDownload({ "example-download-1": files }));
+    const scanned = await inspectDownload(target, 501);
+    files.push(
+      ...Array.from({ length: defaultScanLimit - 1 }, (_, index) =>
+        row(index + 3, { album: 10_000 + index }),
+      ),
+    );
+    const before = target.requests.length;
+    const scans = target.scans.length;
+
+    const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    expect(target.scans).toHaveLength(scans + 1);
+    expect(outcome.error?.code).toBe("conflict");
+    expect(outcome.error?.message).toContain("more files than one scan reads");
+    expect(outcome.error?.remediation).toBe(importByHand);
+    expect(outcome.error?.recoverable).toBe(false);
+    expect(writesSince(target, before)).toEqual([]);
+  });
+
   it("refuses, sending nothing, when the destination has no room for the album", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
       free: 2_000,
@@ -4400,10 +4476,15 @@ describe("Lidarr album import", () => {
       releases,
     });
     const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
 
     const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    const served = target.requests.slice(before);
+    expect(served.filter((request) => request === "GET album/64")).toHaveLength(1);
     expect(outcome.error?.code).toBe("conflict");
     expect(outcome.error?.message).toContain("too many releases");
+    expect(outcome.error?.remediation).toBe(importByHand);
+    expect(outcome.error?.recoverable).toBe(false);
     expect(target.commands).toEqual([]);
   });
 

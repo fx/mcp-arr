@@ -33,6 +33,7 @@ import {
   createSummaryError,
   createToolError,
   type ToolError,
+  toolErrorForRoute,
   toolErrorForThrown,
   toolErrorProvesNoEffect,
 } from "./errors.js";
@@ -225,11 +226,15 @@ function recordOrError<TRecord>(
     default:
       return {
         ok: false,
-        error: createToolError({
-          code: "conflict",
-          message: `${application}: that ${subject} is further back than this server will page for; act on it through the instance directly`,
-          application,
-        }),
+        error: {
+          ...createToolError({
+            code: "conflict",
+            message: `${application}: that ${subject} is further back than this server will page for; act on it through the instance directly`,
+            application,
+            remediation: "Someone has to make this change in the application itself.",
+          }),
+          recoverable: false,
+        },
       };
   }
 }
@@ -355,7 +360,7 @@ async function readHistoryPreconditions(
         mediaId: resolved.value.mediaId,
       });
     } catch (error) {
-      refuse(toolErrorForThrown(error, application));
+      refuse(toolErrorForRoute(error, application));
       continue;
     }
 
@@ -515,7 +520,7 @@ async function readDownload(
       name: "grabbed",
     });
   } catch (error) {
-    return { ok: false, error: toolErrorForThrown(error, invocation.application) };
+    return { ok: false, error: toolErrorForRoute(error, invocation.application) };
   }
   if (grabs.status === "incomplete") {
     return refuse(
@@ -527,18 +532,35 @@ async function readDownload(
       "the read of this record's download answered a record of another download or event, so what failing it acts on is not established; nothing was sent",
     );
   }
-  const [only, ...rest] = grabs.records.map(grabOf);
-  if (only?.historyRecordId !== own.historyRecordId || rest.length > 0) {
+  const read = grabs.records
+    .map(grabOf)
+    .find((candidate) => candidate.historyRecordId === own.historyRecordId);
+  if (read === undefined) {
     return refuse(
-      `this record's download names ${grabs.records.length} grab(s), not this one alone, so failing it acts on more than this grab; mark it failed in Lidarr directly`,
+      "the read of this record's download did not hold this grab, so what failing it acts on is not established; nothing was sent",
     );
   }
-  if (only.albumId !== own.albumId || only.mediaId !== own.mediaId) {
+  if (read.albumId !== own.albumId || read.mediaId !== own.mediaId) {
     return refuse(
       "this grab names another album or artist in the read of its download than it did when it was read, so what failing it acts on is not established; nothing was sent",
     );
   }
-  return { ok: true, grab: only };
+  if (grabs.records.length > 1) {
+    return {
+      ok: false,
+      error: {
+        ...createToolError({
+          code: "conflict",
+          message: `${invocation.application}: this record's download names ${grabs.records.length} grabs, not this one alone, so failing it acts on more than this grab; nothing was sent`,
+          application: invocation.application,
+          remediation:
+            "Someone has to decide in Lidarr whether to mark the whole download failed, since that covers every grab of it.",
+        }),
+        recoverable: false,
+      },
+    };
+  }
+  return { ok: true, grab: read };
 }
 
 function grabOf(record: HistoryRecord): DownloadGrab {
@@ -629,7 +651,7 @@ async function readBlocklistPreconditions(
         resolved.value.blocklistRecordId,
       );
     } catch (error) {
-      items.push({ status: "error", reference, error: toolErrorForThrown(error, application) });
+      items.push({ status: "error", reference, error: toolErrorForRoute(error, application) });
       continue;
     }
 

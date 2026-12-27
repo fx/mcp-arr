@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { UpstreamClient } from "../../http/client.js";
+import type { UpstreamClient, UpstreamQuery } from "../../http/client.js";
+import { isUpstreamError, UpstreamError } from "../../http/errors.js";
 import { type ConfiguredKeyCheck, withheldMarker } from "../../http/secrets.js";
 import type { MediaApplication, MediaRef } from "../library/model.js";
 import { mediaRef } from "../library/model.js";
@@ -556,6 +557,31 @@ export async function readQueue(
 }
 
 /**
+ * Reads `queue/details`, narrowed to one media record where `scope` names it.
+ *
+ * Without a scope the request names no record, so a 404 says that the route is
+ * missing and not that a record is gone.
+ */
+export async function getQueueDetails(
+  client: UpstreamClient,
+  scope: { readonly parameter: string; readonly mediaId: number | undefined },
+  query: UpstreamQuery = {},
+): Promise<unknown> {
+  if (scope.mediaId !== undefined) {
+    return client.get(mediaRoutes.queueDetails, { ...query, [scope.parameter]: scope.mediaId });
+  }
+  try {
+    return await client.get(mediaRoutes.queueDetails, query);
+  } catch (error) {
+    if (isUpstreamError(error) && error.kind === "not-found") {
+      const { application, operation, status } = error;
+      throw new UpstreamError("unexpected-response", { application, operation, status });
+    }
+    throw error;
+  }
+}
+
+/**
  * Focused detail for one queue row.
  *
  * The read is scoped to the media record the queue reference retained, which is
@@ -594,10 +620,11 @@ export async function readQueueRow(
   request: ActivityRequestFor<"queue_details">,
   profile: MediaProfile,
 ): Promise<QueueRowLookup> {
-  const body = await client.get(mediaRoutes.queueDetails, {
-    ...profile.queueInclude,
-    ...(request.mediaId === undefined ? {} : { [profile.detailParameter]: request.mediaId }),
-  });
+  const body = await getQueueDetails(
+    client,
+    { parameter: profile.detailParameter, mediaId: request.mediaId },
+    profile.queueInclude,
+  );
   const records = parseActivity(
     z.array(queueRecordSchema),
     body,
