@@ -4818,6 +4818,34 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
+  it.each([
+    [1, { code: "conflict", recoverable: true }, "did not say plainly"],
+    [2, { code: "stale_reference", recoverable: true }, "changed since this import was validated"],
+  ] as const)(
+    "does not call an answer about another album incomplete after reprocess %i",
+    async (reprocess, expected, message) => {
+      let id = albumId;
+      const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, {
+        albumIdentity: () => ({ id }),
+        answer: () => {
+          if (target.reprocessed.length === reprocess) {
+            id = 65;
+          }
+          return undefined;
+        },
+      });
+      const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
+
+      const { error } = onlyOutcome(await importAll(target, references(scanned)));
+      expect(target.reprocessed).toHaveLength(reprocess);
+      expect(lastSince(target, before)).toBe(`GET album/${String(albumId)}`);
+      expect(error).toMatchObject(expected);
+      expect(error?.message).toContain(message);
+      expect(target.commands).toEqual([]);
+    },
+  );
+
   it("inspects again when the album selects another release before the command", async () => {
     const monitored: Record<number, unknown> = { 105: true, 106: false };
     const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, {

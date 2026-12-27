@@ -373,11 +373,18 @@ export async function albumImportPreconditions(
   if (read.status === "unlisted_release") {
     return fail(invocation, "stale_reference", unlistedRelease);
   }
-  if (read.status !== "ok") {
+  if (read.status === "unstated") {
     return {
       status: "blocked",
       error: operatorConflict(invocation, "tracks", unstatedTracks),
     };
+  }
+  if (read.status !== "ok") {
+    return fail(
+      invocation,
+      "conflict",
+      "this application did not say plainly which tracks of this album hold a file, so there is no evidence which files the import replaces",
+    );
   }
   const reading = read.reading;
   const held = [...reading.held];
