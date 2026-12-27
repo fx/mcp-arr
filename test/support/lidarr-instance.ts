@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fixturePathFor, loadFixture } from "./fixtures.js";
-import { watchFailure } from "./injected-failures.js";
+import { watchFailures } from "./injected-failures.js";
 import { fixtureRoot } from "./tool-context.js";
 
 /**
@@ -170,6 +170,7 @@ function queryOf(url: URL): Record<string, string | readonly string[]> {
 }
 
 export async function startLidarrInstance(): Promise<LidarrInstance> {
+  const watchFailure = watchFailures();
   const apiKey = "lidarr-loopback-key";
   const artists = await recordedList("artist");
   const albums = await recordedList("album");

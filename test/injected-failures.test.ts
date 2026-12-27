@@ -49,6 +49,28 @@ async function abandoned(): Promise<void> {
   await readAlbums();
 }
 
+/** Installs a refusal marked neverServed, which cleanup registered before it then meets. */
+async function servedInCleanup(): Promise<void> {
+  const instance = await startLidarrInstance();
+  onTestFinished(() => instance.close());
+  onTestFinished(async () => {
+    const response = await fetch(`${instance.url}/api/v1/artist`, {
+      headers: { "X-Api-Key": instance.apiKey },
+    });
+    expect(response.status).toBe(503);
+  });
+  instance.fail({ ...refusal, neverServed: true });
+}
+
+/** Installs the refusal in cleanup that runs after the instance's failures were checked. */
+async function installedLate(): Promise<void> {
+  let install = () => {};
+  onTestFinished(() => install());
+  const instance = await startLidarrInstance();
+  onTestFinished(() => instance.close());
+  install = () => instance.fail(refusal);
+}
+
 /** Fails the quality profiles with each status in turn, reading them after each when asked to. */
 async function media(
   statuses: readonly number[],
@@ -97,6 +119,16 @@ describe("an injected failure that did not do what its test needs", () => {
       ["Injected failure was served 0 of 1 times: GET artist 503"],
     ],
     [
+      "it is marked neverServed and cleanup is served it",
+      servedInCleanup,
+      ["Injected failure marked neverServed was served: GET artist 503"],
+    ],
+    [
+      "it is installed once the check has run",
+      installedLate,
+      ["Injected failure was installed after the check: GET artist 503"],
+    ],
+    [
       "it is marked neverServed and a media instance serves it",
       () => media([503], true, { neverServed: true }),
       ["Injected failure marked neverServed was served: GET radarr qualityprofile 503"],
@@ -105,8 +137,8 @@ describe("an injected failure that did not do what its test needs", () => {
       "nothing asks a media instance for it, or for the one replacing it",
       () => media([503, 500], false),
       [
-        "Injected failure was served 0 of 1 times: GET radarr qualityprofile 500",
-        "Injected failure was served 0 of 1 times: GET radarr qualityprofile 503",
+        "Injected failure was served 0 of 1 times: GET radarr qualityprofile 503\n" +
+          "Injected failure was served 0 of 1 times: GET radarr qualityprofile 500",
       ],
     ],
   ];

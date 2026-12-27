@@ -8,7 +8,7 @@ import type { ToolContext } from "../src/tools/dispatch.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import type { LibraryViewResult } from "../src/tools/schemas/library-results.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
-import { watchFailure } from "./support/injected-failures.js";
+import { watchFailures } from "./support/injected-failures.js";
 import {
   allApplicationsEnvironment,
   createTestToolContext,
@@ -147,6 +147,7 @@ function routeOf(url: URL): string {
 }
 
 async function createInstances(): Promise<Instances> {
+  const watchFailure = watchFailures();
   const bodies = new Map<string, unknown>();
   for (const [application, routes] of Object.entries(servedRoutes)) {
     for (const route of routes) {

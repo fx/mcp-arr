@@ -17,7 +17,7 @@ import { mediaToolDefinitions } from "../../src/tools/media/definitions.js";
 import { removeTitle } from "../../src/tools/media/remove.js";
 import type { MediaToolName } from "../../src/tools/names.js";
 import { runMediaTool } from "../../src/tools/register.js";
-import { watchFailure } from "./injected-failures.js";
+import { watchFailures } from "./injected-failures.js";
 import { fixtureBody } from "./library.js";
 import { allApplicationsEnvironment, jsonResponse, loadStatusFixtures } from "./tool-context.js";
 
@@ -131,6 +131,7 @@ function routeOf(url: URL): string {
 }
 
 export async function createMediaInstances(): Promise<MediaInstances> {
+  const watchFailure = watchFailures();
   const statuses = await loadStatusFixtures();
   const routes = new Map<string, unknown>();
   const key = (application: ApplicationId, route: string): string => `${application} ${route}`;
