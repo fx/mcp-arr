@@ -37,6 +37,7 @@ import { queueDownloadCheck, resolveQueueReference } from "./activity-references
 import {
   createToolError,
   type ToolError,
+  toolErrorForRoute,
   toolErrorForThrown,
   toolErrorForUpstreamFailure,
   toolErrorProvesNoEffect,
@@ -404,7 +405,7 @@ async function readFromQueue(
       }
       snapshot = await read();
     } catch (error) {
-      return { blocked: toolErrorForThrown(error, application) };
+      return { blocked: toolErrorForRoute(error, application) };
     }
   }
   if (snapshot.status !== "complete") {
@@ -479,16 +480,6 @@ async function readFromQueue(
           "the download this queue item belongs to could not be identified, so what resolving it acts on is not established",
         );
       }
-      if ((ofDownload.get(identity) ?? 0) > 1) {
-        return refuse(
-          reference,
-          "conflict",
-          // Routing to manual import has a supported next step of its own.
-          intent.intent === "route_to_manual_import"
-            ? "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference"
-            : "this download spans several queue items (albums or artists); resolve it in Lidarr directly",
-        );
-      }
       // Only the row acted on has its state read and checked.
       let current: QueueItem;
       try {
@@ -497,6 +488,27 @@ async function readFromQueue(
         return { status: "error", reference, error: toolErrorForThrown(error, application) };
       }
       const compiled = compileItem(application, version, intent, reference, current);
+      // What the row's own state refuses has to clear first, so it is said first.
+      // The version gate, the compiler's last check, comes after the extent.
+      const stateAllows =
+        compiled.status === "ok" || compiled.error.code === "unsupported_capability";
+      if (stateAllows && (ofDownload.get(identity) ?? 0) > 1) {
+        // Routing to manual import has a supported next step of its own.
+        const routed = intent.intent === "route_to_manual_import";
+        const error = createToolError({
+          code: "conflict",
+          message: `${application}: ${
+            routed
+              ? "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference"
+              : "this download spans several queue items (albums or artists); resolve it in Lidarr directly"
+          }`,
+          application,
+          remediation: routed
+            ? "Inspect this download with arr_import_inspect, source queue_item, using the same queue reference."
+            : "Someone has to resolve this download in Lidarr itself.",
+        });
+        return { status: "error", reference, error: { ...error, recoverable: routed } };
+      }
       return compiled.status === "ok" && compiled.transition.action.kind === "upstream"
         ? { ...compiled, download: [current] }
         : compiled;
@@ -579,7 +591,7 @@ async function readItem(
       );
     }
   } catch (error) {
-    return { status: "error", reference, error: toolErrorForThrown(error, application) };
+    return { status: "error", reference, error: toolErrorForRoute(error, application) };
   }
 
   if (current === undefined) {
@@ -675,7 +687,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
     // produced "sonarr: sonarr: ...", which misrepresents where the message was
     // written. The helper also maps the failure kind onto the right code, which
     // hand-writing `unavailable_application` here quietly assumed.
-    return blocked(toolErrorForUpstreamFailure(capability.failure, application));
+    return blocked(toolErrorForUpstreamFailure(capability.failure, application, "server_composed"));
   }
 
   const profile = profileFor(application);
@@ -721,32 +733,12 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
   const items = scoped.items;
   const replacementSearch = "replacementSearch" in intent ? intent.replacementSearch : undefined;
 
-  const compiled = items.filter(
-    (item): item is { status: "ok" } & ValidatedItem => item.status === "ok",
-  );
   const context: QueueResolveContext = {
     kind: contextKind,
     intent: intent.intent,
     application,
     items,
-    // Every selected row compiles the same intent, so the effects are the
-    // intent's rather than each row's; the count of rows they apply to is said
-    // separately instead of repeating one sentence per item. What each row's
-    // whole download covers is the row's own, and follows.
-    effects: [
-      ...(compiled[0]?.transition.effects ?? []),
-      ...compiled.flatMap((item) =>
-        item.download === undefined
-          ? []
-          : downloadEffects(application, intent.intent, replacementSearch, item.download),
-      ),
-    ],
-    warnings: [
-      ...(compiled.length === 0
-        ? []
-        : [`${String(compiled.length)} queue item(s) will be resolved, each independently`]),
-      ...(compiled[0]?.transition.warnings ?? []),
-    ],
+    ...disclosureOf(application, intent.intent, replacementSearch, items),
     repeated,
     ...("replacementSearch" in intent ? { replacementSearch: intent.replacementSearch } : {}),
     baselines: new Map(),
@@ -768,6 +760,38 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
     ],
   };
 };
+
+/** What resolving the usable ones of these items does, and what to know of it. */
+function disclosureOf(
+  application: MediaApplication,
+  intent: QueueResolveIntent,
+  replacementSearch: ReplacementSearch | undefined,
+  items: readonly ItemValidation[],
+): Pick<QueueResolveContext, "effects" | "warnings"> {
+  const compiled = items.filter(
+    (item): item is { status: "ok" } & ValidatedItem => item.status === "ok",
+  );
+  return {
+    // Every selected row compiles the same intent, so the effects are the
+    // intent's rather than each row's; the count of rows they apply to is said
+    // separately instead of repeating one sentence per item. What each row's
+    // whole download covers is the row's own, and follows.
+    effects: [
+      ...(compiled[0]?.transition.effects ?? []),
+      ...compiled.flatMap((item) =>
+        item.download === undefined
+          ? []
+          : downloadEffects(application, intent, replacementSearch, item.download),
+      ),
+    ],
+    warnings: [
+      ...(compiled.length === 0
+        ? []
+        : [`${String(compiled.length)} queue item(s) will be resolved, each independently`]),
+      ...(compiled[0]?.transition.warnings ?? []),
+    ],
+  };
+}
 
 /* -------------------------------------------------------------------------- */
 /* Apply                                                                       */
@@ -1167,6 +1191,16 @@ function isReplayed(outcome: ItemOutcome): boolean {
   );
 }
 
+/** Whether an outcome was answered from a receipt, with nothing sent by this call. */
+function isReceiptAnswer(outcome: ItemOutcome): boolean {
+  return outcome.warnings.includes(replayedNote("succeeded")) || isReplayed(outcome);
+}
+
+/** Whether an outcome is a failure that shows the item was not acted on. */
+function isRefused(outcome: ItemOutcome): boolean {
+  return outcome.error !== undefined && toolErrorProvesNoEffect(outcome.error.code);
+}
+
 /**
  * How a replayed per-item receipt is reported, and whether it holds the call
  * open.
@@ -1322,17 +1356,24 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
     (inFlight === undefined || unattempted !== undefined
       ? undefined
       : { ...inFlight, remediation: `${inFlight.remediation} ${repeatSendsNothing}` });
+  // An item that was refused, or answered from a receipt, is none of what this
+  // call did.
+  const disclosed = disclosureOf(
+    context.application,
+    context.intent,
+    context.replacementSearch,
+    context.items.filter((_, index) => {
+      const outcome = applied.outcomes[index];
+      return outcome !== undefined && !isReceiptAnswer(outcome) && !isRefused(outcome);
+    }),
+  );
 
   return {
     status: "ok",
     items: applied.outcomes,
-    effects: unattempted === undefined ? context.effects : [],
+    effects: disclosed.effects,
     // The rest says what follows, and nothing does where nothing was resolved.
-    warnings: [
-      ...unresolvableWarnings(failed),
-      ...context.repeated,
-      ...(unattempted === undefined ? context.warnings : []),
-    ],
+    warnings: [...unresolvableWarnings(failed), ...context.repeated, ...disclosed.warnings],
     ...(outcomeUnknown === undefined ? {} : { outcomeUnknown }),
     ...(unattempted === undefined ? {} : { unattempted }),
   };

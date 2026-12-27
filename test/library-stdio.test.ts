@@ -260,7 +260,7 @@ describe("arr_library_query over stdio", () => {
       // the stdout assertions below cover that text too: carrying the code and
       // the hint into the summary must not carry the instance with them.
       expect(answer.summary).toContain(
-        "errors: unavailable_application (Wait before retrying. If it keeps failing, the application's operator has to check it.)",
+        "errors: unavailable_application [radarr] (Wait before retrying. If it keeps failing, the application's operator has to check it.)",
       );
 
       await child.terminateGracefully();

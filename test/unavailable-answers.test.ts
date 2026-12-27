@@ -107,7 +107,8 @@ describe("a media write answered as unavailable", () => {
     expect(content.errors).toEqual([
       {
         ...unusable("movies"),
-        remediation: "Ask this server's operator to check the version of the source of movies.",
+        remediation:
+          "What this add did is unknown. Do not repeat it: ask this server's operator to check what it did.",
       },
     ]);
     expect(instances.writes()).toHaveLength(1);

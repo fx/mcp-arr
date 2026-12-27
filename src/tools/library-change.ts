@@ -219,9 +219,10 @@ interface ItemsContext {
   readonly intent: "set_monitoring" | "edit_media";
   readonly items: readonly ItemValidation[];
   readonly writes: readonly ResourceWrite[];
-  /** Call-level notes the plan and the apply both repeat, such as a root move. */
+  /** Call-level notes the plan and an apply that sent something both repeat, such as a root move. */
   readonly warnings: readonly string[];
-  readonly effects: readonly Effect[];
+  /** What the change requests of the given items. */
+  readonly effectsOf: (items: readonly ItemValidation[]) => readonly Effect[];
 }
 
 /**
@@ -278,7 +279,8 @@ interface RequestsContext {
    * itself, so a refused request claims nothing.
    */
   readonly planWarnings: readonly string[];
-  readonly effects: readonly Effect[];
+  /** What the change requests of the given items. */
+  readonly effectsOf: (items: readonly SelectedItem[]) => readonly Effect[];
 }
 
 /**
@@ -320,11 +322,16 @@ function isLibraryChangeContext(value: unknown): value is LibraryChangeContext {
   );
 }
 
-function invalid(invocation: OperationInvocation, message: string): ToolError {
+function invalid(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "invalid_input",
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
+    remediation,
   });
 }
 
@@ -405,11 +412,16 @@ function refusedAlbum(invocation: OperationInvocation): ToolError {
   );
 }
 
-function unsupported(invocation: OperationInvocation, message: string): ToolError {
+function unsupported(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "unsupported_capability",
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
+    remediation,
   });
 }
 
@@ -964,30 +976,44 @@ async function readAddPreconditions(
   if (intent.application !== application) {
     return blocked(invalid(invocation, "the named application is not the one being called"));
   }
-  const profile = mediaApplicationProfiles[application];
-  if (!supportsMonitorSelection(application, intent.monitor)) {
-    return blocked(
-      unsupported(
-        invocation,
-        `this application supports the monitor selections: ${monitorSelections[application].join(", ")}`,
-      ),
-    );
-  }
-  const options = checkTitleOptions(invocation, profile, intent);
-  if (options !== undefined) {
-    return blocked(options);
-  }
-  if (profile.metadataProfiles && intent.metadataProfile === undefined) {
-    return blocked(invalid(invocation, "metadataProfile is required for this application"));
-  }
-
+  // The title comes first: no other argument helps one that cannot be added.
   const identity = resolveLookupIdentity(invocation, intent.lookup);
   if (!identity.ok) {
     return blocked(identity.error);
   }
   const { kind, metadataId } = identity.value;
   if (lookupApplications[kind] !== application) {
-    return blocked(unsupported(invocation, "that lookup result belongs to another application"));
+    return blocked(
+      unsupported(
+        invocation,
+        "that lookup result belongs to another application",
+        "This application cannot add that title.",
+      ),
+    );
+  }
+
+  const profile = mediaApplicationProfiles[application];
+  if (!supportsMonitorSelection(application, intent.monitor)) {
+    return blocked(
+      invalid(
+        invocation,
+        `this application supports the monitor selections: ${monitorSelections[application].join(", ")}`,
+        `Set monitor to one of these: ${monitorSelections[application].join(", ")}.`,
+      ),
+    );
+  }
+  const foreign = foreignTitleOptions(profile, intent);
+  if (foreign.length > 0) {
+    return blocked(
+      invalid(
+        invocation,
+        `this application does not model ${foreign.join(" or ")}`,
+        `Leave out ${foreign.join(" and ")}.`,
+      ),
+    );
+  }
+  if (profile.metadataProfiles && intent.metadataProfile === undefined) {
+    return blocked(invalid(invocation, "metadataProfile is required for this application"));
   }
 
   const childProfile =
@@ -1057,6 +1083,7 @@ async function readAddPreconditions(
         conflict(
           invocation,
           `“${candidate.title}” is already in this library; edit the existing record instead of adding it again`,
+          "Read the record from arr_library_query. Once the application has finished adding it, call arr_library_change with intent edit_media on its reference.",
         ),
       );
     }
@@ -1266,29 +1293,27 @@ const monitorableKinds: readonly MediaRecordKind[] = [
 ];
 
 /**
- * Checks the edits only some applications model: a metadata profile and
- * new-item monitoring. Naming either for an application without it is refused
- * rather than sent, because the write replaces a whole resource and would tell
- * the application something about itself that is not true of it.
+ * The named options only some applications model, which this one does not: a
+ * metadata profile and new-item monitoring. Naming either is refused rather
+ * than sent, because the write replaces a whole resource and would tell the
+ * application something about itself that is not true of it.
  */
-function checkTitleOptions(
-  invocation: OperationInvocation,
+function foreignTitleOptions(
   profile: MediaApplicationProfile,
-  changes: {
+  options: {
     readonly metadataProfile?: string | undefined;
     readonly monitorNewItems?: string | undefined;
   },
-): ToolError | undefined {
-  if (changes.metadataProfile !== undefined && !profile.metadataProfiles) {
-    return unsupported(invocation, "this application has no metadata profiles");
-  }
-  if (
-    changes.monitorNewItems !== undefined &&
-    !profile.newItemMonitorSelections.some((selection) => selection === changes.monitorNewItems)
-  ) {
-    return unsupported(invocation, "this application does not model monitorNewItems");
-  }
-  return undefined;
+): readonly string[] {
+  return [
+    ...(options.metadataProfile !== undefined && !profile.metadataProfiles
+      ? ["metadataProfile"]
+      : []),
+    ...(options.monitorNewItems !== undefined &&
+    !profile.newItemMonitorSelections.some((selection) => selection === options.monitorNewItems)
+      ? ["monitorNewItems"]
+      : []),
+  ];
 }
 
 /**
@@ -1483,17 +1508,28 @@ function checkItemKind(
   allowed: readonly MediaRecordKind[],
   kind: ResolvedMediaKind,
 ): Resolved<MediaRecordKind> {
+  // No other record is offered: one of an accepted kind would be another
+  // target, such as the whole series a refused season belongs to.
+  const served = allowed.filter((own) => recordApplications[own] === application).join(", ");
   if (!isRecordKind(kind) || !allowed.includes(kind)) {
     return {
       ok: false,
       error: unsupported(
         invocation,
-        `this intent accepts ${allowed.join(", ")} records, not a ${kind.replaceAll("_", " ")}`,
+        `this intent accepts ${served} records, not a ${kind.replaceAll("_", " ")}`,
+        `This intent cannot act on that record. For this application it accepts only these kinds: ${served}.`,
       ),
     };
   }
   if (recordApplications[kind] !== application) {
-    return { ok: false, error: unsupported(invocation, `this application has no ${kind} records`) };
+    return {
+      ok: false,
+      error: unsupported(
+        invocation,
+        `this application has no ${kind} records`,
+        "This application cannot act on that record.",
+      ),
+    };
   }
   return { ok: true, value: kind };
 }
@@ -1522,6 +1558,35 @@ function foreignEditFields(
     .map(([field]) => field);
 }
 
+/**
+ * Refuses an edit naming fields the application does not model. Leaving them
+ * out is advised only where the call then still asks for an edit.
+ */
+function checkEditFields(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  changes: Extract<LibraryChangeIntent, { intent: "edit_media" }>["changes"],
+): ToolError | undefined {
+  const foreign = [
+    ...foreignEditFields(application, changes),
+    ...foreignTitleOptions(mediaApplicationProfiles[application], changes),
+  ];
+  if (foreign.length === 0) {
+    return undefined;
+  }
+  const { tags, ...others } = changes;
+  const editsMore =
+    (tags?.add ?? []).length + (tags?.remove ?? []).length > 0 ||
+    Object.entries(others).some(
+      ([field, value]) => value !== undefined && !foreign.includes(field),
+    );
+  const message = `this application does not model ${foreign.join(" or ")}`;
+  const paths = foreign.map((field) => `changes.${field}`).join(" and ");
+  return editsMore
+    ? invalid(invocation, message, `Leave out ${paths}.`)
+    : unsupported(invocation, message, `This application cannot edit ${paths}.`);
+}
+
 interface ItemChanges {
   readonly changes: RecordChanges;
   /** Tag identifiers to add and remove, applied against each record's own list. */
@@ -1546,6 +1611,29 @@ interface ReadItemsResult {
   readonly guard: SettledGuard;
 }
 
+interface SelectedRecord {
+  readonly identity: MediaIdentity;
+  readonly kind: MediaRecordKind;
+}
+
+/** Resolves one selected reference to a record the intent can act on. */
+function resolveItem(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  intent: "set_monitoring" | "edit_media",
+  reference: string,
+): Resolved<SelectedRecord> {
+  const identity = resolveMediaIdentity(invocation, reference, "items");
+  if (!identity.ok) {
+    return identity;
+  }
+  const kinds = intent === "edit_media" ? editableKinds : monitorableKinds;
+  const checked = checkItemKind(invocation, application, kinds, identity.value.kind);
+  return checked.ok
+    ? { ok: true, value: { identity: identity.value, kind: checked.value } }
+    : checked;
+}
+
 /**
  * Reads and rewrites every selected record.
  *
@@ -1560,7 +1648,8 @@ interface ReadItemsResult {
  *
  * A reference that cannot be resolved or read fails that item alone. Blocking
  * the whole call would hide the outcome of every other item, and a bulk change
- * is explicitly not transactional.
+ * is explicitly not transactional. A change the application refuses, given as
+ * `refused`, is the outcome of every item that can be acted on, unread.
  */
 async function readItems(
   invocation: OperationInvocation,
@@ -1568,6 +1657,7 @@ async function readItems(
   intent: "set_monitoring" | "edit_media",
   references: readonly string[],
   changes: ItemChanges,
+  refused?: ToolError,
 ): Promise<ReadItemsResult> {
   const profile = mediaApplicationProfiles[application];
   const items: ItemValidation[] = [];
@@ -1582,43 +1672,35 @@ async function readItems(
   const pendingRemovals = new Map<number, MediaError>();
 
   for (const reference of references) {
-    const identity = resolveMediaIdentity(invocation, reference, "items");
-    if (!identity.ok) {
-      items.push({ status: "error", reference, error: identity.error });
+    const item = resolveItem(invocation, application, intent, reference);
+    if (!item.ok) {
+      items.push({ status: "error", reference, error: item.error });
       continue;
     }
-
-    const checked = checkItemKind(
-      invocation,
-      application,
-      intent === "edit_media" ? editableKinds : monitorableKinds,
-      identity.value.kind,
-    );
-    if (!checked.ok) {
-      items.push({ status: "error", reference, error: checked.error });
+    if (refused !== undefined) {
+      items.push({ status: "error", reference, error: refused });
       continue;
     }
-    const kind = checked.value;
-    const resourcePath = recordResourcePath(kind, identity.value.id);
+    const { identity, kind } = item.value;
+    const resourcePath = recordResourcePath(kind, identity.id);
 
     let original = originals.get(resourcePath);
     if (original === undefined) {
       // Check the local id before reading even an apparent no-op, but
       // keep contention out of the read set of a recorded plan.
       if (invocation.mode === "apply" && bulk?.kind === kind && profile.importUnit === "album") {
-        const target = kindProfiles.album.units.claimKey(identity.value.id);
+        const target = kindProfiles.album.units.claimKey(identity.id);
         const check =
           invocation.onRelease && reserveAlbumMembership(invocation.state.downloadClaims, target);
         if (check?.release) invocation.onRelease?.(check.release);
-        else
-          pendingRemovals.set(identity.value.id, check?.error ?? mediaError("album", "conflict"));
+        else pendingRemovals.set(identity.id, check?.error ?? mediaError("album", "conflict"));
       }
       try {
         original = await readRecordResource(
           invocation.adapter.client,
           application,
           kind,
-          identity.value.id,
+          identity.id,
         );
       } catch (error) {
         items.push({ status: "error", reference, error: toolErrorForThrown(error, application) });
@@ -1635,14 +1717,14 @@ async function readItems(
 
     if (bulk !== undefined && bulk.kind === kind) {
       const changed = monitoredFlag(original) !== monitored;
-      if (changed && !bulkIds.includes(identity.value.id)) {
-        bulkIds.push(identity.value.id);
+      if (changed && !bulkIds.includes(identity.id)) {
+        bulkIds.push(identity.id);
       }
       items.push({
         status: "ok",
         reference,
         kind,
-        id: identity.value.id,
+        id: identity.id,
         // Only a record the request changes rests on it: one already in the
         // requested state is not named in it, and keeps its own outcome
         // whatever the request's is.
@@ -1673,7 +1755,7 @@ async function readItems(
     const base = rewritten.get(resourcePath)?.resource ?? original;
     const change = {
       kind,
-      seasonNumber: identity.value.seasonNumber,
+      seasonNumber: identity.seasonNumber,
       changes: {
         ...changes.changes,
         ...(changesTags(changes) ? { tagIds: tagChangesFor(currentTags, changes) } : {}),
@@ -1696,8 +1778,8 @@ async function readItems(
       status: "ok",
       reference,
       kind,
-      id: identity.value.id,
-      seasonNumber: identity.value.seasonNumber,
+      id: identity.id,
+      seasonNumber: identity.seasonNumber,
       resourcePath,
       resource: original,
       changed: rewrite.changed || (alone.status === "ok" && alone.changed),
@@ -1838,17 +1920,18 @@ async function readItemPreconditions(
   intent: Extract<LibraryChangeIntent, { intent: "set_monitoring" | "edit_media" }>,
 ): Promise<PreconditionRead> {
   const profile = mediaApplicationProfiles[application];
-  if (intent.intent === "edit_media") {
-    const foreign = foreignEditFields(application, intent.changes);
-    if (foreign.length > 0) {
-      return blocked(
-        unsupported(invocation, `this application does not model ${foreign.join(" or ")}`),
-      );
-    }
-    const options = checkTitleOptions(invocation, profile, intent.changes);
-    if (options !== undefined) {
-      return blocked(options);
-    }
+  // Advice about an argument is for the items that can be acted on. Where some
+  // cannot, each item carries its own refusal; where none can, the arguments
+  // are not read at all.
+  const actionable = intent.items.filter(
+    (reference) => resolveItem(invocation, application, intent.intent, reference).ok,
+  ).length;
+  const refused =
+    intent.intent === "edit_media"
+      ? checkEditFields(invocation, application, intent.changes)
+      : undefined;
+  if (refused !== undefined && actionable === intent.items.length) {
+    return blocked(refused);
   }
 
   const requests: DependencyRequest[] = [];
@@ -1862,7 +1945,7 @@ async function readItemPreconditions(
           minimumAvailability: intent.changes.minimumAvailability,
         };
 
-  if (intent.intent === "edit_media") {
+  if (intent.intent === "edit_media" && refused === undefined && actionable > 0) {
     if (intent.changes.qualityProfile !== undefined) {
       requests.push({
         token: intent.changes.qualityProfile,
@@ -1917,7 +2000,14 @@ async function readItemPreconditions(
     removeTags: found("tags.remove"),
   };
 
-  const read = await readItems(invocation, application, intent.intent, intent.items, itemChanges);
+  const read = await readItems(
+    invocation,
+    application,
+    intent.intent,
+    intent.items,
+    itemChanges,
+    refused,
+  );
   const refusal = read.guard.refusal();
   if (refusal !== undefined) {
     return blocked(refusal);
@@ -1932,7 +2022,7 @@ async function readItemPreconditions(
       rootFolder === undefined
         ? []
         : [
-            "the selected records are re-pointed under the new root folder; no file is moved on disk by this change",
+            "each record this change re-points is filed under the new root folder; no file is moved on disk by this change",
             // The move job such an application queues on the update is sent
             // without moving files: it leaves them, and still re-points the
             // file records it finds under the old folder at the new one.
@@ -1942,7 +2032,7 @@ async function readItemPreconditions(
                 ]
               : []),
           ],
-    effects: describeEffects(application, intent, read.items, metadataProfileId),
+    effectsOf: (items) => describeEffects(application, intent, items, metadataProfileId),
   };
 
   return {
@@ -2390,24 +2480,26 @@ async function readDeletePreconditions(
     );
   }
 
-  const scope = describeSelection(items, "record");
-  const effects: Effect[] = [
-    effect(application, `remove ${scope} from the library`, "destructive"),
-    ...(!choices.deleteFiles
-      ? []
-      : unconfirmedFiles
-        ? [
-            effect(
-              application,
-              `request that the application delete the files of ${scope} from disk after it answers; this server cannot confirm that they are deleted`,
-              "destructive",
-            ),
-          ]
-        : [effect(application, `delete the files of ${scope} from disk`, "destructive")]),
-    ...(choices.addImportListExclusion
-      ? [effect(application, `exclude ${scope} from future import-list additions`)]
-      : []),
-  ];
+  const effectsOf = (removed: readonly SelectedItem[]): readonly Effect[] => {
+    const scope = describeSelection(removed, "record");
+    return [
+      effect(application, `remove ${scope} from the library`, "destructive"),
+      ...(!choices.deleteFiles
+        ? []
+        : unconfirmedFiles
+          ? [
+              effect(
+                application,
+                `request that the application delete the files of ${scope} from disk after it answers; this server cannot confirm that they are deleted`,
+                "destructive",
+              ),
+            ]
+          : [effect(application, `delete the files of ${scope} from disk`, "destructive")]),
+      ...(choices.addImportListExclusion
+        ? [effect(application, `exclude ${scope} from future import-list additions`)]
+        : []),
+    ];
+  };
 
   const titleKind = profile.record.kind;
   const warnings = [
@@ -2443,7 +2535,7 @@ async function readDeletePreconditions(
     // wording, which no refused or failed record may borrow, is the plan's.
     warnings: [],
     planWarnings: warnings,
-    effects,
+    effectsOf,
   };
 
   return {
@@ -2570,6 +2662,7 @@ function resolveFileIdentity(
       error: unsupported(
         invocation,
         `this application has no ${kind.replaceAll("_", " ")} records`,
+        "This application cannot act on that file.",
       ),
     };
   }
@@ -2870,7 +2963,6 @@ async function readFilePreconditions(
     return { ...item, requestPath: path };
   });
 
-  const scope = describeSelection(items, "file", intent.intent === "delete_file");
   const context: RequestsContext = {
     kind: contextKind,
     form: "requests",
@@ -2882,10 +2974,12 @@ async function readFilePreconditions(
       intent.intent === "delete_file"
         ? ["the selected files are deleted from disk by this change"]
         : [],
-    effects:
-      intent.intent === "delete_file"
+    effectsOf: (changed) => {
+      const scope = describeSelection(changed, "file", intent.intent === "delete_file");
+      return intent.intent === "delete_file"
         ? [effect(application, `delete ${scope} from disk`, "destructive")]
-        : fileChangeEffects(application, intent.changes, scope),
+        : fileChangeEffects(application, intent.changes, scope);
+    },
   };
 
   return {
@@ -3434,6 +3528,12 @@ function sentFailure(failure: ToolError, intent: LibraryChangeContext["intent"])
 interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
   /**
+   * What this call requested, of the items whose request was accepted or lost
+   * its answer. Nothing was changed for the others: nothing was sent for them,
+   * or the application refused it.
+   */
+  readonly effects: readonly Effect[];
+  /**
    * The failure, if any, that leaves this mutation's outcome unknown.
    *
    * Only a failed *write* can qualify, and only one that does not prove the
@@ -3528,6 +3628,8 @@ async function sendItems(
   let unresolved: ToolError | undefined;
   let accepted = 0;
   const confirmed = new Map<string, ReadonlySet<number>>();
+  /** The resources whose write was accepted, or lost its answer. */
+  const requested = new Set<string>();
 
   for (const write of context.writes) {
     if (!write.changed) {
@@ -3545,11 +3647,13 @@ async function sendItems(
     try {
       await writeResource(invocation.adapter.client, write.path, write.payload);
       accepted += 1;
+      requested.add(write.path);
     } catch (error) {
       const failure = sentFailure(toolErrorForThrown(error, application), context.intent);
       failures.set(write.path, failure);
-      if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
-        unresolved = failure;
+      if (!toolErrorProvesNoEffect(failure.code)) {
+        requested.add(write.path);
+        unresolved ??= failure;
       }
       continue;
     }
@@ -3616,7 +3720,21 @@ async function sendItems(
     );
   });
 
-  return { outcomes, unresolved, accepted };
+  const effects = effectsOfRequested(
+    context,
+    context.items.filter(
+      (item) => item.status === "ok" && item.changed && requested.has(item.resourcePath),
+    ),
+  );
+  return { outcomes, effects, unresolved, accepted };
+}
+
+/** The effects of the items a call requested something of, and none where there are none. */
+function effectsOfRequested<TItem>(
+  context: { readonly effectsOf: (items: readonly TItem[]) => readonly Effect[] },
+  items: readonly TItem[],
+): readonly Effect[] {
+  return items.length === 0 ? [] : context.effectsOf(items);
 }
 
 /**
@@ -3636,6 +3754,8 @@ async function applyRequests(
   let unresolved: ToolError | undefined;
   let accepted = 0;
 
+  /** The requests that were accepted, or lost their answer. */
+  const requested = new Set<string>();
   const uncertain = new Map<string, string>();
   for (const request of context.requests) {
     if (request.importConflict) {
@@ -3677,6 +3797,7 @@ async function applyRequests(
         );
       }
     }
+    requested.add(request.path);
     // Active reservations protect the request itself. Keep the target for
     // overlapping imports after the reservation is released, except when
     // the upstream response proved no effect and continued above.
@@ -3700,7 +3821,13 @@ async function applyRequests(
     );
   });
 
-  return { outcomes, unresolved, accepted };
+  const effects = effectsOfRequested(
+    context,
+    context.items.filter(
+      (item) => item.requestPath !== undefined && requested.has(item.requestPath),
+    ),
+  );
+  return { outcomes, effects, unresolved, accepted };
 }
 
 /**
@@ -3777,12 +3904,13 @@ function planForItems(context: ItemsContext): {
 } {
   const changing = context.items.filter((item) => item.status === "ok" && item.changed).length;
   const failing = context.items.filter((item) => item.status === "error").length;
+  const effects = context.effectsOf(context.items);
   return {
-    requestedEffects: context.effects,
+    requestedEffects: effects,
     // Nothing is predicted for a selection that is already in the requested
     // state: an apply would send nothing, and predicting the effect anyway
     // would overstate what the plan is going to do.
-    predictedEffects: changing === 0 ? [] : context.effects,
+    predictedEffects: changing === 0 ? [] : effects,
     warnings: [
       ...context.warnings,
       ...(changing === 0 ? ["every selected record already matches the requested state"] : []),
@@ -3806,9 +3934,10 @@ function planForRequests(context: RequestsContext): {
   warnings: readonly string[];
 } {
   const failing = context.items.filter((item) => item.error !== undefined).length;
+  const effects = context.effectsOf(context.items);
   return {
-    requestedEffects: context.effects,
-    predictedEffects: context.requests.length === 0 ? [] : context.effects,
+    requestedEffects: effects,
+    predictedEffects: context.requests.length === 0 ? [] : effects,
     warnings: [
       ...context.planWarnings,
       ...context.warnings,
@@ -3913,6 +4042,15 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
               child.profile.payload(context.candidate, child.parent, context.request),
             );
     } catch (error) {
+      if (isUpstreamError(error) && error.kind === "not-found") {
+        // The route of an add names no record, so it is missing. The receipt
+        // settles as failed, which the error's code alone would leave unknown.
+        invocation.titleWrite?.cancelAdd();
+        return {
+          status: "ok",
+          unattempted: toolErrorForThrown(error, application.value, "server_composed"),
+        };
+      }
       if (!isUpstreamError(error) || error.status !== 409) {
         throw error;
       }
@@ -3977,7 +4115,7 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
     return {
       status: "ok",
       items: sent.outcomes,
-      effects: context.effects,
+      effects: sent.effects,
       warnings: context.warnings,
       ...(sent.unresolved === undefined ? {} : { outcomeUnknown: sent.unresolved }),
       ...(unattempted === undefined ? {} : { unattempted }),
@@ -4003,8 +4141,9 @@ export const libraryChangeHandler: OperationHandler = async (invocation) => {
   return {
     status: "ok",
     items: applied.outcomes,
-    effects: context.effects,
-    warnings: context.warnings,
+    effects: applied.effects,
+    // They say what follows a change, and nothing does where none was requested.
+    warnings: applied.effects.length === 0 ? [] : context.warnings,
     ...(applied.unresolved === undefined ? {} : { outcomeUnknown: applied.unresolved }),
     ...(unattempted === undefined ? {} : { unattempted }),
   };

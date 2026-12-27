@@ -1,6 +1,6 @@
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamClient } from "../../http/client.js";
-import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
+import { createToolError, type ToolError, toolErrorForRoute } from "../../tools/errors.js";
 import { type Continuation, isCalendarWindow, maxPageSize } from "../../tools/schemas/common.js";
 import { kindFacts, mediaApplicationProfiles } from "../media-application.js";
 import { lookupApplications } from "./changes.js";
@@ -304,7 +304,7 @@ async function answerQuery(
   try {
     result = await read(application, window);
   } catch (error) {
-    return { status: "error", error: toolErrorForThrown(error, application) };
+    return { status: "error", error: toolErrorForRoute(error, application) };
   }
 
   // The next window advances by a whole page, never by however many records

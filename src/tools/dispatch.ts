@@ -1,5 +1,6 @@
 import type { AdapterRegistry, ApplicationCapability } from "../adapters/registry.js";
 import { type ApplicationId, applicationIds } from "../applications.js";
+import { isUpstreamError } from "../http/errors.js";
 import type { ApplyRecord, ApplySettlement, BeginApplyInput } from "../state/apply-records.js";
 import {
   compareReadSet,
@@ -22,10 +23,12 @@ import {
   createToolError,
   type ToolError,
   toolErrorForReferenceFailure,
+  toolErrorForRoute,
   toolErrorForThrown,
   toolErrorForUpstreamFailure,
   toolErrorProvesNoEffect,
 } from "./errors.js";
+import { toolErrorForJobReference } from "./jobs.js";
 import type { ToolName } from "./names.js";
 import {
   checkOperationSupport,
@@ -218,13 +221,23 @@ type ReferenceCheck =
  * a reference names its application, so a tool whose operation is declared for
  * all three never fans out across instances the caller did not mean.
  */
-function checkReferences(references: ReferenceStore, input: unknown): ReferenceCheck {
+function checkReferences(
+  references: ReferenceStore,
+  tool: ToolName,
+  input: unknown,
+): ReferenceCheck {
   const applications = new Set<ApplicationId>();
 
   for (const { token, kind } of collectReferences(input)) {
     const resolution = references.resolve(token, kind);
     if (!resolution.ok) {
-      return { ok: false, error: toolErrorForReferenceFailure(resolution.reason, kind) };
+      return {
+        ok: false,
+        error:
+          kind === "job"
+            ? toolErrorForJobReference(resolution.reason, tool)
+            : toolErrorForReferenceFailure(resolution.reason, kind),
+      };
     }
     for (const application of resolution.entry.applications) {
       applications.add(application);
@@ -323,7 +336,7 @@ async function readPreconditions(
   try {
     read = await operation.readPreconditions(invocation);
   } catch (error) {
-    return { ok: false, error: toolErrorForThrown(error, invocation.application) };
+    return { ok: false, error: toolErrorForRoute(error, invocation.application) };
   }
 
   if (read.status === "blocked") {
@@ -348,6 +361,14 @@ interface RunOptions {
   readonly plan: PlanRecord | undefined;
 }
 
+/**
+ * Runs the handler, turning what it throws into its outcome.
+ *
+ * A command names its targets in its body, so a 404 to it says that the route
+ * is missing and not that a reference is stale. One thrown here settles the
+ * receipt as failed, which the error's code alone would leave unknown. A Lidarr
+ * album import settles its own command and throws none.
+ */
 async function invokeHandler(
   operation: OperationDefinition,
   invocation: OperationInvocation,
@@ -355,6 +376,13 @@ async function invokeHandler(
   try {
     return await operation.handler(invocation);
   } catch (error) {
+    const routeError = toolErrorForRoute(error, invocation.application);
+    if (invocation.mode !== "apply") {
+      return { status: "error", error: routeError };
+    }
+    if (isUpstreamError(error) && error.kind === "not-found" && error.operation === "command") {
+      return { status: "ok", unattempted: routeError };
+    }
     return { status: "error", error: toolErrorForThrown(error, invocation.application) };
   }
 }
@@ -460,10 +488,13 @@ async function runPlan(
 }
 
 /** What a repeat is told, by what is known of the mutation it repeats. */
-function replayNote(state: ApplyRecordState): string {
+function replayNote(state: ApplyRecordState, sendsNothing: boolean): string {
   switch (state) {
     case "succeeded":
-      return "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again";
+      if (sendsNothing) {
+        return "this exact request already settled as succeeded in an earlier call; its receipt is returned, and this operation sends nothing";
+      }
+      return "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again";
     case "applying":
       return "this exact mutation is still in progress in another call, so its outcome is not known yet; this call sent nothing";
     default:
@@ -474,11 +505,13 @@ function replayNote(state: ApplyRecordState): string {
 /**
  * Answers a repeat from the receipt an identical apply already produced.
  *
- * This runs before anything else, and that ordering is the point. A retry of a
- * mutation whose answer was lost arrives *after* that mutation may have changed
- * the very state its plan was validated against, so checking the plan first
- * would answer `stale_plan` and bury the outcome-unknown receipt — the only
- * record this server holds of a request upstream may have accepted.
+ * The first look for a receipt comes before the application is asked anything,
+ * and that ordering is the point. A retry of a mutation whose answer was lost
+ * arrives *after* that mutation may have changed the very state its plan was
+ * validated against, so checking the plan first would answer `stale_plan` and
+ * bury the outcome-unknown receipt — the only record this server holds of a
+ * request upstream may have accepted. Probing first would bury it the same way
+ * while the application cannot be reached.
  *
  * A record still `applying` belongs to another call that has not ended. Nothing
  * is known of it yet, and it can still fail, so it is no success either.
@@ -491,7 +524,7 @@ function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun
       // as one: the caller has to reconcile it, and a cheerful `ok` would
       // suggest there is nothing left to do.
       status: existing.state === "succeeded" ? "ok" : "error",
-      warnings: [replayNote(existing.state)],
+      warnings: [replayNote(existing.state, options.operation.sideEffect === "read")],
       // Replayed rather than recomputed: a bulk mutation that partly failed
       // must repeat as the partial result it was, not as a clean success.
       items: existing.items,
@@ -552,25 +585,31 @@ function settlementForOutcome(
   return { status: "succeeded", job: outcome.job, items: outcome.items };
 }
 
-/**
- * Runs apply mode.
- *
- * The order is the contract: answer a repeat from its existing receipt, then
- * validate current state, then claim the receipt, then send. A receipt claimed
- * after the request would be missing in the one case it exists for, and a
- * repeat of the same apply never reaches the instance a second time.
- */
-async function runApply(
-  options: RunOptions,
-  invocation: OperationInvocation,
-): Promise<OperationRun> {
-  const claim = {
+/** What identifies an apply, so that a repeat finds the receipt of the first. */
+function claimFor(options: RunOptions): BeginApplyInput {
+  return {
     tool: options.operation.tool,
     variant: options.operation.variant,
     application: options.application,
     intent: options.input,
   };
+}
 
+/**
+ * Runs apply mode.
+ *
+ * The order is the contract: answer a repeat from its existing receipt, which
+ * {@link invokeOperation} already did before its probe, then validate current
+ * state, then claim the receipt, then send. A receipt claimed after the request
+ * would be missing in the one case it exists for.
+ */
+async function runApply(
+  options: RunOptions,
+  invocation: OperationInvocation,
+): Promise<OperationRun> {
+  const claim = claimFor(options);
+
+  // Asked again: an identical call may have started during the probe.
   const existing = options.context.state.applies.find(claim);
   // A `failed` record is the one an attempt may reuse: upstream demonstrably
   // refused it, so re-running is a retry rather than a duplicate, and it goes
@@ -765,6 +804,13 @@ async function invokeOperation(
     return runFor(unconfiguredOutcome(application));
   }
 
+  if (request.mode === "apply") {
+    const existing = context.state.applies.find(claimFor(options));
+    if (existing !== undefined && existing.state !== "failed") {
+      return replayReceipt(options, existing);
+    }
+  }
+
   if (operation.upstream === "required") {
     const support = checkOperationSupport(operation, await adapter.probe());
     if (support.status === "unconfigured") {
@@ -775,7 +821,7 @@ async function invokeOperation(
         applicationOutcome({
           application,
           status: "unavailable",
-          error: toolErrorForUpstreamFailure(support.failure, application),
+          error: toolErrorForUpstreamFailure(support.failure, application, "server_composed"),
         }),
       );
     }
@@ -883,6 +929,10 @@ function refuseMultiApplicationMutation(targets: readonly ApplicationId[]): Tool
   });
 }
 
+/** For a caller that holds only the plan, whose recorded reference no longer resolves. */
+const plannedReferenceRemediation =
+  "If no earlier call made this change, because it was never sent or was refused, repeat all the queries that produced the plan's references, then make and apply a new plan with the fresh ones. Where the outcome of an earlier call is unknown, do the checks its result names first.";
+
 /**
  * The single path every domain tool takes to reach an adapter.
  *
@@ -895,7 +945,7 @@ export async function dispatchOperation(
   context: ToolContext,
   request: DispatchRequest,
 ): Promise<ToolResult<unknown>> {
-  const checked = checkReferences(context.state.references, request.input);
+  const checked = checkReferences(context.state.references, request.tool, request.input);
   if (!checked.ok) {
     return errorResult(checked.error);
   }
@@ -913,9 +963,14 @@ export async function dispatchOperation(
     // those are older than the plan reference itself. A queue or media
     // reference that has since expired must be rejected here, not handed to a
     // handler that would resolve it against nothing.
-    const replayed = checkReferences(context.state.references, planned.input);
+    const replayed = checkReferences(context.state.references, request.tool, planned.input);
     if (!replayed.ok) {
-      return errorResult(replayed.error);
+      // No query returns a job reference, so a cancellation keeps its own hint.
+      return errorResult(
+        replayed.error.code === "stale_reference" && request.tool !== "arr_job_cancel"
+          ? { ...replayed.error, remediation: plannedReferenceRemediation }
+          : replayed.error,
+      );
     }
   }
 

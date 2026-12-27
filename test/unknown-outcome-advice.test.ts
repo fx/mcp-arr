@@ -8,7 +8,6 @@ import {
   toolErrorCodes,
   toolErrorPolicy,
 } from "../src/tools/errors.js";
-import { unansweredReplacement } from "../src/tools/media/downloads.js";
 import { operationDefinitions } from "../src/tools/operations.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import { unknownOutcomeAdvice, withUnknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
@@ -565,7 +564,7 @@ describe("the advice of a write whose answer was lost", () => {
         expect(error).toMatchObject({
           code: "metadata_unavailable",
           recoverable: false,
-          remediation: `${metadataFailedText} ${unansweredReplacement.remediation}`,
+          remediation: `${metadataFailedText} An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.`,
         });
       }
     },
@@ -584,6 +583,16 @@ describe("the advice of a write whose answer was lost", () => {
       const unknown = await given.run(each.tool, args);
 
       expect(unknown.mutation?.receipt?.state).toBe("outcome_unknown");
+      // Listed as for a write that got no answer, since it may have been carried out.
+      const twin = await upstream(each.application);
+      const twinArgs = await each.args(twin);
+      twin.wire.fate = "vanished";
+      const lost = await twin.run(each.tool, twinArgs);
+      const effects = unknown.mutation?.requestedEffects.map(({ summary }) => summary);
+      expect(effects).toEqual(lost.mutation?.requestedEffects.map(({ summary }) => summary));
+      if (onlyOutcome(unknown).items !== undefined) {
+        expect(effects).not.toEqual([]);
+      }
       const sent = given.wire.writes.length;
       expect(sent).toBeGreaterThan(0);
       const { remediation } = toolErrorPolicy("unexpected_response");

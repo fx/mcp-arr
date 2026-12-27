@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { downloadIdentity } from "../src/adapters/activity/parse.js";
 import { describeApplication, type MediaApplication } from "../src/applications.js";
+import { toolErrorPolicy } from "../src/tools/errors.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import { type RecordedRow, recordedPages } from "./support/activity.js";
 import { watchFailures } from "./support/injected-failures.js";
@@ -31,6 +32,8 @@ const checkFailure =
   "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Unless such an event is certain, someone has to check in the application before it is marked failed again.";
 const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
 const heldHint = `Nothing was sent for this selection, and the outcome of the earlier request is not known. ${lostHint}`;
+const eachFailure =
+  "Follow the remediation of each failed application or item. If that means calling again, name only what failed.";
 const inFlightHint = `Nothing was sent for this selection, and the outcome of the other call was not known yet when it ran. Once that other call has finished, ${checkFailure}`;
 
 /** One more record than a read asks for, so a page that is full is still cut short. */
@@ -78,7 +81,7 @@ interface Upstream extends FixtureInstanceOptions {
   /** Whether the answer to a write is lost; it is by default. */
   readonly loses?: false | ((route: string) => boolean);
   /** Whether a write is refused, with nothing done, or the answer to refuse it with. */
-  readonly refuses?: () => boolean | Response;
+  readonly refuses?: (route: string) => boolean | Response;
   /** What a request waits for before it is sent, if anything. */
   readonly waits?: (
     method: string,
@@ -124,7 +127,7 @@ async function upstream(application: MediaApplication, options: Upstream = {}) {
         return answer instanceof Response ? answer : jsonResponse(answer);
       }
       requests.sent += 1;
-      const refusal = refuses?.() ?? false;
+      const refusal = refuses?.(route) ?? false;
       if (refusal !== false) {
         served.refusal?.();
         return refusal === true ? jsonResponse({ message: "refused" }, 400) : refusal;
@@ -141,6 +144,10 @@ async function upstream(application: MediaApplication, options: Upstream = {}) {
   });
   return { instance, context, requests };
 }
+
+/** Said of a repeat, which names no request as the cause of what a read found. */
+const settledReplay =
+  "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again";
 
 describe("a blocklist removal whose answer was lost", () => {
   const blocked = { sonarr: 7001, radarr: 7101, lidarr: 85 } as const;
@@ -166,12 +173,18 @@ describe("a blocklist removal whose answer was lost", () => {
       expect(onlyOutcome(result).items?.[0]).toMatchObject({
         status: "ok",
         warnings: [
-          "the answer to this write was lost, and re-reading the instance confirmed it applied",
+          "the answer to this write was lost, and the blocklist read afterwards does not list the record",
         ],
       });
       expect(result.mutation?.receipt?.state).toBe("succeeded");
       expect(instance.removedBlocklist).toEqual([blocked[application]]);
       expect(requests.log.slice(-2)).toEqual(evidence(application));
+
+      const sent = requests.sent;
+      const repeated = await call(activityChange, context, removal([reference]));
+      expect(onlyOutcome(repeated).warnings).toEqual([settledReplay]);
+      expect(onlyOutcome(repeated).items).toEqual(onlyOutcome(result).items);
+      expect(requests.sent).toBe(sent);
     },
   );
 
@@ -263,6 +276,50 @@ describe("a blocklist removal whose answer was lost", () => {
   );
 });
 
+describe("a blocklist removal the instance refused", () => {
+  it.each([
+    ["one of two", ["blocklist/7001"]],
+    ["both", ["blocklist/7001", "blocklist/7002"]],
+  ])("is left out of the reported effects where it refused %s", async (_, refused) => {
+    const { context, instance, requests } = await upstream("sonarr", {
+      loses: false,
+      refuses: (route) => refused.includes(route),
+    });
+    const records = [
+      await referenceOf(context, "blocklist", 7001, "sonarr"),
+      await referenceOf(context, "blocklist", 7002, "sonarr"),
+    ];
+
+    const result = await call(activityChange, context, {
+      intent: "remove_blocklist_record",
+      mode: "apply",
+      records,
+    });
+
+    const accepted = refused.length === 1;
+    expect(codesOf(result)).toEqual([
+      "upstream_rejection",
+      accepted ? undefined : "upstream_rejection",
+    ]);
+    expect(writesOf(requests)).toEqual(["DELETE blocklist/7001", "DELETE blocklist/7002"]);
+    expect(instance.removedBlocklist).toEqual(accepted ? [7002] : []);
+    expect(result.mutation?.receipt?.state).toBe(accepted ? "succeeded" : "failed");
+    expect(result.mutation?.requestedEffects.map(({ summary }) => summary)).toEqual(
+      accepted
+        ? [
+            "remove the blocklist record for “Example Anime S01E14 WEBDL-720p”",
+            "allow “Example Anime S01E14 WEBDL-720p” to be considered and grabbed again by search and by automatic acquisition",
+            "no media file, download-client payload, or queue item is removed by this change",
+          ]
+        : [],
+    );
+  });
+});
+
+/** Every write sent, in order. */
+const writesOf = (requests: Requests) =>
+  requests.log.filter((request) => !request.startsWith("GET "));
+
 /** The code each selected record failed with, if it did. */
 const codesOf = (result: ToolResult<unknown>) =>
   onlyOutcome(result).items?.map((item) => item.error?.code);
@@ -340,11 +397,17 @@ describe("a mark-failed whose answer was lost", () => {
     expect(onlyOutcome(result).items?.[0]).toMatchObject({
       status: "ok",
       warnings: [
-        "the answer to this write was lost, and re-reading the instance confirmed it applied",
+        "the answer to this write was lost, and a later read of the history shows a new failure of this download, though not which request caused it",
       ],
     });
     expect(result.mutation?.receipt?.state).toBe("succeeded");
     expect(requests.log.slice(-3)).toEqual(evidence);
+
+    const sent = requests.sent;
+    const repeated = await markFailed(records);
+    expect(onlyOutcome(repeated).warnings).toEqual([settledReplay]);
+    expect(onlyOutcome(repeated).items).toEqual(onlyOutcome(result).items);
+    expect(requests.sent).toBe(sent);
   });
 
   it.each(applications)(
@@ -757,6 +820,33 @@ describe("a mark-failed whose answer was lost", () => {
     },
   );
 
+  it.each(["sonarr", "radarr"] as const)(
+    "reports on %s only the effects of the grab whose answer was lost, beside a refused one",
+    async (application) => {
+      const { markFailed, reference, requests } = await holding(
+        application,
+        [1, 2].map((id) => ({
+          ...event(application, id, "grabbed"),
+          downloadId: `example-download-${String(id)}`,
+          sourceTitle: `Example Release ${String(id)}`,
+        })),
+        {
+          applies: () => false,
+          refuses: (route) => route === "history/failed/1",
+        },
+      );
+
+      const result = await markFailed([await reference(1), await reference(2)]);
+
+      expect(codesOf(result)).toEqual(["upstream_rejection", "unavailable_application"]);
+      expect(writesOf(requests)).toEqual(["POST history/failed/1", "POST history/failed/2"]);
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      const effects = result.mutation?.requestedEffects.map(({ summary }) => summary) ?? [];
+      expect(effects).toContain("mark the grab of “Example Release 2” failed");
+      expect(effects.join(" ")).not.toMatch(/Example Release 1|2 grabbed releases/u);
+    },
+  );
+
   it.each([
     ["sonarr", [1], []],
     ["radarr", [1], []],
@@ -809,7 +899,7 @@ describe("a mark-failed whose answer was lost", () => {
 
   // Lidarr takes one grab per call.
   it.each(["sonarr", "radarr"] as const)(
-    "says that nothing was sent where the rest failed validation on %s",
+    "sums up on %s what was held back beside another failure, whose record alone can be sent",
     async (application) => {
       const { context, held, markFailed, reference, requests } = await holding(
         application,
@@ -819,38 +909,56 @@ describe("a mark-failed whose answer was lost", () => {
         })),
         { loses: false },
       );
+      const { rows } = held;
       const [clearing, lost] = [await reference(1), await reference(2)];
       const invalid = await reference(3);
-      held.rows = held.rows.slice(0, 2);
+      held.rows = rows.slice(0, 2);
       const { historyFailures } = context.state;
       historyFailures.claim({ application, historyRecordId: 1 });
       historyFailures.settle({ application, historyRecordId: 2 }, true);
 
-      for (const [records, recoverable, remediation] of [
-        [[invalid, lost], false, heldHint],
-        [[invalid, lost, clearing], true, inFlightHint],
+      const isStale = `stale_reference [${invalid}] (${toolErrorPolicy("stale_reference").remediation})`;
+      const isLost = `conflict [${lost}] (${heldHint})`;
+      const isClearing = `conflict [${clearing}] (${inFlightHint})`;
+      const failedValidation = ", and the rest failed validation";
+      for (const [records, codes, hints, rest] of [
+        [[invalid, lost], ["stale_reference", "conflict"], [isStale, isLost], failedValidation],
+        [
+          [invalid, lost, clearing],
+          ["stale_reference", "conflict", "conflict"],
+          [isStale, isLost, isClearing],
+          failedValidation,
+        ],
+        [[lost, clearing], ["conflict", "conflict"], [isLost, isClearing], ""],
       ] as const) {
         const result = await markFailed(records);
 
         expect(summarizeToolResult("arr_activity_change", result)).toContain(
-          recoverable
-            ? `conflict [${lost}] (${heldHint}), conflict [${clearing}] (${inFlightHint})`
-            : `conflict (${heldHint})`,
+          `errors: ${hints.join(", ")}, conflict [${application}] (${eachFailure})`,
         );
         expect(result.mutation?.receipt?.state).toBe("failed");
         expect(onlyOutcome(result).error).toMatchObject({
           code: "conflict",
-          message: `${application}: nothing was sent: earlier requests hold back ${String(records.length - 1)} of ${String(records.length)} selected record(s), and the rest failed validation; the per-item outcomes say why each record failed`,
-          recoverable,
-          remediation,
+          message: `${application}: nothing was sent: earlier requests hold back ${String(records.length - (rest === "" ? 0 : 1))} of ${String(records.length)} selected record(s)${rest}; the per-item outcomes say why each record failed`,
+          recoverable: true,
+          remediation: eachFailure,
         });
-        expect(codesOf(result)).toEqual([
-          "stale_reference",
-          ...records.slice(1).map(() => "conflict"),
-        ]);
-        expect(onlyOutcome(result).items?.[1]).toMatchObject(heldBack);
+        expect(codesOf(result)).toEqual(codes);
+        expect(onlyOutcome(result).items?.[records.indexOf(lost)]).toMatchObject(heldBack);
       }
       expect(requests.sent).toBe(0);
+
+      // The stale record is listed again, and a fresh reference to it is sent.
+      held.rows = rows;
+      requests.log.length = 0;
+      const fresh = await reference(3);
+      const sent = await markFailed([fresh]);
+
+      expect(requests.log.filter((request) => !request.startsWith("GET "))).toEqual([
+        "POST history/failed/3",
+      ]);
+      expect(onlyOutcome(sent).items).toMatchObject([{ reference: fresh, status: "ok" }]);
+      expect(sent.mutation?.receipt?.state).toBe("succeeded");
     },
   );
 

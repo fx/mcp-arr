@@ -176,7 +176,7 @@ describe("Lidarr queue resolution against the recorded queue", () => {
 
     await call(queueResolve, context, args);
     const repeated = await call(queueResolve, context, args);
-    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already applied");
+    expect(onlyOutcome(repeated).warnings.join(" ")).toContain("already settled as succeeded");
     expect(lidarr.queueResolutions).toHaveLength(1);
 
     // One call resolves one Lidarr download, so two are refused whole.
@@ -308,16 +308,20 @@ describe("Lidarr downloads of several albums", () => {
     const reference = await queueReference(context, 501);
 
     for (const mode of ["plan", "apply"] as const) {
+      const before = lidarr.searches.length;
       const result = await call(queueResolve, context, {
         intent: "blocklist_and_remove",
         mode,
         items: [reference],
         replacementSearch: "allow",
       });
+      expect(queuePages(lidarr, before), mode).toHaveLength(1);
       const outcome = onlyOutcome(result);
       const error = outcome.items?.[0]?.error ?? outcome.error;
       expect(error?.code, mode).toBe("conflict");
       expect(error?.message).toContain("spans several queue items");
+      expect(error?.remediation).toBe("Someone has to resolve this download in Lidarr itself.");
+      expect(error?.recoverable).toBe(false);
     }
     // Nothing was read scoped to an artist, which would answer one row of the
     // download's two: the row and its download come from the one read.
@@ -371,22 +375,135 @@ describe("Lidarr downloads of several albums", () => {
   });
 
   it("points a download of several rows routed to manual import at the inspection, not at Lidarr", async () => {
+    const finished = { status: "completed", trackedDownloadState: "importFailed" };
     const { context, lidarr } = await stub(() => [
-      row(501, 7, 32, "example-download-9"),
-      row(502, 9, 41, "example-download-9"),
+      { ...row(501, 7, 32, "example-download-9"), ...finished },
+      { ...row(502, 9, 41, "example-download-9"), ...finished },
     ]);
     const reference = await queueReference(context, 501);
+    const before = lidarr.searches.length;
 
     const applied = await call(queueResolve, context, {
       intent: "route_to_manual_import",
       mode: "apply",
       items: [reference],
     });
+    expect(queuePages(lidarr, before)).toHaveLength(1);
     const error = onlyOutcome(applied).items?.[0]?.error;
     expect(error?.code).toBe("conflict");
     expect(error?.message).toContain("arr_import_inspect");
     expect(error?.message).not.toContain("in Lidarr directly");
+    expect(error?.remediation).toContain("arr_import_inspect");
+    expect(error?.recoverable).toBe(true);
     expect(queueWrites(lidarr)).toEqual([]);
+  });
+
+  it.each([
+    ["route_to_manual_import", {}, "downloading", "has not finished"],
+    ["change_category_mark_imported", {}, "downloading", "has not finished"],
+    ["change_category_mark_imported", {}, "downloadClientUnavailable", "is unreachable"],
+    ["remove_from_client_and_delete_data", {}, "downloadClientUnavailable", "is unreachable"],
+    [
+      "blocklist_and_remove",
+      { replacementSearch: "suppress" },
+      "downloadClientUnavailable",
+      "is unreachable",
+    ],
+  ] as const)(
+    "refuses %s %j of a download of several rows by its state %s first, as for one of one row",
+    async (intent, extra, status, message) => {
+      const errors = [];
+      for (const albums of [[32, 41], [32]]) {
+        let state: Row = { status, trackedDownloadState: "downloading" };
+        const { context, lidarr } = await stub(() =>
+          albums.map((album, index) => ({
+            ...row(501 + index, 7, album, "example-download-9"),
+            ...state,
+          })),
+        );
+        const reference = await queueReference(context, 501);
+        const plan = async () => {
+          const before = lidarr.searches.length;
+          const result = await call(queueResolve, context, {
+            intent,
+            mode: "plan",
+            items: [reference],
+            ...extra,
+          });
+          expect(queuePages(lidarr, before)).toHaveLength(1);
+          return onlyOutcome(result);
+        };
+
+        const error = (await plan()).items?.[0]?.error;
+        expect(error?.code).toBe("conflict");
+        expect(error?.message).toContain(message);
+        expect(error?.recoverable).toBe(true);
+        errors.push(error);
+
+        // Once that has cleared, only the number of rows decides.
+        state = { status: "completed", trackedDownloadState: "importFailed" };
+        const cleared = await plan();
+        if (albums.length === 1) {
+          expect(cleared.status).toBe("ok");
+        } else {
+          expect(cleared.items?.[0]?.error?.code).toBe("conflict");
+          expect(cleared.items?.[0]?.error?.message).toContain("spans several queue items");
+        }
+        expect(queueWrites(lidarr)).toEqual([]);
+      }
+      expect(errors[0]).toEqual(errors[1]);
+    },
+  );
+
+  it("refuses a download of several rows as a conflict where the version cannot be read", async () => {
+    const finished = { status: "completed", trackedDownloadState: "importFailed" };
+    for (const [albums, code, message] of [
+      [[32, 41], "conflict", "spans several queue items"],
+      [[32], "unsupported_capability", "version that could not be read"],
+    ] as const) {
+      const { lidarr } = await stub(() =>
+        albums.map((album, index) => ({
+          ...row(501 + index, 7, album, "example-download-9"),
+          ...finished,
+        })),
+      );
+      let versions = 0;
+      const context = createTestToolContext({
+        environment: instanceEnvironment([lidarr]),
+        fetch: async (input, init) => {
+          const response = await fetch(input, init as RequestInit);
+          if (!new URL(input).pathname.endsWith("/system/status")) {
+            return response;
+          }
+          versions += 1;
+          return Response.json({ ...((await response.json()) as Row), version: "example" });
+        },
+      });
+      const reference = await queueReference(context, 501);
+
+      for (const [intent, extra] of [
+        ["ignore_tracking", {}],
+        ["remove_from_client_and_delete_data", {}],
+        ["blocklist_and_remove", { replacementSearch: "suppress" }],
+        ["change_category_mark_imported", {}],
+      ] as const) {
+        const before = lidarr.searches.length;
+        versions = 0;
+        const result = await call(queueResolve, context, {
+          intent,
+          mode: "plan",
+          items: [reference],
+          ...extra,
+        });
+        expect(versions, intent).toBeGreaterThan(0);
+        expect(queuePages(lidarr, before), intent).toHaveLength(1);
+        const error = onlyOutcome(result).items?.[0]?.error;
+        expect(error?.code, intent).toBe(code);
+        expect(error?.message, intent).toContain(message);
+        expect(error?.recoverable, intent).toBe(false);
+      }
+      expect(queueWrites(lidarr)).toEqual([]);
+    }
   });
 
   it("routes a download to manual import, sending nothing", async () => {

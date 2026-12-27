@@ -918,7 +918,7 @@ describe("album removal", () => {
               code: "conflict",
               message: `An unanswered album import holds its files and blocks ${blockedChanges}.`,
               recoverable: false,
-              remediation: `An unanswered album import holds its album and files and blocks ${blockedChanges} until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.`,
+              remediation: `An unanswered album import holds its album and files and blocks ${blockedChanges} until this server restarts. Ask the operator to verify that all imports have ended and no outstanding writes can still take effect before restarting this server.`,
             }
           : stillRunning("albums"),
       ]);

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import type { ApplicationId } from "../applications.js";
-import { createToolError, type ToolError, toolErrorSchema } from "./errors.js";
+import {
+  createSummaryError,
+  pointsToEachFailure,
+  type ToolError,
+  toolErrorSchema,
+} from "./errors.js";
 import type { ToolName } from "./names.js";
 import {
   applicationIdSchema,
@@ -280,11 +285,18 @@ export function buildToolResult<TData>(input: ToolResultInput<TData> = {}): Tool
   }
 
   if (status === "partial" && !errors.some((error) => error.code === "partial_failure")) {
+    const failures = applications.flatMap(({ error, items = [] }) => [
+      error,
+      ...items.map((item) => item.error),
+    ]);
     errors.push(
-      createToolError({
-        code: "partial_failure",
-        message: "some applications or items did not complete successfully",
-      }),
+      createSummaryError(
+        {
+          code: "partial_failure",
+          message: "some applications or items did not complete successfully",
+        },
+        [...errors, ...failures],
+      ),
     );
   }
 
@@ -362,9 +374,10 @@ function describeOutcome(outcome: ApplicationOutcome<unknown>, summary?: ToolSum
  * failing the same way is the common shape, and repeating both per application
  * would make the summary longer without making it say more. The hint counts,
  * since one code can carry two: a read that timed out may be retried, while a
- * write that did must not lose what to check to it. Only then is each hint
- * named with the items it belongs to, or with the application where it is no
- * item's.
+ * write that did must not lose what to check to it. Then each hint of that
+ * code is named with the items it belongs to, or with the application where it
+ * is no item's. So is every hint where a summary error sends the caller to the
+ * remediation of each failure, since the text has to say which one that is.
  */
 function collectErrors(result: ToolResult<unknown>): readonly string[] {
   const distinct = new Map<string, { readonly error: ToolError; readonly of: string[] }>();
@@ -388,9 +401,11 @@ function collectErrors(result: ToolResult<unknown>): readonly string[] {
     record(error, []);
   }
   const all = [...distinct.values()];
+  const summedUp = all.some(({ error }) => pointsToEachFailure(error));
   return all.map(({ error, of }) => {
     const sameCode = all.filter((other) => other.error.code === error.code);
-    return describeError(error, sameCode.length > 1 ? of : []);
+    const named = sameCode.length > 1 || (summedUp && !pointsToEachFailure(error));
+    return describeError(error, named ? of : []);
   });
 }
 
@@ -399,11 +414,11 @@ function collectErrors(result: ToolResult<unknown>): readonly string[] {
  *
  * A host commonly surfaces only the text when a call reports failure, so a
  * summary that says `error` and stops hides the one thing the caller needs to
- * act on. Beside the references and applications the envelope carries, both
- * values restated here are drawn from the closed vocabulary in `errors.ts` — the
- * code is an enum member, and the remediation is a static string chosen by that
- * code and never interpolated with upstream content — so neither can carry an
- * upstream body, URL, header, or API key.
+ * act on. Beside the references and applications the envelope carries, the
+ * code is an enum member from `errors.ts`, and the remediation is text this
+ * project wrote, which may name a reference this server minted and never holds
+ * upstream content, so neither can carry an upstream body, URL, header, or API
+ * key.
  *
  * The error's `message` is deliberately left out. It is the only field an
  * upstream failure contributes text to, and the structured result already
@@ -418,7 +433,7 @@ function describeError(error: ToolError, of: readonly string[] = []): string {
 /**
  * The concise text summary that accompanies every structured result. It repeats
  * only values already present in the envelope — and, for a failure, only the
- * stable code and the static remediation hint — so it cannot become a second,
+ * stable code and the remediation hint — so it cannot become a second,
  * unredacted channel.
  */
 export function summarizeToolResult(
