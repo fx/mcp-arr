@@ -153,6 +153,18 @@ export function mediaErrorForCode(kind: TitleKind, code: ToolErrorCode): MediaEr
   );
 }
 
+/**
+ * What to do about a search whose failure does not prove that it did not
+ * start. Only the operator can settle what became of it: media_status shows the
+ * title's downloads, not which search they came from or whether one is running.
+ */
+export const unconfirmedSearch = {
+  recoverable: false,
+  remediation:
+    "The search may have started, so do not search again. Ask this server's operator to " +
+    "check what became of it.",
+} as const;
+
 /** A failure thrown while serving one kind, normalized as above. */
 export function mediaErrorFor(kind: TitleKind, thrown: unknown): MediaError {
   return mediaErrorForCode(

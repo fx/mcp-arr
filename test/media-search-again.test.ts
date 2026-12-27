@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { UpstreamError, type UpstreamErrorKind } from "../src/http/errors.js";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims } from "../src/state/download-claims.js";
 import type { SearchAgainResult } from "../src/tools/media/schemas.js";
@@ -22,15 +23,15 @@ beforeEach(async () => {
   clock = createManualClock(Date.parse("2026-11-07T00:00:00Z"));
 });
 
-function search(input: unknown) {
-  return callMediaTool<SearchAgainResult>(
-    "media_search_again",
-    createMediaContext(instances, noMediaDefaults, allApplicationsEnvironment, {
-      claims: createDownloadClaims(),
-      clock,
-    }),
-    input,
-  );
+function createContext() {
+  return createMediaContext(instances, noMediaDefaults, allApplicationsEnvironment, {
+    claims: createDownloadClaims(),
+    clock,
+  });
+}
+
+function search(input: unknown, context = createContext()) {
+  return callMediaTool<SearchAgainResult>("media_search_again", context, input);
 }
 
 function commands() {
@@ -208,6 +209,83 @@ describe("media_search_again", () => {
     const { content, result } = await search({ kind: "series", id: 100_001 });
 
     expect(result.isError).toBe(true);
-    expect(content.errors.map((error) => error.code)).toEqual(["upstream_rejection"]);
+    expect(content.errors).toEqual([
+      {
+        code: "upstream_rejection",
+        message: "the source of TV series refused the request",
+        recoverable: true,
+        remediation: "Find the title again and retry with the kind and id it returned.",
+      },
+    ]);
+    expect(content).not.toHaveProperty("searched");
+    expect(commands()).toEqual([{ name: "EpisodeSearch", episodeIds: [1003] }]);
   });
+
+  it("does not say a search may have started when reading the library failed", async () => {
+    instances.intercept((request) =>
+      request.route === "episode" ? new Response("{}", { status: 500 }) : undefined,
+    );
+
+    const { content } = await search({ kind: "series", id: 100_001 });
+
+    expect(content.errors).toEqual([
+      {
+        code: "unexpected_response",
+        message: "the source of TV series answered in a way this server cannot use",
+        recoverable: false,
+        remediation: "Ask this server's operator to check the version of the source of TV series.",
+      },
+    ]);
+    expect(content).not.toHaveProperty("searched");
+    expect(instances.requests.filter((request) => request.route === "episode")).toHaveLength(1);
+    expect(instances.mutations()).toEqual([]);
+  });
+
+  it.each<[UpstreamErrorKind, number | undefined, string, string]>([
+    ["timeout", undefined, "timeout", "the source of movies did not answer in time"],
+    [
+      "unavailable",
+      undefined,
+      "unavailable_application",
+      "the source of movies could not be reached",
+    ],
+    [
+      "unexpected-response",
+      500,
+      "unexpected_response",
+      "the source of movies answered in a way this server cannot use",
+    ],
+  ])(
+    "sends a lost answer to a search to the operator (%s %s, %s: %s)",
+    async (kind, status, code, message) => {
+      const input = { kind: "movie", id: 200_002 };
+      const movie = instances.state("radarr").titles.find((record) => record.id === 9);
+      const context = createContext();
+      const client = context.registry.adapter("radarr")?.client;
+      if (movie === undefined || client === undefined) {
+        throw new Error("Expected the recorded movie and its source");
+      }
+      movie.isAvailable = true;
+      const post = client.post;
+      client.post = async (path, body) => {
+        await post(path, body);
+        throw new UpstreamError(kind, { application: "radarr", operation: path, status });
+      };
+
+      const { content } = await search(input, context);
+
+      expect(content.errors).toEqual([
+        {
+          code,
+          message,
+          recoverable: false,
+          remediation:
+            "The search may have started, so do not search again. Ask this server's operator to " +
+            "check what became of it.",
+        },
+      ]);
+      expect(content).not.toHaveProperty("searched");
+      expect(commands()).toEqual([{ name: "MoviesSearch", movieIds: [9] }]);
+    },
+  );
 });
