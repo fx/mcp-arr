@@ -455,6 +455,57 @@ describe("Lidarr downloads of several albums", () => {
     },
   );
 
+  it("refuses a download of several rows as a conflict where the version cannot be read", async () => {
+    const finished = { status: "completed", trackedDownloadState: "importFailed" };
+    for (const [albums, code, message] of [
+      [[32, 41], "conflict", "spans several queue items"],
+      [[32], "unsupported_capability", "version that could not be read"],
+    ] as const) {
+      const { lidarr } = await stub(() =>
+        albums.map((album, index) => ({
+          ...row(501 + index, 7, album, "example-download-9"),
+          ...finished,
+        })),
+      );
+      let versions = 0;
+      const context = createTestToolContext({
+        environment: instanceEnvironment([lidarr]),
+        fetch: async (input, init) => {
+          const response = await fetch(input, init as RequestInit);
+          if (!new URL(input).pathname.endsWith("/system/status")) {
+            return response;
+          }
+          versions += 1;
+          return Response.json({ ...((await response.json()) as Row), version: "example" });
+        },
+      });
+      const reference = await queueReference(context, 501);
+
+      for (const [intent, extra] of [
+        ["ignore_tracking", {}],
+        ["remove_from_client_and_delete_data", {}],
+        ["blocklist_and_remove", { replacementSearch: "suppress" }],
+        ["change_category_mark_imported", {}],
+      ] as const) {
+        const before = lidarr.searches.length;
+        versions = 0;
+        const result = await call(queueResolve, context, {
+          intent,
+          mode: "plan",
+          items: [reference],
+          ...extra,
+        });
+        expect(versions, intent).toBeGreaterThan(0);
+        expect(queuePages(lidarr, before), intent).toHaveLength(1);
+        const error = onlyOutcome(result).items?.[0]?.error;
+        expect(error?.code, intent).toBe(code);
+        expect(error?.message, intent).toContain(message);
+        expect(error?.recoverable, intent).toBe(false);
+      }
+      expect(queueWrites(lidarr)).toEqual([]);
+    }
+  });
+
   it("routes a download to manual import, sending nothing", async () => {
     const finished = {
       ...row(501, 7, 32, "example-download-9"),

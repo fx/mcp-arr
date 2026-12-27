@@ -487,8 +487,11 @@ async function readFromQueue(
         return { status: "error", reference, error: toolErrorForThrown(error, application) };
       }
       const compiled = compileItem(application, version, intent, reference, current);
-      // What stops the row alone has to clear first, so it is said first.
-      if (compiled.status === "ok" && (ofDownload.get(identity) ?? 0) > 1) {
+      // What the row's own state refuses has to clear first, so it is said first.
+      // The version gate, the compiler's last check, comes after the extent.
+      const stateAllows =
+        compiled.status === "ok" || compiled.error.code === "unsupported_capability";
+      if (stateAllows && (ofDownload.get(identity) ?? 0) > 1) {
         // Routing to manual import has a supported next step of its own.
         const routed = intent.intent === "route_to_manual_import";
         const error = createToolError({
