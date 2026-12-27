@@ -598,7 +598,8 @@ describe("adding an album", () => {
     ]);
   });
 
-  it.each([false, true])(
+  // An undefined value leaves the field out of the last read.
+  it.each([false, true, undefined])(
     "sends a limited search to the operator where its reads disagree on the artist (last read monitored: %s)",
     async (last) => {
       missingAlbum(!last);
@@ -618,7 +619,10 @@ describe("adding an album", () => {
       expect(result.errors).toEqual([
         { ...partialAdd, recoverable: false, remediation: operatorSearch },
       ]);
-      expect(result.warnings).toEqual([...(last ? [] : [unmonitoredArtist]), notStartedWarning]);
+      expect(result.warnings).toEqual([
+        ...(last === false ? [unmonitoredArtist] : []),
+        notStartedWarning,
+      ]);
       expect(lidarr.requests.slice(-3).map(({ route }) => route)).toEqual([
         "album",
         `artist/${heldArtistId}`,
