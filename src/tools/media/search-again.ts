@@ -1,7 +1,14 @@
 import { searchCommandName, startSearchCommand } from "../../adapters/acquisition/commands.js";
+import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
-import { mediaError, mediaErrorFor, notInLibraryError } from "./errors.js";
-import { kindProfiles } from "./kinds.js";
+import {
+  type MediaError,
+  mediaError,
+  mediaErrorFor,
+  notInLibraryError,
+  unconfirmedSearch,
+} from "./errors.js";
+import { kindProfiles, type TitleKind } from "./kinds.js";
 import type { SearchAgainInput, SearchAgainResult } from "./schemas.js";
 import { namedTitle, resolveTitle } from "./titles.js";
 
@@ -10,6 +17,15 @@ export type SearchAgainRequest = SearchAgainInput;
 
 const nothingInScopeWarning =
   "this series has no such season or episode, so nothing was searched for";
+
+/** Only a failure that proves the search did not start keeps its code's own hint. */
+function searchFailure(kind: TitleKind, error: unknown): MediaError {
+  const failure = mediaErrorFor(kind, error);
+  if (toolErrorProvesNoEffect(failure.code)) {
+    return failure;
+  }
+  return { ...failure, ...unconfirmedSearch };
+}
 
 /**
  * Searches again for exactly the released media in scope that the library
@@ -24,7 +40,7 @@ const nothingInScopeWarning =
  * only where its series is monitored too — so a search never reaches media
  * the user stopped wanting; one episode named by its number is asked for
  * explicitly, and is searched for monitored or not. The search's own progress
- * is not returned: it is observed through `media_status`.
+ * is not returned; `media_status` shows only what the title downloads.
  */
 export async function searchAgain(
   context: MediaContext,
@@ -75,7 +91,11 @@ export async function searchAgain(
     if (name === undefined) {
       return { ...named, warnings: [], errors: [mediaError(kind, "unsupported_capability")] };
     }
-    await startSearchCommand(client, declared.application, search, name);
+    try {
+      await startSearchCommand(client, declared.application, search, name);
+    } catch (error) {
+      return { ...named, warnings: [], errors: [searchFailure(kind, error)] };
+    }
     return { ...named, searched: unitIds.length, warnings: [], errors: [] };
   } catch (error) {
     return { ...named, warnings: [], errors: [mediaErrorFor(kind, error)] };
