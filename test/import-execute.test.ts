@@ -105,6 +105,19 @@ describe("submitting a manual import", () => {
     expect(file?.downloadId).toBeTruthy();
   });
 
+  it("reports the dispatch right before the command, after every read", async () => {
+    const sonarr = instance();
+    const before: string[][] = [];
+
+    await submitManualImport(sonarr.client, "sonarr", [fileRequest(cleanFile)], "move", {
+      onDispatch: () => before.push(sonarr.calls.map((call) => call.init.method ?? "GET")),
+    });
+
+    expect(before).toHaveLength(1);
+    expect(before[0]).toHaveLength(sonarr.calls.length - 1);
+    expect(before[0]).not.toContain("POST");
+  });
+
   it("names the command this server sent, never the instance's echo of it", async () => {
     const sonarr = instance();
     const submission = await submitManualImport(
@@ -244,6 +257,11 @@ describe("submitting a manual import", () => {
       "sonarr",
       [fileRequest(cleanFile), fileRequest(secondFile)],
       "auto",
+      {
+        onDispatch: () => {
+          throw new Error("nothing is sent here");
+        },
+      },
     );
 
     expect(submission.status).toBe("absent");

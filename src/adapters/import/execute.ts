@@ -116,6 +116,8 @@ export interface ImportSubmissionOptions {
    * command; once it answers `true`, the command is sent.
    */
   readonly confirm?: (() => Promise<boolean>) | undefined;
+  /** Called right before the command is sent: a failure without it sent nothing. */
+  readonly onDispatch?: (() => void) | undefined;
 }
 
 /**
@@ -222,6 +224,7 @@ export async function submitManualImport(
     importMode,
   );
   const redact = literalRedaction(literals);
+  options.onDispatch?.();
   const accepted = readAcceptedCommand(
     await client.post(commandRoute, body),
     application,
