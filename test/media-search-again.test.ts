@@ -209,13 +209,16 @@ describe("media_search_again", () => {
     const { content, result } = await search({ kind: "series", id: 100_001 });
 
     expect(result.isError).toBe(true);
-    expect(content.errors).toMatchObject([
+    expect(content.errors).toEqual([
       {
         code: "upstream_rejection",
+        message: "the source of TV series refused the request",
         recoverable: true,
         remediation: "Find the title again and retry with the kind and id it returned.",
       },
     ]);
+    expect(content).not.toHaveProperty("searched");
+    expect(commands()).toEqual([{ name: "EpisodeSearch", episodeIds: [1003] }]);
   });
 
   it("does not say a search may have started when reading the library failed", async () => {
@@ -225,13 +228,16 @@ describe("media_search_again", () => {
 
     const { content } = await search({ kind: "series", id: 100_001 });
 
-    expect(content.errors).toMatchObject([
+    expect(content.errors).toEqual([
       {
         code: "unexpected_response",
+        message: "the source of TV series answered in a way this server cannot use",
         recoverable: false,
         remediation: "Ask this server's operator to check the version of the source of TV series.",
       },
     ]);
+    expect(content).not.toHaveProperty("searched");
+    expect(instances.requests.filter((request) => request.route === "episode")).toHaveLength(1);
     expect(instances.mutations()).toEqual([]);
   });
 
@@ -278,6 +284,7 @@ describe("media_search_again", () => {
             "check what became of it.",
         },
       ]);
+      expect(content).not.toHaveProperty("searched");
       expect(commands()).toEqual([{ name: "MoviesSearch", movieIds: [9] }]);
     },
   );

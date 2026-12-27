@@ -217,14 +217,21 @@ describe("media_status for an album", () => {
       body: { message: "LidarrAPI down" },
       times: 1,
     });
-    expect((await search()).errors).toMatchObject([
+    const result = await search();
+
+    expect(result.errors).toEqual([
       {
         code: "metadata_unavailable",
+        message: "the metadata source of albums is failing",
         recoverable: false,
         remediation:
           "The search may have started, so do not search again. Ask this server's operator to " +
           "check what became of it.",
       },
+    ]);
+    expect(result).not.toHaveProperty("searched");
+    expect(instance.requests.filter((request) => request.method === "POST")).toMatchObject([
+      { route: "command", body: { name: "AlbumSearch", albumIds: [albumId] } },
     ]);
   });
 
