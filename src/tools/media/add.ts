@@ -100,8 +100,12 @@ const unknownMonitoring = {
     "The album may still become monitored, and no search was started. Ask this server's operator to check the album.",
 } as const;
 
-/** media_status counts an album as missing exactly where media_search_again searches for it. */
-const searchIfMissing = "use media_search_again if media_status counts the album as missing.";
+/**
+ * An album can have left the library again since it was monitored, and
+ * media_status counts it as missing exactly where media_search_again searches for it.
+ */
+const checkStatus =
+  "check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again.";
 
 /** Warned when an existing title's target resolution could not be read. */
 const unreadResolutionWarning =
@@ -647,13 +651,12 @@ function searchLater(
   if (gone || (error.code === "conflict" && error.remediation !== waitForChange)) {
     return {
       recoverable: true,
-      remediation:
-        "The album or its artist changed, and no search was started. Check media_status: if the album is not in the library, add it again; if it counts as missing, use media_search_again.",
+      remediation: `The album or its artist changed, and no search was started, so ${checkStatus}`,
     };
   }
   return error.recoverable
-    ? { recoverable: true, remediation: `No search was started. Wait, then ${searchIfMissing}` }
-    : { recoverable: false, remediation: `${error.remediation} Then ${searchIfMissing}` };
+    ? { recoverable: true, remediation: `No search was started. Wait, then ${checkStatus}` }
+    : { recoverable: false, remediation: `${error.remediation} Then ${checkStatus}` };
 }
 
 /** What to do where the application refused the search, which proves that none was started. */
@@ -1234,8 +1237,9 @@ async function monitorChild(
       return failed(failure);
     }
   }
+  let unconfirmed = failure !== undefined;
   const skipped = (error: MediaError, gone = false) =>
-    skippedSearch(error, failure ? unknownMonitoring : searchLater(error, gone));
+    skippedSearch(error, unconfirmed ? unknownMonitoring : searchLater(error, gone));
   // After a server failure give the search one more chance to verify its
   // original destination. Never retry a malformed or contradictory record.
   let checked: Awaited<ReturnType<typeof readChild>>;
@@ -1263,6 +1267,8 @@ async function monitorChild(
   ) {
     return skipped(mediaError(kind, "conflict"));
   }
+  // The same album read as monitored settles a request whose answer was lost.
+  if (checked.held) unconfirmed = false;
   const artistId = filed.id;
   const title = await settledTitle(adapter, kind, route.add.parent, artistId, filed.externalId);
   if ("error" in title) return skipped(title.error, title.missing);
