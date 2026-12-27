@@ -4,8 +4,6 @@ import { readMediaFolder } from "../adapters/import/candidates.js";
 import {
   checkFreeSpace,
   compileCorrections,
-  type FileDemand,
-  type FreeSpaceCheck,
   type ImportRefusal,
   retainedLabels,
   validateForImport,
@@ -114,52 +112,11 @@ function parseInput(invocation: OperationInvocation): DirectInput | undefined {
   return parsed.data as DirectInput;
 }
 
+const apartRemediation =
+  "Import the candidates one at a time; each is then checked on its own. For one that does not fit, the application's operator has to make enough room available at the destination.";
+
 const mapRemediation =
   "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.";
-
-/** Advises importing the files apart only where one of them fits by itself. */
-function noRoom(invocation: OperationInvocation, room: FreeSpaceCheck, message: string): ToolError {
-  return room.oneFits
-    ? fail(
-        invocation,
-        "conflict",
-        message,
-        "Import the candidates one at a time; each is then checked on its own. For one that does not fit, the application's operator has to make enough room available at the destination.",
-      )
-    : operatorConflict(invocation, "space", message);
-}
-
-/**
- * The files of an import that were not checked yet and were importable when
- * they were inspected, each with the folder it would go to. One whose folder
- * cannot be read is left out: it is no evidence that anything fits.
- */
-async function uncheckedFiles(
-  invocation: OperationInvocation,
-  application: MediaApplication,
-  tokens: readonly string[],
-): Promise<readonly FileDemand[]> {
-  const files: FileDemand[] = [];
-  for (const token of tokens) {
-    const resolved = resolveCandidateReference(invocation.state.references, token, application);
-    if (!resolved.ok) {
-      continue;
-    }
-    const { mediaId, importable, existingFileId, sizeBytes } = resolved.value;
-    if (mediaId === undefined || !importable || existingFileId !== undefined) {
-      continue;
-    }
-    const destination = await readMediaFolder(
-      invocation.adapter.client,
-      application,
-      mediaId,
-    ).catch(() => undefined);
-    if (destination !== undefined) {
-      files.push({ destination, sizeBytes });
-    }
-  }
-  return files;
-}
 
 /**
  * Turns one refusal into the answer the rest of this surface would give.
@@ -198,7 +155,11 @@ function refusalError(invocation: OperationInvocation, refusal: ImportRefusal): 
         `that candidate changed since it was inspected (${refusal.moved.join(", ")}); inspect it again`,
       );
     case "no_space":
-      return noRoom(invocation, refusal.space, "the destination does not have room for that file");
+      return operatorConflict(
+        invocation,
+        "space",
+        "the destination does not have room for that file",
+      );
     case "unverified_space":
       // The check asks for no space where the file's own size is not known.
       return refusal.space.requiredBytes === undefined
@@ -380,16 +341,18 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
       retained,
       patch: compiled.compiled.patch,
       destination,
-      apart: async () => [
-        ...files,
-        ...(await uncheckedFiles(
-          invocation,
-          application,
-          selected.slice(selected.indexOf(token) + 1),
-        )),
-      ],
     });
     if (validated.status !== "ok") {
+      if (validated.refusal.kind === "no_space" && selected.length > 1) {
+        return blocked(
+          fail(
+            invocation,
+            "conflict",
+            `the destination does not have room for candidate ${token}`,
+            apartRemediation,
+          ),
+        );
+      }
       const error = refusalError(invocation, validated.refusal);
       // A scan of one title's folder can return a file mapped to none.
       return blocked(
@@ -446,12 +409,16 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
       application,
       destination,
       bytes,
-      async () => files,
+      files,
     );
     if (room.status === "insufficient") {
-      // The space may have shrunk since each file was checked on its own.
+      const message = "the destination does not have room for these files together";
       return blocked(
-        noRoom(invocation, room, "the destination does not have room for these files together"),
+        // The space may have shrunk since each file was checked on its own, so
+        // importing them apart is advised only where one still fits.
+        room.oneFits
+          ? fail(invocation, "conflict", message, apartRemediation)
+          : operatorConflict(invocation, "space", message),
       );
     }
     if (room.status === "unknown") {

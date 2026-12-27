@@ -542,34 +542,28 @@ describe.each(applications)("a %s import with something else left out", (applica
     async (_case, sizes) => {
       const candidates = await sized(sizes);
       const reads = shrinkAfter(0, 1_200);
+      const large = candidates[sizes.indexOf(1_400)]?.reference ?? "";
+      const small = candidates[sizes.indexOf(1_000)]?.reference ?? "";
 
-      const { error } = await traced(application, ...candidates.map((one) => one.reference));
-      // The larger file's own check decides, by one reading.
-      expect(reads.served).toBe(sizes[0] === 1_400 ? 1 : 2);
-      expect(error?.message).toContain("room for that file");
+      const { error, sent } = await traced(application, ...candidates.map((one) => one.reference));
+      // The larger file's own check is the last request: nothing is read for the other one after it.
+      const checked = sizes.indexOf(1_400) + 1;
+      expect(reads.served).toBe(checked);
+      expect(sent.filter((request) => request === `GET ${route[application]}`)).toHaveLength(
+        checked,
+      );
+      expect(sent.at(-1)).toBe("GET diskspace");
+      expect(error?.message).toContain(large);
       expect(error).toMatchObject({ code: "conflict", recoverable: true, remediation: together });
       expect(imported()).toEqual([]);
 
-      const small = sizes.indexOf(1_000);
-      const large = sizes.indexOf(1_400);
-      const reference = (index: number) => candidates[index]?.reference ?? "";
-      expect((await execute(application, reference(small))).error).toBeUndefined();
-      expect((await execute(application, reference(large))).error).toMatchObject(noRoom);
+      expect((await execute(application, small)).error).toBeUndefined();
+      expect((await execute(application, large)).error).toMatchObject(noRoom);
+      // One file named twice is no batch.
+      expect((await execute(application, large, large)).error).toMatchObject(noRoom);
       expect(imported()).toHaveLength(1);
     },
   );
-
-  it("is left to the operator where the only file that would fit cannot be imported", async () => {
-    const candidates = await sized([1_400, 1_000], (index) =>
-      index === 1 ? { rejections: [{ reason: "Example rejection", type: "permanent" }] } : {},
-    );
-    const reads = shrinkAfter(0, 1_200);
-
-    const { error } = await traced(application, ...candidates.map((one) => one.reference));
-    expect(reads.served).toBe(1);
-    expect(error).toMatchObject(noRoom);
-    expect(imported()).toEqual([]);
-  });
 
   it.each([
     [
