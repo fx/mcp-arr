@@ -1244,6 +1244,41 @@ describe("media_fix with a replacement whose answer was lost", () => {
     },
   );
 
+  it("advises no retry of a read that failed before another download's replacement got no answer", async () => {
+    instances.state("sonarr").queue = [failedRow(502, "one"), failedRow(503, "two")];
+    const reads = () => instances.requests.filter(({ route }) => route === "queue/details").length;
+    const failed: string[] = [];
+    instances.intercept((request) => {
+      // The first read lists the downloads, the second is the first download's own.
+      if (request.route === "queue/details" && reads() === 2) {
+        failed.push(describeRequest(request));
+        return new Response("{}", { status: 429 });
+      }
+      if (request.method === "DELETE") {
+        failed.push(describeRequest(request));
+        throw new TypeError("fetch failed");
+      }
+      return undefined;
+    });
+
+    const { content } = await fix();
+
+    expect(content.downloads?.map(({ reason }) => reason)).toEqual([
+      fixReasons.requestFailed,
+      fixReasons.replaceUncertain,
+    ]);
+    expect(content.errors).toEqual([
+      {
+        code: "rate_limit",
+        message: "the source of TV series is limiting requests",
+        ...unknownFix,
+      },
+      unreachable,
+    ]);
+    expect(failed).toEqual(["GET queue/details", "DELETE queue/503"]);
+    expect(deletes()).toBe(1);
+  });
+
   it("advises no later fix where the unanswered one took the last slot", async () => {
     instances.state("sonarr").queue = [failedRow(502, "one"), failedRow(503, "two")];
     loseReplacementAnswer(() => {
