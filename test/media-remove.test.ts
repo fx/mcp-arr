@@ -196,14 +196,16 @@ describe("media_remove", () => {
       const { content } = await remove({ kind, id });
 
       expect(content.outcome).toBeUndefined();
-      expect(content.errors).toMatchObject([
+      expect(content.errors).toEqual([
         {
           code: "unavailable_application",
+          message: `the source of ${kind === "movie" ? "movies" : "TV series"} could not be reached`,
           recoverable: false,
           remediation:
             "What this removal did is unknown. Do not repeat it: ask this server's operator to check what it did.",
         },
       ]);
+      expect(instances.mutations().map(({ method }) => method)).toEqual(["DELETE"]);
     },
   );
 

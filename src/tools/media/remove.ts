@@ -400,7 +400,10 @@ const retryDeletion = "Retry the removal to delete any remaining files before st
 function removalFailure(kind: TitleKind, error: unknown, deleteFiles: boolean): MediaError {
   if (!isUpstreamError(error) || error.status !== 409) return mediaErrorFor(kind, error);
   const conflict = mediaError(kind, "conflict");
-  return deleteFiles ? { ...conflict, remediation: retryDeletion } : conflict;
+  // Finding the title again does not show whether the refusal is over.
+  return deleteFiles
+    ? { ...conflict, remediation: mediaError(kind, "unavailable_application").remediation }
+    : conflict;
 }
 
 type Advice = Partial<Pick<MediaError, "message" | "recoverable" | "remediation">>;
@@ -427,22 +430,9 @@ const changedMeanwhile: Advice = {
     "Some or all files may already be deleted, and the album or its artist changed. Find the album again, and make sure it is the intended one before you remove it.",
 };
 
-const waitFirst: ReadonlySet<string> = new Set([
-  "rate_limit",
-  "unavailable_application",
-  "metadata_unavailable",
-]);
-
-/** Whether a retry right now would be stopped by the same failure again. */
-function stopsRetry(error: MediaError): boolean {
-  return !error.recoverable || error.remediation === waitForChange || waitFirst.has(error.code);
-}
-
-/** What stopped a removal decides the next step, unless a retry can get past it now. */
+/** What stopped a removal has to end before removing the title again can finish it. */
 function finishAfter(cause: MediaError | undefined): Advice {
-  if (cause === undefined || !stopsRetry(cause)) {
-    return { recoverable: true, remediation: retryDeletion };
-  }
+  if (cause === undefined) return { recoverable: true, remediation: retryDeletion };
   const { recoverable, remediation } = cause;
   return {
     recoverable,
