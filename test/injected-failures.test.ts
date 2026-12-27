@@ -1,6 +1,10 @@
 import { afterAll, describe, expect, it, onTestFinished } from "vitest";
-import { type LidarrFailure, startLidarrInstance } from "./support/lidarr-instance.js";
-import { createMediaInstances } from "./support/media.js";
+import {
+  type LidarrFailure,
+  type LidarrInstance,
+  startLidarrInstance,
+} from "./support/lidarr-instance.js";
+import { createMediaInstances, type MediaInstances } from "./support/media.js";
 
 const refusal = { method: "GET", route: "artist", status: 503, body: {} } as const;
 
@@ -62,6 +66,20 @@ async function servedInCleanup(): Promise<void> {
   instance.fail({ ...refusal, neverServed: true });
 }
 
+/** Reads the artists in cleanup that runs after a refusal marked neverServed was checked. */
+async function servedLate(): Promise<void> {
+  let instance: LidarrInstance | undefined;
+  onTestFinished(() => instance?.close());
+  onTestFinished(async () => {
+    const response = await fetch(`${instance?.url}/api/v1/artist`, {
+      headers: { "X-Api-Key": instance?.apiKey ?? "" },
+    });
+    expect(response.status).toBe(503);
+  });
+  instance = await startLidarrInstance();
+  instance.fail({ ...refusal, neverServed: true });
+}
+
 /** Installs the refusal in cleanup that runs after the instance's failures were checked. */
 async function installedLate(): Promise<void> {
   let install = () => {};
@@ -69,6 +87,21 @@ async function installedLate(): Promise<void> {
   const instance = await startLidarrInstance();
   onTestFinished(() => instance.close());
   install = () => instance.fail(refusal);
+}
+
+const readProfiles = (instances: MediaInstances) =>
+  instances.fetch("http://radarr.example.invalid/api/v3/qualityprofile", {});
+
+/** Fails the quality profiles, and reads them in cleanup that runs after the check. */
+async function mediaServedLate(neverServed: boolean): Promise<void> {
+  let read = async () => {};
+  onTestFinished(() => read());
+  const instances = await createMediaInstances();
+  instances.failRoute("radarr", "qualityprofile", 503, "GET", { neverServed });
+  read = async () => {
+    expect((await readProfiles(instances)).status).toBe(503);
+  };
+  if (!neverServed) await read();
 }
 
 /** Fails the quality profiles with each status in turn, reading them after each when asked to. */
@@ -82,11 +115,7 @@ async function media(
   for (const status of statuses) {
     instances.failRoute("radarr", "qualityprofile", status, "GET", options);
     if (!read) continue;
-    const response = await instances.fetch(
-      "http://radarr.example.invalid/api/v3/qualityprofile",
-      {},
-    );
-    answered.push(response.status);
+    answered.push((await readProfiles(instances)).status);
   }
   return answered;
 }
@@ -122,6 +151,16 @@ describe("an injected failure that did not do what its test needs", () => {
       "it is marked neverServed and cleanup is served it",
       servedInCleanup,
       ["Injected failure marked neverServed was served: GET artist 503"],
+    ],
+    [
+      "it is marked neverServed and served once the check has run",
+      servedLate,
+      ["Injected failure marked neverServed was served: GET artist 503"],
+    ],
+    [
+      "it is marked neverServed and a media instance serves it once the check has run",
+      () => mediaServedLate(true),
+      ["Injected failure marked neverServed was served: GET radarr qualityprofile 503"],
     ],
     [
       "it is installed once the check has run",
@@ -187,6 +226,10 @@ describe("an injected failure that did what its test needs", () => {
       signal: client.signal,
     });
     await expect(read).rejects.toThrow("aborted");
+  });
+
+  it("passes when one already served is served again once the check has run", async () => {
+    await mediaServedLate(false);
   });
 
   it("passes when a media one, and the one replacing it, were each served", async () => {

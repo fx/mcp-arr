@@ -11,16 +11,20 @@ import { onTestFinished } from "vitest";
  * the failure must answer none.
  *
  * Call this as the stand-in is created. Callbacks run last registered first, so
- * the check then follows any cleanup the test registers for the stand-in.
+ * the check then follows any cleanup the test registers for the stand-in. Cleanup
+ * registered earlier runs after the check: adding a failure there throws, and so
+ * does answering a request with one marked `neverServed`.
  */
 export function watchFailures() {
   const watched: { failure: string; times: number; neverServed: boolean; served: number }[] = [];
   let checked = false;
+  const wronglyServed = (failure: string) =>
+    `Injected failure marked neverServed was served: ${failure}`;
   onTestFinished(() => {
     checked = true;
     const problems = watched.flatMap(({ failure, times, neverServed, served }) => {
       if (neverServed) {
-        return served > 0 ? [`Injected failure marked neverServed was served: ${failure}`] : [];
+        return served > 0 ? [wronglyServed(failure)] : [];
       }
       return served < times
         ? [`Injected failure was served ${served} of ${times} times: ${failure}`]
@@ -40,6 +44,7 @@ export function watchFailures() {
     watched.push(entry);
     return () => {
       entry.served += 1;
+      if (checked && neverServed) throw new Error(wronglyServed(failure));
     };
   };
 }
