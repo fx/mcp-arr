@@ -161,7 +161,7 @@ function heldError(application: MediaApplication, hold: HistoryFailureHold): Too
         message: `${application}: another call is marking this grab's download failed; nothing was sent for it`,
         application,
         remediation:
-          "Wait for the other call to finish, then read arr_activity_query, view history, to see whether the download was marked failed.",
+          "Wait for the other call to finish, then read arr_activity_query, view history: if it shows no new failure of the download, mark the grab failed with its new reference.",
       });
 }
 
@@ -344,6 +344,14 @@ async function readHistoryPreconditions(
       continue;
     }
 
+    // Asked before the checks below, whose refusals would send a caller to mark
+    // the grab failed elsewhere while that may already have happened.
+    const hold = invocation.state.historyFailures.heldBy(failureOf(application, record.record));
+    if (hold !== undefined) {
+      items.push({ status: "error", reference, error: heldError(application, hold), held: true });
+      continue;
+    }
+
     const usable = checkHistoryFailure(record.record);
     if (usable.status === "blocked") {
       items.push({ status: "error", reference, error: conflict(invocation, usable.reason) });
@@ -379,11 +387,6 @@ async function readHistoryPreconditions(
         continue;
       }
       downloadGrab = extent.grab;
-    }
-    const hold = invocation.state.historyFailures.heldBy(failureOf(application, record.record));
-    if (hold !== undefined) {
-      items.push({ status: "error", reference, error: heldError(application, hold), held: true });
-      continue;
     }
     items.push({
       status: "ok",

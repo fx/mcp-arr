@@ -515,6 +515,20 @@ describe("a mark-failed whose answer was lost", () => {
       expect(requests.sent).toBe(1);
     });
 
+    it("reports the hold where the download has been grabbed again since", async () => {
+      const { held, markFailed, reference, requests } = await losing([
+        event(application, 1, "grabbed"),
+      ]);
+      const fresh = await reference(1);
+      await markFailed([await reference(1)]);
+      held.rows = [event(application, 2, "grabbed"), ...held.rows];
+
+      const result = await markFailed([fresh]);
+
+      expect(onlyOutcome(result).items).toMatchObject([heldBack]);
+      expect(requests.sent).toBe(1);
+    });
+
     it("shows the failure its advice looks for once the request did arrive", async () => {
       const { context, markFailed, reference } = await one(application, {
         read: (_route, query, sent) =>
@@ -590,7 +604,7 @@ describe("a mark-failed whose answer was lost", () => {
         code: "conflict",
         recoverable: true,
         remediation: expect.stringMatching(
-          /^Wait for the other call to finish, then read arr_activity_query, view history,/,
+          /^Wait for the other call to finish, then read arr_activity_query, view history: if it shows no new failure of the download, mark the grab failed with its new reference\.$/,
         ),
       });
       const read = await call(activity, context, {
