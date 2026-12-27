@@ -38,9 +38,8 @@ const readRecords = "Read the records again with arr_library_query to see whethe
 const changedTitles = `${readRecords} A write to a Lidarr artist also queues a move: check arr_activity_query, view commands, for it. ${commandTarget} ${newRequest}`;
 const readDeleted = "Read the library again with arr_library_query.";
 
-// The wait is part of the check, since a slow request can still arrive.
 const checkGrab =
-  "After a few minutes, check the application's history and the download client for this release before grabbing it again.";
+  "Check the application's history and the download client for this release before grabbing it again, and do so only once it is clear that the earlier request had no effect.";
 const grabAgain =
   "To grab it again on purpose, repeat the release search and use the new reference.";
 /** The advice for a grab whose answer was lost. */
@@ -77,7 +76,7 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
   arr_activity_change: {
     // Held back from then on, so no call of this server sends it again.
     mark_history_failed:
-      "Check every page of arr_activity_query, view history, for a download_failed event of this release, or of another one from the same download, newer than the request. While it runs, this server does not mark it failed again. If there is none after a few minutes, someone has to mark it failed in the application itself.",
+      "While it runs, this server does not mark it failed again. Check every page of arr_activity_query, view history, for a download_failed event of this release, or of another one from the same download, newer than the request, which shows that it arrived. Otherwise someone has to check it in the application, and mark it failed there only once it is clear that the request had no effect.",
     remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${everyPage} ${newRequest}`,
   },
   arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${commandTarget} ${newRequest} A new import starts from a new inspection, with any corrected mapping applied again.`,

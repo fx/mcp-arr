@@ -628,6 +628,9 @@ describe("the advice of a write whose answer was lost", () => {
         keyOf({ tool, variant }),
       ).toBe(advice.includes("view commands"));
     }
+    expect(unknownOutcomeAdvice("arr_activity_change", "mark_history_failed")).toMatch(
+      / Otherwise someone has to check it in the application, and mark it failed there only once it is clear that the request had no effect\.$/u,
+    );
     for (const intent of ["set_monitoring", "edit_media"]) {
       expect(unknownOutcomeAdvice("arr_library_change", intent)).toContain(
         "A write to a Lidarr artist also queues a move: check arr_activity_query, view commands, for it.",
@@ -641,7 +644,7 @@ describe("the advice of a write whose answer was lost", () => {
   it("has every page read wherever it reads something from what is not listed", () => {
     for (const { tool, variant } of operationDefinitions) {
       const advice = unknownOutcomeAdvice(tool, variant) ?? "";
-      if (/no longer listed|if there is none|view commands/iu.test(advice)) {
+      if (/no longer listed|otherwise|view commands/iu.test(advice)) {
         expect(advice, keyOf({ tool, variant })).toMatch(/every page/u);
       }
     }

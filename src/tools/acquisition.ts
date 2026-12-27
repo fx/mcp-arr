@@ -364,7 +364,7 @@ function publishSearch(
     });
     if (knownLosses > 0) {
       warnings.push(
-        `the answer to an earlier grab of release ${entry.reference} was lost, so it may already have been grabbed; after a few minutes, check the application's history and the download client before grabbing it`,
+        `the answer to an earlier grab of release ${entry.reference} was lost, so it may already have been grabbed; check the application's history and the download client before grabbing it, and do so only once it is clear that the earlier grab had no effect`,
       );
     }
     return publishRelease(item.release, entry.reference);

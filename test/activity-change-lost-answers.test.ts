@@ -750,7 +750,7 @@ describe("a mark-failed whose answer was lost", () => {
       const held = await markFailed([other]);
 
       expect(onlyOutcome(held).items?.[0]?.error?.remediation).toContain(
-        "for a download_failed event of this release, or of another one from the same download, newer than the request.",
+        "for a download_failed event of this release, or of another one from the same download, newer than the request, which shows that it arrived.",
       );
       const read = await call(activity, context, {
         view: "history",
