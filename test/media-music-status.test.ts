@@ -366,7 +366,7 @@ describe("media_status for an album", () => {
       code: "conflict",
       recoverable: false,
       remediation:
-        "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
+        "An unanswered change blocks other changes until this server restarts. Ask this server's operator to verify that all imports have ended and that no outstanding request can still start an import, change records or delete files before restarting it.",
     };
     expect(fixed.errors).toEqual([
       {
@@ -379,7 +379,9 @@ describe("media_status for an album", () => {
         message: "All write slots for this application are held by unresolved requests.",
       },
     ]);
-    expect(reported.warnings).toEqual([unanswered.remediation]);
+    expect(reported.warnings).toEqual([
+      "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
+    ]);
     expect(claims.size).toBe(1);
     expect(writes()).toEqual(["DELETE queue/501"]);
   });

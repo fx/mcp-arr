@@ -10,7 +10,6 @@ import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
   albumRefusalReason,
-  albumRestartRemediation,
   type ConfirmedImport,
   claimReason,
   claimReasons,
@@ -35,9 +34,8 @@ import {
   queueScopeOf,
   refreshPending,
   rememberFileHold,
+  restartFix,
   sourceGuard,
-  unansweredImports,
-  unansweredReplacement,
   unknownFix,
 } from "./downloads.js";
 import {
@@ -107,22 +105,24 @@ function leaveUnresolved(scope: FixScope, error: MediaError): void {
 }
 
 /**
+ * Reports what holds a download. Only a restart ends a hold that is not
+ * recoverable, and it ends every hold of this process, so the advice for it
+ * does not depend on the change that left this one.
+ */
+function reportHold(scope: FixScope, error: MediaError | undefined): void {
+  if (error) scope.errors.push(error.recoverable ? error : { ...error, ...restartFix });
+}
+
+/**
  * The call's errors, none of which asks for another call once the outcome of
  * one of its writes is unknown. One advice covers them, a restart's if needed.
- * A restart ends every hold, so where that advice speaks of every unanswered
- * import, an error over the hold of a single one carries it too.
  */
 function settledAdvice({ errors, unresolved }: FixScope): readonly MediaError[] {
-  const restart = unresolved.find(({ remediation }) => remediation !== unknownFix.remediation);
-  const advice = restart ?? unresolved[0];
-  if (advice === undefined) return errors;
-  const { recoverable, remediation } = advice;
+  if (unresolved.length === 0) return errors;
+  const restart = errors.some(({ remediation }) => remediation === restartFix.remediation);
+  const advice = restart ? restartFix : unknownFix;
   return errors.map((error) =>
-    error.recoverable ||
-    unresolved.includes(error) ||
-    (remediation === unansweredImports && error.remediation === albumRestartRemediation)
-      ? { ...error, recoverable, remediation }
-      : error,
+    error.recoverable || unresolved.includes(error) ? { ...error, ...advice } : error,
   );
 }
 
@@ -209,8 +209,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
     const restart = "album" in plan && albumReplyAt === undefined;
     leaveUnresolved(scope, {
       ...failure,
-      ...unknownFix,
-      ...(restart && { remediation: unansweredImports }),
+      ...(restart ? restartFix : unknownFix),
     });
     return none(fixReasons.importUncertain);
   }
@@ -290,7 +289,7 @@ async function replace(
     );
     leaveUnresolved(scope, {
       ...failure,
-      ...(whole && !replied ? unansweredReplacement : unknownFix),
+      ...(whole && !replied ? restartFix : unknownFix),
     });
     return none(fixReasons.replaceUncertain);
   }
@@ -301,7 +300,7 @@ async function replace(
 function refusedDownload(scope: FixScope, download: Download, reason: string): Attempt {
   // A concurrent write may have lost its reply since the first read.
   const conflict = downloadConflict(scope.context, download);
-  if (conflict?.error) scope.errors.push(conflict.error);
+  reportHold(scope, conflict?.error);
   return conflict ? { held: reason } : none(reason);
 }
 
@@ -394,7 +393,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
         rememberFileHold(context, scope.fileHolds, current, exclusive, shared),
       reserve: sourceGuard(context, key, "reserve", (error) => {
         held = profileFor(application).downloadScope.kind === "download";
-        if (error) scope.errors.push(error);
+        reportHold(scope, error);
       }),
     });
     if (judgement.state !== "stuck") {
@@ -575,7 +574,7 @@ async function fixDownloads(
     }
     if (conflict) {
       attempts.push({ download, result: { held: conflict.reason } });
-      if (conflict.error) scope.errors.push(conflict.error);
+      reportHold(scope, conflict.error);
       continue;
     }
     const classified = classifyDownload(download, undefined);
