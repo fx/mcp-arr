@@ -874,7 +874,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     items: await Promise.all(ids.map(async (id) => (await queued(given, id)).reference)),
   });
   const inFlight =
-    "Wait for the other call to finish, then resolve this item alone: that reports what the other call did, or sends the item if that had no effect.";
+    "Once that other call has finished, resolve this item alone: that reports what the other call did, or sends the item if that had no effect.";
   const itemsOf = (result: ToolResult<unknown>) => onlyOutcome(result).items ?? [];
 
   it("reports no outcome while that call is still sending it", async () => {
@@ -905,10 +905,12 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       {
         status: "error",
         warnings: [
-          "this item is still being sent by another call, so its outcome is not known yet; nothing was sent again",
+          "this item was still being sent by another call when this call ran, so its outcome was not known yet; nothing was sent again",
         ],
         error: {
           code: "conflict",
+          message:
+            "sonarr: another apply of this exact queue item was still being sent when this call ran; nothing was sent for it",
           remediation: inFlight,
         },
       },
@@ -917,7 +919,10 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     release();
     expect((await running).mutation?.receipt?.state).toBe("succeeded");
     const sent = given.wire.writes.length;
-    await given.run("arr_queue_resolve", both);
+    const replayed = await given.run("arr_queue_resolve", both);
+    // Told from the receipt after that call has ended, so in the past tense.
+    expect(itemsOf(replayed)).toEqual(itemsOf(overlapped));
+    expect(JSON.stringify(itemsOf(replayed))).not.toMatch(/\bis still\b|\bWait for\b/u);
     const read = await given.run("arr_queue_resolve", alone);
     expect(read.mutation?.receipt?.state).toBe("succeeded");
     expect(given.wire.writes).toHaveLength(sent);

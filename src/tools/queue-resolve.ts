@@ -1154,13 +1154,18 @@ function perItemClaim(
   };
 }
 
-/** What a repeated item is told, by what is known of the mutation it repeats. */
+/**
+ * What a repeated item is told, by what is known of the mutation it repeats.
+ *
+ * A receipt can keep it past the end of the other call, so it says what was so
+ * when this one ran.
+ */
 function replayedNote(state: ApplyRecord["state"]): string {
   switch (state) {
     case "succeeded":
       return "this item was already applied by this server; its existing receipt is repeated and nothing was sent again";
     case "applying":
-      return "this item is still being sent by another call, so its outcome is not known yet; nothing was sent again";
+      return "this item was still being sent by another call when this call ran, so its outcome was not known yet; nothing was sent again";
     default:
       return "the outcome of this exact item is not known; its existing receipt is repeated and nothing was sent again";
   }
@@ -1214,12 +1219,12 @@ function replayedItemOutcome(
     record.error ??
     createToolError({
       code: "conflict",
-      message: `${record.application}: another apply of this exact queue item is still in flight, so its outcome is not established`,
+      message: `${record.application}: another apply of this exact queue item was still being sent when this call ran; nothing was sent for it`,
       application: record.application,
       // Named alone, the item reaches the other call's receipt whatever this
       // one settles as.
       remediation:
-        "Wait for the other call to finish, then resolve this item alone: that reports what the other call did, or sends the item if that had no effect.",
+        "Once that other call has finished, resolve this item alone: that reports what the other call did, or sends the item if that had no effect.",
     });
   return {
     outcome: itemOutcome(reference, error, replayWarnings),

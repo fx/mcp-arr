@@ -158,10 +158,10 @@ function heldError(application: MediaApplication, hold: HistoryFailureHold): Too
       )
     : createToolError({
         code: "conflict",
-        message: `${application}: another call is marking this grab's download failed; nothing was sent for it`,
+        message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for it`,
         application,
         remediation:
-          "Wait for the other call to finish, then read arr_activity_query, view history, to see whether the download was marked failed.",
+          "Once that other call has finished, read arr_activity_query, view history, to see whether the download was marked failed.",
       });
 }
 

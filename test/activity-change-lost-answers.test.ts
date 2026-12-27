@@ -271,10 +271,14 @@ describe("a mark-failed whose answer was lost", () => {
     const given = await upstream(application, {
       ...options,
       historyRows: (): readonly RecordedRow[] => [
-        ...given.instance.failedHistory.map((id, index) => ({
-          ...event(application, 900 + index, "downloadFailed"),
-          downloadId: held.rows.find((row) => row.id === id)?.downloadId,
-        })),
+        ...given.instance.failedHistory.map((id, index) => {
+          const grab = held.rows.find((row) => row.id === id);
+          return {
+            ...event(application, 900 + index, "downloadFailed"),
+            downloadId: grab?.downloadId,
+            sourceTitle: grab?.sourceTitle,
+          };
+        }),
         ...held.rows,
       ],
     });
@@ -602,9 +606,10 @@ describe("a mark-failed whose answer was lost", () => {
       expect(held && onlyOutcome(held).error).toEqual(held && onlyOutcome(held).items?.[0]?.error);
       expect(held && onlyOutcome(held).items?.[0]?.error).toMatchObject({
         code: "conflict",
+        message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for it`,
         recoverable: true,
         remediation: expect.stringMatching(
-          /^Wait for the other call to finish, then read arr_activity_query, view history, to see whether the download was marked failed\.$/,
+          /^Once that other call has finished, read arr_activity_query, view history, to see whether the download was marked failed\.$/,
         ),
       });
       const read = await call(activity, context, {
@@ -640,6 +645,90 @@ describe("a mark-failed whose answer was lost", () => {
       expect(requests.sent).toBe(3);
     },
   );
+
+  // Lidarr refuses to fail a download that several grabs name.
+  it.each(["sonarr", "radarr"] as const)(
+    "names the failure of the release that holds another of its download on %s",
+    async (application) => {
+      const { context, markFailed, reference } = await holding(
+        application,
+        [1, 2].map((id) => ({
+          ...event(application, id, "grabbed"),
+          sourceTitle: `Example Release ${String(id)}`,
+        })),
+        {
+          read: (_route, query, sent) =>
+            query.get("eventType") === "4" && sent > 0
+              ? jsonResponse({ message: "busy" }, 500)
+              : undefined,
+        },
+      );
+      const other = await reference(2);
+      const lost = await markFailed([await reference(1)]);
+      expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+
+      const held = await markFailed([other]);
+
+      expect(onlyOutcome(held).items?.[0]?.error?.remediation).toContain(
+        "for a download_failed event of this release, or of another one from the same download, newer than the request.",
+      );
+      const read = await call(activity, context, {
+        view: "history",
+        applications: [application],
+      });
+      const { items } = onlyOutcome(read).data as {
+        items: readonly { eventType: string; title: string }[];
+      };
+      expect(
+        items.filter((row) => row.eventType === "download_failed").map((row) => row.title),
+      ).toEqual(["Example Release 1"]);
+    },
+  );
+
+  it("repeats what was so for a grab another call was still marking failed", async () => {
+    const gate = { open: () => {}, reached: () => {} };
+    const opened = new Promise<void>((resolve) => {
+      gate.open = resolve;
+    });
+    const reached = new Promise<void>((resolve) => {
+      gate.reached = resolve;
+    });
+    const { markFailed, reference, requests } = await holding(
+      "sonarr",
+      [
+        event("sonarr", 1, "grabbed"),
+        { ...event("sonarr", 2, "grabbed"), downloadId: "another-download" },
+      ],
+      {
+        applies: () => false,
+        loses: (route) => route === "history/failed/2",
+        waits: (_method, route) => {
+          if (route !== "history/failed/1") {
+            return undefined;
+          }
+          gate.reached();
+          return opened;
+        },
+      },
+    );
+    const both = [await reference(1), await reference(2)];
+    const running = markFailed(both.slice(0, 1));
+    await reached;
+    const overlapped = await markFailed(both);
+    expect(overlapped.mutation?.receipt?.state).toBe("outcome_unknown");
+    gate.open();
+    expect((await running).mutation?.receipt?.state).toBe("succeeded");
+
+    const replayed = await markFailed(both);
+
+    expect(requests.sent).toBe(2);
+    expect(onlyOutcome(replayed).items).toEqual(onlyOutcome(overlapped).items);
+    expect(onlyOutcome(replayed).items?.[0]?.error).toMatchObject({
+      message:
+        "sonarr: another call was still marking this grab's download failed when this call ran; nothing was sent for it",
+      remediation: expect.stringMatching(/^Once that other call has finished, read /u),
+    });
+  });
 
   const second = "POST history/failed/2";
   // Lidarr takes one grab per call.

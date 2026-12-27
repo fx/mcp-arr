@@ -77,7 +77,7 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
   arr_activity_change: {
     // Held back from then on, so no call of this server sends it again.
     mark_history_failed:
-      "Check arr_activity_query, view history, for a download_failed event of this release newer than the request. While it runs, this server does not mark it failed again. If there is none after a few minutes, someone has to mark it failed in the application itself.",
+      "Check arr_activity_query, view history, for a download_failed event of this release, or of another one from the same download, newer than the request. While it runs, this server does not mark it failed again. If there is none after a few minutes, someone has to mark it failed in the application itself.",
     remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${repeat} If it is still listed after a few minutes, remove it with its new reference.`,
   },
   arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${commandTarget} ${repeat} If neither shows it after a few minutes and every listed command has ended, inspect the files again and import the new candidates, applying any corrected mapping again first.`,
