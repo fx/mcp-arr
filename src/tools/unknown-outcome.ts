@@ -24,7 +24,10 @@ const newRequest = `${repeat} Make a new request only once it is clear that this
 
 const commandTarget = `A command names no target, so go by when it was queued or started. ${everyPage}`;
 
-const search = `The search may have started. Check arr_activity_query, view commands, for it and view history for recent grabs. ${newer} ${commandTarget} ${newRequest}`;
+const searchChecks = `The search may have started. Check arr_activity_query, view commands, for it and view history for recent grabs. ${newer} ${commandTarget}`;
+const search = `${searchChecks} ${newRequest}`;
+/** Its input names no reference, so every later call of it is a repeat of this one. */
+const wantedSearch = `${searchChecks} ${repeat} Once it is clear that this one had no effect, search single episodes, movies or albums by their references from arr_library_query instead, or have someone start the search in the application.`;
 
 /**
  * A queue item also leaves the queue by itself, so its absence shows only that,
@@ -79,8 +82,8 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
     radarr_movie: search,
     lidarr_album: search,
     lidarr_artist: search,
-    missing: search,
-    cutoff_unmet: search,
+    missing: wantedSearch,
+    cutoff_unmet: wantedSearch,
   },
   arr_release_grab: lostGrabRemediation,
   arr_queue_resolve: {

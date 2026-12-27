@@ -67,6 +67,8 @@ interface Case {
   readonly args: (given: Upstream) => Promise<Args>;
   /** Whether the named views show the write. */
   readonly shown?: (given: Upstream) => Promise<boolean>;
+  /** The target of a single search the advice names, where no new call of this one can be sent. */
+  readonly single?: string;
   /** Whether the advice leaves the write to a person instead of allowing a new call. */
   readonly person?: boolean;
 }
@@ -90,6 +92,9 @@ function namedViews(advice: string) {
 const wanted = (target: "missing" | "cutoff_unmet", application: MediaApplication): Case =>
   search(target, async () => ({ application, monitoredOnly: true }), {
     application,
+    single: { sonarr: "sonarr_episode", radarr: "radarr_movie", lidarr: "lidarr_album" }[
+      application
+    ],
     shown: async (given) =>
       (await activity(given, { view: "commands" })).some((row) =>
         String(row.name).startsWith(target === "missing" ? "Missing" : "CutoffUnmet"),
@@ -332,6 +337,8 @@ const hintsOf = (result: ToolResult<unknown>) =>
   ]);
 
 const repeatsNothing = "While this server runs, repeating this call sends nothing";
+const singleSearch =
+  "Once it is clear that this one had no effect, search single episodes, movies or albums by their references from arr_library_query instead, or have someone start the search in the application.";
 const newRequest = "Make a new request only once it is clear that this one had no effect.";
 const personChecks =
   / If an item is still listed after a few minutes, someone has to check it in the application and the download client\.$/u;
@@ -407,7 +414,26 @@ describe("the advice of a write whose answer was lost", () => {
 
       if (each.person) {
         expectPerson(lost, each.variant ?? "");
+      } else if (each.single !== undefined) {
+        expect(advice).not.toContain(newRequest);
+        expect(advice).toContain(`${repeatsNothing}. ${singleSearch}`);
+        // Its input names no reference, so a fresh plan is the same call too.
+        const planned = await given.run(each.tool, { ...(await each.args(given)), mode: "plan" });
+        const applied = await given.run(each.tool, {
+          mode: "apply",
+          plan: planned.mutation?.plan,
+        });
+        expect(applied.mutation?.receipt).toEqual(lost.mutation?.receipt);
+        expect(given.wire.writes).toHaveLength(sent);
+        const single = cases.find(({ variant }) => variant === each.single);
+        const started = await given.run(each.tool, (await single?.args(given)) ?? {});
+        expect(started.mutation?.receipt?.state).toBe("succeeded");
+        expect(given.wire.writes).toHaveLength(sent + 1);
       } else {
+        // The new request it names is one this server sends.
+        const fresh = await given.run(each.tool, await each.args(given));
+        expect(fresh.mutation?.receipt?.reference).not.toBe(lost.mutation?.receipt?.reference);
+        expect(given.wire.writes.length).toBeGreaterThan(sent);
         expect(advice).toContain(`${repeatsNothing}. ${newRequest}`);
       }
     },
@@ -579,8 +605,6 @@ describe("the advice of a write whose answer was lost", () => {
     for (const { tool, variant } of operationDefinitions) {
       if (tool === "arr_search_start") {
         expect(unknownOutcomeAdvice(tool, variant)).toContain("view history for recent grabs.");
-        // Not every search takes references, as one of a wanted list does not.
-        expect(unknownOutcomeAdvice(tool, variant)).not.toContain("reference");
       }
     }
     expect(unknownOutcomeAdvice("arr_import_execute", undefined)).toMatch(
