@@ -535,6 +535,43 @@ describe.each(applications)("a %s import with something else left out", (applica
   });
 
   it.each([
+    ["first", [1_400, 1_000]],
+    ["last", [1_000, 1_400]],
+  ] as const)(
+    "goes ahead one at a time where the file named %s does not fit by itself",
+    async (_case, sizes) => {
+      const candidates = await sized(sizes);
+      const reads = shrinkAfter(0, 1_200);
+
+      const { error } = await traced(application, ...candidates.map((one) => one.reference));
+      // The larger file's own check decides, by one reading.
+      expect(reads.served).toBe(sizes[0] === 1_400 ? 1 : 2);
+      expect(error?.message).toContain("room for that file");
+      expect(error).toMatchObject({ code: "conflict", recoverable: true, remediation: together });
+      expect(imported()).toEqual([]);
+
+      const small = sizes.indexOf(1_000);
+      const large = sizes.indexOf(1_400);
+      const reference = (index: number) => candidates[index]?.reference ?? "";
+      expect((await execute(application, reference(small))).error).toBeUndefined();
+      expect((await execute(application, reference(large))).error).toMatchObject(noRoom);
+      expect(imported()).toHaveLength(1);
+    },
+  );
+
+  it("is left to the operator where the only file that would fit cannot be imported", async () => {
+    const candidates = await sized([1_400, 1_000], (index) =>
+      index === 1 ? { rejections: [{ reason: "Example rejection", type: "permanent" }] } : {},
+    );
+    const reads = shrinkAfter(0, 1_200);
+
+    const { error } = await traced(application, ...candidates.map((one) => one.reference));
+    expect(reads.served).toBe(1);
+    expect(error).toMatchObject(noRoom);
+    expect(imported()).toEqual([]);
+  });
+
+  it.each([
     [
       "shrank until neither file fits",
       500,

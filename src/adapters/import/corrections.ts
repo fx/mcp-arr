@@ -347,8 +347,14 @@ export interface FreeSpaceCheck {
   /** Free bytes on the mount the file would land on, where one was reported. */
   readonly freeBytes?: number | undefined;
   readonly requiredBytes?: number | undefined;
-  /** Whether any of the files asked about apart fits its own mount by itself. */
+  /** Where there is no room: whether any file asked about apart fits its own mount by itself. */
   readonly oneFits?: boolean | undefined;
+}
+
+/** One file and where it would go. */
+export interface FileDemand {
+  readonly destination: string;
+  readonly sizeBytes?: number | undefined;
 }
 
 /**
@@ -357,15 +363,16 @@ export interface FreeSpaceCheck {
  * The mount is chosen by the longest reported path that the destination starts
  * with, which is how a nested mount is distinguished from the root it sits
  * under. Both the destination and the mount paths stay inside this function:
- * what comes out is a verdict and two byte counts. The files in `apart` are each
- * judged against their own mount by the same reading.
+ * what comes out is a verdict and two byte counts. Where there is no
+ * room, the files `apart` names are each judged against their own mount by the
+ * same reading.
  */
 export async function checkFreeSpace(
   client: UpstreamClient,
   application: MediaApplication,
   destination: string,
   requiredBytes: number | undefined,
-  apart: readonly { readonly destination: string; readonly sizeBytes?: number | undefined }[] = [],
+  apart?: () => Promise<readonly FileDemand[]>,
 ): Promise<FreeSpaceCheck> {
   if (requiredBytes === undefined) {
     return { status: "unknown" };
@@ -376,19 +383,17 @@ export async function checkFreeSpace(
   if (best === undefined) {
     return { status: "unknown", requiredBytes };
   }
-  return {
-    status: best.free >= requiredBytes ? "sufficient" : "insufficient",
-    freeBytes: best.free,
-    requiredBytes,
-    ...(apart.length === 0
-      ? {}
-      : {
-          oneFits: apart.some(
-            (file) =>
-              (file.sizeBytes ?? Infinity) <= (mountOf(mounts, file.destination)?.free ?? -1),
-          ),
-        }),
-  };
+  const stated = { freeBytes: best.free, requiredBytes };
+  if (best.free >= requiredBytes) {
+    return { status: "sufficient", ...stated };
+  }
+  if (apart === undefined) {
+    return { status: "insufficient", ...stated };
+  }
+  const oneFits = (await apart()).some(
+    (file) => (file.sizeBytes ?? Infinity) <= (mountOf(mounts, file.destination)?.free ?? -1),
+  );
+  return { status: "insufficient", ...stated, oneFits };
 }
 
 /**
@@ -549,6 +554,8 @@ export interface ImportValidationRequest {
    * document that it would be bad.
    */
   readonly destination: string;
+  /** The other files of the same import, asked for only where this one has no room. */
+  readonly apart?: (() => Promise<readonly FileDemand[]>) | undefined;
 }
 
 /**
@@ -619,7 +626,13 @@ export async function validateForImport(
     return { status: "refused", refusal: { kind: "rejected", rejections } };
   }
 
-  const space = await checkFreeSpace(client, application, request.destination, candidate.sizeBytes);
+  const space = await checkFreeSpace(
+    client,
+    application,
+    request.destination,
+    candidate.sizeBytes,
+    request.apart,
+  );
   if (space.status === "insufficient") {
     return { status: "refused", refusal: { kind: "no_space", space } };
   }
