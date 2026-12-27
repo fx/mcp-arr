@@ -25,6 +25,7 @@ import {
   isAlbumImportContext,
 } from "./import-albums.js";
 import { resolveCandidateReference } from "./import-references.js";
+import { operatorConflict } from "./import-refusals.js";
 import { projectJob } from "./jobs.js";
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
@@ -84,11 +85,13 @@ function fail(
   invocation: OperationInvocation,
   code: "invalid_input" | "conflict" | "stale_reference" | "upstream_rejection",
   message: string,
+  remediation?: string,
 ): ToolError {
   return createToolError({
     code,
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
+    remediation,
   });
 }
 
@@ -146,17 +149,24 @@ function refusalError(invocation: OperationInvocation, refusal: ImportRefusal): 
         `that candidate changed since it was inspected (${refusal.moved.join(", ")}); inspect it again`,
       );
     case "no_space":
-      return fail(
+      return operatorConflict(
         invocation,
-        "conflict",
-        "the destination does not have room for that file; free space and try again",
+        "space",
+        "the destination does not have room for that file",
       );
     case "unverified_space":
-      return fail(
-        invocation,
-        "conflict",
-        "this application did not report free space for the destination, so there is no evidence the file fits",
-      );
+      // The check asks for no space where the file's own size is not known.
+      return refusal.space.requiredBytes === undefined
+        ? operatorConflict(
+            invocation,
+            "size",
+            "this application reports no size for that file, so there is no evidence it fits",
+          )
+        : operatorConflict(
+            invocation,
+            "unstatedSpace",
+            "this application did not report free space for the destination, so there is no evidence the file fits",
+          );
   }
 }
 
@@ -289,15 +299,26 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
     }
 
     const destinationId = retained.mediaId ?? retained.scanMediaId;
-    const destination =
-      destinationId === undefined
-        ? undefined
-        : await readMediaFolder(invocation.adapter.client, application, destinationId);
-    if (destination === undefined) {
+    if (destinationId === undefined) {
       return blocked(
         fail(
           invocation,
           "conflict",
+          "that candidate is mapped to no title, so there is no destination to check",
+          "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.",
+        ),
+      );
+    }
+    const destination = await readMediaFolder(
+      invocation.adapter.client,
+      application,
+      destinationId,
+    );
+    if (destination === undefined) {
+      return blocked(
+        operatorConflict(
+          invocation,
+          "folder",
           "this application reports no folder for that candidate's media, so there is no destination to check",
         ),
       );
@@ -351,9 +372,9 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
       // nothing — the same shape as substituting an identifier nobody gave.
       // An unestablished precondition is not a met one.
       return blocked(
-        fail(
+        operatorConflict(
           invocation,
-          "conflict",
+          "size",
           "this application reports no size for one of these files, so there is no evidence they fit together",
         ),
       );
@@ -367,15 +388,16 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
         fail(
           invocation,
           "conflict",
-          "the destination does not have room for these files together; import fewer of them or free space",
+          "the destination does not have room for these files together",
+          "Name fewer candidates in one call. For all of them, the application's operator has to free space on the destination's disk.",
         ),
       );
     }
     if (room.status === "unknown") {
       return blocked(
-        fail(
+        operatorConflict(
           invocation,
-          "conflict",
+          "unstatedSpace",
           "this application did not report free space for the destination, so there is no evidence these files fit",
         ),
       );

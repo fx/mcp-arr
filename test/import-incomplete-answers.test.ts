@@ -111,7 +111,17 @@ interface Outcome {
       };
     }[];
   };
-  readonly error?: { readonly code: string; readonly message: string };
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+    readonly recoverable: boolean;
+    readonly remediation: string;
+  };
+}
+
+/** What a refused import says that only the application's operator can put right. */
+function operatorRefusal(remediation: string) {
+  return { code: "conflict", recoverable: false, remediation };
 }
 
 /** The one application's outcome of a call made as a caller makes it. */
@@ -165,10 +175,10 @@ async function inspected(application: ActivityApplication) {
   return candidate;
 }
 
-function execute(application: ActivityApplication, reference: string) {
+function execute(application: ActivityApplication, ...candidates: readonly string[]) {
   return run(application, executeTool, {
     mode: "apply",
-    candidates: [reference],
+    candidates,
     importMode: "auto",
   });
 }
@@ -318,6 +328,11 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
   ])("sends nothing on the mount above it when its %s", async (_case, mount) => {
     const { explicit, fixed } = await importsWith([parent, mount]);
     expect(explicit.error?.message).toContain("did not report free space");
+    expect(explicit.error).toMatchObject(
+      operatorRefusal(
+        "The application's operator has to check the disk space the application reports.",
+      ),
+    );
     expect(fixed).toEqual([{ action: "none", reason: downloadReasons.unverifiedSpace }]);
     expect(imported()).toEqual([]);
   });
@@ -335,6 +350,9 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
   it("reads a free space of zero as a full mount", async () => {
     const { explicit, fixed } = await importsWith([parent, { ...nested, freeSpace: 0 }]);
     expect(explicit.error?.message).toContain("does not have room");
+    expect(explicit.error).toMatchObject(
+      operatorRefusal("The application's operator has to free space on the destination's disk."),
+    );
     expect(fixed).toEqual([{ action: "none", reason: downloadReasons.noSpace }]);
     expect(imported()).toEqual([]);
   });
@@ -347,6 +365,115 @@ describe.each(applications)("a %s mount that does not state its free space", (ap
     expect(explicit.error).toBeUndefined();
     expect(fixed).toEqual([{ action: "import_started", reason: undefined }]);
     expect(imported()).toHaveLength(2);
+  });
+});
+
+describe.each(applications)("a %s import with something else left out", (application) => {
+  const route = {
+    sonarr: "series/12",
+    radarr: "movie/9",
+  } as const;
+
+  it("is left to the operator where the file's size is not stated", async () => {
+    scanned = (row) => ({ ...row, size: undefined });
+    const { reference } = await inspected(application);
+
+    const { error } = await execute(application, reference);
+    expect(error?.message).toContain("no size");
+    expect(error).toMatchObject(
+      operatorRefusal("The application's operator has to check these files in the application."),
+    );
+    expect(imported()).toEqual([]);
+  });
+
+  it("is left to the operator where the title has no folder", async () => {
+    const { reference } = await inspected(application);
+    let served = 0;
+    instances.intercept((request) => {
+      if (request.application !== application || request.route !== route[application]) {
+        return undefined;
+      }
+      served += 1;
+      return jsonResponse({ id: Number(route[application].split("/")[1]), path: null });
+    });
+
+    const { error } = await execute(application, reference);
+    expect(served).toBe(1);
+    expect(error?.message).toContain("no folder");
+    expect(error).toMatchObject(
+      operatorRefusal(
+        "The application's operator has to check the folder of that title in the application.",
+      ),
+    );
+    expect(imported()).toEqual([]);
+  });
+
+  it("is left to the operator where the download names no location any more", async () => {
+    const { reference } = await inspected(application);
+    const state = instances.state(application);
+    state.queue = state.queue.map((row) => ({ ...row, outputPath: null, downloadId: null }));
+
+    const { error } = await execute(application, reference);
+    expect(error?.message).toContain("names no location");
+    expect(error).toMatchObject(
+      operatorRefusal(
+        "The application's operator has to check that download or title in the application.",
+      ),
+    );
+    expect(imported()).toEqual([]);
+  });
+
+  it("goes ahead with fewer files where they do not fit together", async () => {
+    const state = instances.state(application);
+    const [row] = state.manualimport;
+    const second = file[application].replace(".mkv", " - Part 2.mkv");
+    state.manualimport = [
+      { ...row, size: 1_000 },
+      { ...row, size: 1_000, path: second, relativePath: second.split("/").at(-1) },
+    ];
+    state.diskspace = [{ path: "/media", freeSpace: 1_500, totalSpace: 2e12 }];
+    const { data } = await inspect(application);
+    const tokens = (data?.candidates ?? []).map(({ reference }) => reference);
+    expect(tokens).toHaveLength(2);
+
+    const { error } = await execute(application, ...tokens);
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation:
+        "Name fewer candidates in one call. For all of them, the application's operator has to free space on the destination's disk.",
+    });
+    expect(error?.message).toContain("these files together");
+    expect(imported()).toEqual([]);
+
+    expect((await execute(application, ...tokens.slice(0, 1))).error).toBeUndefined();
+    expect(imported()).toEqual([[expect.objectContaining({ path: file[application] })]]);
+  });
+});
+
+describe("a file mapped to no title", () => {
+  it("is imported once its caller names one", async () => {
+    scanned = (row) => ({ ...row, movie: null });
+    const { reference } = await inspected("radarr");
+    const { error } = await execute("radarr", reference);
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation:
+        "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.",
+    });
+    expect(error?.message).toContain("mapped to no title");
+    expect(imported()).toEqual([]);
+
+    const movie = await referenceOf("radarr", libraryTool, { view: "movies" }, 9);
+    const { data } = await run("radarr", inspectTool, {
+      source: "candidate_reprocess",
+      candidate: reference,
+      mapping: { media: movie },
+    });
+    const [corrected] = data?.candidates ?? [];
+    expect((await execute("radarr", corrected?.reference ?? "")).error).toBeUndefined();
+    expect(imported()).toEqual([[expect.objectContaining({ path: file.radarr, movieId: 9 })]]);
   });
 });
 

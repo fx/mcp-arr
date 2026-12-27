@@ -148,6 +148,8 @@ interface StubOptions {
   readonly held?: readonly number[];
   /** The free bytes of the one reported mount. */
   readonly free?: number;
+  /** The artist's folder, where not the recorded one. */
+  readonly artistPath?: string | null;
   /** Mounts reported beside that one. */
   readonly mounts?: readonly Row[];
   /** What a reprocess answers, where it is not each sent row re-decided. */
@@ -327,7 +329,10 @@ function stub(
       case "artist/18":
         return jsonResponse(artists.find((artist) => artist.id === 18));
       case `artist/${String(artistId)}`:
-        return jsonResponse(artists.find((artist) => artist.id === artistId));
+        return jsonResponse({
+          ...artists.find((artist) => artist.id === artistId),
+          ...(options.artistPath === undefined ? {} : { path: options.artistPath }),
+        });
       case "album":
         await options.onValidation?.();
         return jsonResponse(albums);
@@ -3706,8 +3711,46 @@ describe("Lidarr album import", () => {
     const scanned = await inspectDownload(target, 501);
 
     const outcome = onlyOutcome(await importAll(target, references(scanned)));
-    expect(outcome.error?.code).toBe("conflict");
+    expect(outcome.error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: "The application's operator has to check that album in the application.",
+    });
+    expect(outcome.error?.message).toContain("do not establish");
     expect(target.commands).toEqual([]);
+  });
+
+  it("sends an album mapped to another artist's back to its mapping", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }));
+    const [candidate] = (await inspectDownload(target, 501)).candidates;
+    const wrong = await libraryReference(target.context, { view: "artists" }, 18);
+    const artist = await libraryReference(target.context, { view: "artists" }, artistId);
+    const album = await libraryReference(target.context, { view: "albums", artist }, albumId);
+    const correct = async (from: string | undefined, mapping: Record<string, unknown>) =>
+      references(
+        inspection(
+          await call(inspect, target.context, {
+            source: "candidate_reprocess",
+            candidate: from,
+            mapping,
+          }),
+        ),
+      );
+    const mapped = await correct(candidate?.reference, { media: wrong });
+
+    const { error } = onlyOutcome(await importAll(target, mapped));
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation:
+        "Reprocess a candidate with arr_import_inspect, naming an artist and an album of that artist in mapping.media and mapping.album. Then import the candidates that returns.",
+    });
+    expect(error?.message).toContain("under another artist");
+    expect(target.commands).toEqual([]);
+
+    const corrected = await correct(mapped[0], { media: artist, album });
+    expect(onlyOutcome(await importAll(target, corrected)).status).toBe("ok");
+    expect(target.commands).toHaveLength(1);
   });
 
   it("discloses every track a replaced file backs, and a plan goes stale when that changes", async () => {
@@ -4191,26 +4234,69 @@ describe("Lidarr album import", () => {
     const before = target.requests.length;
 
     const outcome = onlyOutcome(await importAll(target, references(scanned)));
-    expect(outcome.error?.code).toBe("conflict");
+    expect(outcome.error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: "The application's operator has to free space on the destination's disk.",
+    });
     expect(outcome.error?.message).toContain("room");
     expect(target.commands).toEqual([]);
     expect(writesSince(target, before)).toEqual(["POST manualimport"]);
   });
 
+  it("sends an album file without a size to the operator", async () => {
+    const target = stub(
+      byDownload({ "example-download-1": [row(1), { ...row(2), size: undefined }] }),
+    );
+    const scanned = await inspectDownload(target, 501);
+
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation: "The application's operator has to check these files in the application.",
+    });
+    expect(error?.message).toContain("no size");
+    expect(target.commands).toEqual([]);
+  });
+
+  it("sends an artist without a folder to the operator", async () => {
+    const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
+      artistPath: null,
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: false,
+      remediation:
+        "The application's operator has to check the folder of that title in the application.",
+    });
+    expect(error?.message).toContain("no folder");
+    expect(target.requests).toContain(`GET artist/${String(artistId)}`);
+    expect(target.commands).toEqual([]);
+  });
+
+  const unstatedSpace = {
+    code: "conflict",
+    recoverable: false,
+    remediation: "The application's operator has to check the disk space the application reports.",
+  };
   it.each([
-    ["missing", undefined, "conflict"],
-    ["null", null, "conflict"],
-    ["not a number", "plenty", "unexpected_response"],
+    ["missing", undefined, unstatedSpace],
+    ["null", null, unstatedSpace],
+    ["not a number", "plenty", { code: "unexpected_response" }],
   ] as const)(
     "refuses, sending no command, when the free space of the album's own mount is %s",
-    async (_case, freeSpace, code) => {
+    async (_case, freeSpace, error) => {
       const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
         mounts: [{ path: "/media/example/example-1", freeSpace, totalSpace: 2e12 }],
       });
       const scanned = await inspectDownload(target, 501);
 
       const outcome = onlyOutcome(await importAll(target, references(scanned)));
-      expect(outcome.error?.code).toBe(code);
+      expect(outcome.error).toMatchObject(error);
       expect(target.commands).toEqual([]);
     },
   );

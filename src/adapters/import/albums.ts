@@ -903,7 +903,8 @@ export interface HeldTracks {
 /** What reading an album's held tracks established, or why it could not. */
 export type HeldTracksReading =
   | { readonly status: "ok"; readonly reading: HeldTracks }
-  | { readonly status: "unknown" | "too_many_releases" };
+  /** `other_artist`: the album is not one of the artist the import names. */
+  | { readonly status: "unknown" | "too_many_releases" | "other_artist" };
 
 /**
  * The tracks of one album the library already holds a file for, each with the
@@ -942,9 +943,15 @@ export async function readHeldTracks(
   // A moved album is outside the artist reservation even if its tracks still match.
   const readReleases = async () => {
     const record = parseUpstream(albumReleasesSchema, await client.get(route), application, route);
-    return record.id === albumId && record.artistId === mediaId ? (record.releases ?? []) : [];
+    if (record.id !== albumId) {
+      return [];
+    }
+    return record.artistId === mediaId ? (record.releases ?? []) : undefined;
   };
   const listed = await readReleases();
+  if (listed === undefined) {
+    return { status: "other_artist" };
+  }
   if (listed.length > maxAlbumReleases) {
     return { status: "too_many_releases" };
   }
@@ -991,7 +998,7 @@ export async function readHeldTracks(
   if (recheckSelection) {
     // Re-read the selection and the set of releases. An added release
     // would also mean the track walk above was no longer complete.
-    const after = await readReleases();
+    const after = (await readReleases()) ?? [];
     const before = new Map(listed.map(({ id, monitored }) => [id, monitored]));
     if (after.length !== listed.length || before.size !== listed.length) {
       return { status: "unknown" };
