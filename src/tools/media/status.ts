@@ -20,6 +20,7 @@ import type { UpstreamClient } from "../../http/client.js";
 import { maxPageSize } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
 import {
+  claimReason,
   classifyDownload,
   type Download,
   type DownloadTarget,
@@ -239,12 +240,14 @@ async function judgeForStatus(
   }
   // For whole downloads consult the download claim before the entry claims.
   // The download itself may already be held, or its application at capacity.
-  const whole = profileFor(kindProfiles[kind].application).downloadScope.kind === "download";
+  const { application } = kindProfiles[kind];
+  const whole = profileFor(application).downloadScope.kind === "download";
+  const refusal = whole ? context.claims.refusal(download.key) : undefined;
   const guard: ImportGuard = {
     target,
     others: importingOthers(context, siblings.downloads, download),
     complete: siblings.complete,
-    claimRefusal: whole ? context.claims.refusal(download.key) : undefined,
+    claimRefusal: refusal && claimReason(context.claims, application, refusal),
     snapshot,
     onFileCheck: (exclusive, shared) =>
       rememberFileHold(context, undefined, download, exclusive, shared),

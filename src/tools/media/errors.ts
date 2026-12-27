@@ -200,6 +200,15 @@ export const unconfirmedSearch = {
     "check what became of it.",
 } as const;
 
+/** What to do about a hold that usually ends by itself, which finding the title again does not show. */
+const waitForChange =
+  "An earlier change may not have finished. Retry later; if it persists, ask this server's operator to check it.";
+
+/** A conflict with a change that looks unfinished here or in the application. */
+export function stillRunningError(kind: TitleKind): MediaError {
+  return { ...mediaError(kind, "conflict"), remediation: waitForChange };
+}
+
 /** A failure thrown while serving one kind, normalized as above. */
 export function mediaErrorFor(kind: TitleKind, thrown: unknown): MediaError {
   return mediaErrorForCode(
@@ -290,6 +299,31 @@ export function notInLibraryError(kind: TitleKind): MediaError {
     message: `that ${kindProfiles[kind].singular} is not in the library`,
     recoverable: toolErrorPolicy("conflict").recoverable,
     remediation: "Add it with media_add first.",
+  };
+}
+
+/**
+ * An id no artist in the library has. The library may hold that artist under
+ * another id its own was merged into, so it is found again before it is added.
+ * Several artists can share a name, so the caller confirms which one was found.
+ * The lookup can also still return the old id, which only the operator can settle.
+ */
+export function unknownArtistIdError(kind: TitleKind): MediaError {
+  return {
+    ...notInLibraryError(kind),
+    message: `no ${kindProfiles[kind].singular} in the library has that id`,
+    remediation:
+      "Find the title again and make sure it is the intended one. If it is not in the library, add it with media_add first. If it is in the library with another id, retry with that one. If it is in the library with the id you used, ask this server's operator to check it.",
+  };
+}
+
+/** A title the library may hold under another id, which the lookup may not know yet. */
+export function mergedIdError(kind: TitleKind): MediaError {
+  return {
+    ...mediaError(kind, "conflict"),
+    message: `that ${kindProfiles[kind].singular} may be in the library under another id`,
+    remediation:
+      "Find the title again and make sure it is the intended one. If it is in the library with another id, retry with that one. Otherwise ask this server's operator to check it.",
   };
 }
 

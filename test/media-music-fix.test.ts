@@ -6,12 +6,14 @@ import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
 import { createWorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
+import { addTitle } from "../src/tools/media/add.js";
 import {
   downloadReasons,
   uncertainCommandWindowMs,
   uncertainHoldMs,
 } from "../src/tools/media/downloads.js";
 import { notInLibraryError } from "../src/tools/media/errors.js";
+import { findTitles } from "../src/tools/media/find.js";
 import { fixReasons, fixTitle } from "../src/tools/media/fix.js";
 import type { FixResult } from "../src/tools/media/schemas.js";
 import { readOverview, readStatus } from "../src/tools/media/status.js";
@@ -921,6 +923,91 @@ describe("media_fix for an album", () => {
   });
 });
 
+describe("media_fix for an artist id the library does not hold", () => {
+  const previous = "abcdefff-0000-4000-8000-000000000083";
+  const candidate = (id: number) => {
+    const { id: _, ...row } = instance.artists().find((row) => row.id === id) ?? {};
+    return row;
+  };
+  const refused = {
+    code: "conflict",
+    message: "no artist in the library has that id",
+    recoverable: true,
+    remediation:
+      "Find the title again and make sure it is the intended one. If it is not in the library, add it with media_add first. If it is in the library with another id, retry with that one. If it is in the library with the id you used, ask this server's operator to check it.",
+  };
+  const find = () => findTitles(context(), { kind: "artist", text: "Example Artist" });
+  const artistReads = () => instance.requests.filter(({ route }) => route === "artist").length;
+
+  it("leads to the id the artist was merged into", async () => {
+    instance.answerRead("artist/lookup", () => [{ ...candidate(artistId), id: artistId }]);
+    const result = await fixTitle(context(), { kind: "artist", id: previous });
+    expect(result.errors).toEqual([refused]);
+    expect(artistReads()).toBeGreaterThan(0);
+
+    const [found] = (await find()).titles;
+    expect(found).toMatchObject({ id: artistMbid, in_library: true });
+    const retry = await fixTitle(context(), { kind: "artist", id: String(found?.id) });
+    expect(outcomes(retry)).toEqual([{ action: "replaced" }]);
+  });
+
+  it("names the operator for a lookup that still returns the id that was used", async () => {
+    // The lookup keeps the old id, which the library resolves to the merged artist.
+    const row = { ...candidate(artistId), foreignArtistId: previous };
+    instance.answerRead("artist/lookup", () => [row]);
+    instance.answerRead("artist", (query) =>
+      instance.artists().filter(({ id }) => query.get("mbId") !== previous || id === artistId),
+    );
+    const first = await fixTitle(context(), { kind: "artist", id: previous });
+    expect(first.errors).toEqual([refused]);
+
+    const [found] = (await find()).titles;
+    expect(found).toMatchObject({ id: previous, in_library: true });
+    const before = artistReads();
+    const retry = await fixTitle(context(), { kind: "artist", id: String(found?.id) });
+    expect(retry.errors).toEqual([refused]);
+    expect(artistReads()).toBeGreaterThan(before);
+    expect(writes()).toEqual([]);
+  });
+
+  it("leads to media_add for one that is not in the library", async () => {
+    const row = { ...candidate(artistId), foreignArtistId: previous };
+    instance.answerRead("artist/lookup", () => [row]);
+    const result = await fixTitle(context(), { kind: "artist", id: previous });
+    expect(result.errors).toEqual([refused]);
+    expect(artistReads()).toBeGreaterThan(0);
+
+    expect((await find()).titles).toMatchObject([{ id: previous, in_library: false }]);
+    const defaults = { ...noMediaDefaults, artist: { qualityProfile: "Any" } };
+    const added = await addTitle(
+      { ...context(), defaults },
+      { kind: "artist", id: previous, albums: "all" },
+    );
+    expect(added).toMatchObject({ outcome: "added", errors: [] });
+  });
+
+  it("leads to media_add for one that is not in the library and has another id", async () => {
+    const current = "abcdefff-0000-4000-8000-000000000084";
+    const row = { ...candidate(artistId), foreignArtistId: current };
+    instance.answerRead("artist/lookup", () => [row]);
+    const result = await fixTitle(context(), { kind: "artist", id: previous });
+    expect(result.errors).toEqual([refused]);
+
+    const [found] = (await find()).titles;
+    expect(found).toMatchObject({ id: current, in_library: false });
+    const id = String(found?.id);
+    // Retrying with that id before adding it would only meet the same conflict.
+    expect((await fixTitle(context(), { kind: "artist", id })).errors).toEqual([refused]);
+    const defaults = { ...noMediaDefaults, artist: { qualityProfile: "Any" } };
+    const added = await addTitle({ ...context(), defaults }, { kind: "artist", id, albums: "all" });
+    expect(added).toMatchObject({ outcome: "added", errors: [] });
+    expect(await fixTitle(context(), { kind: "artist", id })).toMatchObject({
+      downloads: [],
+      errors: [],
+    });
+  });
+});
+
 describe("media_fix importing an album", () => {
   const blocked = () => queueRow(501, { state: "importBlocked" });
   const sent = (method: string, route: string) =>
@@ -1017,7 +1104,10 @@ describe("media_fix importing an album", () => {
     const status = await readStatus(context(), { kind: "album", id: albumMbid });
     const result = await fix();
     expect(status.downloads).toMatchObject([
-      { remedy: "none", reason: expect.stringMatching(/rename|manually/i) },
+      {
+        remedy: "none",
+        reason: "Its files' paths are ambiguous, so a person has to import them.",
+      },
     ]);
     expect(outcomes(result)).toEqual([{ action: "none", reason: status.downloads?.[0]?.reason }]);
     expect(JSON.stringify([status, result])).not.toMatch(/song\.flac|downloads\/|TRACKO~1/i);
@@ -2182,6 +2272,51 @@ describe("media_fix importing an album", () => {
     expect(result.errors[0]?.remediation).toContain("restart");
     expect(writes()).toEqual(["DELETE queue/502", "DELETE queue/701"]);
   });
+
+  const unanswered = {
+    recoverable: false,
+    remediation:
+      "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
+  };
+
+  it.each([
+    ["replacement", 1, "downloadFailed", "fixesUnanswered"],
+    ["replacement", 2, "downloadFailed", "tooManyFixes"],
+    ["import", 2, "importBlocked", "sourceInUse"],
+  ] as const)(
+    "says of a full map whether waiting frees a slot for a %s (%i slots)",
+    async (_, capacity, state, reason) => {
+      claims = createDownloadClaims(capacity);
+      staged.queue = [queueRow(502, { download: "example-download-2" })];
+      instance.loseWriteAnswers(true);
+      await fix();
+      instance.loseWriteAnswers(false);
+      // With two slots, a call that is still running holds the other one.
+      if (capacity === 2) claims.tryClaim("lidarr\u0000id:active");
+      staged.queue = [queueRow(503, { download: "example-download-3", state })];
+
+      const read = await readStatus(context(), { kind: "album", id: albumMbid });
+      expect(read.downloads).toMatchObject([{ remedy: "none", reason: downloadReasons[reason] }]);
+      const result = await fix();
+      expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons[reason] }]);
+      const message =
+        reason === "fixesUnanswered"
+          ? "All write slots for this application are held by unresolved requests."
+          : "An unanswered replacement or queue deletion holds its download and blocks album imports.";
+      expect(result.errors).toEqual(
+        reason === "tooManyFixes" ? [] : [{ code: "conflict", message, ...unanswered }],
+      );
+      expect(read.warnings).toEqual(reason === "tooManyFixes" ? [] : [unanswered.remediation]);
+      expect(writes()).toEqual(["DELETE queue/502"]);
+      claims.release("lidarr\u0000id:active");
+      if (reason === "tooManyFixes") {
+        expect(outcomes(await fix())).toEqual([{ action: "replaced" }]);
+      }
+      expect(downloadReasons.fixesUnanswered).toBe(
+        "Too many earlier changes went unanswered, so nothing more can be fixed until this server's operator clears them.",
+      );
+    },
+  );
 
   it("explains the unanswered replacement blocking an import even at capacity", async () => {
     claims = createDownloadClaims(1);
