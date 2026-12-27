@@ -4818,7 +4818,26 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
-  it.each(["track", "file", "selection", "releases"] as const)(
+  it("inspects again when the album selects another release before the command", async () => {
+    const monitored: Record<number, unknown> = { 105: true, 106: false };
+    const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, {
+      monitored,
+      answer: () => {
+        if (target.reprocessed.length === 2) {
+          Object.assign(monitored, { 105: false, 106: true });
+        }
+        return undefined;
+      },
+    });
+    const scanned = await inspectDownload(target, 501);
+
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(target.reprocessed).toHaveLength(2);
+    expect(error).toMatchObject({ code: "stale_reference", recoverable: true });
+    expect(target.commands).toEqual([]);
+  });
+
+  it.each(["track", "file", "selection", "one selection", "releases"] as const)(
     "sends an album to the operator when the last read before the command leaves out its %s",
     async (omitted) => {
       const trackFiles: Record<number, number> = { 1071: 6_000 };
@@ -4838,6 +4857,8 @@ describe("Lidarr album import", () => {
               trackFiles[1071] = 0;
             } else if (omitted === "selection") {
               monitored[106] = undefined;
+            } else if (omitted === "one selection") {
+              monitored[106] = true;
             } else {
               options.releases = null;
             }

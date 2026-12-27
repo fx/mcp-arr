@@ -950,6 +950,17 @@ export interface HeldTracks {
   readonly switched: readonly number[];
 }
 
+/** The one release an album selects, where every release says plainly whether it is. */
+function selectedRelease<T extends { readonly monitored?: unknown }>(
+  releases: readonly T[],
+): T | undefined {
+  const selected = releases.filter((release) => release.monitored === true);
+  return selected.length === 1 &&
+    releases.every((release) => typeof release.monitored === "boolean")
+    ? selected[0]
+    : undefined;
+}
+
 /** What reading an album's held tracks established, or why it could not. */
 export type HeldTracksReading =
   | { readonly status: "ok"; readonly reading: HeldTracks }
@@ -982,8 +993,9 @@ export type HeldTracksReading =
  * than {@link maxAlbumReleases} releases is not read. An album with a release
  * that does not say plainly whether it is selected, a track that does not say
  * plainly whether it has a file, a held one that names no file, or a track the
- * import maps that its release does not list leaves the answer unstated; an
- * album that does not name exactly one selected release leaves it unknown.
+ * import maps that its release does not list leaves the answer unstated, and so
+ * does an album that does not name exactly one selected release. Releases that
+ * change while they are read leave it unknown.
  */
 export async function readHeldTracks(
   client: UpstreamClient,
@@ -1021,13 +1033,9 @@ export async function readHeldTracks(
   }
   // Every release must say whether it is selected before one can be called
   // the only one that is.
-  if (listed.some((release) => typeof release.monitored !== "boolean")) {
+  const current = selectedRelease(listed);
+  if (current === undefined) {
     return { status: "unstated" };
-  }
-  const selected = listed.filter((release) => release.monitored === true);
-  const [current] = selected;
-  if (current === undefined || selected.length !== 1) {
-    return { status: "unknown" };
   }
   if (!listed.some((release) => release.id === releaseId)) {
     return { status: "unlisted_release" };
@@ -1067,7 +1075,7 @@ export async function readHeldTracks(
     if (after === undefined) {
       return { status: "other_artist" };
     }
-    if (after === null || after.some((release) => typeof release.monitored !== "boolean")) {
+    if (after === null || selectedRelease(after) === undefined) {
       return { status: "unstated" };
     }
     const before = new Map(listed.map(({ id, monitored }) => [id, monitored]));
