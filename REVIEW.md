@@ -101,6 +101,6 @@ Reporting that metadata as an effect that must leave the receipt unknown is a fa
 
 ## A Failed Metadata Search Is Matched on the Text After the Search Term
 
-A Sonarr or Radarr title search that its metadata service failed is answered with a 503 whose message quotes the caller's search term. The profiles in `src/adapters/media-application.ts` match the fixed text that follows the term, from its closing quote through the service's name, such as `' failed. Unable to communicate with SkyHook.`. The two messages a profile matches are the only ones that application's title search raises as a 503.
+Where Sonarr or Radarr reports that its metadata service failed a title search, it answers with a 503 whose message quotes the caller's search term. The profiles in `src/adapters/media-application.ts` match the fixed text that follows the term, from its closing quote through the service's name, such as `' failed. Unable to communicate with SkyHook.`. The two messages a profile matches are the only ones that application's title search raises as a 503.
 
 So a finding that needs a search term containing that whole fixed text inside a different 503 is a false positive. Even then the read would only be reported as `metadata_unavailable` instead of `unavailable_application`, and both are recoverable and advise waiting. A match on the service's name alone, which a search term can carry, or on the other application's text, is a real finding.

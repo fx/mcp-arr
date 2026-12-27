@@ -179,7 +179,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Each returned title MUST carry exactly its kind, id, title, year when known, and `in_library`. An album's title MUST name its artist and the album, so two albums of one name can be told apart.
 - `media_find` MUST return at most 5 titles per kind, in the order the metadata source ranked them.
 - A kind that could not be searched MUST be named in the result as unavailable, with its normalized error, beside the titles of the kinds that could, rather than failing the call.
-- When the metadata service fails an artist or album lookup of a text that is not a MusicBrainz id, with or without the prefix that makes the lookup one by id, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id, as one that can still find a title already in the library.
+- When an artist or album lookup of a text that is not a MusicBrainz id, with or without the prefix that makes the lookup one by id, fails with `metadata_unavailable`, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id, as one that can still find a title already in the library.
 - `media_find` MUST NOT change any upstream state.
 
 #### Scenario: Find a title that exists as both a film and a show

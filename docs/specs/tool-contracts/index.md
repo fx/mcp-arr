@@ -196,13 +196,13 @@ This parity is about the argument schema only. Cross-property correlations discl
 #### Scenario: A metadata service is failing
 
 - **GIVEN** a configured application that answers a title lookup by metadata id from its own library for a title it holds is reachable, and its metadata service is failing
-- **WHEN** a caller looks a title up by name with `arr_library_query`
+- **WHEN** a caller looks a title up by name with `arr_library_query`, and the application answers with the response its own description identifies as a failure of that service
 - **THEN** the result reports `metadata_unavailable`, carries none of the application's error text or trace, and its remediation says to retry later or look the title up by its metadata id
 
 #### Scenario: A metadata service every title lookup needs is failing
 
 - **GIVEN** a configured application that asks its metadata service for every title lookup is reachable, and that service is failing
-- **WHEN** a caller looks a title up by name with `arr_library_query`
+- **WHEN** a caller looks a title up by name with `arr_library_query`, and the application answers with the response its own description identifies as a failure of that service
 - **THEN** the result reports `metadata_unavailable`, and its remediation says to retry later and names no title lookup
 
 #### Scenario: Recover from an expired release reference

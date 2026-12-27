@@ -28,9 +28,9 @@ export type UpstreamErrorKind = (typeof upstreamErrorKinds)[number];
 export interface MetadataFailure {
   readonly status: number;
   /**
-   * Phrases of which the error body's `message` carries at least one when the
-   * service failed. A message can quote the caller's search term, so where it
-   * does, a phrase holds more than the service's name.
+   * Phrases of which the error body's `message` carries at least one where it
+   * reports that failure. A message can quote the caller's search term, so where
+   * it does, a phrase holds more than the service's name.
    */
   readonly messagePhrases: readonly string[];
 }
