@@ -1,12 +1,21 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { withheldTextMarker } from "../src/http/secrets.js";
+import { createManualClock } from "../src/state/clock.js";
+import { referenceLifetimes } from "../src/state/references.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
-import { type OperationDefinition, operationDefinitions } from "../src/tools/operations.js";
+import { toolErrorPolicy } from "../src/tools/errors.js";
+import { reserveQueueRemoval } from "../src/tools/media/downloads.js";
+import {
+  type OperationDefinition,
+  type OperationInvocation,
+  operationDefinitions,
+} from "../src/tools/operations.js";
 import {
   createQueueReconciliationReader,
   queueResolveHandler,
+  queueResolvePreconditions,
   reconciliationTargetsFor,
 } from "../src/tools/queue-resolve.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -17,7 +26,7 @@ import {
   instanceEnvironment,
   startFixtureInstance,
 } from "./support/instance-server.js";
-import { fixtureBody } from "./support/library.js";
+import { fixtureBody, jsonResponse } from "./support/library.js";
 import { createTestToolContext } from "./support/tool-context.js";
 
 /**
@@ -33,6 +42,12 @@ import { createTestToolContext } from "./support/tool-context.js";
 
 const activity = findToolDefinition("arr_activity_query") as ToolDefinition;
 const queueResolve = findToolDefinition("arr_queue_resolve") as ToolDefinition;
+const importInspect = findToolDefinition("arr_import_inspect") as ToolDefinition;
+
+/** Follows the hint of a call whose failed items another call can name. */
+const failedItems =
+  "Follow the remediation of each failed application or item. If that means calling again, name only what failed.";
+const newPlan = "That needs a new plan, since this call applied one.";
 
 const started: FixtureInstance[] = [];
 
@@ -396,6 +411,100 @@ describe("Lidarr downloads of several albums", () => {
     expect(error?.remediation).toContain("arr_import_inspect");
     expect(error?.recoverable).toBe(true);
     expect(queueWrites(lidarr)).toEqual([]);
+  });
+
+  it("keeps the inspection as the step of an applied plan of a download of several rows", async () => {
+    const finished = { status: "completed", trackedDownloadState: "importFailed" };
+    const { lidarr, state } = await stub(() => [
+      { ...row(501, 7, 32, "example-download-9"), ...finished },
+      { ...row(502, 9, 41, "example-download-9"), ...finished },
+    ]);
+    const inspectedDownloads: (string | null)[] = [];
+    const context = createTestToolContext({
+      environment: instanceEnvironment([lidarr]),
+      state,
+      fetch: (input, init) => {
+        const url = new URL(input);
+        // The stand-in lists no files to import, so an empty list is answered here.
+        if (url.pathname.endsWith("/manualimport")) {
+          inspectedDownloads.push(url.searchParams.get("downloadId"));
+          return Promise.resolve(jsonResponse([]));
+        }
+        return fetch(input, init);
+      },
+    });
+    const reference = await queueReference(context, 501);
+    const planned = await call(queueResolve, context, {
+      intent: "route_to_manual_import",
+      mode: "plan",
+      items: [reference],
+    });
+
+    const applied = await call(queueResolve, context, {
+      mode: "apply",
+      plan: planned.mutation?.plan,
+    });
+
+    const own =
+      "Inspect this download with arr_import_inspect, source queue_item, using the same queue reference.";
+    expect(applied.mutation?.receipt?.state).toBe("failed");
+    expect(onlyOutcome(applied).items?.[0]?.error?.remediation).toBe(own);
+    expect(onlyOutcome(applied).error).toMatchObject({
+      code: "conflict",
+      message:
+        "lidarr: this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference",
+      remediation: `${own} ${failedItems} ${newPlan}`,
+    });
+    const inspected = await call(importInspect, context, {
+      source: "queue_item",
+      queue: reference,
+    });
+    expect(onlyOutcome(inspected).status).toBe("ok");
+    expect(inspectedDownloads).toEqual(["example-download-9"]);
+    expect(queueWrites(lidarr)).toEqual([]);
+  });
+
+  it("keeps the hint of a failing metadata service beside a release resolved earlier", async () => {
+    const { lidarr, state } = await stub(() => [pending(501, 7, 32), pending(502, 9, 41)]);
+    let failing = false;
+    let served = 0;
+    const context = createTestToolContext({
+      environment: instanceEnvironment([lidarr]),
+      state,
+      fetch: (input, init) => {
+        if (failing && new URL(input).pathname.includes("/queue")) {
+          served += 1;
+          return Promise.resolve(
+            jsonResponse({ message: "Unable to communicate with LidarrAPI. example detail" }, 503),
+          );
+        }
+        return fetch(input, init);
+      },
+    });
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+    const alone = { intent: "remove_pending", mode: "apply", items: [first] };
+    await call(queueResolve, context, alone);
+    failing = true;
+
+    const failed = await call(queueResolve, context, { ...alone, items: [first, second] });
+
+    expect(served).toBeGreaterThan(0);
+    expect(onlyOutcome(failed).items).toMatchObject([
+      { status: "ok" },
+      { status: "error", error: { code: "metadata_unavailable" } },
+    ]);
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(onlyOutcome(failed).error).toMatchObject({
+      code: "metadata_unavailable",
+      recoverable: true,
+      remediation: `${toolErrorPolicy("metadata_unavailable").remediation} ${failedItems}`,
+    });
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+    failing = false;
+    const retried = await call(queueResolve, context, { ...alone, items: [second] });
+    expect(retried.mutation?.receipt?.state).toBe("succeeded");
+    expect(queueWrites(lidarr)).toEqual(["queue/501", "queue/502"]);
   });
 
   it.each([
@@ -940,6 +1049,103 @@ describe("Lidarr downloads of several albums", () => {
       expect(applied.mutation?.receipt?.state, intent).toBe("succeeded");
       expect(queueWrites(lidarr), intent).toEqual([route]);
     }
+  });
+
+  it("sends only the release that failed its check when the call that sent nothing is repeated", async () => {
+    let rows: Row[] = [pending(501, 7, 32), pending(502, 9, 41)];
+    const { context, lidarr } = await stub(() => rows);
+    const first = await queueReference(context, 501);
+    const second = await queueReference(context, 502);
+    const alone = { intent: "remove_pending", mode: "apply", items: [first] };
+    const both = { ...alone, items: [first, second] };
+    await call(queueResolve, context, alone);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+
+    // Another row carries the second release's id, so it is not acted on.
+    rows = [...rows, row(502, 30, 118, "example-download-30")];
+    const failed = await call(queueResolve, context, both);
+    expect(onlyOutcome(failed).items).toMatchObject([
+      { status: "ok" },
+      {
+        status: "error",
+        error: {
+          code: "conflict",
+          message: expect.stringContaining("more than one queue item carries this queue item's id"),
+        },
+      },
+    ]);
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+
+    rows = rows.slice(0, 2);
+    const repeated = await call(queueResolve, context, both);
+    expect(onlyOutcome(repeated).items?.map((item) => item.status)).toEqual(["ok", "ok"]);
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+    expect(queueWrites(lidarr)).toEqual(["queue/501", "queue/502"]);
+  });
+
+  it("sends a download another write held once it is named alone after the hold clears", async () => {
+    const clock = createManualClock();
+    const state = createWorkflowState({ clock });
+    let elapses = 0;
+    const watched = operationDefinitions.map((operation) =>
+      operation.tool === "arr_queue_resolve"
+        ? {
+            ...operation,
+            readPreconditions: (invocation: OperationInvocation) => {
+              clock.advance(elapses);
+              return queueResolvePreconditions(invocation);
+            },
+          }
+        : operation,
+    );
+    const { context, lidarr } = await stub(
+      () => [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-10")],
+      {},
+      watched,
+      state,
+    );
+    const first = await queueReference(context, 501);
+    const alone = {
+      intent: "remove_from_client_and_delete_data",
+      mode: "apply",
+      items: [first],
+    };
+    await call(queueResolve, context, alone);
+    clock.advance(1);
+    const second = await queueReference(context, 502);
+    const held = reserveQueueRemoval(state.downloadClaims, "lidarr", 502, "example-digest");
+    if (!held.ok) {
+      throw new Error("Expected the source to be free");
+    }
+
+    // Two live references are refused whole, so the first expires as the call runs.
+    elapses = referenceLifetimes.queue - 1;
+    const failed = await call(queueResolve, context, { ...alone, items: [first, second] });
+    expect(onlyOutcome(failed).items).toMatchObject([
+      { status: "ok", warnings: [expect.stringContaining("already applied")] },
+      {
+        status: "error",
+        error: {
+          code: "conflict",
+          message: "lidarr: the download source could not be reserved, so nothing was sent",
+        },
+      },
+    ]);
+    expect(onlyOutcome(failed).error).toMatchObject({
+      code: "conflict",
+      remediation: `${toolErrorPolicy("conflict").remediation} ${failedItems}`,
+    });
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(failed.mutation?.requestedEffects).toEqual([]);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+
+    state.downloadClaims.release(held.owner);
+    elapses = 0;
+    const retried = await call(queueResolve, context, { ...alone, items: [second] });
+    expect(onlyOutcome(retried).items).toMatchObject([{ status: "ok", warnings: [] }]);
+    expect(retried.mutation?.receipt?.state).toBe("succeeded");
+    expect(queueWrites(lidarr)).toEqual(["queue/501", "queue/502"]);
   });
 
   it("refuses a pending release naming no artist that a read of the queue's first page cannot find", async () => {

@@ -40,6 +40,7 @@ import {
   toolErrorForRoute,
   toolErrorForThrown,
   toolErrorForUpstreamFailure,
+  toolErrorPolicy,
   toolErrorProvesNoEffect,
 } from "./errors.js";
 import {
@@ -827,6 +828,8 @@ interface AppliedItems {
   readonly unresolved?: ToolError | undefined;
   /** The error of an item still in progress in another call, which this one left alone. */
   readonly inFlight?: ToolError | undefined;
+  /** Whether this call started any item's request, refused or not. */
+  readonly sent: boolean;
 }
 
 /**
@@ -840,12 +843,12 @@ async function sendTransition(
   invocation: OperationInvocation,
   item: ValidatedItem,
   write: DownloadWrite,
-): Promise<{ error?: ToolError; warnings: readonly string[] }> {
+): Promise<{ error?: ToolError; warnings: readonly string[]; started: boolean }> {
   const { client } = invocation.adapter;
   const { transition } = item;
   const action = transition.action;
   if (action.kind === "inspect") {
-    return { warnings: [manualImportNote] };
+    return { warnings: [manualImportNote], started: false };
   }
 
   const { clock, downloadClaims: claims, downloadWrites } = invocation.state;
@@ -872,6 +875,7 @@ async function sendTransition(
           ...reservation?.error,
         },
         warnings: [],
+        started: false,
       };
     }
     owner = reservation.owner;
@@ -888,7 +892,7 @@ async function sendTransition(
       await client.post(action.path, {}, action.query);
     }
     if (owner !== undefined) claims.release(owner);
-    return { warnings: [] };
+    return { warnings: [], started: true };
   } catch (error) {
     const failure = toolErrorForThrown(error, application);
     if (toolErrorProvesNoEffect(failure.code)) {
@@ -913,13 +917,14 @@ async function sendTransition(
           return {
             error: { ...failure, ...unansweredReplacement },
             warnings: [unansweredReplacement.remediation],
+            started: true,
           };
         }
       } else {
         claims.release(owner);
       }
     }
-    return { error: failure, warnings: [] };
+    return { error: failure, warnings: [], started: true };
   }
 }
 
@@ -939,6 +944,7 @@ async function applyItems(
   const outcomes: ItemOutcome[] = [];
   let unresolved: ToolError | undefined;
   let inFlight: ToolError | undefined;
+  let started = false;
   const { applies, downloadWrites } = invocation.state;
   const replay = (reference: string, record: ApplyRecord) => {
     const replayed = replayedItemOutcome(reference, record);
@@ -1002,6 +1008,7 @@ async function applyItems(
     }
 
     const sent = await sendTransition(invocation, item, write);
+    started ||= sent.started;
 
     // A failure the instance demonstrably refused is that item's error and
     // nothing more. One that does not prove the request was ignored leaves the
@@ -1027,7 +1034,7 @@ async function applyItems(
     outcomes.push(outcome);
   }
 
-  return { outcomes, unresolved, inFlight };
+  return { outcomes, unresolved, inFlight, sent: started };
 }
 
 /**
@@ -1285,6 +1292,9 @@ function unresolvableWarnings(count: number): readonly string[] {
     : [`${String(count)} selected queue item(s) cannot be resolved; see the per-item outcomes`];
 }
 
+/** Added where the call that settled `failed` applied a plan, which names every item. */
+const newPlanRemediation = "That needs a new plan, since this call applied one.";
+
 /**
  * Plans and applies queue transitions.
  *
@@ -1341,16 +1351,32 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   const failed = context.items.filter(
     (item, index) => item.status === "error" && applied.outcomes[index]?.error === item.error,
   ).length;
-  // Every item failed, and no answer was lost, so nothing happened that this
-  // call has to keep. It then settles `failed`, the one state that lets the same
-  // call run again: it sends a refused item again, and reads the receipt of one
-  // still in progress in another call, whose own claim keeps it from being sent
-  // twice. Which failure is reported does not decide this, as the code of one
-  // whose read timed out would not show that nothing happened.
-  const unattempted =
-    applied.unresolved === undefined && applied.outcomes.every((item) => item.status === "error")
-      ? (inFlight ?? applied.outcomes[0]?.error)
+  // No answer was lost, and every item failed, or some did and this call sent
+  // nothing, so nothing happened that this call has to keep. It then settles
+  // `failed`, the one state that lets the same call run again: it tries a failed
+  // item again, and answers one an earlier call resolved, or one still in
+  // progress in another call, from its own receipt, so neither is sent twice.
+  // Which failure is reported does not decide this, as the code of one whose
+  // read timed out would not show that nothing happened.
+  const succeeded = applied.outcomes.some((item) => item.status === "ok");
+  const failure =
+    applied.unresolved === undefined && (!succeeded || (!applied.sent && inFlight === undefined))
+      ? (inFlight ?? applied.outcomes.find((item) => item.error !== undefined)?.error)
       : undefined;
+  // A repeat of the same input can meet an expired reference or a stale plan. A
+  // direct call of one item keeps that item's own hint.
+  const alone =
+    failure === undefined || (context.items.length === 1 && invocation.plan === undefined);
+  const unattempted = alone
+    ? failure
+    : {
+        ...failure,
+        remediation: [
+          failure.remediation,
+          toolErrorPolicy("partial_failure").remediation,
+          ...(invocation.plan === undefined ? [] : [newPlanRemediation]),
+        ].join(" "),
+      };
   const outcomeUnknown =
     applied.unresolved ??
     (inFlight === undefined || unattempted !== undefined
@@ -1371,7 +1397,8 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   return {
     status: "ok",
     items: applied.outcomes,
-    effects: disclosed.effects,
+    // A call that settles `failed` lists none.
+    effects: unattempted === undefined ? disclosed.effects : [],
     // The rest says what follows, and nothing does where nothing was resolved.
     warnings: [...unresolvableWarnings(failed), ...context.repeated, ...disclosed.warnings],
     ...(outcomeUnknown === undefined ? {} : { outcomeUnknown }),

@@ -142,8 +142,9 @@ export type OperationOutcome =
        *
        * What a handler may never do is infer either from an aggregate of item
        * failures, which is equally true of a single write that timed out, or
-       * set this while any selection succeeded — settling the receipt as
-       * retryable would then licence re-sending the write that did land.
+       * set this while a selection this call sent succeeded — settling the
+       * receipt as retryable would then licence re-sending the write that did
+       * land. One answered from an earlier call's own receipt is not sent again.
        * Reporting a mutation that may have applied as one that certainly did
        * not is the one direction a receipt must never round in, so where this
        * and {@link outcomeUnknown} disagree, the unknown outcome wins.
