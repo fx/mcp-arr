@@ -228,9 +228,9 @@ export function createSummaryError(
   };
 }
 
-/** Whether an error sends the caller to the remediation of each failure it sums up. */
+/** Whether an error sends the caller to the remediation of each failure, also after its own. */
 export function pointsToEachFailure(error: ToolError): boolean {
-  return error.remediation === toolErrorPolicies.partial_failure.remediation;
+  return error.remediation.includes(toolErrorPolicies.partial_failure.remediation);
 }
 
 /**

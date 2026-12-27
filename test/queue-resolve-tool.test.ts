@@ -749,6 +749,34 @@ describe("queue resolution apply mode", () => {
     expect(deletes()).toHaveLength(0);
   });
 
+  it("routes both items on a repeat where one was not listed before", async () => {
+    const args = {
+      intent: "route_to_manual_import",
+      mode: "apply",
+      items: [await referenceFor(blockedImport), await referenceFor(importPending)],
+    };
+    const listed = instance.rows;
+    instance.rows = listed.filter((row) => row.id !== importPending);
+
+    const failed = await run(resolveTool, args);
+
+    expect(outcomeOf(failed).items?.map((item) => item.error?.code)).toEqual([
+      undefined,
+      "stale_reference",
+    ]);
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    // A failed call lists no effects; the routed item's outcome says what was done for it.
+    expect(outcomeOf(failed).items?.[0]?.warnings.join(" ")).toContain("arr_import_inspect");
+    expect(failed.mutation?.requestedEffects).toEqual([]);
+    instance.rows = listed;
+
+    const repeated = await run(resolveTool, args);
+
+    expect(outcomeOf(repeated).items?.map((item) => item.status)).toEqual(["ok", "ok"]);
+    expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+    expect(instance.requests.filter(({ method }) => method !== "GET")).toEqual([]);
+  });
+
   it("grabs a pending release through its own route", async () => {
     const reference = await referenceFor(pendingRelease);
     const result = await run(resolveTool, {
