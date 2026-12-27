@@ -484,9 +484,11 @@ describe("media_add", () => {
     });
 
     it("lets a resolution choose the profile where no default is configured", async () => {
+      // The highest one has no id this server can use, so asking for it fails.
       instances.serve("sonarr", "qualityprofile", [
         qualityProfileBody(1, "Example HD", 720),
         qualityProfileBody(2, "Example Full HD", 1080),
+        { ...qualityProfileBody(3, "Example Ultra HD", 2160), id: null },
       ]);
       const folderOnly: MediaDefaults = {
         ...noMediaDefaults,
@@ -500,9 +502,13 @@ describe("media_add", () => {
           code: "deployment_configuration",
           recoverable: true,
           remediation:
-            "Ask this server's operator to set ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE to the quality profile new TV series should use. Or add it again with a resolution, which does not need this.",
+            "Ask this server's operator to set ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE to the quality profile new TV series should use. Or add it again with resolution 720p or 1080p, which does not need this.",
         },
       ]);
+      const unusable = { kind: "series", id: newSeries, resolution: "2160p" };
+      expect((await add(unusable, folderOnly)).content).toMatchObject({
+        errors: [{ code: "unexpected_response" }],
+      });
       expect(instances.writes()).toEqual([]);
 
       const withResolution = await add(
