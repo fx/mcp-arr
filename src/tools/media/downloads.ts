@@ -1252,6 +1252,9 @@ const blockedChanges =
 
 export const albumRestartRemediation = `An unanswered album import holds its album and files and blocks ${blockedChanges} until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.`;
 
+/** The same for a fix, one of whose calls can leave several imports without an answer. */
+export const unansweredImports = `Every unanswered album import holds its album and files and blocks ${blockedChanges} until this server restarts. Ask the operator to verify that no unanswered request can still start an import and that all imports have ended before restarting.`;
+
 type PendingContext = Pick<MediaContext, "claims" | "clock"> & {
   /** A batch checks each pending outcome at most once, even at capacity. */
   readonly checked?: WeakSet<PendingOutcome>;

@@ -10,7 +10,6 @@ import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
   albumRefusalReason,
-  albumRestartRemediation,
   type ConfirmedImport,
   claimReason,
   claimReasons,
@@ -36,6 +35,7 @@ import {
   refreshPending,
   rememberFileHold,
   sourceGuard,
+  unansweredImports,
   unansweredReplacement,
   unknownFix,
 } from "./downloads.js";
@@ -205,7 +205,7 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
     leaveUnresolved(scope, {
       ...failure,
       ...unknownFix,
-      ...(restart && { remediation: albumRestartRemediation }),
+      ...(restart && { remediation: unansweredImports }),
     });
     return none(fixReasons.importUncertain);
   }

@@ -291,6 +291,8 @@ const unusableAnswer = {
 };
 const unansweredReplacement =
   "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.";
+const unansweredImports =
+  "Every unanswered album import holds its album and files and blocks replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files until this server restarts. Ask the operator to verify that no unanswered request can still start an import and that all imports have ended before restarting.";
 
 describe("media_fix for an album", () => {
   it.each(["downloadFailed", "downloadFailedPending"])(
@@ -1161,13 +1163,7 @@ describe("media_fix importing an album", () => {
 
   it.each([
     ["replacement", "downloadFailed", "DELETE", "queue/501", unansweredReplacement],
-    [
-      "import",
-      "importBlocked",
-      "POST",
-      "command",
-      "An unanswered album import holds its album and files and blocks replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files until this server restarts. Ask the operator to verify that the request can no longer start an import and that all imports have ended before restarting.",
-    ],
+    ["import", "importBlocked", "POST", "command", unansweredImports],
   ])(
     "advises no retry of the %s the metadata service's failure answered",
     async (_, state, method, route, remediation) => {
@@ -1190,6 +1186,44 @@ describe("media_fix importing an album", () => {
       expect(sent(method, route)).toHaveLength(1);
     },
   );
+
+  it("gives one advice for the unanswered imports of two albums", async () => {
+    const releases = (instance.albums().find((row) => row.id === 65)?.releases ?? []) as Row[];
+    const release = Number(releases.find((row) => row.monitored)?.id);
+    const download = "example-download-2";
+    staged.queue.push(queueRow(502, { album: 65, download, state: "importBlocked" }));
+    const second = [3, 4, 5].map((track) => ({
+      ...scanRow(track, { album: 65, release }),
+      path: `/media/example/${download}/example-${String(track)}.flac`,
+    }));
+    instance.answerRead("manualimport", (query) => {
+      const id = query.get("downloadId");
+      return scanOf(id === download ? second : scan, id);
+    });
+    instance.answerRead("track", (query) =>
+      tracksOf(query, held).map((row) => ({
+        ...row,
+        albumId: Number(query.get("albumReleaseId")) === release ? 65 : albumId,
+      })),
+    );
+    instance.answerReprocess((rows) => redecide([...scan, ...second], rows));
+    instance.fail({ method: "POST", route: "command", status: 502, body: {}, times: 2 });
+
+    const result = await fix("artist");
+
+    expect(outcomes(result)).toEqual([
+      { action: "none", reason: fixReasons.importUncertain },
+      { action: "none", reason: fixReasons.importUncertain },
+    ]);
+    const message = "the source of artists answered in a way this server cannot use";
+    expect(result.errors).toEqual([{ ...unusableAnswer, message, remediation: unansweredImports }]);
+    const files = (body: unknown) => (body as { files: Row[] }).files;
+    expect(sent("POST", "command").map(({ body }) => files(body)[0]?.albumId)).toEqual([
+      albumId,
+      65,
+    ]);
+    expect(claims.pending()).toHaveLength(2);
+  });
 
   it.each(["\\\\example\\share\\", "/downloads/Artist: Deluxe/"])(
     "imports distinct sources under %s",
