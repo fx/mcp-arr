@@ -308,12 +308,14 @@ describe("Lidarr downloads of several albums", () => {
     const reference = await queueReference(context, 501);
 
     for (const mode of ["plan", "apply"] as const) {
+      const before = lidarr.searches.length;
       const result = await call(queueResolve, context, {
         intent: "blocklist_and_remove",
         mode,
         items: [reference],
         replacementSearch: "allow",
       });
+      expect(queuePages(lidarr, before), mode).toHaveLength(1);
       const outcome = onlyOutcome(result);
       const error = outcome.items?.[0]?.error ?? outcome.error;
       expect(error?.code, mode).toBe("conflict");
@@ -379,12 +381,14 @@ describe("Lidarr downloads of several albums", () => {
       { ...row(502, 9, 41, "example-download-9"), ...finished },
     ]);
     const reference = await queueReference(context, 501);
+    const before = lidarr.searches.length;
 
     const applied = await call(queueResolve, context, {
       intent: "route_to_manual_import",
       mode: "apply",
       items: [reference],
     });
+    expect(queuePages(lidarr, before)).toHaveLength(1);
     const error = onlyOutcome(applied).items?.[0]?.error;
     expect(error?.code).toBe("conflict");
     expect(error?.message).toContain("arr_import_inspect");
@@ -394,31 +398,62 @@ describe("Lidarr downloads of several albums", () => {
     expect(queueWrites(lidarr)).toEqual([]);
   });
 
-  it("names no inspection for an unfinished download of several rows, as for one of one row", async () => {
-    const unfinished = { status: "downloading", trackedDownloadState: "downloading" };
-    const rows = [
-      { ...row(501, 7, 32, "example-download-9"), ...unfinished },
-      { ...row(502, 9, 41, "example-download-9"), ...unfinished },
-    ];
-    const errors = [];
-    for (const queued of [rows, rows.slice(0, 1)]) {
-      const { context, lidarr } = await stub(() => queued);
-      const reference = await queueReference(context, 501);
+  it.each([
+    ["route_to_manual_import", {}, "downloading", "has not finished"],
+    ["change_category_mark_imported", {}, "downloading", "has not finished"],
+    ["change_category_mark_imported", {}, "downloadClientUnavailable", "is unreachable"],
+    ["remove_from_client_and_delete_data", {}, "downloadClientUnavailable", "is unreachable"],
+    [
+      "blocklist_and_remove",
+      { replacementSearch: "suppress" },
+      "downloadClientUnavailable",
+      "is unreachable",
+    ],
+  ] as const)(
+    "refuses %s %j of a download of several rows by its state %s first, as for one of one row",
+    async (intent, extra, status, message) => {
+      const errors = [];
+      for (const albums of [[32, 41], [32]]) {
+        let state: Row = { status, trackedDownloadState: "downloading" };
+        const { context, lidarr } = await stub(() =>
+          albums.map((album, index) => ({
+            ...row(501 + index, 7, album, "example-download-9"),
+            ...state,
+          })),
+        );
+        const reference = await queueReference(context, 501);
+        const plan = async () => {
+          const before = lidarr.searches.length;
+          const result = await call(queueResolve, context, {
+            intent,
+            mode: "plan",
+            items: [reference],
+            ...extra,
+          });
+          expect(queuePages(lidarr, before)).toHaveLength(1);
+          return onlyOutcome(result);
+        };
 
-      const applied = await call(queueResolve, context, {
-        intent: "route_to_manual_import",
-        mode: "apply",
-        items: [reference],
-      });
-      const error = onlyOutcome(applied).items?.[0]?.error;
-      expect(error?.code).toBe("conflict");
-      expect(error?.message).toContain("has not finished");
-      expect(error?.remediation).not.toContain("arr_import_inspect");
-      expect(queueWrites(lidarr)).toEqual([]);
-      errors.push(error);
-    }
-    expect(errors[0]).toEqual(errors[1]);
-  });
+        const error = (await plan()).items?.[0]?.error;
+        expect(error?.code).toBe("conflict");
+        expect(error?.message).toContain(message);
+        expect(error?.recoverable).toBe(true);
+        errors.push(error);
+
+        // Once that has cleared, only the number of rows decides.
+        state = { status: "completed", trackedDownloadState: "importFailed" };
+        const cleared = await plan();
+        if (albums.length === 1) {
+          expect(cleared.status).toBe("ok");
+        } else {
+          expect(cleared.items?.[0]?.error?.code).toBe("conflict");
+          expect(cleared.items?.[0]?.error?.message).toContain("spans several queue items");
+        }
+        expect(queueWrites(lidarr)).toEqual([]);
+      }
+      expect(errors[0]).toEqual(errors[1]);
+    },
+  );
 
   it("routes a download to manual import, sending nothing", async () => {
     const finished = {

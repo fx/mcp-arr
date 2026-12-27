@@ -549,9 +549,10 @@ async function readDownload(
       error: {
         ...createToolError({
           code: "conflict",
-          message: `${invocation.application}: this record's download names ${grabs.records.length} grabs, not this one alone, so failing it acts on more than this grab; mark it failed in Lidarr directly`,
+          message: `${invocation.application}: this record's download names ${grabs.records.length} grabs, not this one alone, so failing it acts on more than this grab; nothing was sent`,
           application: invocation.application,
-          remediation: "Someone has to mark this download failed in Lidarr itself.",
+          remediation:
+            "Someone has to decide in Lidarr whether to mark the whole download failed, since that covers every grab of it.",
         }),
         recoverable: false,
       },

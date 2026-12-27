@@ -527,6 +527,7 @@ describe("Lidarr import inspection", () => {
     // Rows 501, 503, and 505 are one download.
     const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }));
     const reference = await queueReference(target.context, 501);
+    const before = target.requests.length;
     const refused = onlyOutcome(
       await call(resolve, target.context, {
         intent: "route_to_manual_import",
@@ -534,6 +535,8 @@ describe("Lidarr import inspection", () => {
         items: [reference],
       }),
     ).items?.[0]?.error;
+    const served = target.requests.slice(before);
+    expect(served.filter((request) => request.startsWith("GET queue?"))).toHaveLength(1);
     expect(refused?.code).toBe("conflict");
     expect(refused?.message).toContain("spans several queue items");
     expect(refused?.remediation).toBe(
@@ -4464,8 +4467,11 @@ describe("Lidarr album import", () => {
       releases,
     });
     const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
 
     const outcome = onlyOutcome(await importAll(target, references(scanned)));
+    const served = target.requests.slice(before);
+    expect(served.filter((request) => request === "GET album/64")).toHaveLength(1);
     expect(outcome.error?.code).toBe("conflict");
     expect(outcome.error?.message).toContain("too many releases");
     expect(outcome.error?.remediation).toBe(importByHand);

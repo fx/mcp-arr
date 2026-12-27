@@ -175,16 +175,22 @@ describe("marking a Lidarr grab failed", () => {
     const reference = await referenceOf(context, "history", grab);
 
     for (const mode of ["plan", "apply"]) {
+      const before = lidarr.searches.length;
       const result = await call(activityChange, context, {
         intent: "mark_history_failed",
         mode,
         records: [reference],
       });
+      const grabReads = lidarr.searches
+        .slice(before)
+        .filter((search) => search.route === "history" && search.query.has("downloadId"));
+      expect(grabReads, mode).toHaveLength(1);
       const item = onlyOutcome(result).items?.[0];
       expect(item?.error?.code, mode).toBe("conflict");
-      expect(item?.error?.message, mode).toContain("mark it failed in Lidarr directly");
+      expect(item?.error?.message, mode).toContain("names 2 grabs");
+      expect(item?.error?.message, mode).not.toContain("mark it failed");
       expect(item?.error?.remediation, mode).toBe(
-        "Someone has to mark this download failed in Lidarr itself.",
+        "Someone has to decide in Lidarr whether to mark the whole download failed, since that covers every grab of it.",
       );
       expect(item?.error?.recoverable, mode).toBe(false);
     }
@@ -222,10 +228,10 @@ describe("marking a Lidarr grab failed", () => {
         records: [reference],
       });
       const item = onlyOutcome(result).items?.[0];
-      expect(served).toBeGreaterThan(0);
+      expect(served).toBe(1);
       expect(item?.error?.code).toBe("conflict");
       expect(item?.error?.message).toContain(message);
-      expect(item?.error?.message).not.toContain("in Lidarr directly");
+      expect(item?.error?.remediation).not.toContain("Someone has to");
       expect(item?.error?.recoverable).toBe(true);
       expect(lidarr.failedHistory).toEqual([]);
     },
