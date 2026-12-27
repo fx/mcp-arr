@@ -47,9 +47,10 @@ function searchTerm(
 ): { readonly term: string; readonly byId: boolean } {
   const { identity, lookup } = profileForKind(kind);
   const id = identity.schema.safeParse(metadataIdOf(text));
-  return id.success
-    ? { term: lookupProfiles[lookup].term(id.data), byId: true }
-    : { term: text, byId: false };
+  if (id.success) return { term: lookupProfiles[lookup].term(id.data), byId: true };
+  // A caller may write the prefix of that term itself, which is a lookup by id too.
+  const prefixed = metadataIdOf(text.slice(text.indexOf(":") + 1));
+  return { term: text, byId: identity.schema.safeParse(prefixed).success };
 }
 
 /**

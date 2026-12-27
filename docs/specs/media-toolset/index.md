@@ -28,7 +28,7 @@ Related behavior:
 - Text an upstream application wrote MAY be carried in a result only as explanatory detail, never as a value a caller must interpret to choose its next call.
 - When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying and be recoverable. Any other tool MUST NOT be recoverable, and MUST say that the outcome is unknown, not to repeat the call, and to ask the operator to check what it did.
 - When a source refuses a request, the `upstream_rejection` error MUST send the caller to the operator and MUST NOT be recoverable, because the same call sends the same request again. The one exception is a `media_find` lookup, whose error MUST say to search with different text.
-- When an earlier change that is still running and ends by itself stops a call, the error MUST say to wait for it to finish and then retry.
+- When a call is stopped because an earlier change may not have finished, the error MUST say to retry later and, if that persists, to ask the operator to check it.
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
 #### Scenario: List the media toolset
@@ -177,7 +177,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Each returned title MUST carry exactly its kind, id, title, year when known, and `in_library`. An album's title MUST name its artist and the album, so two albums of one name can be told apart.
 - `media_find` MUST return at most 5 titles per kind, in the order the metadata source ranked them.
 - A kind that could not be searched MUST be named in the result as unavailable, with its normalized error, beside the titles of the kinds that could, rather than failing the call.
-- When the metadata service fails, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id only where the failed lookup was by name.
+- When the metadata service fails a lookup, the remediation MUST say to retry later, and MUST offer a search by MusicBrainz id only where the text looked up was not itself such an id, with or without a prefix.
 - `media_find` MUST NOT change any upstream state.
 
 #### Scenario: Find a title that exists as both a film and a show
@@ -309,7 +309,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - `media_fix` MUST re-read each download immediately before acting on it, and MUST decide its remedy from that reading rather than from any earlier status result.
 - The result MUST carry, for each download the call considered, its title and `episodes` label exactly as [Status](#status) reports them, and either the action taken, `replaced` or `import_started`, or `none` with a one-sentence reason, and MUST carry how many stuck downloads it left for a later call; a title with nothing stuck MUST produce an empty list.
 - While one call in this process is acting on a download, or has started an import for it that has not been seen to finish, no other `media_fix` call MUST act on that download; a call that meets such a download MUST report it `none` with a reason saying it is already being fixed.
-- When no more fixes can start, the reason MUST say to try again later if a slot can free itself, and MUST name the operator if only a restart frees one.
+- When no more fixes can start, the reason MUST say to try again later if a slot can free itself, and MUST name the operator if only a restart frees one. The error then MUST name what to verify before the restart for every kind of unanswered change, not only for the one that stopped this fix.
 - A download whose file paths are ambiguous MUST be reported `none` with a reason saying that a person has to import its files.
 - An artist id the library does not hold MUST fail with `conflict` and a remediation to find the title again, and to add it with `media_add` only if it is not in the library, because the artist may have been merged into another. Any other title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
 - Calling `media_fix` again, sequentially or concurrently, MUST NOT repeat an action on a download already replaced or whose import was started and has not been seen to finish.
@@ -502,4 +502,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-26 | `media_add` reports a conflict its source answers an add with as `conflict`, and says what the call may have added | [Tasks](../../tasks.md) |
 | 2026-12-27 | After an unexpected failure of a call that can change something, or an artist file deletion whose answer was lost, the error sends the caller to the operator and is not recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | After a search whose answer was lost, `media_search_again` says not to search again and sends the caller to the operator, and is not recoverable | [Tasks](../../tasks.md) |
-| 2026-12-27 | Errors and reasons of `media` tools name a step that can help in the state they report, or the operator, for refused requests, failing metadata lookups, running changes, merged artists, ambiguous file paths, and fixes that cannot start | [Tasks](../../tasks.md) |
+| 2026-12-27 | Errors and reasons of `media` tools name a step that can help in the state they report, or the operator, for refused requests, failing metadata lookups, unfinished changes, merged artists, ambiguous file paths, and fixes that cannot start | [Tasks](../../tasks.md) |
