@@ -884,11 +884,12 @@ describe("Lidarr downloads of several albums", () => {
       reference,
       status: "error",
       warnings: [
-        "this item was already applied by this server; its existing receipt is repeated and nothing was sent again",
+        "this item was still in progress in another call when this call ran, so its outcome was not known yet; this call sent nothing for it",
       ],
       error: {
         code: "conflict",
-        message: "another apply of this exact queue item is still in flight",
+        message:
+          "another apply of this exact queue item was still in progress when this call ran; nothing was sent for it",
         recoverable: true,
         remediation: "Retry.",
       },

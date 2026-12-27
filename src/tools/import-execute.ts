@@ -18,7 +18,7 @@ import type { MediaApplication } from "../adapters/library/model.js";
 import { isMediaApplication } from "../adapters/library/model.js";
 import { mediaApplicationProfiles } from "../adapters/media-application.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
-import { createToolError, type ToolError } from "./errors.js";
+import { createToolError, type ToolError, toolErrorForThrown } from "./errors.js";
 import {
   albumImportHandler,
   albumImportPreconditions,
@@ -265,7 +265,7 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
   // a bulk grab collapses repeats for the same reason.
   const selected = [...new Set(input.candidates)];
   if (selected.length !== input.candidates.length) {
-    warnings.push("a candidate was named more than once and is imported once");
+    warnings.push("a candidate was named more than once and counts once");
   }
   for (const token of selected) {
     const resolved = resolveCandidateReference(invocation.state.references, token, application);
@@ -418,12 +418,28 @@ export const importExecuteHandler: OperationHandler = async (invocation) => {
     identity: file.identity,
     patch: file.patch,
   }));
-  const submission = await submitManualImport(
-    invocation.adapter.client,
-    context.application,
-    requests,
-    context.importMode,
-  );
+  let dispatched = false;
+  let submission: Awaited<ReturnType<typeof submitManualImport>>;
+  try {
+    submission = await submitManualImport(
+      invocation.adapter.client,
+      context.application,
+      requests,
+      context.importMode,
+      {
+        onDispatch: () => {
+          dispatched = true;
+        },
+      },
+    );
+  } catch (error) {
+    const failure = toolErrorForThrown(error, context.application);
+    // Finding the files again reads the instance, and a read that failed there
+    // moved nothing, whatever its own error leaves open.
+    return dispatched
+      ? { status: "error", error: failure }
+      : { status: "ok", unattempted: failure };
+  }
   if (submission.status !== "ok") {
     // Nothing was sent: the recovery that failed happens before the command is
     // built, so this is a refusal rather than an outcome nobody can settle.

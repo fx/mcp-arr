@@ -80,8 +80,17 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_activity_query` MUST support paged history and blocklist inspection with media and event filters.
 - `arr_activity_change` MUST support typed `mark_history_failed` and `remove_blocklist_record` intents.
 - Queue failure and history failure MUST remain distinct intents because they have different effects on active download-client state.
+- A grab MUST NOT be marked failed again by this process while an earlier `mark_history_failed` request for it is still in progress, nor, where the answer was lost and could not be reconciled before the call settled, for as long as the process runs. This holds whichever reference or selection names the grab, and for another grab of the same download where the history names the download when the request is made. A second request could start a second replacement search.
+- A result about a grab held after a lost answer MUST name the history event, newer than the request and with the same `downloadIdentity` as the grab, that shows that the download was marked failed, MUST say that unless such an event is certain, someone has to check in the application before it is marked failed again, and MUST NOT be recoverable.
+- A `mark_history_failed` call that sent nothing and named a held grab MUST say that nothing was sent and carry the hint of a hold, one that ends with its request before one kept after a loss, while each record keeps its own error.
 - Removing a blocklist record MUST be described as re-allowing a release and MUST NOT be described as deleting media or downloads.
 - Clearing all blocklist records MUST NOT be exposed through a generic command escape hatch.
+
+#### Scenario: Name a grab again after its answer was lost
+
+- **GIVEN** a caller marked a grab of "Example Movie" failed, the answer was lost, and the history did not show the failure before the call settled
+- **WHEN** it reads the history again and marks the same grab failed through the new reference
+- **THEN** nothing is sent, and the error says to look in the history for a newer failure of the same download, which shows that the download was marked failed, and that unless such an event is certain, someone has to check in the application before it is marked failed again
 
 #### Scenario: Remove one blocklist record
 
@@ -159,3 +168,4 @@ None.
 | 2026-12-18 | Resolution of a download covering several records required to list every record it acts on, established from the whole download, and refused when that cannot be read within the bound | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
 | 2026-12-19 | Resolution of a queue item whose download spans several queue items refused until shared outcomes are defined; the listing requirement kept for marking such a download's history failed | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
 | 2026-12-19 | Marking a grab failed whose download holds more than that one grab refused until shared outcomes are defined, its grabs established from one complete read, and the one grab's album and artist disclosed | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
+| 2026-12-27 | A grab whose mark-failed request is unfinished, or lost its answer without the history settling it in that call, held back with the other grabs of its download, whichever reference names it | [0046-no-second-write](../../changes/0046-no-second-write.md) |

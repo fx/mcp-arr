@@ -72,3 +72,4 @@ Changes 0036 and 0037 are a behavior-preserving refactor: no published byte, fix
 | 0043 | [String Title Ids](changes/0043-string-title-ids.md) | [Media Toolset](specs/media-toolset/) | complete | 0017, 0042 |
 | 0044 | [Unknown Is Not No](changes/0044-unknown-is-not-no.md) | [Architecture](specs/architecture/) | complete | — |
 | 0045 | [Advice Fits the Reported State](changes/0045-advice-fits-the-reported-state.md) | [Tool Contracts](specs/tool-contracts/) | complete | — |
+| 0046 | [No Second Write](changes/0046-no-second-write.md) | [Tool Contracts](specs/tool-contracts/) | complete | 0045 |

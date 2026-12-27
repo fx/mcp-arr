@@ -421,8 +421,16 @@ describe("activity references retain what a transition needs", () => {
     expect(
       resolveHistoryReference(store, plant({ ...good, mediaId: undefined }), "sonarr"),
     ).toEqual({ ok: true, value: { application: "sonarr", historyRecordId: 9001 } });
+    expect(
+      resolveHistoryReference(store, plant({ ...good, downloadIdentity: null }), "sonarr"),
+    ).toEqual({ ok: true, value: { application: "sonarr", historyRecordId: 9001, mediaId: 12 } });
 
-    for (const corrupt of [{ mediaId: -1 }, { mediaId: 1.5 }, { mediaId: "12" }]) {
+    for (const corrupt of [
+      { mediaId: -1 },
+      { mediaId: 1.5 },
+      { mediaId: "12" },
+      { downloadIdentity: 7 },
+    ]) {
       const resolved = resolveHistoryReference(store, plant({ ...good, ...corrupt }), "sonarr");
       expect(resolved.ok).toBe(false);
       if (!resolved.ok) {

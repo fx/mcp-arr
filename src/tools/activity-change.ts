@@ -26,6 +26,7 @@ import type { BlocklistRecord, HistoryRecord } from "../adapters/activity/model.
 import { verbatimDownloadIdentity } from "../adapters/activity/parse.js";
 import type { MediaApplication } from "../adapters/library/model.js";
 import { isMediaApplication } from "../adapters/library/model.js";
+import type { HistoryFailure, HistoryFailureHold } from "../state/history-failures.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { resolveBlocklistReference, resolveHistoryReference } from "./activity-references.js";
 import {
@@ -60,6 +61,8 @@ const contextKind = "activity-change";
 interface ValidatedHistoryItem {
   readonly reference: string;
   readonly record: HistoryRecord;
+  /** The write that marks it failed, by what tells it from another. */
+  readonly failure: HistoryFailure;
   /**
    * The download-client identifier the record carried, for the reads of its
    * download's own history and to fingerprint which download a plan disclosed.
@@ -88,7 +91,13 @@ interface ValidatedBlocklistItem {
 
 type ItemValidation<TItem> =
   | ({ readonly status: "ok" } & TItem)
-  | { readonly status: "error"; readonly reference: string; readonly error: ToolError };
+  | {
+      readonly status: "error";
+      readonly reference: string;
+      readonly error: ToolError;
+      /** Set where the item is refused by a hold rather than by what was read. */
+      readonly held?: true;
+    };
 
 interface HistoryContext {
   readonly kind: typeof contextKind;
@@ -97,6 +106,8 @@ interface HistoryContext {
   readonly items: readonly ItemValidation<ValidatedHistoryItem>[];
   /** The instance's failed-download handling, which decides the follow-on. */
   readonly policy: FailureHandlingPolicy;
+  /** What could not be read of the policy. */
+  readonly policyWarnings: readonly string[];
   readonly effects: MutationEffects;
 }
 
@@ -132,6 +143,46 @@ function conflict(invocation: OperationInvocation, message: string): ToolError {
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
   });
+}
+
+/** What to look for after another request to mark a grab's download failed. */
+const checkFailure =
+  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Unless such an event is certain, someone has to check in the application before it is marked failed again.";
+
+/** What to do about a grab whose mark-failed lost its answer, which is left to a person. */
+const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
+
+/**
+ * Why a grab is not marked failed now: an earlier request to fail it, or its
+ * download, is unfinished or lost its answer, and a second one could start a
+ * second replacement search.
+ */
+function heldError(application: MediaApplication, hold: HistoryFailureHold): ToolError {
+  return hold === "lost"
+    ? {
+        ...createToolError({
+          code: "conflict",
+          message: `${application}: the answer to an earlier request to mark this grab's download failed was lost, so it may already be failed; nothing was sent for this selection`,
+          application,
+          remediation: `Nothing was sent for this selection, and the outcome of the earlier request is not known. ${lostHint}`,
+        }),
+        recoverable: false,
+      }
+    : createToolError({
+        code: "conflict",
+        message: `${application}: another call was still marking this grab's download failed when this call ran; nothing was sent for this selection`,
+        application,
+        remediation: `Nothing was sent for this selection, and the outcome of the other call was not known yet when it ran. Once that other call has finished, ${checkFailure}`,
+      });
+}
+
+/** The error of the call that did send the lost request. */
+function lostFailure(error: ToolError): ToolError {
+  return {
+    ...error,
+    recoverable: false,
+    remediation: lostHint,
+  };
 }
 
 function unsupported(invocation: OperationInvocation, message: string): ToolError {
@@ -288,20 +339,46 @@ async function readHistoryPreconditions(
       continue;
     }
 
+    const { historyRecordId, downloadIdentity } = resolved.value;
+    let failure: HistoryFailure = { application, historyRecordId, downloadIdentity };
+    // A hold outranks what a read says, whose refusal would send a caller to mark
+    // the grab failed elsewhere while that may already have happened. Another
+    // call can take it during any of the reads.
+    const refuseHeld = () => {
+      const hold = invocation.state.historyFailures.heldBy(failure);
+      if (hold !== undefined) {
+        items.push({ status: "error", reference, error: heldError(application, hold), held: true });
+      }
+      return hold !== undefined;
+    };
+    const refuse = (error: ToolError) => {
+      if (!refuseHeld()) {
+        items.push({ status: "error", reference, error });
+      }
+    };
+
     let lookup: HistoryRecordLookup;
     try {
       lookup = await readHistoryRecord(invocation.adapter.client, profile, {
-        historyRecordId: resolved.value.historyRecordId,
+        historyRecordId,
         mediaId: resolved.value.mediaId,
       });
     } catch (error) {
-      items.push({ status: "error", reference, error: toolErrorForThrown(error, application) });
+      refuse(toolErrorForThrown(error, application));
       continue;
     }
 
     const record = recordOrError(application, lookup, "history record");
     if (!record.ok) {
-      items.push({ status: "error", reference, error: record.error });
+      refuse(record.error);
+      continue;
+    }
+
+    failure = {
+      ...failure,
+      downloadIdentity: record.record.downloadIdentity ?? downloadIdentity,
+    };
+    if (refuseHeld()) {
       continue;
     }
 
@@ -336,7 +413,7 @@ async function readHistoryPreconditions(
         scope.grabbedEventType,
       );
       if (!extent.ok) {
-        items.push({ status: "error", reference, error: extent.error });
+        refuse(extent.error);
         continue;
       }
       downloadGrab = extent.grab;
@@ -345,6 +422,7 @@ async function readHistoryPreconditions(
       status: "ok",
       reference,
       record: record.record,
+      failure,
       downloadId,
       downloadGrab,
     });
@@ -372,16 +450,14 @@ async function readHistoryPreconditions(
     application,
     items,
     policy,
-    effects:
-      usable.length === 0
-        ? { requested: [], predicted: [], warnings: [] }
-        : withDownloadEffects(historyFailureEffects(usable, policy), items, policy),
+    policyWarnings: warnings,
+    effects: historyEffects(items, policy, warnings),
   };
 
   return {
     status: "ok",
     validated: context,
-    warnings: [...selection.warnings, ...warnings, ...context.effects.warnings],
+    warnings: selection.warnings,
     observations: [
       ...itemObservations(items, historyRecordState),
       ...items.flatMap((item) =>
@@ -482,6 +558,20 @@ function grabOf(record: HistoryRecord): DownloadGrab {
   };
 }
 
+/** What marking the usable ones of these grabs failed does, and what could not be established. */
+function historyEffects(
+  items: readonly ItemValidation<ValidatedHistoryItem>[],
+  policy: FailureHandlingPolicy,
+  policyWarnings: readonly string[],
+): MutationEffects {
+  const usable = items.flatMap((item) => (item.status === "ok" ? [item.record] : []));
+  if (usable.length === 0) {
+    return { requested: [], predicted: [], warnings: [] };
+  }
+  const effects = withDownloadEffects(historyFailureEffects(usable, policy), items, policy);
+  return { ...effects, warnings: [...policyWarnings, ...effects.warnings] };
+}
+
 /**
  * What failing each record's whole download acts on, added to its own effects:
  * the album and artist of its one grab, and, where a replacement search may
@@ -575,7 +665,7 @@ async function readBlocklistPreconditions(
   return {
     status: "ok",
     validated: context,
-    warnings: [...selection.warnings, ...context.effects.warnings],
+    warnings: selection.warnings,
     observations: itemObservations(items, blocklistRecordState),
   };
 }
@@ -673,6 +763,8 @@ function itemOutcome(
 
 interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
+  /** The records held back right before their request. */
+  readonly withheld: ReadonlySet<string>;
   /** The failure, if any, that leaves this mutation's outcome unknown. */
   readonly unresolved?: ToolError | undefined;
   /**
@@ -715,7 +807,7 @@ async function applyItems(
   const application = context.application;
   const profile = profileFor(application);
   const client = invocation.adapter.client;
-  const writes = invocation.state.downloadWrites;
+  const { downloadWrites: writes, historyFailures } = invocation.state;
 
   // Narrowed once, here, rather than per item. The context is discriminated by
   // its intent, so branching at the top gives each loop below correctly typed
@@ -725,7 +817,7 @@ async function applyItems(
   return context.intent === "mark_history_failed"
     ? applyEach(context.items, application, async (item) => {
         const { context, downloadIdentity } = item.record;
-        const { downloadId } = item;
+        const { downloadId, failure } = item;
         const write = { application, mediaId: context.mediaId, downloadIdentity };
         // The write does not depend on this read: without it, a lost answer
         // only stays unknown. It is not made where another write to the
@@ -735,6 +827,18 @@ async function applyItems(
             ? await readDownloadFailures(client, profile, downloadId).catch(() => undefined)
             : undefined;
         return {
+          // Asked and claimed in one step, right before the request, so no
+          // other call can send it in between.
+          claim: () => {
+            const hold = historyFailures.heldBy(failure);
+            if (hold !== undefined) {
+              return heldError(application, hold);
+            }
+            historyFailures.claim(failure);
+            return undefined;
+          },
+          settle: (lost) => historyFailures.settle(failure, lost),
+          lost: lostFailure,
           send: async () => {
             writes.record(write);
             try {
@@ -767,6 +871,12 @@ async function applyItems(
 
 /** One write, prepared right before it is sent, and how its lost answer is settled. */
 interface PreparedWrite {
+  /** Claims the write right before it is sent, or answers why it may not be. */
+  readonly claim?: () => ToolError | undefined;
+  /** Ends the claim, by whether the write's outcome stayed unknown. */
+  readonly settle?: (lost: boolean) => void;
+  /** The failure of this write where its outcome stayed unknown, if not the one it had. */
+  readonly lost?: (failure: ToolError) => ToolError;
   readonly send: () => Promise<void>;
   readonly reconcile: () => Promise<Reconciliation>;
 }
@@ -792,17 +902,30 @@ async function applyEach<TItem extends { readonly reference: string }>(
   // cannot show had no effect is what keeps the whole call from being reported
   // as one that never happened.
   let unproven = 0;
+  const holds: ToolError[] = [];
+  const withheld = new Set<string>();
 
   for (const item of items) {
     if (item.status === "error") {
       // Nothing was dispatched for a selection that failed validation, so its
       // failure is one this server can show had no effect.
       outcomes.push(itemOutcome(item.reference, item.error));
+      if (item.held) {
+        holds.push(item.error);
+      }
       continue;
     }
 
     const write = await prepare(item);
+    const held = write.claim?.();
+    if (held !== undefined) {
+      outcomes.push(itemOutcome(item.reference, held));
+      holds.push(held);
+      withheld.add(item.reference);
+      continue;
+    }
     dispatched += 1;
+    let lost = false;
     try {
       await write.send();
       succeeded += 1;
@@ -828,19 +951,36 @@ async function applyEach<TItem extends { readonly reference: string }>(
         );
         continue;
       }
-      outcomes.push(itemOutcome(item.reference, failure));
+      lost = true;
+      const unknown = write.lost?.(failure) ?? failure;
+      outcomes.push(itemOutcome(item.reference, unknown));
       unproven += 1;
-      unresolved ??= failure;
+      unresolved ??= unknown;
+    } finally {
+      write.settle?.(lost);
     }
   }
 
   const provenNoEffect = outcomes.length > 0 && succeeded === 0 && unproven === 0;
+  // Where a call sent nothing and holds are part of why, one of them says what
+  // to do. A call can be repeated for any that clears by itself, so that one
+  // goes first.
+  const first =
+    dispatched === 0 ? (holds.find((error) => error.recoverable) ?? holds[0]) : undefined;
+  const hold =
+    first === undefined || holds.length === outcomes.length
+      ? first
+      : {
+          ...first,
+          message: `${application}: nothing was sent: earlier requests hold back ${holds.length} of ${outcomes.length} selected record(s), and the rest failed validation; the per-item outcomes say why each record failed`,
+        };
   return {
     outcomes,
+    withheld,
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
-      ? { noEffect: describeNoEffect(application, dispatched, outcomes.length) }
+      ? { noEffect: hold ?? describeNoEffect(application, dispatched, outcomes.length) }
       : {}),
   };
 }
@@ -884,6 +1024,7 @@ function planFor(context: ActivityChangeContext): {
     // what the plan is going to do.
     predictedEffects: usable === 0 ? [] : context.effects.predicted,
     warnings: [
+      ...context.effects.warnings,
       ...(usable === 0 ? ["no selected record can be changed; see the per-item outcomes"] : []),
       ...(failing === 0 || usable === 0
         ? []
@@ -930,12 +1071,21 @@ export const activityChangeHandler: OperationHandler = async (invocation) => {
   // a single write that timed out, and recording that would turn "we may have
   // written and do not know" into "we definitely did not".
   const unattempted = applied.noEffect;
+  // A record another request came to hold after validation was not sent.
+  const effects =
+    context.intent === "mark_history_failed" && applied.withheld.size > 0
+      ? historyEffects(
+          context.items.filter((item) => !applied.withheld.has(item.reference)),
+          context.policy,
+          context.policyWarnings,
+        )
+      : context.effects;
 
   return {
     status: "ok",
     items: applied.outcomes,
-    effects: context.effects.requested,
-    warnings: context.effects.warnings,
+    effects: effects.requested,
+    warnings: effects.warnings,
     ...(applied.unresolved === undefined ? {} : { outcomeUnknown: applied.unresolved }),
     ...(unattempted === undefined ? {} : { unattempted }),
   };

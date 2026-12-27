@@ -119,6 +119,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - Free space MUST be read from the mount the destination sits on. Where that mount states no figure, or any listed mount states no usable path, the space is not known and execution MUST stop, whatever the mounts above it report; a figure of zero is a full mount.
 - Matching, staleness checks, plan read sets, and requests MUST use the quality, language, and release-group values the application reported; a blank value names none and MAY compare equal to an absent one. Sanitization MUST apply only to text a result shows.
 - Execution MUST submit the allowlisted `ManualImport` workflow rather than expose arbitrary command names.
+- A failure of the scan that execution reads right before submitting that workflow MUST settle the import as failed, because nothing was sent, so the same call can import again.
 - Every tracked-download import MUST be presented as potentially source-consuming unless the adapter can prove otherwise from current state.
 - A message the application writes about an import's command MUST NOT show the scan's folder path, folder name, or download identifier, neither in the import's answer nor in a later read of its job. Values shorter than eight characters are not hidden, exactly as in scan results, nor are words folders are commonly called, such as `complete` or `downloads`, which name nothing private; a message that repeats none of the values MUST be unchanged. The values MUST be kept in memory only, until the job ends, and MUST NOT be published or logged.
 - Import results MUST preserve per-file success, failure, and outcome-unknown state.
@@ -137,6 +138,12 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - **GIVEN** a Lidarr album group was validated with one track mapping
 - **WHEN** the reprocessing run immediately before execution returns a different mapping for any row
 - **THEN** the server refuses the import without sending the command
+
+#### Scenario: The scan before the command fails
+
+- **GIVEN** an import of "Example Movie" was validated
+- **WHEN** the application does not answer the scan read right before the import command
+- **THEN** no command is sent, the import is reported as failed, and the same call imports the file once the application answers again
 
 #### Scenario: Application repeats a folder name about its command
 
@@ -208,3 +215,4 @@ None.
 | 2026-12-25 | An import refused when a row does not state its rejections or identify an episode it names, or when its destination's mount states no free space | [Tasks](../../tasks.md) |
 | 2026-12-25 | The folder path, folder name, and download identifier of a scan hidden whole in its rejections, a name with a space in it included | [Tasks](../../tasks.md) |
 | 2026-12-25 | An identifier that crosses the length limit of a scan's rejection or label hidden whole | [Tasks](../../tasks.md) |
+| 2026-12-27 | An import whose last scan before the command fails settled as failed rather than unknown | [0046-no-second-write](../../changes/0046-no-second-write.md) |

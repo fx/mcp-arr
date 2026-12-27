@@ -85,6 +85,7 @@ const allowedFiles = [
   "dist/state/clock.js",
   "dist/state/download-claims.js",
   "dist/state/download-writes.js",
+  "dist/state/history-failures.js",
   "dist/state/jobs.js",
   "dist/state/plans.js",
   "dist/state/references.js",

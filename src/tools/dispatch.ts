@@ -36,6 +36,7 @@ import {
 } from "./operations.js";
 import {
   type ApplicationOutcome,
+  type ApplyRecordState,
   applicationOutcome,
   buildToolResult,
   type Effect,
@@ -457,6 +458,18 @@ async function runPlan(
   );
 }
 
+/** What a repeat is told, by what is known of the mutation it repeats. */
+function replayNote(state: ApplyRecordState): string {
+  switch (state) {
+    case "succeeded":
+      return "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again";
+    case "applying":
+      return "this exact mutation is still in progress in another call, so its outcome is not known yet; this call sent nothing";
+    default:
+      return "the outcome of this exact mutation is not known; its existing receipt is returned and nothing was sent again";
+  }
+}
+
 /**
  * Answers a repeat from the receipt an identical apply already produced.
  *
@@ -465,6 +478,9 @@ async function runPlan(
  * the very state its plan was validated against, so checking the plan first
  * would answer `stale_plan` and bury the outcome-unknown receipt — the only
  * record this server holds of a request upstream may have accepted.
+ *
+ * A record still `applying` belongs to another call that has not ended. Nothing
+ * is known of it yet, and it can still fail, so it is no success either.
  */
 function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun {
   return runFor(
@@ -473,14 +489,21 @@ function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun
       // A record whose outcome was never established is not a success to report
       // as one: the caller has to reconcile it, and a cheerful `ok` would
       // suggest there is nothing left to do.
-      status: existing.state === "outcome_unknown" ? "error" : "ok",
-      warnings: [
-        "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
-      ],
+      status: existing.state === "succeeded" ? "ok" : "error",
+      warnings: [replayNote(existing.state)],
       // Replayed rather than recomputed: a bulk mutation that partly failed
       // must repeat as the partial result it was, not as a clean success.
       items: existing.items,
-      error: existing.error,
+      error:
+        existing.state === "applying"
+          ? createToolError({
+              code: "conflict",
+              message: `${options.application}: another call with this exact mutation is still in progress`,
+              application: options.application,
+              remediation:
+                "This call sent nothing, and the outcome of the other call is not known yet. Wait for the other call to finish, then repeat this call: it reports what is known of the other, or sends the change if that is known to have had no effect.",
+            })
+          : existing.error,
     }),
     {
       requestedEffects: [],
@@ -618,6 +641,13 @@ async function validateAndApply(
   held?: readonly string[],
 ): Promise<OperationRun | Unheld> {
   const preconditions = await readPreconditions(options.operation, invocation);
+  // Asked again before anything the read found is reported: an identical call
+  // may have started meanwhile, and what looks like a refusal or a stale plan
+  // is then that call's own effect.
+  const twin = options.context.state.applies.find(claim);
+  if (twin !== undefined && twin.state !== "failed") {
+    return replayReceipt(options, twin);
+  }
   if (!preconditions.ok) {
     return runFor(errorOutcome(options.application, preconditions.error));
   }
@@ -693,7 +723,11 @@ async function validateAndApply(
       error: failure,
     }),
     {
-      requestedEffects: outcome.effects ?? plan?.requestedEffects ?? [],
+      // What a call that did nothing was planned to do says nothing of it.
+      requestedEffects:
+        outcome.effects ??
+        (outcome.unattempted === undefined ? plan?.requestedEffects : undefined) ??
+        [],
       predictedEffects: [],
       ...(outcome.job === undefined ? {} : { job: outcome.job }),
       receipt: { reference: attempt.record.reference, state: settled?.state ?? "succeeded" },
