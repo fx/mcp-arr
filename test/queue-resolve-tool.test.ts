@@ -765,10 +765,9 @@ describe("queue resolution apply mode", () => {
       "stale_reference",
     ]);
     expect(failed.mutation?.receipt?.state).toBe("failed");
-    // What it did for the other item is still said.
-    expect(failed.mutation?.requestedEffects.map((effect) => effect.summary)).toEqual([
-      "nothing is changed; this download is routed to manual import inspection",
-    ]);
+    // A failed call lists no effects; the routed item's outcome says what was done for it.
+    expect(outcomeOf(failed).items?.[0]?.warnings.join(" ")).toContain("arr_import_inspect");
+    expect(failed.mutation?.requestedEffects).toEqual([]);
     instance.rows = listed;
 
     const repeated = await run(resolveTool, args);

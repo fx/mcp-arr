@@ -1397,7 +1397,8 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   return {
     status: "ok",
     items: applied.outcomes,
-    effects: disclosed.effects,
+    // A call that settles `failed` lists none.
+    effects: unattempted === undefined ? disclosed.effects : [],
     // The rest says what follows, and nothing does where nothing was resolved.
     warnings: [...unresolvableWarnings(failed), ...context.repeated, ...disclosed.warnings],
     ...(outcomeUnknown === undefined ? {} : { outcomeUnknown }),
