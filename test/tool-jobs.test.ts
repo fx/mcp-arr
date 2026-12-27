@@ -19,7 +19,8 @@ import { createToolError } from "../src/tools/errors.js";
 import type { ItemOutcome, ToolResult } from "../src/tools/results.js";
 import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import { recordedPages } from "./support/activity.js";
-import { activity, series, upstream } from "./support/held-writes.js";
+import { activity, library, series, upstream } from "./support/held-writes.js";
+import { fixtureBody } from "./support/library.js";
 import {
   allApplicationsEnvironment,
   arrToolset,
@@ -942,7 +943,7 @@ describe("arr_job_cancel", () => {
 
 describe("the advice for a job reference that does not resolve", () => {
   const checks =
-    "Do not start the work again to get a new reference. Check arr_activity_query, view commands, for it. A command that has finished may no longer be listed. For a search or an import, also check view history for recent grabs or imports. Only an entry newer than the request counts, and it does not show which request made it. A command names no target, so go by when it was queued or started. Entries can move between pages while you read, so read every page twice before taking something as not listed.";
+    "Do not start the work again to get a new reference. Check arr_activity_query, view commands, for it. A command that has finished may no longer be listed. For a search or an import, also check view history for recent grabs or imports. For a rename or a move, read the affected files with arr_library_query. Only an entry newer than the request counts, and it does not show which request made it. A command names no target, so go by when it was queued or started. Entries can move between pages while you read, so read every page twice before taking something as not listed. If nothing shows what became of the work, someone has to check in the application.";
   const person =
     "This server cannot cancel a job without its reference. Someone has to identify it in the application and cancel it there, if the application allows that. Do not start the work again to get a new reference.";
   const exact =
@@ -1091,6 +1092,58 @@ describe("the advice for a job reference that does not resolve", () => {
       expect(given.wire.writes).toEqual(["POST command"]);
     },
   );
+
+  it("shows a rename whose command is no longer listed in the files it renamed", async () => {
+    const given = await upstream();
+    const paths = async () =>
+      (
+        await library(given, {
+          view: "episode_files",
+          series: (await series(given)).reference,
+          detail: "full",
+        })
+      ).map((row) => row.relativePath);
+    const before = await paths();
+    const applied = await given.run("arr_library_change", {
+      intent: "rename",
+      mode: "apply",
+      media: (await series(given)).reference,
+    });
+    expect(applied.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toEqual(["POST command"]);
+    const listed = await fixtureBody("sonarr", "command");
+    const files = (await fixtureBody("sonarr", "episodefile")) as readonly Record<
+      string,
+      unknown
+    >[];
+    const renamed = files.map((file, index) => ({
+      ...file,
+      relativePath: `Season 01/Example Renamed ${String(index)}.mkv`,
+    }));
+    given.wire.answer = (route) => {
+      const body = route === "command" ? listed : route === "episodefile" ? renamed : undefined;
+      return body === undefined ? undefined : Promise.resolve(jsonResponse(body));
+    };
+    Object.assign(given.context, { state: createWorkflowState() });
+
+    const result = await callTool(given.context, "arr_job_get", { job: applied.mutation?.job });
+
+    expect(result.errors).toEqual([
+      {
+        code: "stale_reference",
+        message: "that job reference was issued before this server process started",
+        recoverable: true,
+        remediation: checks,
+      },
+    ]);
+    expect((await activity(given, { view: "commands" })).map((row) => row.name)).not.toContain(
+      "RenameFiles",
+    );
+    const after = await paths();
+    expect(after).toContain("Season 01/Example Renamed 0.mkv");
+    expect(before).not.toContain("Season 01/Example Renamed 0.mkv");
+    expect(given.wire.writes).toEqual(["POST command"]);
+  });
 
   it.each(calls)(
     "has %s %o use the reference as it was returned where it was cut short",
