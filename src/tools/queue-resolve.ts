@@ -799,14 +799,6 @@ interface AppliedItems {
   readonly unresolved?: ToolError | undefined;
   /** The error of an item still in progress in another call, which this one left alone. */
   readonly inFlight?: ToolError | undefined;
-  /**
-   * How many upstream requests were actually dispatched.
-   *
-   * Counted rather than inferred, because it is the one thing that can prove
-   * nothing was sent. "Every item errored" does not prove it: a single request
-   * that timed out produces exactly that, and it was sent.
-   */
-  readonly dispatched: number;
 }
 
 /**
@@ -814,20 +806,18 @@ interface AppliedItems {
  *
  * A routed manual import sends nothing at all and is still a success: it is a
  * transition whose whole effect is to answer where to look next. That is why it
- * is reported `ok` with a note rather than counted as a dispatch — counting it
- * would let a selection of nothing but manual-import routes look like a
- * mutation that was attempted.
+ * is reported `ok` with a note.
  */
 async function sendTransition(
   invocation: OperationInvocation,
   item: ValidatedItem,
   write: DownloadWrite,
-): Promise<{ error?: ToolError; warnings: readonly string[]; dispatched: boolean }> {
+): Promise<{ error?: ToolError; warnings: readonly string[] }> {
   const { client } = invocation.adapter;
   const { transition } = item;
   const action = transition.action;
   if (action.kind === "inspect") {
-    return { warnings: [manualImportNote], dispatched: false };
+    return { warnings: [manualImportNote] };
   }
 
   const { clock, downloadClaims: claims, downloadWrites } = invocation.state;
@@ -854,7 +844,6 @@ async function sendTransition(
           ...reservation?.error,
         },
         warnings: [],
-        dispatched: false,
       };
     }
     owner = reservation.owner;
@@ -871,7 +860,7 @@ async function sendTransition(
       await client.post(action.path, {}, action.query);
     }
     if (owner !== undefined) claims.release(owner);
-    return { warnings: [], dispatched: true };
+    return { warnings: [] };
   } catch (error) {
     const failure = toolErrorForThrown(error, application);
     if (toolErrorProvesNoEffect(failure.code)) {
@@ -896,14 +885,13 @@ async function sendTransition(
           return {
             error: { ...failure, ...unansweredReplacement },
             warnings: [unansweredReplacement.remediation],
-            dispatched: true,
           };
         }
       } else {
         claims.release(owner);
       }
     }
-    return { error: failure, warnings: [], dispatched: true };
+    return { error: failure, warnings: [] };
   }
 }
 
@@ -923,7 +911,6 @@ async function applyItems(
   const outcomes: ItemOutcome[] = [];
   let unresolved: ToolError | undefined;
   let inFlight: ToolError | undefined;
-  let dispatched = 0;
   const { applies, downloadWrites } = invocation.state;
   const replay = (reference: string, record: ApplyRecord) => {
     const replayed = replayedItemOutcome(reference, record);
@@ -987,9 +974,6 @@ async function applyItems(
     }
 
     const sent = await sendTransition(invocation, item, write);
-    if (sent.dispatched) {
-      dispatched += 1;
-    }
 
     // A failure the instance demonstrably refused is that item's error and
     // nothing more. One that does not prove the request was ignored leaves the
@@ -1015,7 +999,7 @@ async function applyItems(
     outcomes.push(outcome);
   }
 
-  return { outcomes, unresolved, inFlight, dispatched };
+  return { outcomes, unresolved, inFlight };
 }
 
 /**
@@ -1193,8 +1177,8 @@ function isReplayed(outcome: ItemOutcome): boolean {
  *   choice: an unknown outcome outranks every other settlement.
  * - `applying` means another attempt is in flight right now. Nothing about it is
  *   established either, so it is no success. It holds the call open only beside
- *   a write of the call's own: one that sent nothing settles `failed`, so that
- *   a repeat reads this receipt again once the other attempt has ended.
+ *   an item that succeeded: a call whose items all failed settles `failed`, so
+ *   that a repeat reads this receipt again once the other attempt has ended.
  *
  * What is reported is the outcome the receipt **retained**, not one rebuilt
  * from its state. The two are not the same answer: an item whose lost response
@@ -1309,56 +1293,31 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   }
 
   const applied = await applyItems(invocation, context);
-  // Recorded as never having happened only when this server can show it: no
-  // request was dispatched at all, and every selection failed before one could
-  // be. Both halves are needed, because "every item errored" is equally true of
-  // one write that timed out — and rounding that to "definitely did not happen"
-  // is the one direction a receipt must never take.
-  // An item still in progress in another call settles the same way: its own claim
-  // keeps it from being sent twice, and only a call that settles `failed` reads
-  // that claim again when it is repeated.
   const { inFlight } = applied;
   // An item that failed validation may still have been answered from its receipt.
   const failed = context.items.filter(
     (item, index) => item.status === "error" && applied.outcomes[index]?.error === item.error,
   ).length;
+  // Every item failed, and no answer was lost, so nothing happened that this
+  // call has to keep. It then settles `failed`, the one state that lets the same
+  // call run again: it sends a refused item again, and reads the receipt of one
+  // still in progress in another call, whose own claim keeps it from being sent
+  // twice. Which failure is reported does not decide this, as the code of one
+  // whose read timed out would not show that nothing happened.
   const unattempted =
-    applied.dispatched > 0
-      ? undefined
-      : (inFlight ??
-        (applied.outcomes.every((item) => item.status === "error")
-          ? applied.outcomes[0]?.error
-          : undefined));
+    applied.unresolved === undefined && applied.outcomes.every((item) => item.status === "error")
+      ? (inFlight ?? applied.outcomes[0]?.error)
+      : undefined;
   const outcomeUnknown =
     applied.unresolved ??
     (inFlight === undefined || unattempted !== undefined
       ? undefined
       : { ...inFlight, remediation: `${inFlight.remediation} Repeating this call sends nothing.` });
 
-  // Everything that was sent came back refused, and nothing is unresolved. The
-  // call has to settle `failed` rather than `succeeded`, because `failed` is the
-  // one state the record store lets a later identical attempt reuse — and an
-  // instance that demonstrably refused every request is exactly the case a
-  // caller should be able to correct and retry. Settling it as a success would
-  // answer that retry from a receipt for a mutation that never happened, and
-  // would make a transient refusal permanent for that exact input. The error
-  // is not left to decide it: the first item may be one whose read timed out,
-  // and the code of that alone would not show that nothing happened.
-  if (
-    outcomeUnknown === undefined &&
-    applied.dispatched > 0 &&
-    applied.outcomes.every((item) => item.status === "error")
-  ) {
-    const refusal = applied.outcomes[0]?.error;
-    if (refusal !== undefined) {
-      return { status: "ok", unattempted: refusal, items: applied.outcomes, effects: [] };
-    }
-  }
-
   return {
     status: "ok",
     items: applied.outcomes,
-    effects: context.effects,
+    effects: unattempted === undefined ? context.effects : [],
     warnings: [...unresolvableWarnings(failed), ...context.warnings],
     ...(outcomeUnknown === undefined ? {} : { outcomeUnknown }),
     ...(unattempted === undefined ? {} : { unattempted }),

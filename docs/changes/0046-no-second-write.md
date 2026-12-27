@@ -47,8 +47,8 @@ A process-local store records each grab being marked failed, by its history reco
 - **Decision:** Let nothing in this process release a grab whose loss was not settled by its own call.
   - **Why:** A history without a failure does not show that the request never arrived. The application itself can still mark the grab failed.
   - **Alternatives considered:** Allowing it again once the history shows no failure, rejected because the request may still be in progress.
-- **Decision:** Settle a queue call as failed where all it named is still in progress in other calls.
-  - **Why:** It sent nothing, and only a failed receipt lets a repeat read those calls' receipts once they have ended.
+- **Decision:** Settle a queue call as failed where every item failed, counting one still in progress in another call as failed, and no item's outcome is unknown after a lost answer.
+  - **Why:** Nothing it sent took effect, and only a failed receipt lets a repeat send a refused item again and read the other call's receipt once that call has ended. That receipt keeps the other item from being sent twice.
 
 ### Non-Goals
 
