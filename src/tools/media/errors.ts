@@ -124,8 +124,7 @@ export function unexpectedFailure(message: string, readOnly: boolean): MediaErro
     remediation: readOnly
       ? "Retry the call; if it fails again, ask this server's operator to report it."
       : "The outcome is unknown, and the call may have taken effect. Do not repeat it: ask " +
-        "this server's operator to check what it did. media_status shows the title's current " +
-        "state, but may not show everything the call did.",
+        "this server's operator to check what it did.",
   };
 }
 
