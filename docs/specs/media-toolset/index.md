@@ -496,5 +496,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-26 | `media_add` reports a conflict its source answers an add with as `conflict`, and says what the call may have added | [Tasks](../../tasks.md) |
 | 2026-12-27 | After an unexpected failure of a call that can change something, or an artist file deletion whose answer was lost, the error sends the caller to the operator and is not recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | After a search whose answer was lost, `media_search_again` says not to search again and sends the caller to the operator, and is not recoverable | [Tasks](../../tasks.md) |
-| 2026-12-27 | A `media_add` that fails only for want of a quality profile names the same add with, or without, a `resolution` where that would find one, and is then recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | A `media_add` that fails only for want of a quality profile names the same add with the resolutions that would find one, or without a `resolution`, and is then recoverable | [Tasks](../../tasks.md) |

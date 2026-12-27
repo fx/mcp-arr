@@ -61,6 +61,16 @@ function creates() {
   return instances.writes().filter((request) => request.method === "POST");
 }
 
+/** How often one instance was asked for its quality profiles. */
+function profileReads(application: string): number {
+  return instances.requests.filter(
+    (request) =>
+      request.application === application &&
+      request.method === "GET" &&
+      request.route === "qualityprofile",
+  ).length;
+}
+
 function onlyCreate(): Record<string, unknown> {
   const sent = creates();
   expect(sent).toHaveLength(1);
@@ -501,18 +511,28 @@ describe("media_add", () => {
         };
 
         const without = await add({ kind: "series", id: newSeries }, folderOnly);
-        expect(without.content.errors).toMatchObject([
+        expect(without.content.errors).toEqual([
           {
             code: "deployment_configuration",
+            message:
+              "the source of TV series has several quality profiles and ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE is not set",
             recoverable: true,
             remediation:
               "Ask this server's operator to set ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE to the quality profile new TV series should use. Or add it again with resolution 720p or 1080p, which does not need this.",
           },
         ]);
+        expect(profileReads("sonarr")).toBe(1);
         const unusable = { kind: "series", id: newSeries, resolution: "2160p" };
-        expect((await add(unusable, folderOnly)).content).toMatchObject({
-          errors: [{ code: "unexpected_response" }],
-        });
+        expect((await add(unusable, folderOnly)).content.errors).toEqual([
+          {
+            code: "unexpected_response",
+            message: "the source of TV series answered in a way this server cannot use",
+            recoverable: false,
+            remediation:
+              "Ask this server's operator to check the version of the source of TV series.",
+          },
+        ]);
+        expect(profileReads("sonarr")).toBe(2);
         expect(instances.writes()).toEqual([]);
 
         const withResolution = await add({ kind: "series", id: newSeries, resolution }, folderOnly);
@@ -526,20 +546,50 @@ describe("media_add", () => {
 
     it("offers neither form of the add where the other one fails as well", async () => {
       // Two recorded profiles, neither with a resolution, and none configured.
-      for (const input of [{}, { resolution: "1080p" }]) {
-        const { content } = await add({ kind: "movie", id: newMovie, ...input });
-        expect(content.errors).toMatchObject([
-          { code: "deployment_configuration", recoverable: false },
-        ]);
-        expect(content.errors[0]?.remediation).not.toContain("Or add it again");
-      }
+      const configuration = { code: "deployment_configuration", recoverable: false };
+      const unnamed = await add({ kind: "movie", id: newMovie });
+      expect(unnamed.content.errors).toEqual([
+        {
+          ...configuration,
+          message:
+            "the source of movies has several quality profiles and ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE is not set",
+          remediation:
+            "Ask this server's operator to set ARR_MCP_MEDIA_MOVIE_QUALITY_PROFILE to the quality profile new movies should use.",
+        },
+      ]);
+      const named = await add({ kind: "movie", id: newMovie, resolution: "1080p" });
+      expect(named.content.errors).toEqual([
+        {
+          ...configuration,
+          message: "no quality profile for movies has a cutoff with a known resolution",
+          remediation:
+            "Ask this server's operator to give a quality profile for movies a cutoff quality with a known resolution.",
+        },
+      ]);
+      expect(profileReads("radarr")).toBe(2);
       // A profile a resolution would choose, beside another setting that is missing.
       instances.serve("sonarr", "qualityprofile", [
         qualityProfileBody(1, "Example HD", 720),
         qualityProfileBody(2, "Example Full HD", 1080),
       ]);
       const { content } = await add({ kind: "series", id: newSeries });
-      expect(content.errors.map((error) => error.recoverable)).toEqual([false, false]);
+      expect(content.errors).toEqual([
+        {
+          ...configuration,
+          message:
+            "the source of TV series has several root folders and ARR_MCP_MEDIA_SERIES_ROOT_FOLDER is not set",
+          remediation:
+            "Ask this server's operator to set ARR_MCP_MEDIA_SERIES_ROOT_FOLDER to the root folder new TV series should use.",
+        },
+        {
+          ...configuration,
+          message:
+            "the source of TV series has several quality profiles and ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE is not set",
+          remediation:
+            "Ask this server's operator to set ARR_MCP_MEDIA_SERIES_QUALITY_PROFILE to the quality profile new TV series should use.",
+        },
+      ]);
+      expect(profileReads("sonarr")).toBe(1);
       expect(instances.writes()).toEqual([]);
     });
 
@@ -671,6 +721,7 @@ describe("media_add", () => {
             "Ask this server's operator to give a quality profile for movies a cutoff quality with a known resolution. Or add it again without a resolution, which does not need this.",
         },
       ]);
+      expect(profileReads("radarr")).toBe(1);
       expect(instances.writes()).toEqual([]);
 
       const without = await add({ kind: "movie", id: newMovie }, movieDefaults);
