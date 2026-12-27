@@ -251,7 +251,10 @@ export function staleFacts(
   };
 
   compare("file", retained.fileIdentity, context.fileIdentity);
-  compare("size", retained.sizeBytes, context.sizeBytes);
+  // A size left out is not one that changed; the space check refuses it.
+  if (context.sizeBytes !== undefined) {
+    compare("size", retained.sizeBytes, context.sizeBytes);
+  }
   compare("media", retained.mediaId, context.mediaId);
   compare("season", retained.seasonNumber, context.seasonNumber);
   compare(
@@ -344,6 +347,8 @@ export interface FreeSpaceCheck {
   /** Free bytes on the mount the file would land on, where one was reported. */
   readonly freeBytes?: number | undefined;
   readonly requiredBytes?: number | undefined;
+  /** Whether any of the files asked about apart fits its own mount by itself. */
+  readonly oneFits?: boolean | undefined;
 }
 
 /**
@@ -352,19 +357,22 @@ export interface FreeSpaceCheck {
  * The mount is chosen by the longest reported path that the destination starts
  * with, which is how a nested mount is distinguished from the root it sits
  * under. Both the destination and the mount paths stay inside this function:
- * what comes out is a verdict and two byte counts.
+ * what comes out is a verdict and two byte counts. The files in `apart` are each
+ * judged against their own mount by the same reading.
  */
 export async function checkFreeSpace(
   client: UpstreamClient,
   application: MediaApplication,
   destination: string,
   requiredBytes: number | undefined,
+  apart: readonly { readonly destination: string; readonly sizeBytes?: number | undefined }[] = [],
 ): Promise<FreeSpaceCheck> {
   if (requiredBytes === undefined) {
     return { status: "unknown" };
   }
 
-  const best = mountOf(await readMounts(client, application), destination);
+  const mounts = await readMounts(client, application);
+  const best = mountOf(mounts, destination);
   if (best === undefined) {
     return { status: "unknown", requiredBytes };
   }
@@ -372,6 +380,14 @@ export async function checkFreeSpace(
     status: best.free >= requiredBytes ? "sufficient" : "insufficient",
     freeBytes: best.free,
     requiredBytes,
+    ...(apart.length === 0
+      ? {}
+      : {
+          oneFits: apart.some(
+            (file) =>
+              (file.sizeBytes ?? Infinity) <= (mountOf(mounts, file.destination)?.free ?? -1),
+          ),
+        }),
   };
 }
 

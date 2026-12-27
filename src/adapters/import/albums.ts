@@ -4,6 +4,7 @@ import { isUpstreamError, UpstreamError } from "../../http/errors.js";
 import type { MessageRedaction } from "../../state/jobs.js";
 import { folderPrefix } from "../../state/title-locks.js";
 import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
+import { operatorConflict } from "../../tools/import-refusals.js";
 import { readAcceptedCommand, type StartedCommand } from "../acquisition/commands.js";
 import { literalRedaction } from "../acquisition/parse.js";
 import type { JudgedDownload } from "../activity/media.js";
@@ -327,6 +328,9 @@ export type AlbumValidation =
     }
   | { readonly status: "refused"; readonly error: ToolError };
 
+export const unstatedTracks =
+  "this application's answers do not establish which tracks of this album hold a file, so there is no evidence which files the import replaces";
+
 export const sourcePathRemediation =
   "Select each file once, rename ambiguous source paths and scan again, or import the files manually.";
 
@@ -461,7 +465,7 @@ function mappingMatches(element: UpstreamBody, answered: UpstreamCandidate): boo
   );
 }
 
-/** Refuse any drift from the held tracks the caller checked. */
+/** Refuse any drift from the held tracks the caller checked, or an answer that leaves them out. */
 async function heldTracksChanged(
   client: UpstreamClient,
   application: MediaApplication,
@@ -479,6 +483,12 @@ async function heldTracksChanged(
       group.members.flatMap((member) => member.patch.trackIds),
       recheckSelection,
     );
+    if (held.status === "unstated") {
+      return {
+        status: "refused",
+        error: operatorConflict({ application }, "tracks", unstatedTracks),
+      };
+    }
     if (held.status !== "ok" || heldKey(held.reading) !== group.held) {
       return refusal(
         application,
@@ -625,8 +635,9 @@ export async function validateAlbumImport(
       // The scan's own quality and release group, wherever no correction
       // replaces them, are what the file was inspected with, or it is not
       // the file that was.
+      const size = count(found.row.size);
       const drifted =
-        count(found.row.size) !== member.sizeBytes ||
+        (size !== undefined && size !== member.sizeBytes) ||
         JSON.stringify(fresh?.revision ?? null) !== JSON.stringify(member.revision ?? null) ||
         (member.patch.quality === undefined &&
           fresh?.selected?.quality !== member.inspected?.quality) ||
@@ -638,6 +649,16 @@ export async function validateAlbumImport(
           "stale_reference",
           "a file of this album changed since it was inspected; inspect it again",
         );
+      }
+      if (size === undefined && member.sizeBytes !== undefined) {
+        return {
+          status: "refused",
+          error: operatorConflict(
+            { application },
+            "size",
+            "this application no longer reports a size for one of these files, so there is no evidence it is the file that was inspected",
+          ),
+        };
       }
       const element = albumElement(found.context, found.row, found.path, member.patch);
       // Automatic imports cannot correct a file whose fresh scan now
@@ -877,14 +898,14 @@ export async function submitAlbumImport(
 
 const heldTrackSchema = z.object({
   id: upstreamId,
-  hasFile: z.unknown(),
+  hasFile: z.unknown().optional(),
   trackFileId: optionalUpstreamId,
 });
 
 const albumReleasesSchema = z.object({
   id: upstreamId,
   artistId: upstreamId,
-  releases: z.array(z.object({ id: upstreamId, monitored: z.unknown() })).nullish(),
+  releases: z.array(z.object({ id: upstreamId, monitored: z.unknown().optional() })).nullish(),
 });
 
 /** The most releases of one album whose track files an import reads. */
@@ -903,8 +924,11 @@ export interface HeldTracks {
 /** What reading an album's held tracks established, or why it could not. */
 export type HeldTracksReading =
   | { readonly status: "ok"; readonly reading: HeldTracks }
-  /** `other_artist`: the album is not one of the artist the import names. */
-  | { readonly status: "unknown" | "too_many_releases" | "other_artist" };
+  /**
+   * `unstated`: an answer leaves out what the reading rests on. `other_artist`:
+   * the album is not one of the artist the import names.
+   */
+  | { readonly status: "unstated" | "unknown" | "too_many_releases" | "other_artist" };
 
 /**
  * The tracks of one album the library already holds a file for, each with the
@@ -919,10 +943,10 @@ export type HeldTracksReading =
  * other files — and with it every track that file backs, and a release switch
  * leaves the old release's tracks linked to their files. An album of more
  * than {@link maxAlbumReleases} releases is not read. An album with a release
- * that does not say plainly whether it is selected, or that does not name
- * exactly one selected release, a track that does not say plainly whether it
- * has a file, a held one that names no file, or a track the import maps that
- * its release does not list, leaves the answer unknown.
+ * that does not say plainly whether it is selected, a track that does not say
+ * plainly whether it has a file, or a held one that names no file leaves the
+ * answer unstated; an album that does not name exactly one selected release,
+ * or a track the import maps that its release does not list, leaves it unknown.
  */
 export async function readHeldTracks(
   client: UpstreamClient,
@@ -946,23 +970,28 @@ export async function readHeldTracks(
     if (record.id !== albumId) {
       return [];
     }
-    return record.artistId === mediaId ? (record.releases ?? []) : undefined;
+    return record.artistId === mediaId ? (record.releases ?? null) : undefined;
   };
   const listed = await readReleases();
   if (listed === undefined) {
     return { status: "other_artist" };
+  }
+  if (listed === null) {
+    return { status: "unstated" };
   }
   if (listed.length > maxAlbumReleases) {
     return { status: "too_many_releases" };
   }
   // Every release must say whether it is selected before one can be called
   // the only one that is.
+  if (listed.some((release) => typeof release.monitored !== "boolean")) {
+    return { status: "unstated" };
+  }
   const selected = listed.filter((release) => release.monitored === true);
   const [current] = selected;
   if (
     current === undefined ||
     selected.length !== 1 ||
-    listed.some((release) => typeof release.monitored !== "boolean") ||
     !listed.some((release) => release.id === releaseId)
   ) {
     return { status: "unknown" };
@@ -985,7 +1014,7 @@ export async function readHeldTracks(
     for (const entry of tracks) {
       const file = count(entry.trackFileId);
       if (typeof entry.hasFile !== "boolean" || (entry.hasFile && (file ?? 0) <= 0)) {
-        return { status: "unknown" };
+        return { status: "unstated" };
       }
       if (entry.hasFile && file !== undefined) {
         held.set(entry.id, file);
@@ -998,7 +1027,13 @@ export async function readHeldTracks(
   if (recheckSelection) {
     // Re-read the selection and the set of releases. An added release
     // would also mean the track walk above was no longer complete.
-    const after = (await readReleases()) ?? [];
+    const after = await readReleases();
+    if (after === undefined) {
+      return { status: "unknown" };
+    }
+    if (after === null || after.some((release) => typeof release.monitored !== "boolean")) {
+      return { status: "unstated" };
+    }
     const before = new Map(listed.map(({ id, monitored }) => [id, monitored]));
     if (after.length !== listed.length || before.size !== listed.length) {
       return { status: "unknown" };

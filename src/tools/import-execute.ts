@@ -382,17 +382,19 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
     totals.set(file.destination, (totals.get(file.destination) ?? 0) + file.sizeBytes);
   }
   for (const [destination, bytes] of totals) {
-    const room = await checkFreeSpace(invocation.adapter.client, application, destination, bytes);
+    const room = await checkFreeSpace(
+      invocation.adapter.client,
+      application,
+      destination,
+      bytes,
+      files,
+    );
     if (room.status === "insufficient") {
-      // The space may have shrunk since each file was checked on its own, so
-      // importing them apart is advised only where one may still go ahead.
-      const separable = files.some(
-        (file) =>
-          file.destination !== destination || (file.sizeBytes ?? Infinity) <= (room.freeBytes ?? 0),
-      );
       const message = "the destination does not have room for these files together";
       return blocked(
-        separable
+        // The space may have shrunk since each file was checked on its own, so
+        // importing them apart is advised only where one still fits.
+        room.oneFits
           ? fail(
               invocation,
               "conflict",

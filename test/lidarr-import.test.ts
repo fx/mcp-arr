@@ -189,7 +189,7 @@ interface StubOptions {
   /** Each release's `monitored`, where not whether it is the selected one. */
   readonly monitored?: Readonly<Record<number, unknown>>;
   /** The releases the album lists, where not 105 and 106. */
-  readonly releases?: readonly number[];
+  readonly releases?: readonly number[] | null;
   /** Tracks a release's track read leaves out. */
   readonly unlisted?: readonly number[];
 }
@@ -344,7 +344,7 @@ function stub(
           id: albumId,
           artistId,
           ...options.albumIdentity?.(),
-          releases: (options.releases ?? [105, 106]).map((id) => ({
+          releases: (options.releases === undefined ? [105, 106] : options.releases)?.map((id) => ({
             id,
             monitored:
               options.monitored === undefined
@@ -4562,6 +4562,86 @@ describe("Lidarr album import", () => {
     expect(outcome.error?.code).toBe("stale_reference");
     expect(target.commands).toEqual([]);
   });
+
+  it.each(["track", "file", "selection", "releases"] as const)(
+    "sends an album to the operator when the last read before the command leaves out its %s",
+    async (omitted) => {
+      const trackFiles: Record<number, number> = { 1071: 6_000 };
+      const monitored: Record<number, unknown> = { 105: true, 106: false };
+      let holds: true | undefined = true;
+      const options: { -readonly [Key in keyof StubOptions]: StubOptions[Key] } = {
+        held: [1071],
+        trackFiles,
+        monitored,
+        hasFile: (track) => (track === 1071 ? holds : false),
+        answer: () => {
+          // The sender's own reprocess is the second; only the last check follows it.
+          if (target.reprocessed.length === 2) {
+            if (omitted === "track") {
+              holds = undefined;
+            } else if (omitted === "file") {
+              trackFiles[1071] = 0;
+            } else if (omitted === "selection") {
+              monitored[106] = undefined;
+            } else {
+              options.releases = null;
+            }
+          }
+          return undefined;
+        },
+      };
+      const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, options);
+      const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
+
+      const result = await importAll(target, references(scanned));
+      expect(target.reprocessed).toHaveLength(2);
+      expect(lastSince(target, before)).toBe(
+        omitted === "track" || omitted === "file"
+          ? "GET track?albumReleaseId=105"
+          : `GET album/${String(albumId)}`,
+      );
+      expect(onlyOutcome(result).error).toMatchObject({
+        code: "conflict",
+        recoverable: false,
+        remediation: "The application's operator has to check that album in the application.",
+      });
+      expect(result.mutation?.receipt?.state).toBe("failed");
+      expect(target.commands).toEqual([]);
+      expect(target.context.state.downloadClaims.size).toBe(0);
+    },
+  );
+
+  it.each([
+    ["the validation", 2, undefined],
+    ["the last scan before the command", 3, "failed"],
+  ] as const)(
+    "sends an album to the operator when %s leaves out a size the inspection had",
+    async (_case, omitting, receipt) => {
+      const scan = byDownload({ "example-download-1": [row(1), row(2)] });
+      let reads = 0;
+      const target = stub((query) => {
+        reads += query.size > 0 ? 1 : 0;
+        return scan(query).map((entry, index) =>
+          query.size > 0 && reads === omitting && index === 0 ? { ...entry, size: null } : entry,
+        );
+      });
+      const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
+
+      const result = await importAll(target, references(scanned));
+      expect(reads).toBe(omitting);
+      expect(lastSince(target, before)).toMatch(/^GET manualimport/u);
+      expect(onlyOutcome(result).error).toMatchObject({
+        code: "conflict",
+        recoverable: false,
+        remediation: "The application's operator has to check these files in the application.",
+      });
+      expect(result.mutation?.receipt?.state).toBe(receipt);
+      expect(target.commands).toEqual([]);
+      expect(target.context.state.downloadClaims.size).toBe(0);
+    },
+  );
 
   it("refuses, sending nothing, a selection whose candidates carry different group corrections", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }));

@@ -406,6 +406,32 @@ describe.each(applications)("a %s import with something else left out", (applica
     expect(imported()).toEqual([]);
   });
 
+  it("is left to the operator where a later scan leaves the size out", async () => {
+    const { reference, sizeBytes } = await inspected(application);
+    expect(sizeBytes).toBeGreaterThan(0);
+    let later = 0;
+    scanned = (row) => {
+      later += 1;
+      return { ...row, size: undefined };
+    };
+
+    const { error, sent } = await traced(application, reference);
+    expect(later).toBe(1);
+    expect(sent.slice(-2)).toEqual(["GET manualimport", "POST manualimport"]);
+    expect(error?.message).toContain("no size");
+    expect(error).toMatchObject(
+      operatorRefusal("The application's operator has to check these files in the application."),
+    );
+    expect(imported()).toEqual([]);
+
+    scanned = (row) => ({ ...row, size: (sizeBytes ?? 0) + 1 });
+    expect((await execute(application, reference)).error).toMatchObject({
+      code: "stale_reference",
+      recoverable: true,
+    });
+    expect(imported()).toEqual([]);
+  });
+
   it("is left to the operator where the title has no folder", async () => {
     const { reference } = await inspected(application);
     let served = 0;
@@ -530,6 +556,27 @@ describe.each(applications)("a %s import with something else left out", (applica
     expect(sent.at(-1)).toBe("GET diskspace");
     expect(error?.message).toContain(message);
     expect(error).toMatchObject(operatorRefusal(`The application's operator has to ${help}.`));
+    expect(imported()).toEqual([]);
+  });
+
+  it("is left to the operator where two titles share a disk with room for neither file", async () => {
+    const otherId = application === "sonarr" ? 13 : 8;
+    const other =
+      application === "sonarr" ? { series: { id: otherId } } : { movie: { id: otherId } };
+    const candidates = await sized([1_000, 1_000], (index) => (index === 1 ? other : {}));
+    const folders = instances
+      .state(application)
+      .titles.filter(({ id }) => id === otherId || id === (application === "sonarr" ? 12 : 9))
+      .map(({ path }) => String(path));
+    expect(new Set(folders).size).toBe(2);
+    expect(folders.every((folder) => folder.startsWith("/media/"))).toBe(true);
+    const reads = shrinkAfter(2, 900);
+
+    const { error, sent } = await traced(application, ...candidates.map((one) => one.reference));
+    expect(reads.served).toBe(3);
+    expect(sent.at(-1)).toBe("GET diskspace");
+    expect(error?.message).toContain("these files together");
+    expect(error).toMatchObject(noRoom);
     expect(imported()).toEqual([]);
   });
 

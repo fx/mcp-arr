@@ -7,6 +7,7 @@ import {
   readHeldTracks,
   sourcePathRemediation,
   submitAlbumImport,
+  unstatedTracks,
   validateAlbumImport,
 } from "../adapters/import/albums.js";
 import { type CandidateOrigin, readMediaFolder } from "../adapters/import/candidates.js";
@@ -354,11 +355,7 @@ export async function albumImportPreconditions(
   if (read.status !== "ok") {
     return {
       status: "blocked",
-      error: operatorConflict(
-        invocation,
-        "tracks",
-        "this application's answers do not establish which tracks of this album hold a file, so there is no evidence which files the import replaces",
-      ),
+      error: operatorConflict(invocation, "tracks", unstatedTracks),
     };
   }
   const reading = read.reading;

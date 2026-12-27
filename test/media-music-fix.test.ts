@@ -1888,6 +1888,31 @@ describe("media_fix importing an album", () => {
     expect(sent("POST", "command")).toEqual([]);
   });
 
+  it("does not call a size left out before sending a change", async () => {
+    instance.onRequest(({ route }) => {
+      if (route === "diskspace") {
+        scan = scan.map((row) => ({ ...row, size: null }));
+      }
+    });
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.unverifiedSpace },
+    ]);
+    expect(sent("GET", "manualimport").length).toBeGreaterThan(2);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("does not call a release's selection left out before sending a change", async () => {
+    duringFinalTrackRead(() => {
+      instance.patchAlbum(albumId, {
+        releases: [{ id: selected, monitored: true }, { id: other }],
+      });
+    });
+    expect(outcomes(await fix())).toEqual([
+      { action: "none", reason: downloadReasons.tracksUnknown },
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
   it.each([
     ["a file of another album", scanRow(6, { album: 65 })],
     ["a file of no album", scanRow(6, { album: null })],
