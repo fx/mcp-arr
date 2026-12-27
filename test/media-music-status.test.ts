@@ -208,6 +208,26 @@ describe("media_status for an album", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("advises no retry of a search the metadata service's failure answered", async () => {
+    missingAlbum();
+    instance.fail({
+      method: "POST",
+      route: "command",
+      status: 503,
+      body: { message: "LidarrAPI down" },
+      times: 1,
+    });
+    expect((await search()).errors).toMatchObject([
+      {
+        code: "metadata_unavailable",
+        recoverable: false,
+        remediation:
+          "The search may have started, so do not search again. Ask this server's operator to " +
+          "check what became of it.",
+      },
+    ]);
+  });
+
   it("reports the album and its download, with the remedy a fix applies", async () => {
     const reported = await status();
 

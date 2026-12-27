@@ -161,8 +161,8 @@ export function mediaErrorForCode(kind: TitleKind, code: ToolErrorCode): MediaEr
 export const unconfirmedSearch = {
   recoverable: false,
   remediation:
-    "The search may have started, so do not search again. Check media_status to see what the " +
-    "title is downloading, and ask this server's operator to check what became of the search.",
+    "The search may have started, so do not search again. Ask this server's operator to " +
+    "check what became of it.",
 } as const;
 
 /** A failure thrown while serving one kind, normalized as above. */
