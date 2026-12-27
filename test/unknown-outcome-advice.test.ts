@@ -658,7 +658,11 @@ describe("the advice of a write whose answer was lost", () => {
         continue;
       }
       const advice = unknownOutcomeAdvice(tool, variant) ?? "";
-      expect(advice.includes("newer than the request"), keyOf({ tool, variant })).toBe(
+      const counted =
+        variant === "mark_history_failed"
+          ? "newer than the request"
+          : "Only an entry newer than the request counts, and it does not show which request made it.";
+      expect(advice.includes(counted), keyOf({ tool, variant })).toBe(
         /view (history|blocklist)/iu.test(advice),
       );
     }

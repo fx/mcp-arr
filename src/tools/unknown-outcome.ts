@@ -15,7 +15,8 @@ export const repeatSendsNothing = "Repeating this call sends nothing.";
 const repeat = repeatSendsNothing;
 const everyPage = "Read every page before taking something as not listed.";
 /** Said of history and the blocklist, which can hold older entries of the same release. */
-const newer = "Only an entry newer than the request counts.";
+const newer =
+  "Only an entry newer than the request counts, and it does not show which request made it.";
 /** The end of each text whose operation a new call may carry out again. */
 const newRequest = `${repeat} Make a new request only once it is clear that this one had no effect.`;
 
