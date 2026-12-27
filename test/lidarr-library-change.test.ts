@@ -23,6 +23,7 @@ import { removeTitle } from "../src/tools/media/remove.js";
 import { searchAgain } from "../src/tools/media/search-again.js";
 import { readStatus } from "../src/tools/media/status.js";
 import type { ToolResult } from "../src/tools/results.js";
+import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import { fixturePathFor, loadFixture } from "./support/fixtures.js";
 import {
   type LidarrInstance,
@@ -1032,6 +1033,48 @@ describe("Lidarr monitoring", () => {
     lidarr.monitorOnly(undefined);
     const second = await change(args);
     expect(second.mutation?.receipt?.reference).toBe(first.mutation?.receipt?.reference);
+    expect(sent("PUT", "album/monitor")).toHaveLength(1);
+  });
+
+  it("leaves an accepted request unknown where its re-read is answered 503, and the read it names then shows it", async () => {
+    const artist = await artistRecord();
+    const album = await albumRecord(albumOne, artist.reference);
+    const albums = { view: "albums", artist: artist.reference, applications: ["lidarr"] };
+    const args = {
+      intent: "set_monitoring",
+      mode: "apply",
+      items: [album.reference],
+      monitored: false,
+    };
+    const shown = async () =>
+      (await view(albums)).find(({ id }) => id === String(albumOne)) as unknown;
+    expect(await shown()).toMatchObject({ monitoring: { monitored: true } });
+    // It answers the re-read, and the read made while the outage lasts.
+    lidarr.onRequest(({ method }) => {
+      if (method === "PUT")
+        lidarr.fail({ method: "GET", route: "album", status: 503, body: {}, times: 2 });
+    });
+
+    const unknown = await change(args);
+
+    expect(unknown.mutation?.receipt?.state).toBe("outcome_unknown");
+    const error = outcome(unknown).error;
+    expect(error).toMatchObject({
+      code: "unavailable_application",
+      recoverable: true,
+      remediation: unknownOutcomeAdvice("arr_library_change", "set_monitoring"),
+    });
+    expect(error?.remediation).toContain("Read the records again with arr_library_query");
+    expect(outcome(unknown).items).toMatchObject([{ status: "error", error }]);
+
+    expect(outcome(await call(queryTool, albums)).error).toMatchObject({
+      code: "unavailable_application",
+      recoverable: true,
+    });
+    expect(await shown()).toMatchObject({ monitoring: { monitored: false } });
+
+    const repeated = await change(args);
+    expect(repeated.mutation?.receipt).toEqual(unknown.mutation?.receipt);
     expect(sent("PUT", "album/monitor")).toHaveLength(1);
   });
 
