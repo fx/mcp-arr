@@ -112,12 +112,6 @@ function parseInput(invocation: OperationInvocation): DirectInput | undefined {
   return parsed.data as DirectInput;
 }
 
-const apartRemediation =
-  "Import the candidates one at a time; each is then checked on its own. For one that does not fit, the application's operator has to make enough room available at the destination.";
-
-const mapRemediation =
-  "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.";
-
 /**
  * Turns one refusal into the answer the rest of this surface would give.
  *
@@ -311,7 +305,7 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
           invocation,
           "conflict",
           "that candidate is mapped to no title, so there is no destination to check",
-          mapRemediation,
+          "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.",
         ),
       );
     }
@@ -343,26 +337,7 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
       destination,
     });
     if (validated.status !== "ok") {
-      if (validated.refusal.kind === "no_space" && selected.length > 1) {
-        return blocked(
-          fail(
-            invocation,
-            "conflict",
-            `the destination does not have room for candidate ${token}`,
-            apartRemediation,
-          ),
-        );
-      }
-      const error = refusalError(invocation, validated.refusal);
-      // A scan of one title's folder can return a file mapped to none. A
-      // rejection of no known type can stand for a decision that was left out.
-      return blocked(
-        retained.mediaId === undefined &&
-          validated.refusal.kind === "rejected" &&
-          validated.refusal.rejections.some(({ type }) => type !== "unknown")
-          ? { ...error, remediation: mapRemediation }
-          : error,
-      );
+      return blocked(refusalError(invocation, validated.refusal));
     }
 
     files.push({
@@ -407,21 +382,14 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
     totals.set(file.destination, (totals.get(file.destination) ?? 0) + file.sizeBytes);
   }
   for (const [destination, bytes] of totals) {
-    const room = await checkFreeSpace(
-      invocation.adapter.client,
-      application,
-      destination,
-      bytes,
-      files,
-    );
+    const room = await checkFreeSpace(invocation.adapter.client, application, destination, bytes);
     if (room.status === "insufficient") {
-      const message = "the destination does not have room for these files together";
       return blocked(
-        // The space may have shrunk since each file was checked on its own, so
-        // importing them apart is advised only where one still fits.
-        room.oneFits
-          ? fail(invocation, "conflict", message, apartRemediation)
-          : operatorConflict(invocation, "space", message),
+        operatorConflict(
+          invocation,
+          "space",
+          "the destination does not have room for these files together",
+        ),
       );
     }
     if (room.status === "unknown") {

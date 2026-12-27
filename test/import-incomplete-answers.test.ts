@@ -471,9 +471,6 @@ describe.each(applications)("a %s import with something else left out", (applica
     expect(imported()).toEqual([]);
   });
 
-  const together =
-    "Import the candidates one at a time; each is then checked on its own. For one that does not fit, the application's operator has to make enough room available at the destination.";
-
   /** Inspects files of these sizes, and answers each with its reference. */
   async function sized(sizes: readonly number[], change: (index: number) => Row = () => ({})) {
     const state = instances.state(application);
@@ -489,7 +486,7 @@ describe.each(applications)("a %s import with something else left out", (applica
   }
 
   /** Room for each file on its own, then what the read for all of them states, and any later one. */
-  function shrinkAfter(checks: number, freeSpace: number | undefined) {
+  function shrinkAfter(checks: number, freeSpace: number | undefined, before = 1_500) {
     const reads = { served: 0 };
     instances.intercept((request) => {
       if (request.application !== application || request.route !== "diskspace") {
@@ -499,7 +496,7 @@ describe.each(applications)("a %s import with something else left out", (applica
       return jsonResponse([
         {
           path: "/media",
-          freeSpace: reads.served > checks ? freeSpace : 1_500,
+          freeSpace: reads.served > checks ? freeSpace : before,
           totalSpace: 2e12,
         },
       ]);
@@ -511,57 +508,23 @@ describe.each(applications)("a %s import with something else left out", (applica
     "The application's operator has to make enough room available at the destination.",
   );
 
-  it("goes ahead one at a time where the files do not fit together", async () => {
-    const [small, large] = await sized([1_000, 1_400]);
-    // Only the smaller one still fits.
-    const reads = shrinkAfter(2, 1_200);
-
-    const { error, sent } = await traced(
-      application,
-      small?.reference ?? "",
-      large?.reference ?? "",
-    );
-    expect(reads.served).toBe(3);
-    expect(sent.at(-1)).toBe("GET diskspace");
-    expect(error?.message).toContain("these files together");
-    expect(error).toMatchObject({ code: "conflict", recoverable: true, remediation: together });
-    expect(imported()).toEqual([]);
-
-    expect((await execute(application, small?.reference ?? "")).error).toBeUndefined();
-    expect((await execute(application, large?.reference ?? "")).error).toMatchObject(noRoom);
-    expect(imported()).toEqual([
-      [expect.objectContaining({ path: file[application].replace(".mkv", " - Part 1.mkv") })],
-    ]);
-  });
-
+  // Importing part of a download can clean up the rest, so no text advises it.
   it.each([
-    ["first", [1_400, 1_000]],
-    ["last", [1_000, 1_400]],
+    ["which fit apart", [1_000, 1_400], 1_500, 1_200, 3, "for these files together"],
+    ["whose first alone does not fit", [1_400, 1_000], 1_200, 1_200, 1, "for that file"],
+    ["whose last alone does not fit", [1_000, 1_400], 1_200, 1_200, 2, "for that file"],
   ] as const)(
-    "goes ahead one at a time where the file named %s does not fit by itself",
-    async (_case, sizes) => {
+    "is left to the operator for a batch of files %s",
+    async (_case, sizes, each, all, checks, message) => {
       const candidates = await sized(sizes);
-      const reads = shrinkAfter(0, 1_200);
-      const large = candidates[sizes.indexOf(1_400)]?.reference ?? "";
-      const small = candidates[sizes.indexOf(1_000)]?.reference ?? "";
+      const reads = shrinkAfter(2, all, each);
 
       const { error, sent } = await traced(application, ...candidates.map((one) => one.reference));
-      // The larger file's own check is the last request: nothing is read for the other one after it.
-      const checked = sizes.indexOf(1_400) + 1;
-      expect(reads.served).toBe(checked);
-      expect(sent.filter((request) => request === `GET ${route[application]}`)).toHaveLength(
-        checked,
-      );
+      expect(reads.served).toBe(checks);
       expect(sent.at(-1)).toBe("GET diskspace");
-      expect(error?.message).toContain(large);
-      expect(error).toMatchObject({ code: "conflict", recoverable: true, remediation: together });
+      expect(error?.message).toBe(`${application}: the destination does not have room ${message}`);
+      expect(error).toMatchObject(noRoom);
       expect(imported()).toEqual([]);
-
-      expect((await execute(application, small)).error).toBeUndefined();
-      expect((await execute(application, large)).error).toMatchObject(noRoom);
-      // One file named twice is no batch.
-      expect((await execute(application, large, large)).error).toMatchObject(noRoom);
-      expect(imported()).toHaveLength(1);
     },
   );
 
@@ -609,42 +572,6 @@ describe.each(applications)("a %s import with something else left out", (applica
     expect(error?.message).toContain("these files together");
     expect(error).toMatchObject(noRoom);
     expect(imported()).toEqual([]);
-  });
-
-  it("goes ahead one at a time where only the file for another disk fits", async () => {
-    const state = instances.state(application);
-    const otherId = application === "sonarr" ? 13 : 8;
-    expect(state.titles.map(({ id }) => id)).toContain(otherId);
-    state.titles = state.titles.map((title) =>
-      title.id === otherId ? { ...title, path: "/archive/Example" } : title,
-    );
-    const other =
-      application === "sonarr" ? { series: { id: otherId } } : { movie: { id: otherId } };
-    const [full, fits] = await sized([1_000, 1_000], (index) => (index === 1 ? other : {}));
-    const reads = { served: 0 };
-    instances.intercept((request) => {
-      if (request.application !== application || request.route !== "diskspace") {
-        return undefined;
-      }
-      reads.served += 1;
-      return jsonResponse([
-        { path: "/media", freeSpace: reads.served > 2 ? 900 : 1_500, totalSpace: 2e12 },
-        { path: "/archive", freeSpace: 1_500, totalSpace: 2e12 },
-      ]);
-    });
-
-    const { error, sent } = await traced(application, full?.reference ?? "", fits?.reference ?? "");
-    expect(reads.served).toBe(3);
-    expect(sent.at(-1)).toBe("GET diskspace");
-    expect(error?.message).toContain("these files together");
-    expect(error).toMatchObject({ code: "conflict", recoverable: true, remediation: together });
-    expect(imported()).toEqual([]);
-
-    expect((await execute(application, full?.reference ?? "")).error).toMatchObject(noRoom);
-    expect((await execute(application, fits?.reference ?? "")).error).toBeUndefined();
-    expect(imported()).toEqual([
-      [expect.objectContaining({ path: file[application].replace(".mkv", " - Part 2.mkv") })],
-    ]);
   });
 });
 
@@ -697,29 +624,6 @@ describe.each(applications)("a %s file mapped to no title", (application) => {
   });
 });
 
-describe.each(applications)("a %s file its title's own scan maps to no title", (application) => {
-  it("is sent back to its mapping when the application rejects it", async () => {
-    const rejections = [{ reason: "Example rejection", type: "permanent" }];
-    scanned = (row) => ({ ...row, movie: null, series: null, episodes: null, rejections });
-    answered = (row) => ({ ...row, rejections });
-    const [view, id] = application === "sonarr" ? ["series", 12] : ["movies", 9];
-    const media = await referenceOf(application, libraryTool, { view }, Number(id));
-    const { data } = await run(application, inspectTool, { source: "library_context", media });
-    const [candidate] = data?.candidates ?? [];
-
-    const { error, sent } = await traced(application, candidate?.reference ?? "");
-    expect(sent.at(-1)).toBe("POST manualimport");
-    expect(error?.message).toContain("Example rejection");
-    expect(error).toMatchObject({
-      code: "upstream_rejection",
-      recoverable: true,
-      remediation:
-        "Reprocess the candidate with arr_import_inspect, naming the movie, or the series and its episodes, in mapping. Then import the candidate that returns.",
-    });
-    expect(imported()).toEqual([]);
-  });
-});
-
 describe("a correction naming episodes for a movie", () => {
   it("is refused, and goes ahead with what else it corrects", async () => {
     const { reference } = await inspected("radarr");
@@ -748,26 +652,6 @@ describe("a correction naming episodes for a movie", () => {
     expect((await correct({ releaseGroup })).error).toBeUndefined();
     expect(sent.map((row) => row.releaseGroup)).toEqual([releaseGroup]);
   });
-});
-
-describe.each(applications)("a %s file mapped to no title and not decided on", (application) => {
-  it.each(unstated)(
-    "is not said to need a mapping when its rejections are %s",
-    async (_case, rejections) => {
-      scanned = (row) => ({ ...row, movie: null, series: null, episodes: null, rejections });
-      answered = (row) => ({ ...row, rejections });
-      const [view, id] = application === "sonarr" ? ["series", 12] : ["movies", 9];
-      const media = await referenceOf(application, libraryTool, { view }, Number(id));
-      const { data } = await run(application, inspectTool, { source: "library_context", media });
-
-      const { error, sent } = await traced(application, data?.candidates?.[0]?.reference ?? "");
-      expect(sent.at(-1)).toBe("POST manualimport");
-      expect(error?.message).toContain("did not say whether it rejects");
-      expect(error?.code).toBe("upstream_rejection");
-      expect(error?.remediation).not.toContain("mapping");
-      expect(imported()).toEqual([]);
-    },
-  );
 });
 
 describe("an episode a row names without identifying it", () => {
