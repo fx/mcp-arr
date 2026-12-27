@@ -61,7 +61,7 @@ import {
 import type { ToolError } from "../errors.js";
 import { maxBulkItems } from "../schemas/common.js";
 import type { MediaContext } from "./context.js";
-import { type MediaError, mediaError } from "./errors.js";
+import { type MediaError, stillRunningError } from "./errors.js";
 import {
   downloadKindOf,
   type KindUnits,
@@ -201,6 +201,8 @@ export const downloadReasons = {
   targetImporting: "Another download is, or may be, being imported into the same movie or episode.",
   alreadyFixing: "It is already being fixed.",
   tooManyFixes: "Too many fixes are in progress; try again later.",
+  fixesUnanswered:
+    "Too many earlier changes went unanswered, so nothing more can be fixed until this server's operator clears them.",
   queueIncomplete: "This title's queue is too long to read in full, so it is left alone.",
   importFailed: "Its import failed and needs a person to look at it.",
   unmatchedTrack: "A file could not be matched to a track and release.",
@@ -212,6 +214,7 @@ export const downloadReasons = {
   otherRelease: "A file is matched to a release other than the one selected for its album.",
   tooManyReleases: "Its album has more releases than can be checked in one call.",
   mappingChanged: "The library could not confirm the files and their track matches.",
+  unclearPaths: "Its files' paths are ambiguous, so a person has to import them.",
   sourceInUse: "Another call may be using files from this download.",
   severalEntries:
     "It spans several queue entries, which this server does not act on together; resolve it directly in the source of albums.",
@@ -793,7 +796,7 @@ async function confirmImport(
 
 /** Why the album import adapter refused a group, as the one sentence a download is explained with. */
 export function albumRefusalReason({ code, remediation }: ToolError): string {
-  if (remediation === sourcePathRemediation) return sourcePathRemediation;
+  if (remediation === sourcePathRemediation) return downloadReasons.unclearPaths;
   switch (code) {
     case "upstream_rejection":
       return downloadReasons.refused;
@@ -1407,7 +1410,7 @@ export async function reserveAlbumRemoval(
   const folder = folderTarget(application, album.parent.id);
   const target = kindProfiles.album.units.claimKey(album.id);
   const held = await reserveLibraryRemoval(context, adapter, target, deleteFiles, { key, folder });
-  if (!held.ok) return { ok: false as const, error: held.error ?? mediaError("album", "conflict") };
+  if (!held.ok) return { ok: false as const, error: held.error ?? stillRunningError("album") };
   const { owner } = held;
   let active = true;
   return {
@@ -1575,6 +1578,17 @@ function capacityConflict(
       message: "All write slots for this application are held by unresolved requests.",
     }
   );
+}
+
+/** Why a claim is refused, telling a full map that frees itself from one only a restart does. */
+export function claimReason(
+  claims: MediaContext["claims"],
+  application: MediaApplication,
+  refusal: ClaimRefusal,
+): string {
+  return refusal === "full" && capacityConflict(claims, application)?.recoverable === false
+    ? downloadReasons.fixesUnanswered
+    : claimReasons[refusal];
 }
 
 /** Reserve both identities and the replacement marker in one synchronous step. */
@@ -1823,9 +1837,11 @@ export function downloadConflict(
     (refusal === "full" ? capacityConflict(claims, application) : undefined);
   if (directHeld) return { error, reason: claimReasons.held };
   if (!held && !file && !error) return undefined;
+  const full = refusal === "full" ? claimReason(claims, application, refusal) : undefined;
+  // A slot that frees later does not help a download held until a restart.
   const reason =
-    refusal === "full"
-      ? claimReasons.full
+    full !== undefined && (full !== claimReasons.full || error?.recoverable !== false)
+      ? full
       : classified.remedy === "import" && album && claims.targetHeldByOther(download.key, album)
         ? downloadReasons.albumBeingFixed
         : downloadReasons.sourceInUse;
