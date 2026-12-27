@@ -84,6 +84,11 @@ export interface OperationInvocation {
    * check and the write.
    */
   readonly validated?: unknown;
+  /**
+   * Reports the effects of a change right before it is sent, so the result can
+   * list them where the handler then fails without knowing what the change did.
+   */
+  readonly onSend?: (effects: readonly Effect[]) => void;
 }
 
 /**

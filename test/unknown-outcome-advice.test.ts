@@ -373,17 +373,27 @@ function expectPerson(
   }
 }
 
+/** The effects a plan of these arguments names. */
+async function plannedEffects(given: Upstream, tool: Tool, args: Args) {
+  const planned = await given.run(tool, { ...args, mode: "plan" });
+  const effects = planned.mutation?.requestedEffects ?? [];
+  expect(effects).not.toEqual([]);
+  return effects;
+}
+
 describe("the advice of a write whose answer was lost", () => {
   it.each(cases.map((each) => [nameOf(each), each] as const))(
     "holds for %s that never arrived",
     async (_name, each) => {
       const given = await upstream(each.application);
       const args = await each.args(given);
+      const effects = await plannedEffects(given, each.tool, args);
       given.wire.fate = "vanished";
 
       const lost = await given.run(each.tool, args);
 
       expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(lost.mutation?.requestedEffects).toEqual(effects);
       const sent = given.wire.writes.length;
       expect(sent).toBeGreaterThan(0);
       const advice = unknownOutcomeAdvice(each.tool, each.variant) ?? "";
@@ -404,6 +414,7 @@ describe("the advice of a write whose answer was lost", () => {
       const repeated = await given.run(each.tool, args);
       expect(given.wire.writes).toHaveLength(sent);
       expect(repeated.mutation?.receipt).toEqual(lost.mutation?.receipt);
+      expect(repeated.mutation?.requestedEffects).toEqual([]);
       expect(hintsOf(repeated)).toEqual(hintsOf(lost));
       expect(onlyOutcome(repeated).warnings).toEqual([
         "the outcome of this exact mutation is not known; its existing receipt is returned and nothing was sent again",
@@ -575,6 +586,7 @@ describe("the advice of a write whose answer was lost", () => {
     async (_name, each) => {
       const given = await upstream(each.application);
       const args = await each.args(given);
+      const effects = await plannedEffects(given, each.tool, args);
       given.wire.answer = (route, method) =>
         method === "GET" || route === "manualimport"
           ? undefined
@@ -584,15 +596,7 @@ describe("the advice of a write whose answer was lost", () => {
 
       expect(unknown.mutation?.receipt?.state).toBe("outcome_unknown");
       // Listed as for a write that got no answer, since it may have been carried out.
-      const twin = await upstream(each.application);
-      const twinArgs = await each.args(twin);
-      twin.wire.fate = "vanished";
-      const lost = await twin.run(each.tool, twinArgs);
-      const effects = unknown.mutation?.requestedEffects.map(({ summary }) => summary);
-      expect(effects).toEqual(lost.mutation?.requestedEffects.map(({ summary }) => summary));
-      if (onlyOutcome(unknown).items !== undefined) {
-        expect(effects).not.toEqual([]);
-      }
+      expect(unknown.mutation?.requestedEffects).toEqual(effects);
       const sent = given.wire.writes.length;
       expect(sent).toBeGreaterThan(0);
       const { remediation } = toolErrorPolicy("unexpected_response");
@@ -769,6 +773,57 @@ describe("the advice of a write whose answer was lost", () => {
         expect(advice).not.toBe(toolErrorPolicy(code).remediation);
       }
     }
+  });
+});
+
+describe("the effects of a call that sends one request", () => {
+  const single = cases.filter(
+    ({ tool, variant }) =>
+      tool === "arr_search_start" ||
+      tool === "arr_import_execute" ||
+      ["add_media", "rename", "move_media"].includes(variant ?? ""),
+  );
+  const commands = single.filter(({ variant }) => variant !== "add_media");
+
+  it.each(single.map((each) => [nameOf(each), each] as const))(
+    "are those its plan names where the answer to a planned %s was lost",
+    async (_name, each) => {
+      const given = await upstream(each.application);
+      const planned = await given.run(each.tool, { ...(await each.args(given)), mode: "plan" });
+      const effects = planned.mutation?.requestedEffects ?? [];
+      expect(effects).not.toEqual([]);
+      const args = { mode: "apply", plan: planned.mutation?.plan };
+      given.wire.fate = "vanished";
+
+      const lost = await given.run(each.tool, args);
+
+      expect(onlyOutcome(lost).error?.code).toBe("unavailable_application");
+      expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(lost.mutation?.requestedEffects).toEqual(effects);
+      const repeated = await given.run(each.tool, args);
+      expect(repeated.mutation?.receipt).toEqual(lost.mutation?.receipt);
+      expect(repeated.mutation?.requestedEffects).toEqual([]);
+      expect(given.wire.writes).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ...single.map((each) => [nameOf(each), 400, "upstream_rejection", each] as const),
+    ...commands.map((each) => [nameOf(each), 404, "unexpected_response", each] as const),
+  ])("are none where %s was answered %d", async (_name, status, code, each) => {
+    const given = await upstream(each.application);
+    const args = await each.args(given);
+    given.wire.answer = () =>
+      given.wire.writes.length > 0
+        ? Promise.resolve(jsonResponse({ message: "refused" }, status))
+        : undefined;
+
+    const refused = await given.run(each.tool, args);
+
+    expect(given.wire.writes).toHaveLength(1);
+    expect(onlyOutcome(refused).error?.code).toBe(code);
+    expect(refused.mutation?.receipt?.state).toBe("failed");
+    expect(refused.mutation?.requestedEffects).toEqual([]);
   });
 });
 

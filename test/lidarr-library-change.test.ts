@@ -1918,6 +1918,7 @@ describe("a Lidarr record change the instance refuses", () => {
     });
     expect(JSON.stringify(refused)).not.toMatch(/constraint|secret-token/u);
     expect(refused.mutation?.receipt?.state).toBe("failed");
+    expect(summaries(refused)).toEqual([]);
 
     const retried = await change(args);
     expect(retried.status).toBe("ok");
@@ -6339,18 +6340,29 @@ describe("the Lidarr add plan-and-apply matrix", () => {
     expect(sent("POST", "album")).toHaveLength(1);
   });
 
-  it("leaves an add whose answer was lost unknown, and answers its repeat from the receipt", async () => {
-    const args = await addArgs(newArtist, "artist");
-    lidarr.loseWriteAnswers(true);
-    const lost = await change(args);
-    lidarr.loseWriteAnswers(false);
+  it.each([
+    ["artist", newArtist],
+    ["album", newAlbum],
+  ] as const)(
+    "leaves an %s add whose answer was lost unknown, lists its effects, and answers its repeat from the receipt",
+    async (kind, id) => {
+      const args = await addArgs(id, kind);
+      const planned = await change({ ...args, mode: "plan" });
+      lidarr.loseWriteAnswers(true);
+      const lost = await change(args);
+      lidarr.loseWriteAnswers(false);
 
-    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
-    const repeated = await change(args);
-    expect(repeated.mutation?.receipt?.reference).toBe(lost.mutation?.receipt?.reference);
-    expect(sent("POST", "artist")).toHaveLength(1);
-    expect(context.state.titleLocks.size).toBe(0);
-  });
+      expect(errorCode(lost)).toBe("unavailable_application");
+      expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(summaries(lost)).not.toEqual([]);
+      expect(lost.mutation?.requestedEffects).toEqual(planned.mutation?.requestedEffects);
+      const repeated = await change(args);
+      expect(repeated.mutation?.receipt?.reference).toBe(lost.mutation?.receipt?.reference);
+      expect(summaries(repeated)).toEqual([]);
+      expect(sent("POST", kind)).toHaveLength(1);
+      expect(context.state.titleLocks.size).toBe(0);
+    },
+  );
 
   it("carries nothing an instance's answer said into the result", async () => {
     const args = await addArgs(newArtist, "artist");
