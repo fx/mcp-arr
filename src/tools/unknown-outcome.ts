@@ -14,8 +14,9 @@ import type { ProjectedToolName } from "./names.js";
 export const repeatSendsNothing = "Repeating this call sends nothing.";
 const repeat = repeatSendsNothing;
 
-const search =
-  "The search may have started. Check arr_activity_query, view commands, for it and view history for what it grabbed.";
+const commandTarget = "A command names no target, so go by when it was queued or started.";
+
+const search = `The search may have started. Check arr_activity_query, view commands, for it and view history for what it grabbed. ${commandTarget}`;
 const targetedSearch = `${search} ${repeat} If neither shows it after a few minutes, read the records again and search with their new references.`;
 const wantedSearch = (list: "missing" | "cutoff_unmet") =>
   `${search} ${repeat} If neither shows it after a few minutes, search for the wanted items by the references arr_library_query lists: Sonarr in view ${list}_episodes, Radarr in view ${list}_movies, Lidarr in view ${list}_albums.`;
@@ -73,7 +74,7 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
       "Check arr_activity_query, view history, for a download_failed event of this release newer than the request. This server does not mark it failed again. If there is none after a few minutes, someone has to mark it failed in the application itself.",
     remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${repeat} If it is still listed after a few minutes, remove it with its new reference.`,
   },
-  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${repeat} If neither shows it after a few minutes, inspect the files again and import the new candidates.`,
+  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${commandTarget} ${repeat} If neither shows it after a few minutes, inspect the files again and import the new candidates, applying any corrected mapping again first.`,
   arr_library_change: {
     add_media: `Look the title up again with arr_library_query and check whether it is in the library. ${repeat} If it is still missing after a few minutes, add it from a new lookup result.`,
     set_monitoring: changedRecords,
@@ -81,8 +82,8 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
     update_file_metadata: changedRecords,
     delete_media: `${readDeleted} A record no longer listed is gone, which does not show that its files are: if you asked for that, someone has to check its folder on disk. ${deleteAgain}`,
     delete_file: `${readDeleted} A file no longer listed is gone from the library, which does not show that it was deleted from disk: someone has to check its folder for that. ${deleteAgain}`,
-    rename: `The rename may have started. Check arr_activity_query, view commands, for it. ${repeat} If none is running after a few minutes, plan it again with a new reference, which lists what is left to rename.`,
-    move_media: `The move may have started. Check arr_activity_query, view commands, for it. ${repeat} If no such command ran after a few minutes and the files are still in the old folder, move the record again with its new reference.`,
+    rename: `The rename may have started. Check arr_activity_query, view commands, for it. ${commandTarget} ${repeat} If none is running after a few minutes, plan it again with a new reference, which lists what is left to rename.`,
+    move_media: `The move may have started. Check arr_activity_query, view commands, for it. ${commandTarget} ${repeat} If no such command ran after a few minutes and the files are still in the old folder, move the record again with its new reference.`,
   },
   arr_job_cancel: `Read the job with arr_job_get to see whether it was cancelled. ${repeat}`,
 };

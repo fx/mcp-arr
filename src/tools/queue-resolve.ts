@@ -1125,11 +1125,11 @@ function perItemClaim(
   context: QueueResolveContext,
   item: ItemValidation,
 ): BeginApplyInput | undefined {
-  // Decided from this transition's own kind, not from how many items happen to
-  // be sending. An inspect transition performs no upstream request at all, so
+  // Decided from the intent, not from how many items happen to be sending, and
+  // so for an item that failed validation too. A route performs no request, so
   // it is categorically not a claiming operation and a record for it would
   // stand for a mutation that never existed.
-  if (item.status === "ok" && item.transition.action.kind === "inspect") {
+  if (context.intent === "route_to_manual_import") {
     return undefined;
   }
 

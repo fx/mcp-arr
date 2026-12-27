@@ -264,7 +264,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 - The server MUST create an in-memory apply record before sending a mutation upstream.
 - Apply records MUST distinguish applying, succeeded, failed, and outcome-unknown states.
 - Repeating the same process-local apply reference MUST return its existing record rather than blindly duplicate a non-idempotent mutation.
-- A call that fails before its first mutating request is sent MUST settle as failed, so the same call can be sent again.
+- A call that fails before its first mutating request is sent MUST settle as failed, so the same call can be sent again. A queue call that sends nothing but names an item whose earlier write has an unknown outcome is the exception: it stays unknown.
 - A result that reports an unknown outcome MUST say what to check to learn what the write did, and that repeating the call sends nothing. Where this process holds back the write, or what the write acts on, until it ends, the result MUST instead say so and what someone has to verify or do outside this server.
 - A call that overlaps the same call while that one is still being sent MUST send nothing, MUST NOT report the mutation as applied, and MUST say that its outcome is not known yet.
 - Outcome-unknown records SHOULD be reconciled against authoritative upstream queue, history, command, library, or configuration state.

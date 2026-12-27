@@ -502,7 +502,7 @@ function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun
               message: `${options.application}: another call is still sending this exact mutation`,
               application: options.application,
               remediation:
-                "Wait for the other call to finish, then repeat this call to read its outcome.",
+                "Wait for the other call to finish, then repeat this call: it reports what the other did, or sends the change if that was refused.",
             })
           : existing.error,
     }),

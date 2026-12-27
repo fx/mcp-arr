@@ -539,6 +539,19 @@ describe("the advice of a write whose answer was lost", () => {
     }
   });
 
+  it("says that a listed command names no target, wherever it names that view", () => {
+    for (const { tool, variant } of operationDefinitions) {
+      const advice = unknownOutcomeAdvice(tool, variant) ?? "";
+      expect(
+        advice.includes("A command names no target, so go by when it was queued or started."),
+        keyOf({ tool, variant }),
+      ).toBe(advice.includes("view commands"));
+    }
+    expect(unknownOutcomeAdvice("arr_import_execute", undefined)).toMatch(
+      /import the new candidates, applying any corrected mapping again first\.$/u,
+    );
+  });
+
   it("covers every operation that changes something", () => {
     // A release grab, a mark-failed, and a job cancellation are followed in
     // the suites of their own tools.
@@ -656,7 +669,7 @@ describe("a call that overlaps the same call still being sent", () => {
           code: "conflict",
           recoverable: true,
           remediation:
-            "Wait for the other call to finish, then repeat this call to read its outcome.",
+            "Wait for the other call to finish, then repeat this call: it reports what the other did, or sends the change if that was refused.",
         },
       });
 
@@ -795,6 +808,40 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     const retried = await given.run("arr_queue_resolve", both);
     expect(retried.mutation?.receipt?.state).toBe("succeeded");
     expect(given.wire.writes).toHaveLength(3);
+  });
+
+  it("stays unknown where it sent nothing but names an item whose outcome is unknown", async () => {
+    const given = await upstream();
+    const alone = await ignoring(given, "502");
+    given.wire.fate = "vanished";
+    await given.run("arr_queue_resolve", alone);
+    given.wire.fate = "answered";
+
+    // The other item is a pending release, which this intent refuses.
+    const both = { ...alone, items: [...alone.items, ...(await ignoring(given, "503")).items] };
+    const repeated = await given.run("arr_queue_resolve", both);
+
+    expect(itemsOf(repeated).map((item) => item.status)).toEqual(["error", "error"]);
+    expect(repeated.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(given.wire.writes).toHaveLength(1);
+  });
+
+  it("reports the current state of an item that was only routed to an import before", async () => {
+    const given = await upstream();
+    const items = [(await queued(given, "502")).reference, (await queued(given, "501")).reference];
+    const routing = { intent: "route_to_manual_import", mode: "apply" };
+    const routed = await given.run("arr_queue_resolve", { ...routing, items: items.slice(0, 1) });
+    expect(itemsOf(routed)).toMatchObject([{ status: "ok" }]);
+    const ignored = { ...(await ignoring(given, "502")), items: items.slice(0, 1) };
+    await given.run("arr_queue_resolve", ignored);
+
+    const result = await given.run("arr_queue_resolve", { ...routing, items });
+
+    expect(itemsOf(result)[0]).toMatchObject({
+      status: "error",
+      warnings: [],
+      error: { code: "stale_reference" },
+    });
   });
 
   it("repeats that its outcome is not known once its answer was lost", async () => {
