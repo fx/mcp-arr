@@ -1468,7 +1468,15 @@ describe("Lidarr album import", () => {
     const advice = /removal.*operator.*verify.*before restarting/i;
     const tokens = references(await inspectDownload(target, 501));
     expect(onlyOutcome(await importAll(target, tokens)).error?.remediation).toMatch(advice);
-    expect((await fixTitle(media, album)).errors[0]?.remediation).toMatch(advice);
+    expect((await fixTitle(media, album)).errors).toEqual([
+      {
+        code: "conflict",
+        message: "An earlier album removal may still be running.",
+        recoverable: false,
+        remediation:
+          "An unanswered change blocks other changes until this server restarts. Ask this server's operator to verify that all imports have ended and that no outstanding request can still start an import, change records or delete files before restarting it.",
+      },
+    ]);
     expect((await readStatus(media, album)).warnings.join(" ")).toMatch(advice);
     expect(target.commands).toEqual([]);
   });

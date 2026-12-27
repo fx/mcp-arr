@@ -1495,6 +1495,28 @@ export const unansweredReplacement = {
     "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
 } as const;
 
+/**
+ * What to do about an import or a replacement that got no usable answer. This
+ * server can stop holding the download without having learned the outcome, and
+ * the download's state does not show it either, so only the operator settles it.
+ * It covers the whole call: another download's reason may say to try later.
+ */
+export const unknownFix = {
+  recoverable: false,
+  remediation:
+    "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
+    "this server's operator has checked what became of it.",
+} as const;
+
+/** The same where only a restart ends a hold, whichever changes were left unanswered. */
+export const restartFix = {
+  recoverable: false,
+  remediation:
+    "An unanswered change blocks other changes until this server restarts. Ask this server's " +
+    "operator to verify that all imports have ended and that no outstanding request can still " +
+    "start an import, change records or delete files before restarting it.",
+} as const;
+
 function isUnansweredReplacement(claimed: PendingOutcome | undefined): boolean {
   return (
     claimed?.action === "replace" &&

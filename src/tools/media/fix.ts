@@ -10,7 +10,6 @@ import { toolErrorProvesNoEffect } from "../errors.js";
 import type { MediaContext } from "./context.js";
 import {
   albumRefusalReason,
-  albumRestartRemediation,
   type ConfirmedImport,
   claimReason,
   claimReasons,
@@ -35,8 +34,9 @@ import {
   queueScopeOf,
   refreshPending,
   rememberFileHold,
+  restartFix,
   sourceGuard,
-  unansweredReplacement,
+  unknownFix,
 } from "./downloads.js";
 import {
   distinctErrors,
@@ -86,6 +86,8 @@ interface FixScope extends QueueScope {
   readonly version: string;
   readonly kind: TitleKind;
   readonly errors: MediaError[];
+  /** Those of the errors above that leave the outcome of a write unknown. */
+  readonly unresolved: MediaError[];
   readonly fileHolds: FileHold[];
   readonly targets: Map<string, DownloadTarget>;
 }
@@ -95,6 +97,33 @@ type Attempt = Outcome | { readonly held: string };
 
 function none(reason: string): Outcome {
   return { action: "none", reason };
+}
+
+function leaveUnresolved(scope: FixScope, error: MediaError): void {
+  scope.errors.push(error);
+  scope.unresolved.push(error);
+}
+
+/**
+ * Reports what holds a download. Only a restart ends a hold that is not
+ * recoverable, and it ends every hold of this process, so the advice for it
+ * does not depend on the change that left this one.
+ */
+function reportHold(scope: FixScope, error: MediaError | undefined): void {
+  if (error) scope.errors.push(error.recoverable ? error : { ...error, ...restartFix });
+}
+
+/**
+ * The call's errors, none of which asks for another call once the outcome of
+ * one of its writes is unknown. One advice covers them, a restart's if needed.
+ */
+function settledAdvice({ errors, unresolved }: FixScope): readonly MediaError[] {
+  if (unresolved.length === 0) return errors;
+  const restart = errors.some(({ remediation }) => remediation === restartFix.remediation);
+  const advice = restart ? restartFix : unknownFix;
+  return errors.map((error) =>
+    error.recoverable || unresolved.includes(error) ? { ...error, ...advice } : error,
+  );
 }
 
 /**
@@ -177,15 +206,11 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
       mediaId,
       unitIds,
     });
-    if ("album" in plan && albumReplyAt === undefined) {
-      scope.errors.push({
-        ...failure,
-        recoverable: false,
-        remediation: albumRestartRemediation,
-      });
-    } else {
-      scope.errors.push(failure);
-    }
+    const restart = "album" in plan && albumReplyAt === undefined;
+    leaveUnresolved(scope, {
+      ...failure,
+      ...(restart ? restartFix : unknownFix),
+    });
     return none(fixReasons.importUncertain);
   }
   if (submission.status !== "ok") {
@@ -262,7 +287,10 @@ async function replace(
       },
       target ? [target.unit, target.folder] : [],
     );
-    scope.errors.push(whole && !replied ? { ...failure, ...unansweredReplacement } : failure);
+    leaveUnresolved(scope, {
+      ...failure,
+      ...(whole && !replied ? restartFix : unknownFix),
+    });
     return none(fixReasons.replaceUncertain);
   }
   context.claims.release(key);
@@ -272,7 +300,7 @@ async function replace(
 function refusedDownload(scope: FixScope, download: Download, reason: string): Attempt {
   // A concurrent write may have lost its reply since the first read.
   const conflict = downloadConflict(scope.context, download);
-  if (conflict?.error) scope.errors.push(conflict.error);
+  reportHold(scope, conflict?.error);
   return conflict ? { held: reason } : none(reason);
 }
 
@@ -365,7 +393,7 @@ async function fixOne(scope: FixScope, download: Download): Promise<Attempt> {
         rememberFileHold(context, scope.fileHolds, current, exclusive, shared),
       reserve: sourceGuard(context, key, "reserve", (error) => {
         held = profileFor(application).downloadScope.kind === "download";
-        if (error) scope.errors.push(error);
+        reportHold(scope, error);
       }),
     });
     if (judgement.state !== "stuck") {
@@ -520,6 +548,7 @@ async function fixDownloads(
     ...(queue ?? { mediaId: record.id, includes: () => false }),
     targets: new Map(),
     errors: [],
+    unresolved: [],
     fileHolds: [],
   };
   // Allow one extra batch of fresh checks for file holds discovered only
@@ -545,7 +574,7 @@ async function fixDownloads(
     }
     if (conflict) {
       attempts.push({ download, result: { held: conflict.reason } });
-      if (conflict.error) scope.errors.push(conflict.error);
+      reportHold(scope, conflict.error);
       continue;
     }
     const classified = classifyDownload(download, undefined);
@@ -594,6 +623,6 @@ async function fixDownloads(
     downloads: outcomes,
     remaining,
     warnings,
-    errors: distinctErrors(scope.errors),
+    errors: distinctErrors(settledAdvice(scope)),
   };
 }

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { defaultScanLimit } from "../src/adapters/library/paging.js";
+import { UpstreamError, type UpstreamErrorKind } from "../src/http/errors.js";
 import { createManualClock, type ManualClock } from "../src/state/clock.js";
 import { createDownloadClaims, type DownloadClaims } from "../src/state/download-claims.js";
 import { downloadReasons, targetKey, uncertainHoldMs } from "../src/tools/media/downloads.js";
@@ -880,6 +881,19 @@ describe("media_fix keeping two imports out of one episode", () => {
   });
 });
 
+/** What a call is told whose write to the source of TV series got no usable answer. */
+const unknownFix = {
+  recoverable: false,
+  remediation:
+    "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
+    "this server's operator has checked what became of it.",
+};
+const unreachable = {
+  code: "unavailable_application",
+  message: "the source of TV series could not be reached",
+  ...unknownFix,
+};
+
 describe("media_fix with an import whose answer was lost", () => {
   beforeEach(() => {
     instances.state("sonarr").queue = [structuredClone(blocked)];
@@ -978,7 +992,9 @@ describe("media_fix with an import whose answer was lost", () => {
 
   it("releases the claim at the hold bound when nothing settles it", async () => {
     loseImportAnswer(true);
-    await fix();
+    const { content } = await fix();
+    expect(content.errors).toEqual([unreachable]);
+    expect(commandPosts()).toBe(1);
 
     clock.advance(uncertainHoldMs - 1);
     await status();
@@ -1159,6 +1175,8 @@ describe("media_fix with a replacement whose answer was lost", () => {
     });
 
     const first = await fix();
+    expect(first.content.errors).toEqual([unreachable]);
+    expect(deletes()).toBe(1);
     expect(first.content.downloads?.[0]).toMatchObject({
       action: "none",
       reason: fixReasons.replaceUncertain,
@@ -1175,6 +1193,105 @@ describe("media_fix with a replacement whose answer was lost", () => {
     for (const call of [again, left, right]) {
       expect(call.content.downloads?.[0]?.reason).toBe(fixReasons.alreadyFixing);
     }
+    expect(deletes()).toBe(1);
+  });
+
+  it.each([
+    ["timeout", []],
+    ["rate-limit", [["rate_limit", "the source of TV series is limiting requests"]]],
+  ] as const)(
+    "advises no retry of a call that also failed to read another download (%s)",
+    async (kind, others) => {
+      instances.state("sonarr").queue = [failedRow(502, "one"), failedRow(503, "two")];
+      const shared = context();
+      const client = shared.registry.adapter("sonarr")?.client;
+      if (client === undefined) throw new Error("Expected the source of TV series");
+      const fail = (failure: UpstreamErrorKind, path: string) =>
+        new UpstreamError(failure, { application: "sonarr", operation: path });
+      let failedReads = 0;
+      const get = client.get;
+      client.get = async (path, query) => {
+        if (path !== "queue/details" || deletes() === 0) return get(path, query);
+        client.get = get;
+        failedReads += 1;
+        throw fail(kind, path);
+      };
+      const remove = client.delete;
+      client.delete = async (path, query) => {
+        await remove(path, query);
+        throw fail("timeout", path);
+      };
+
+      const { content } = await callMediaTool<FixResult>("media_fix", shared, {
+        kind: "series",
+        id: 100_001,
+      });
+
+      expect(content.downloads?.map(({ reason }) => reason)).toEqual([
+        fixReasons.replaceUncertain,
+        fixReasons.requestFailed,
+      ]);
+      expect(content.errors).toEqual([
+        {
+          code: "timeout",
+          message: "the source of TV series did not answer in time",
+          ...unknownFix,
+        },
+        ...others.map(([code, message]) => ({ code, message, ...unknownFix })),
+      ]);
+      expect(deletes()).toBe(1);
+      expect(failedReads).toBe(1);
+    },
+  );
+
+  it("advises no retry of a read that failed before another download's replacement got no answer", async () => {
+    instances.state("sonarr").queue = [failedRow(502, "one"), failedRow(503, "two")];
+    const reads = () => instances.requests.filter(({ route }) => route === "queue/details").length;
+    const failed: string[] = [];
+    instances.intercept((request) => {
+      // The first read lists the downloads, the second is the first download's own.
+      if (request.route === "queue/details" && reads() === 2) {
+        failed.push(describeRequest(request));
+        return new Response("{}", { status: 429 });
+      }
+      if (request.method === "DELETE") {
+        failed.push(describeRequest(request));
+        throw new TypeError("fetch failed");
+      }
+      return undefined;
+    });
+
+    const { content } = await fix();
+
+    expect(content.downloads?.map(({ reason }) => reason)).toEqual([
+      fixReasons.requestFailed,
+      fixReasons.replaceUncertain,
+    ]);
+    expect(content.errors).toEqual([
+      {
+        code: "rate_limit",
+        message: "the source of TV series is limiting requests",
+        ...unknownFix,
+      },
+      unreachable,
+    ]);
+    expect(failed).toEqual(["GET queue/details", "DELETE queue/503"]);
+    expect(deletes()).toBe(1);
+  });
+
+  it("advises no later fix where the unanswered one took the last slot", async () => {
+    instances.state("sonarr").queue = [failedRow(502, "one"), failedRow(503, "two")];
+    loseReplacementAnswer(() => {
+      throw new TypeError("fetch failed");
+    });
+
+    const { content } = await fix(undefined, createDownloadClaims(1));
+
+    expect(content.downloads?.map(({ reason }) => reason)).toEqual([
+      fixReasons.replaceUncertain,
+      fixReasons.tooManyFixes,
+    ]);
+    expect(content.errors).toEqual([unreachable]);
     expect(deletes()).toBe(1);
   });
 

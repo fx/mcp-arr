@@ -15,6 +15,7 @@ import {
 import { notInLibraryError } from "../src/tools/media/errors.js";
 import { findTitles } from "../src/tools/media/find.js";
 import { fixReasons, fixTitle } from "../src/tools/media/fix.js";
+import { removeTitle } from "../src/tools/media/remove.js";
 import type { FixResult } from "../src/tools/media/schemas.js";
 import { readOverview, readStatus } from "../src/tools/media/status.js";
 import {
@@ -200,6 +201,11 @@ function fix(kind: "artist" | "album" = "album") {
   return fixTitle(context(), { kind, id: kind === "album" ? albumMbid : artistMbid });
 }
 
+/** The queue entries a deletion was asked for, answered or not. */
+function deletionsSent(): string[] {
+  return instance.requests.filter(({ method }) => method === "DELETE").map(({ route }) => route);
+}
+
 /** Both toolsets share the process claims and the artist locks. */
 async function libraryChanges() {
   const media = context();
@@ -274,6 +280,22 @@ function outcomes(result: FixResult) {
 function writes(): string[] {
   return instance.writes.map((write) => `${write.method} ${write.route}`);
 }
+
+/** What a call is told whose write was answered in a way that leaves its outcome unknown. */
+const unusableAnswer = {
+  code: "unexpected_response",
+  message: "the source of albums answered in a way this server cannot use",
+  recoverable: false,
+  remediation:
+    "The outcome of a fix is unknown. Do not call media_fix for this title again until " +
+    "this server's operator has checked what became of it.",
+};
+/** The advice of every result of a fix in which only a restart ends a hold. */
+const unansweredChange =
+  "An unanswered change blocks other changes until this server restarts. Ask this server's operator to verify that all imports have ended and that no outstanding request can still start an import, change records or delete files before restarting it.";
+/** What a status says of a replacement that got no answer. */
+const unansweredReplacement =
+  "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.";
 
 describe("media_fix for an album", () => {
   it.each(["downloadFailed", "downloadFailedPending"])(
@@ -602,7 +624,8 @@ describe("media_fix for an album", () => {
       });
       const lost = await fix();
       staged.queue = [queueRow(502, { artist: 7, album: 32 })];
-      expect(lost.errors[0]?.remediation).not.toContain("restart");
+      expect(lost.errors).toEqual([unusableAnswer]);
+      expect(deletionsSent()).toEqual(["queue/501"]);
 
       expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.replaceUncertain }]);
       expect(claims.pending()).toHaveLength(1);
@@ -624,6 +647,92 @@ describe("media_fix for an album", () => {
       expect(writes()).toEqual([]);
     },
   );
+
+  it.each([
+    ["second", 404, 502],
+    ["first", 502, 404],
+  ])(
+    "gives only the advice for a restart where one of two unanswered replacements needs it (the %s)",
+    async (_, first, second) => {
+      staged.queue = [queueRow(501), queueRow(502, { download: "example-download-2" })];
+      for (const [id, status] of [
+        [501, first],
+        [502, second],
+      ] as const) {
+        const route = `queue/${String(id)}`;
+        instance.fail({ method: "DELETE", route, status, body: {}, times: 1 });
+      }
+
+      const result = await fix();
+
+      expect(outcomes(result)).toEqual([
+        { action: "none", reason: fixReasons.replaceUncertain },
+        { action: "none", reason: fixReasons.replaceUncertain },
+      ]);
+      expect(result.errors).toEqual([{ ...unusableAnswer, remediation: unansweredChange }]);
+      expect(deletionsSent()).toEqual(["queue/501", "queue/502"]);
+    },
+  );
+
+  it("gives a metadata outage met after an unanswered replacement the operator's advice", async () => {
+    staged.queue = [queueRow(501), queueRow(502, { download: "example-download-2" })];
+    instance.fail({ method: "DELETE", route: "queue/501", status: 502, body: {}, times: 1 });
+    instance.onRequest(({ method }) => {
+      if (method !== "DELETE") return;
+      instance.onRequest(undefined);
+      instance.fail({
+        method: "GET",
+        route: "queue/details",
+        status: 503,
+        body: { message: "LidarrAPI down" },
+        times: 1,
+      });
+    });
+
+    const result = await fix();
+
+    expect(outcomes(result)).toEqual([
+      { action: "none", reason: fixReasons.replaceUncertain },
+      { action: "none", reason: fixReasons.requestFailed },
+    ]);
+    const advice = { recoverable: false, remediation: unansweredChange };
+    expect(result.errors).toEqual([
+      { ...unusableAnswer, ...advice },
+      {
+        code: "metadata_unavailable",
+        message: "the metadata source of albums is failing",
+        ...advice,
+      },
+    ]);
+    // The title's queue is read once for the call and once for each download.
+    const sent = instance.requests.map(({ method, route }) => `${method} ${route}`);
+    expect(sent.filter((request) => /^GET queue\/details$|^DELETE/u.test(request))).toEqual([
+      "GET queue/details",
+      "GET queue/details",
+      "DELETE queue/501",
+      "GET queue/details",
+    ]);
+  });
+
+  it.each([
+    ["an earlier replacement", 502, unansweredChange],
+    ["no earlier change", undefined, unusableAnswer.remediation],
+  ] as const)("advises on a replacement answered 404 beside %s", async (_, held, remediation) => {
+    if (held !== undefined) {
+      staged.queue = [queueRow(held, { download: "example-download-2" })];
+      instance.fail({ method: "DELETE", route: "queue/502", status: 502, body: {}, times: 1 });
+      await fix();
+    }
+    staged.queue = [...(held === undefined ? [] : staged.queue), queueRow(501)];
+    instance.fail({ method: "DELETE", route: "queue/501", status: 404, body: {}, times: 1 });
+
+    const { errors } = await fix();
+
+    expect(errors).toContainEqual({ ...unusableAnswer, remediation });
+    expect(errors).toHaveLength(held === undefined ? 1 : 2);
+    for (const error of errors) expect(error).toMatchObject({ recoverable: false, remediation });
+    expect(deletionsSent().at(-1)).toBe("queue/501");
+  });
 
   it("keeps a replacement's claim after a 404 while its queue entry is listed with no download id", async () => {
     instance.fail({ method: "DELETE", route: "queue/501", status: 404, body: {}, times: 1 });
@@ -1113,6 +1222,103 @@ describe("media_fix importing an album", () => {
     expect(JSON.stringify([status, result])).not.toMatch(/song\.flac|downloads\/|TRACKO~1/i);
     expect(sent("POST", "manualimport")).toHaveLength(0);
     expect(sent("POST", "command")).toHaveLength(0);
+  });
+
+  it.each([
+    ["replacement", "downloadFailed", "DELETE", "queue/501"],
+    ["import", "importBlocked", "POST", "command"],
+  ])(
+    "advises no retry of the %s the metadata service's failure answered",
+    async (_, state, method, route) => {
+      staged.queue = [queueRow(501, { state })];
+      instance.fail({
+        method,
+        route,
+        status: 503,
+        body: { message: "LidarrAPI down" },
+        times: 1,
+      });
+      expect((await fix()).errors).toEqual([
+        {
+          code: "metadata_unavailable",
+          message: "the metadata source of albums is failing",
+          recoverable: false,
+          remediation: unansweredChange,
+        },
+      ]);
+      expect(sent(method, route)).toHaveLength(1);
+    },
+  );
+
+  it("gives an import blocked by an unanswered album removal the advice for a restart", async () => {
+    instance.fail({ method: "DELETE", route: "trackfile/bulk", status: 502, body: {}, times: 1 });
+    await removeTitle(context(), { kind: "album", id: albumMbid, deleteFiles: true });
+    expect(deletionsSent()).toEqual(["trackfile/bulk"]);
+
+    const result = await fix();
+
+    expect(outcomes(result)).toEqual([{ action: "none", reason: downloadReasons.albumBeingFixed }]);
+    expect(result.errors).toEqual([
+      {
+        code: "conflict",
+        message: "An unanswered album removal may still delete files.",
+        recoverable: false,
+        remediation: unansweredChange,
+      },
+    ]);
+    expect(sent("POST", "command")).toEqual([]);
+  });
+
+  it("gives one advice for the unanswered imports of two albums and what they block", async () => {
+    const releases = (instance.albums().find((row) => row.id === 65)?.releases ?? []) as Row[];
+    const release = Number(releases.find((row) => row.monitored)?.id);
+    const download = "example-download-2";
+    staged.queue.push(
+      queueRow(502, { album: 65, download, state: "importBlocked" }),
+      queueRow(503, { download: "example-download-3" }),
+    );
+    const second = [3, 4, 5].map((track) => ({
+      ...scanRow(track, { album: 65, release }),
+      path: `/media/example/${download}/example-${String(track)}.flac`,
+    }));
+    instance.answerRead("manualimport", (query) => {
+      const id = query.get("downloadId");
+      return scanOf(id === download ? second : scan, id);
+    });
+    instance.answerRead("track", (query) =>
+      tracksOf(query, held).map((row) => ({
+        ...row,
+        albumId: Number(query.get("albumReleaseId")) === release ? 65 : albumId,
+      })),
+    );
+    instance.answerReprocess((rows) => redecide([...scan, ...second], rows));
+    instance.fail({ method: "POST", route: "command", status: 502, body: {}, times: 2 });
+
+    const result = await fix("artist");
+
+    expect(outcomes(result)).toEqual([
+      { action: "none", reason: fixReasons.importUncertain },
+      { action: "none", reason: fixReasons.importUncertain },
+      { action: "none", reason: downloadReasons.sourceInUse },
+    ]);
+    const message = "the source of artists answered in a way this server cannot use";
+    const advice = { recoverable: false, remediation: unansweredChange };
+    expect(result.errors).toEqual([
+      { ...unusableAnswer, message, ...advice },
+      {
+        code: "conflict",
+        message:
+          "An unanswered album import holds its files and blocks replacements, destructive queue deletions, all artist removals, removal of this album and removal of other albums with their files.",
+        ...advice,
+      },
+    ]);
+    const files = (body: unknown) => (body as { files: Row[] }).files;
+    expect(sent("POST", "command").map(({ body }) => files(body)[0]?.albumId)).toEqual([
+      albumId,
+      65,
+    ]);
+    expect(sent("DELETE", "queue/503")).toEqual([]);
+    expect(claims.pending()).toHaveLength(2);
   });
 
   it.each(["\\\\example\\share\\", "/downloads/Artist: Deluxe/"])(
@@ -1937,7 +2143,10 @@ describe("media_fix importing an album", () => {
       times: 1,
     });
     instance.replaceCommands([]);
-    expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    const lost = await fix();
+    expect(outcomes(lost)).toEqual([{ action: "none", reason: fixReasons.importUncertain }]);
+    expect(lost.errors).toEqual([unusableAnswer]);
+    expect(sent("POST", "command")).toHaveLength(1);
     clock.advance(uncertainCommandWindowMs - 1);
     expect(outcomes(await fix())).toEqual([{ action: "none", reason: fixReasons.alreadyFixing }]);
     expect(sent("GET", "command")).toHaveLength(0);
@@ -2190,7 +2399,7 @@ describe("media_fix importing an album", () => {
       const retry = await fix();
       expect(outcomes(retry)).toEqual([{ action: "none", reason: downloadReasons.sourceInUse }]);
       expect(retry.errors).toMatchObject([
-        { code: "conflict", recoverable: false, remediation: expect.stringContaining("restart") },
+        { code: "conflict", recoverable: false, remediation: unansweredChange },
       ]);
       expect(retry.errors[0]?.message).toContain(first === "import" ? "import" : "replacement");
       expect(sent("POST", "command")).toHaveLength(first === "import" ? 1 : 0);
@@ -2273,12 +2482,6 @@ describe("media_fix importing an album", () => {
     expect(writes()).toEqual(["DELETE queue/502", "DELETE queue/701"]);
   });
 
-  const unanswered = {
-    recoverable: false,
-    remediation:
-      "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
-  };
-
   it.each([
     ["replacement", 1, "downloadFailed", "fixesUnanswered"],
     ["replacement", 2, "downloadFailed", "tooManyFixes"],
@@ -2304,9 +2507,11 @@ describe("media_fix importing an album", () => {
           ? "All write slots for this application are held by unresolved requests."
           : "An unanswered replacement or queue deletion holds its download and blocks album imports.";
       expect(result.errors).toEqual(
-        reason === "tooManyFixes" ? [] : [{ code: "conflict", message, ...unanswered }],
+        reason === "tooManyFixes"
+          ? []
+          : [{ code: "conflict", message, recoverable: false, remediation: unansweredChange }],
       );
-      expect(read.warnings).toEqual(reason === "tooManyFixes" ? [] : [unanswered.remediation]);
+      expect(read.warnings).toEqual(reason === "tooManyFixes" ? [] : [unansweredReplacement]);
       expect(writes()).toEqual(["DELETE queue/502"]);
       claims.release("lidarr\u0000id:active");
       if (reason === "tooManyFixes") {
