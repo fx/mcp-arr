@@ -351,3 +351,11 @@ changes:
     spec: architecture
     status: complete
     depends_on: []
+
+  - id: "0045"
+    name: advice-fits-the-reported-state
+    path: changes/0045-advice-fits-the-reported-state.md
+    description: Require a next step a result names to be safe and able to change the outcome, or settle an unknown one, in the state reported, and require state-specific advice to be tested in that state
+    spec: tool-contracts
+    status: complete
+    depends_on: []

@@ -71,3 +71,4 @@ Changes 0036 and 0037 are a behavior-preserving refactor: no published byte, fix
 | 0042 | [Music Media Kinds](changes/0042-music-media-kinds.md) | [Media Toolset](specs/media-toolset/) | complete | 0037, 0039, 0040, 0041 |
 | 0043 | [String Title Ids](changes/0043-string-title-ids.md) | [Media Toolset](specs/media-toolset/) | complete | 0017, 0042 |
 | 0044 | [Unknown Is Not No](changes/0044-unknown-is-not-no.md) | [Architecture](specs/architecture/) | complete | — |
+| 0045 | [Advice Fits the Reported State](changes/0045-advice-fits-the-reported-state.md) | [Tool Contracts](specs/tool-contracts/) | complete | — |
