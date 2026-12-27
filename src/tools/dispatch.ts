@@ -471,9 +471,12 @@ async function runPlan(
 }
 
 /** What a repeat is told, by what is known of the mutation it repeats. */
-function replayNote(state: ApplyRecordState): string {
+function replayNote(state: ApplyRecordState, sendsNothing: boolean): string {
   switch (state) {
     case "succeeded":
+      if (sendsNothing) {
+        return "this server already answered this exact call, which sends nothing; its existing receipt is returned";
+      }
       return "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again";
     case "applying":
       return "this exact mutation is still in progress in another call, so its outcome is not known yet; this call sent nothing";
@@ -502,7 +505,7 @@ function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun
       // as one: the caller has to reconcile it, and a cheerful `ok` would
       // suggest there is nothing left to do.
       status: existing.state === "succeeded" ? "ok" : "error",
-      warnings: [replayNote(existing.state)],
+      warnings: [replayNote(existing.state, options.operation.sideEffect === "read")],
       // Replayed rather than recomputed: a bulk mutation that partly failed
       // must repeat as the partial result it was, not as a clean success.
       items: existing.items,

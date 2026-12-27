@@ -728,11 +728,8 @@ describe("queue resolution apply mode", () => {
 
   it("routes a manual import without sending anything and still succeeds", async () => {
     const reference = await referenceFor(blockedImport);
-    const result = await run(resolveTool, {
-      intent: "route_to_manual_import",
-      mode: "apply",
-      items: [reference],
-    });
+    const args = { intent: "route_to_manual_import", mode: "apply", items: [reference] };
+    const result = await run(resolveTool, args);
 
     const item = outcomeOf(result).items?.[0];
     expect(item?.status).toBe("ok");
@@ -741,6 +738,15 @@ describe("queue resolution apply mode", () => {
     // A transition that legitimately sends nothing is not an unattempted
     // mutation: the receipt must not settle as failed.
     expect(result.mutation?.receipt?.state).toBe("succeeded");
+
+    // A repeat claims no change either, and still names the inspection.
+    const repeated = await run(resolveTool, args);
+    expect(repeated.mutation?.receipt).toEqual(result.mutation?.receipt);
+    expect(outcomeOf(repeated).warnings).toEqual([
+      "this server already answered this exact call, which sends nothing; its existing receipt is returned",
+    ]);
+    expect(outcomeOf(repeated).items).toEqual(outcomeOf(result).items);
+    expect(deletes()).toHaveLength(0);
   });
 
   it("grabs a pending release through its own route", async () => {
