@@ -622,7 +622,10 @@ describe("a repeat while the application cannot serve the call", () => {
       const args = how === "direct" ? direct : { mode: "apply", plan: planned.mutation?.plan };
       given.wire.fate = fate;
       const applied = await given.run("arr_search_start", args);
+      const lost = fate === "vanished" ? "unavailable_application" : undefined;
       expect(applied.mutation?.receipt?.state).toBe(state);
+      expect(onlyOutcome(applied).error?.code).toBe(lost);
+      expect(applied.mutation?.job !== undefined).toBe(fate === "answered");
       probeAnswers(given, status);
       const requests = noteRequests(given);
 
@@ -632,6 +635,7 @@ describe("a repeat while the application cannot serve the call", () => {
       expect(repeated.mutation?.receipt).toEqual(applied.mutation?.receipt);
       expect(repeated.mutation?.job).toBe(applied.mutation?.job);
       expect(onlyOutcome(repeated).status).toBe(state === "succeeded" ? "ok" : "error");
+      expect(onlyOutcome(repeated).error?.code).toBe(lost);
       expect(onlyOutcome(repeated).error).toEqual(onlyOutcome(applied).error);
       // A call no receipt answers does meet the injected answer.
       const other = await given.run("arr_search_start", { ...direct, mode: "plan" });
@@ -659,7 +663,10 @@ describe("a repeat while the application cannot serve the call", () => {
     expect(repeated.mutation?.receipt?.state).toBe("applying");
     expect(onlyOutcome(repeated).error?.code).toBe("conflict");
     release();
-    expect((await running).mutation?.receipt?.state).toBe("succeeded");
+    expect((await running).mutation?.receipt).toEqual({
+      reference: repeated.mutation?.receipt?.reference,
+      state: "succeeded",
+    });
     expect(given.wire.writes).toEqual(["POST command"]);
   });
 
