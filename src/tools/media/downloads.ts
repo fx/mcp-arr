@@ -1520,7 +1520,7 @@ function recoveryFor(claim: PendingOutcome): MediaError | undefined {
       message: `An album import still holds its files and blocks ${blockedChanges} because its command record is missing.`,
       recoverable: true,
       remediation:
-        "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can start another import before restarting this server.",
+        "Retry in a minute. If the import command record stays missing, ask the operator to verify that all imports have finished and no outstanding request can still take effect before restarting this server.",
     };
   }
   if (
@@ -1558,6 +1558,7 @@ export function sourceConflict(
 /**
  * A single active or normally settling slot can clear capacity. Do not
  * recommend restarting for an unrelated write while that is possible.
+ * A restart ends every holder, so its advice covers each kind of them.
  */
 function capacityConflict(
   claims: MediaContext["claims"],
@@ -1576,6 +1577,10 @@ function capacityConflict(
     recovery && {
       ...recovery,
       message: "All write slots for this application are held by unresolved requests.",
+      ...(!recovery.recoverable && {
+        remediation:
+          "Unanswered changes hold every write slot until this server restarts. Ask this server's operator to verify that all imports have ended and no outstanding request can still take effect before restarting it.",
+      }),
     }
   );
 }
@@ -1832,9 +1837,11 @@ export function downloadConflict(
   }
   const other = directHeld || held ? sourceConflict(claims, targets, shared) : undefined;
   const fileError = file && fileRecovery(file);
+  const capacity = refusal === "full" ? capacityConflict(claims, application) : undefined;
   const error =
-    (fileError && !fileError.recoverable ? fileError : (other ?? fileError)) ??
-    (refusal === "full" ? capacityConflict(claims, application) : undefined);
+    capacity?.recoverable === false
+      ? capacity
+      : ((fileError && !fileError.recoverable ? fileError : (other ?? fileError)) ?? capacity);
   if (directHeld) return { error, reason: claimReasons.held };
   if (!held && !file && !error) return undefined;
   const full = refusal === "full" ? claimReason(claims, application, refusal) : undefined;

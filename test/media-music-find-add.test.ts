@@ -368,7 +368,8 @@ describe("adding an album", () => {
         {
           code: "conflict",
           recoverable: true,
-          remediation: "An earlier change is still running. Wait for it to finish, then retry.",
+          remediation:
+            "An earlier change may not have finished. Retry later; if it persists, ask this server's operator to check it.",
         },
       ]);
       expect(writesSince(before), status).toEqual([]);
@@ -1512,9 +1513,11 @@ describe("a failing metadata service", () => {
   });
 
   it("does not offer the id where the id was looked up", async () => {
-    outage();
-    expect((await find(newAlbum)).errors).toMatchObject([later]);
-    expect(await find(newAlbum)).toMatchObject({ titles: [{ id: newAlbum }], errors: [] });
+    for (const text of [newAlbum, `lidarr:${newAlbum}`]) {
+      outage();
+      expect((await find(text)).errors, text).toMatchObject([later]);
+      expect(await find(text), text).toMatchObject({ titles: [{ id: newAlbum }], errors: [] });
+    }
     outage();
     expect((await add("album", newAlbum)).errors).toMatchObject([later]);
     expect((await add("album", newAlbum)).outcome).toBe("added");

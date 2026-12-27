@@ -198,10 +198,11 @@ export const unconfirmedSearch = {
     "check what became of it.",
 } as const;
 
-/** What to do about a hold that ends by itself, which finding the title again does not show. */
-const waitForChange = "An earlier change is still running. Wait for it to finish, then retry.";
+/** What to do about a hold that usually ends by itself, which finding the title again does not show. */
+const waitForChange =
+  "An earlier change may not have finished. Retry later; if it persists, ask this server's operator to check it.";
 
-/** A conflict with a change still running here or in the application. */
+/** A conflict with a change that looks unfinished here or in the application. */
 export function stillRunningError(kind: TitleKind): MediaError {
   return { ...mediaError(kind, "conflict"), remediation: waitForChange };
 }
