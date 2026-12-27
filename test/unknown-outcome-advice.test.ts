@@ -608,11 +608,15 @@ describe("the advice of a write whose answer was lost", () => {
     }
   });
 
-  it("has every page read wherever it reads something from what is not listed", () => {
+  it("has every page read twice wherever it reads something from what is not listed", () => {
     for (const { tool, variant } of operationDefinitions) {
       const advice = unknownOutcomeAdvice(tool, variant) ?? "";
       if (/no longer listed|otherwise|view commands/iu.test(advice)) {
-        expect(advice, keyOf({ tool, variant })).toMatch(/every page/u);
+        expect(advice, keyOf({ tool, variant })).toContain(
+          variant === "mark_history_failed"
+            ? "every page"
+            : "Entries can move between pages while you read, so read every page twice before taking something as not listed.",
+        );
       }
     }
   });

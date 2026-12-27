@@ -77,8 +77,8 @@ interface Upstream extends FixtureInstanceOptions {
   readonly applies?: () => boolean;
   /** Whether the answer to a write is lost; it is by default. */
   readonly loses?: false | ((route: string) => boolean);
-  /** Whether a write is refused, with nothing done. */
-  readonly refuses?: () => boolean;
+  /** Whether a write is refused, with nothing done, or the answer to refuse it with. */
+  readonly refuses?: () => boolean | Response;
   /** What a request waits for before it is sent, if anything. */
   readonly waits?: (
     method: string,
@@ -124,9 +124,10 @@ async function upstream(application: MediaApplication, options: Upstream = {}) {
         return answer instanceof Response ? answer : jsonResponse(answer);
       }
       requests.sent += 1;
-      if (refuses?.() === true) {
+      const refusal = refuses?.() ?? false;
+      if (refusal !== false) {
         served.refusal?.();
-        return jsonResponse({ message: "refused" }, 400);
+        return refusal === true ? jsonResponse({ message: "refused" }, 400) : refusal;
       }
       if (loses === false || !loses(route)) {
         return fetch(input, init);
@@ -852,6 +853,32 @@ describe("a mark-failed whose answer was lost", () => {
       expect(requests.sent).toBe(0);
     },
   );
+
+  it("says what it holds where the metadata source failed, and holds it", async () => {
+    const { markFailed, reference, requests } = await one("lidarr", {
+      loses: false,
+      refuses: () =>
+        jsonResponse(
+          { message: "Unable to communicate with LidarrAPI. example", description: "example" },
+          503,
+        ),
+    });
+
+    const lost = await markFailed([await reference(1)]);
+
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    for (const error of [onlyOutcome(lost).items?.[0]?.error, onlyOutcome(lost).error]) {
+      expect(error).toMatchObject({
+        code: "metadata_unavailable",
+        recoverable: false,
+        remediation:
+          "The application's metadata source failed, so the outcome is unknown: its operator has to check what the request did. While this server runs, repeating this call sends nothing. This server also does not mark this grab failed again while it runs, whichever selection names it.",
+      });
+    }
+    const fresh = await markFailed([await reference(1)]);
+    expect(onlyOutcome(fresh).items).toMatchObject([heldBack]);
+    expect(requests.sent).toBe(1);
+  });
 
   // Lidarr takes one grab per call.
   it.each(["sonarr", "radarr"] as const)(

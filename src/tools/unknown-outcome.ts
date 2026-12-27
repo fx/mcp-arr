@@ -14,7 +14,8 @@ import type { ProjectedToolName } from "./names.js";
 /** Said for this process only, whose receipts end with it. */
 export const repeatSendsNothing = "While this server runs, repeating this call sends nothing.";
 const repeat = repeatSendsNothing;
-const everyPage = "Read every page before taking something as not listed.";
+const everyPage =
+  "Entries can move between pages while you read, so read every page twice before taking something as not listed.";
 /** Said of history and the blocklist, which can hold older entries of the same release. */
 const newer =
   "Only an entry newer than the request counts, and it does not show which request made it.";
@@ -63,6 +64,10 @@ export const lostHint = `This server does not mark it failed again while it runs
 
 /** Its operator has to act, and no lookup or retry settles anything meanwhile. */
 export const metadataFailedRemediation = `The application's metadata source failed, so the outcome is unknown: its operator has to check what the request did. ${repeat}`;
+
+/** Said after the metadata source failed, of a grab that stays held whatever names it. */
+const grabHeld =
+  "This server also does not mark this grab failed again while it runs, whichever selection names it.";
 
 type Advice = string | Readonly<Record<string, string>>;
 
@@ -137,12 +142,12 @@ export function withUnknownOutcomeAdvice(
     if (error.remediation.startsWith(metadataFailedRemediation)) {
       return error;
     }
-    const own = error.remediation === toolErrorPolicy(error.code).remediation;
+    const written = error.remediation !== toolErrorPolicy(error.code).remediation;
+    const held =
+      variant === "mark_history_failed" ? grabHeld : written ? error.remediation : undefined;
     return {
       ...error,
-      remediation: own
-        ? metadataFailedRemediation
-        : `${metadataFailedRemediation} ${error.remediation}`,
+      remediation: [metadataFailedRemediation, held].filter(Boolean).join(" "),
       recoverable: false,
     };
   }
