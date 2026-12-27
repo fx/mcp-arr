@@ -190,8 +190,9 @@ describe("artist removal", () => {
     const result = await removeArtist(context, artist, true);
     expect(result.errors).toMatchObject([{ code: "timeout", recoverable: false }]);
     const advice =
-      "File deletion may be running in the background. Ask this server's operator to verify " +
-      "that it completed and to check the library.";
+      "File deletion may be running in the background. Wait for folder deletion to finish before " +
+      "re-adding this artist or reusing the folder. Otherwise, new files there could be deleted. " +
+      "Ask this server's operator to verify that the deletion completed and to check the library.";
     expect(result.errors[0]?.remediation).toBe(advice);
     expect(result.warnings[0]).toMatch(/re-adding this artist or reusing the folder/u);
     expect(definition?.summarize(result)).toContain(advice);

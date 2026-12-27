@@ -169,12 +169,12 @@ async function deleteTitle(
   // Even an unreadable reply can follow a completed deletion.
   if (failure && (await checkGone(adapter, named, record.id)).outcome !== "not_in_library") {
     if (!unconfirmed) return failed(failure, named);
-    const running = "File deletion may be running in the background.";
-    const remediation = `${running} Ask this server's operator to verify that it completed and to check the library.`;
+    const warning = `File deletion may be running in the background. ${wait}`;
+    const remediation = `${warning} Ask this server's operator to verify that the deletion completed and to check the library.`;
     return {
       ...named,
       errors: [{ ...failure, recoverable: false, remediation }],
-      warnings: [`${running} ${wait}`],
+      warnings: [warning],
     };
   }
   return {
