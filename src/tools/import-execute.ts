@@ -354,9 +354,12 @@ export const importExecutePreconditions: PreconditionReader = async (invocation)
         );
       }
       const error = refusalError(invocation, validated.refusal);
-      // A scan of one title's folder can return a file mapped to none.
+      // A scan of one title's folder can return a file mapped to none. A
+      // rejection of no known type can stand for a decision that was left out.
       return blocked(
-        retained.mediaId === undefined && validated.refusal.kind === "rejected"
+        retained.mediaId === undefined &&
+          validated.refusal.kind === "rejected" &&
+          validated.refusal.rejections.some(({ type }) => type !== "unknown")
           ? { ...error, remediation: mapRemediation }
           : error,
       );

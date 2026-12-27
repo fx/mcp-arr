@@ -750,6 +750,26 @@ describe("a correction naming episodes for a movie", () => {
   });
 });
 
+describe.each(applications)("a %s file mapped to no title and not decided on", (application) => {
+  it.each(unstated)(
+    "is not said to need a mapping when its rejections are %s",
+    async (_case, rejections) => {
+      scanned = (row) => ({ ...row, movie: null, series: null, episodes: null, rejections });
+      answered = (row) => ({ ...row, rejections });
+      const [view, id] = application === "sonarr" ? ["series", 12] : ["movies", 9];
+      const media = await referenceOf(application, libraryTool, { view }, Number(id));
+      const { data } = await run(application, inspectTool, { source: "library_context", media });
+
+      const { error, sent } = await traced(application, data?.candidates?.[0]?.reference ?? "");
+      expect(sent.at(-1)).toBe("POST manualimport");
+      expect(error?.message).toContain("did not say whether it rejects");
+      expect(error?.code).toBe("upstream_rejection");
+      expect(error?.remediation).not.toContain("mapping");
+      expect(imported()).toEqual([]);
+    },
+  );
+});
+
 describe("an episode a row names without identifying it", () => {
   const unidentified = [
     ["missing", {}],
