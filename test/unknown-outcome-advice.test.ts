@@ -646,6 +646,14 @@ describe("the advice of a write whose answer was lost", () => {
         "A write to a Lidarr artist also queues a move: check arr_activity_query, view commands, for it.",
       );
     }
+    for (const { tool, variant } of operationDefinitions) {
+      if (tool === "arr_search_start") {
+        expect(unknownOutcomeAdvice(tool, variant)).toContain("view history for recent grabs.");
+      }
+    }
+    expect(unknownOutcomeAdvice("arr_import_execute", undefined)).toMatch(
+      /view history for recent imports\. .* History does not name the file: someone has to check the library folder for it\. /u,
+    );
     expect(unknownOutcomeAdvice("arr_import_execute", undefined)).toMatch(
       / A new import starts from a new inspection, with any corrected mapping applied again\.$/u,
     );
