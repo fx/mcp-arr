@@ -188,10 +188,10 @@ describe("artist removal", () => {
       throw new UpstreamError("timeout", { application: "lidarr", operation: path });
     };
     const result = await removeArtist(context, artist, true);
-    expect(result.errors).toMatchObject([{ code: "timeout" }]);
+    expect(result.errors).toMatchObject([{ code: "timeout", recoverable: false }]);
     const advice = result.errors[0]?.remediation;
     expect(advice).toMatch(
-      /background.*Wait for folder deletion.*re-adding this artist or reusing the folder/u,
+      /background.*Wait for folder deletion.*re-adding this artist or reusing the folder.*Ask the operator to verify completion/u,
     );
     expect(advice).not.toContain("Retry once");
     expect(definition?.summarize(result)).toContain(advice);
