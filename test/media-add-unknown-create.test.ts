@@ -201,16 +201,19 @@ describe("a create whose outcome is unknown and whose title is not found", () =>
     },
   );
 
-  // Why the advice is not to repeat: nothing here or in the library shows the first create.
-  it.each(kinds.map(([label]) => label))(
-    "would send a second create while the first is unfinished (%s)",
-    async (label) => {
+  // Why the advice is not to repeat: only finding the title keeps an add from sending a create.
+  it.each(kinds)(
+    "would send a second create while the first is running and the title is not found (%s)",
+    async (label, _input, _route, source) => {
       const { add, creates, land } = await overSource(label, lost);
 
-      await add();
-      const repeated = await add();
-
-      expect(repeated.content.errors).toMatchObject([unknownAdd]);
+      const unanswered = {
+        code: "unavailable_application",
+        message: `${source} could not be reached`,
+        ...unknownAdd,
+      };
+      expect((await add()).content.errors).toEqual([unanswered]);
+      expect((await add()).content.errors).toEqual([unanswered]);
       expect(creates()).toHaveLength(2);
       expect(creates()[1]).toEqual(creates()[0]);
 

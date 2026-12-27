@@ -231,9 +231,9 @@ async function existingResolution(
 }
 
 /**
- * A create after which the title was not found. The library cannot show a
- * create that is still running, so another add could send a second one: only a
- * failure that proves this one did nothing keeps its own advice.
+ * A create after which the title was not found. It may still be running, and
+ * another add that does not find the title either would send a second one: only
+ * a failure that proves this one did nothing keeps its own advice.
  */
 function unconfirmedCreate(kind: TitleKind, failure: MediaError | undefined): AddResult {
   return failed(
