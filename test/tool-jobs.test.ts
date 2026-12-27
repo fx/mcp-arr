@@ -943,7 +943,7 @@ describe("arr_job_cancel", () => {
 
 describe("the advice for a job reference that does not resolve", () => {
   const checks =
-    "Do not start the work again to get a new reference. Check arr_activity_query, view commands, for it. A command that has finished may no longer be listed. For a search or an import, also check view history for recent grabs or imports. For a rename or a move, read the affected files with arr_library_query. Only an entry newer than the request counts, and it does not show which request made it. A command names no target, so go by when it was queued or started. Entries can move between pages while you read, so read every page twice before taking something as not listed. If nothing shows what became of the work, someone has to check in the application.";
+    "Do not start the work again to get a new reference. arr_activity_query, views commands and history, and the library can show what it did, but none of them names the job, so a match is only a candidate. If they do not settle it, someone has to check in the application.";
   const person =
     "This server cannot cancel a job without its reference. Someone has to identify it in the application and cancel it there, if the application allows that. Do not start the work again to get a new reference.";
   const exact =
@@ -961,7 +961,7 @@ describe("the advice for a job reference that does not resolve", () => {
   /**
    * An instance on which this server started one search, and the job it
    * returned. The instance lists that search and what it led to beside an
-   * older search of the same name and an older grab.
+   * older search, one queued at the same time, and an older grab.
    */
   async function searched() {
     const given = await upstream();
@@ -1001,7 +1001,7 @@ describe("the advice for a job reference that does not resolve", () => {
           : route === `command/${searchId}` || (route === "command" && method === "POST")
             ? search(searchId, queued)
             : route === "command"
-              ? [search(90001, earlier), search(searchId, queued)]
+              ? [search(90001, earlier), search(searchId, queued), search(90078, queued)]
               : undefined;
       return body === undefined ? undefined : Promise.resolve(jsonResponse(body));
     };
@@ -1065,13 +1065,19 @@ describe("the advice for a job reference that does not resolve", () => {
       ]);
       expect(result.mutation?.receipt).toBeUndefined();
       if (recoverable) {
-        // Read as the advice says, by time, the views single out this search.
+        // The views list this search, and another one that time does not tell apart.
         const since = (at: unknown) => Date.parse(String(at)) >= requestedAt;
         const commands = await activity(given, { view: "commands" });
-        expect(commands.map((row) => row.name)).toEqual(["SeriesSearch", "SeriesSearch"]);
+        expect(commands.map((row) => row.name)).toEqual([
+          "SeriesSearch",
+          "SeriesSearch",
+          "SeriesSearch",
+        ]);
         expect(commands.filter((row) => since(row.queued))).toEqual([
           expect.objectContaining({ id: String(searchId), status: "started", queued }),
+          expect.objectContaining({ id: "90078", status: "started", queued }),
         ]);
+        expect(result.errors[0]?.remediation).toContain("a match is only a candidate");
         const history = await activity(given, { view: "history" });
         expect(history).toHaveLength(3);
         expect(history.filter((row) => since(row.date))).toEqual([

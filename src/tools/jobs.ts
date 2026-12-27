@@ -8,7 +8,6 @@ import type { ToolName } from "./names.js";
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
 import type { Effect } from "./results.js";
 import type { JobCancellationProjection, JobProjection } from "./schemas/jobs.js";
-import { commandTarget, newer } from "./unknown-outcome.js";
 
 /**
  * Restates a job record as the published projection.
@@ -48,7 +47,7 @@ function readJobReference(input: unknown): string | undefined {
 const exactReference =
   "Use the job reference exactly as it was returned. Do not start the work again to get a new one.";
 const startNothing = "Do not start the work again to get a new reference.";
-const lookForWork = `${startNothing} Check arr_activity_query, view commands, for it. A command that has finished may no longer be listed. For a search or an import, also check view history for recent grabs or imports. For a rename or a move, read the affected files with arr_library_query. ${newer} ${commandTarget} If nothing shows what became of the work, someone has to check in the application.`;
+const lookForWork = `${startNothing} arr_activity_query, views commands and history, and the library can show what it did, but none of them names the job, so a match is only a candidate. If they do not settle it, someone has to check in the application.`;
 const personCancels = `This server cannot cancel a job without its reference. Someone has to identify it in the application and cancel it there, if the application allows that. ${startNothing}`;
 
 /**

@@ -17,12 +17,12 @@ const repeat = repeatSendsNothing;
 const everyPage =
   "Entries can move between pages while you read, so read every page twice before taking something as not listed.";
 /** Said of history and the blocklist, which can hold older entries of the same release. */
-export const newer =
+const newer =
   "Only an entry newer than the request counts, and it does not show which request made it.";
 /** The end of each text whose operation a new call may carry out again. */
 const newRequest = `${repeat} Make a new request only once it is clear that this one had no effect.`;
 
-export const commandTarget = `A command names no target, so go by when it was queued or started. ${everyPage}`;
+const commandTarget = `A command names no target, so go by when it was queued or started. ${everyPage}`;
 
 const searchChecks = `The search may have started. Check arr_activity_query, view commands, for it and view history for recent grabs. ${newer} ${commandTarget}`;
 const search = `${searchChecks} ${newRequest}`;
