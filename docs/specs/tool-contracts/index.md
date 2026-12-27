@@ -269,7 +269,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 - Apply records MUST distinguish applying, succeeded, failed, and outcome-unknown states.
 - Repeating the same process-local apply reference MUST return its existing record rather than blindly duplicate a non-idempotent mutation.
 - A call that already has its apply record and fails before its first mutating request is sent MUST settle as failed, so the same call can be sent again. A call refused by validation before that has no receipt and can simply be made again. A queue call settles by its items instead: it MUST settle as failed where every item failed, and an item left alone because it is still in progress in another call counts as failed. It MUST stay unknown where the answer to a write of any item, sent by this call or an earlier one, was lost and its outcome is not established, or where an item succeeded beside one still in progress.
-- A result that reports an unknown outcome MUST say what to check to learn what the write did, and that repeating the call sends nothing. Where this process holds back the write, or what the write acts on, until it ends, the result MUST instead say so and what someone has to verify or do outside this server. Where nothing the caller can read shows that the write did not happen, as for a queue item that is still listed, the result MUST NOT advise a new call and MUST say that a person has to check.
+- A result that reports an unknown outcome MUST say what to check to learn what the write did, and that repeating the call sends nothing while this server runs, since a receipt ends with the process. Where this process holds back the write, or what the write acts on, until it ends, the result MUST instead say so and what someone has to verify or do outside this server. Where nothing the caller can read shows that the write did not happen, as for a queue item that is still listed, the result MUST NOT advise a new call and MUST say that a person has to check. An error with this advice MUST be recoverable unless the advice leaves the outcome to a person. A `metadata_unavailable` error keeps the advice the [Error Contract](#error-contract) gives it for such a write instead, and adds only that a repeat sends nothing.
 - A call that overlaps the same call while that one is still in progress MUST send nothing, MUST NOT report the mutation as applied, and MUST say, in the hint of its error too, that it sent nothing and that the outcome of the other is not known yet.
 - Outcome-unknown records SHOULD be reconciled against authoritative upstream queue, history, command, library, or configuration state.
 
@@ -283,7 +283,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 
 - **GIVEN** a caller edits the series "Example Series" and the answer is lost
 - **WHEN** the result reports the outcome as unknown
-- **THEN** it tells the caller to read the series again, says that repeating the call sends nothing, and allows a new edit only once it is clear that this one had no effect
+- **THEN** it tells the caller to read the series again, says that repeating the call sends nothing while this server runs, and allows a new edit only once it is clear that this one had no effect
 
 #### Scenario: Two identical calls overlap
 

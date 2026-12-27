@@ -11,7 +11,8 @@ import type { ProjectedToolName } from "./names.js";
  * nothing, or, where nothing it names can show that, that a person has to look.
  */
 
-export const repeatSendsNothing = "Repeating this call sends nothing.";
+/** Said for this process only, whose receipts end with it. */
+export const repeatSendsNothing = "While this server runs, repeating this call sends nothing.";
 const repeat = repeatSendsNothing;
 const everyPage = "Read every page before taking something as not listed.";
 /** Said of history and the blocklist, which can hold older entries of the same release. */
@@ -23,8 +24,6 @@ const newRequest = `${repeat} Make a new request only once it is clear that this
 const commandTarget = `A command names no target, so go by when it was queued or started. ${everyPage}`;
 
 const search = `The search may have started. Check arr_activity_query, view commands, for it and view history for recent grabs. ${newer} ${commandTarget} ${newRequest}`;
-const wantedSearch = (list: "missing" | "cutoff_unmet") =>
-  `${search} A new request names the wanted items by the references arr_library_query lists: Sonarr in view ${list}_episodes, Radarr in view ${list}_movies, Lidarr in view ${list}_albums.`;
 
 /**
  * A queue item also leaves the queue by itself, so its absence shows only that,
@@ -48,7 +47,7 @@ const checkGrab =
 const grabAgain =
   "To grab it again on purpose, repeat the release search and use the new reference.";
 /** The advice for a grab whose answer was lost. */
-export const lostGrabRemediation = `${checkGrab} ${repeat} ${grabAgain}`;
+const lostGrabRemediation = `${checkGrab} ${repeat} ${grabAgain}`;
 /**
  * The advice for a release held back, for which nothing was sent. A repeat of
  * its call can send it once the grab that holds it was refused.
@@ -62,6 +61,9 @@ export const checkFailure =
 /** What to do about a grab whose mark-failed lost its answer, which is left to a person. */
 export const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
 
+/** Its operator has to act, and no lookup or retry settles anything meanwhile. */
+const metadataFailed = `The application's metadata source failed, so the outcome is unknown: its operator has to check what the request did. ${repeat}`;
+
 type Advice = string | Readonly<Record<string, string>>;
 
 const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
@@ -72,8 +74,8 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
     radarr_movie: search,
     lidarr_album: search,
     lidarr_artist: search,
-    missing: wantedSearch("missing"),
-    cutoff_unmet: wantedSearch("cutoff_unmet"),
+    missing: search,
+    cutoff_unmet: search,
   },
   arr_release_grab: lostGrabRemediation,
   arr_queue_resolve: {
@@ -92,14 +94,14 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
     mark_history_failed: lostHint,
     remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${everyPage} ${newRequest}`,
   },
-  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for recent imports. ${newer} History does not name the file: someone has to check the library folder for it. ${commandTarget} ${newRequest} A new import starts from a new inspection, with any corrected mapping applied again.`,
+  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for recent imports. ${newer} History does not name the file; the library folder shows whether it is there. ${commandTarget} ${newRequest} A new import starts from a new inspection, with any corrected mapping applied again.`,
   arr_library_change: {
     add_media: `Look the title up again with arr_library_query, view lookup, by the metadata id it was added with: tvdb:<id> for Sonarr, tmdb:<id> for Radarr, or lidarr:<id> for Lidarr. A result that names an existing record is in the library. ${newRequest}`,
     set_monitoring: changedTitles,
     edit_media: changedTitles,
     update_file_metadata: `${readRecords} ${newRequest}`,
-    delete_media: `${readDeleted} A record no longer listed is gone, which does not show that its files are: if you asked for that, someone has to check its folder on disk. ${everyPage} ${newRequest}`,
-    delete_file: `${readDeleted} A file no longer listed is gone from the library, which does not show that it was deleted from disk: someone has to check its folder for that. ${everyPage} ${newRequest}`,
+    delete_media: `${readDeleted} A record no longer listed is gone, which does not show that its files are; if you asked for that, only its folder on disk does. ${everyPage} ${newRequest}`,
+    delete_file: `${readDeleted} A file no longer listed is gone from the library, which does not show that it was deleted from disk; only its folder does. ${everyPage} ${newRequest}`,
     rename: `The rename may have started. Check arr_activity_query, view commands, for it. ${commandTarget} ${newRequest}`,
     move_media: `The move may have started. Check arr_activity_query, view commands, for it. ${commandTarget} ${newRequest}`,
   },
@@ -119,8 +121,9 @@ export function unknownOutcomeAdvice(
  * The error of a write whose outcome is unknown, advising what fits that state.
  *
  * Advice the handler wrote for the failure itself is more specific and stays;
- * only the hint of the error's code is replaced. Advice that leaves the write to
- * a person makes the error unrecoverable.
+ * only the hint of the error's code is replaced. The error is recoverable unless
+ * its advice leaves the write to a person, as it always does where the metadata
+ * source failed.
  */
 export function withUnknownOutcomeAdvice(
   error: ToolError,
@@ -131,6 +134,9 @@ export function withUnknownOutcomeAdvice(
   if (remediation === undefined || error.remediation !== toolErrorPolicy(error.code).remediation) {
     return error;
   }
+  if (error.code === "metadata_unavailable") {
+    return { ...error, remediation: metadataFailed, recoverable: false };
+  }
   const person = tool === "arr_queue_resolve" || variant === "mark_history_failed";
-  return { ...error, remediation, ...(person ? { recoverable: false } : {}) };
+  return { ...error, remediation, recoverable: !person };
 }

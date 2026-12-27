@@ -58,7 +58,7 @@ import type {
   ReleaseSearchResult,
   SearchStartResultData,
 } from "./schemas/acquisition-results.js";
-import { heldGrabRemediation, lostGrabRemediation } from "./unknown-outcome.js";
+import { heldGrabRemediation, withUnknownOutcomeAdvice } from "./unknown-outcome.js";
 
 /**
  * The `arr_release_search` and `arr_release_grab` operation handlers.
@@ -836,7 +836,7 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
     let error = outcome?.error;
     const unknown = isLost(error);
     if (error !== undefined && unknown) {
-      error = { ...error, remediation: lostGrabRemediation };
+      error = withUnknownOutcomeAdvice(error, "arr_release_grab", undefined);
       lost ??= error;
     }
     return {

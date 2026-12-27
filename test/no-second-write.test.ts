@@ -228,7 +228,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
 
     expect(overlapped.mutation?.receipt?.state).toBe("outcome_unknown");
     expect(onlyOutcome(overlapped).error?.remediation).toBe(
-      `${inFlight} Repeating this call sends nothing.`,
+      `${inFlight} While this server runs, repeating this call sends nothing.`,
     );
     expect(itemsOf(overlapped)).toMatchObject([
       {
@@ -433,7 +433,7 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     expect(given.wire.writes).toHaveLength(1);
     expect(failed.mutation?.receipt?.state).toBe("failed");
     expect(failed.mutation?.requestedEffects).toEqual([]);
-    expect(JSON.stringify(failed)).not.toContain("Repeating this call sends nothing");
+    expect(JSON.stringify(failed)).not.toContain("epeating this call sends nothing");
     given.wire.answer = undefined;
     const retried = await given.run("arr_queue_resolve", both);
     expect(retried.mutation?.receipt?.state).toBe("succeeded");

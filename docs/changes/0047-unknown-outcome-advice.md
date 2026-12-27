@@ -2,7 +2,7 @@
 
 ## Summary
 
-When the answer to a write is lost, say what to check and that a repeat sends nothing, instead of advising a retry.
+When the answer to a write is lost, say what to check and that a repeat sends nothing while this server runs, instead of advising a retry.
 
 **Spec:** [Tool Contracts](../specs/tool-contracts/)
 **Status:** complete
@@ -38,6 +38,10 @@ One table holds the advice for each operation that writes. The dispatcher applie
 
 - **Decision:** Replace only the hint of the error's code.
   - **Why:** Advice a handler wrote for one failure, as for a held release, is more specific.
+- **Decision:** Keep a `metadata_unavailable` error with the operator, whichever operation it ended.
+  - **Why:** The Error Contract bars a retry and a lookup there, and the operation's own advice can name one.
+- **Decision:** Report an unknown outcome as recoverable unless a person has to settle it.
+  - **Why:** The caller can check the rest itself. That only the folder shows what is left on disk is said as a fact, since the library decides whether a new request is needed.
 - **Decision:** Leave a queue item that is still listed to a person.
   - **Why:** An item can stay listed after the request worked, so nothing the caller can read makes a second request safe.
 - **Decision:** Name an error code twice in a summary where its hints differ.

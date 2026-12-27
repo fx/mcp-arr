@@ -4037,11 +4037,20 @@ describe("Lidarr album import", () => {
       const first = await importAll(target, references(scanned));
       expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
       // An unreadable answer is still one, so nothing is held until a restart.
-      expect(onlyOutcome(first).error?.remediation).toBe(
+      expect(onlyOutcome(first).error).toMatchObject(
         answer === "unreadable"
-          ? unknownOutcomeAdvice("arr_import_execute", undefined)
-          : albumRestartRemediation,
+          ? {
+              code: "unexpected_response",
+              recoverable: true,
+              remediation: unknownOutcomeAdvice("arr_import_execute", undefined),
+            }
+          : {
+              code: answer === "lost" ? "unavailable_application" : "unexpected_response",
+              recoverable: false,
+              remediation: albumRestartRemediation,
+            },
       );
+      expect(target.commands).toHaveLength(1);
       const repeated = await importAll(target, references(scanned));
       expect(repeated.mutation?.receipt?.state).toBe("outcome_unknown");
       expect(target.commands).toHaveLength(1);

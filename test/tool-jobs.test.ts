@@ -692,7 +692,10 @@ describe("arr_job_cancel", () => {
 
     const lost = await cancel(job.context, job.record.reference);
 
+    expect(requests).toBe(1);
     expect(lost.applications[0]?.error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
       remediation: unknownOutcomeAdvice("arr_job_cancel", undefined),
     });
     await cancel(job.context, job.record.reference);

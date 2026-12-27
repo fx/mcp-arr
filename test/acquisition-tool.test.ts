@@ -653,8 +653,14 @@ describe("arr_release_grab", () => {
       return { result, repeated, posts: posts() };
     }
 
+    const codes = {
+      accepted: undefined,
+      refused: "upstream_rejection",
+      expired: "stale_reference",
+      lost: "unavailable_application",
+    } as const;
     const checkFirst =
-      "Check the application's history and the download client for this release before grabbing it again. Repeating this call sends nothing. To grab it again on purpose, repeat the release search and use the new reference.";
+      "Check the application's history and the download client for this release before grabbing it again. While this server runs, repeating this call sends nothing. To grab it again on purpose, repeat the release search and use the new reference.";
 
     it.each([
       [["accepted", "lost"]],
@@ -678,6 +684,7 @@ describe("arr_release_grab", () => {
         expect(item?.warnings).toEqual(
           answer === "lost" ? [expect.stringContaining("may have been grabbed")] : [],
         );
+        expect(item?.error?.code).toBe(codes[answer]);
         // Only a lost grab carries the advice to check before repeating it.
         expect(item?.error?.remediation.includes("before grabbing it again") ?? false).toBe(
           answer === "lost",

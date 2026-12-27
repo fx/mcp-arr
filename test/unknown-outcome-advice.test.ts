@@ -330,20 +330,24 @@ const hintsOf = (result: ToolResult<unknown>) =>
     ...(outcome.error === undefined ? [] : [outcome.error]),
   ]);
 
-const repeatsNothing = "Repeating this call sends nothing";
+const repeatsNothing = "While this server runs, repeating this call sends nothing";
 const newRequest = "Make a new request only once it is clear that this one had no effect.";
 const personChecks =
   / If an item is still listed after a few minutes, someone has to check it in the application and the download client\.$/u;
 
 /** Asserts that every hint of a lost queue write leaves it to a person. */
-function expectPerson(result: ToolResult<unknown>, intent: string) {
+function expectPerson(
+  result: ToolResult<unknown>,
+  intent: string,
+  code: ToolErrorCode = "unavailable_application",
+) {
   const advice = unknownOutcomeAdvice("arr_queue_resolve", intent) ?? "";
   expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
   expect(advice).toMatch(personChecks);
   expect(advice).not.toContain("reference");
   expect(hintsOf(result)).not.toEqual([]);
   for (const error of hintsOf(result)) {
-    expect(error).toMatchObject({ remediation: advice, recoverable: false });
+    expect(error).toMatchObject({ code, remediation: advice, recoverable: false });
   }
 }
 
@@ -361,10 +365,16 @@ describe("the advice of a write whose answer was lost", () => {
       const sent = given.wire.writes.length;
       expect(sent).toBeGreaterThan(0);
       const advice = unknownOutcomeAdvice(each.tool, each.variant) ?? "";
-      expect(hintsOf(lost).map((error) => error.remediation)).toEqual(
-        hintsOf(lost).map(() => advice),
-      );
       expect(hintsOf(lost)).not.toEqual([]);
+      for (const error of hintsOf(lost)) {
+        expect(error).toMatchObject({
+          code: "unavailable_application",
+          remediation: advice,
+          recoverable: !each.person,
+        });
+      }
+      // What a person has to do is no step of the caller's.
+      expect(/someone has to/u.test(advice)).toBe(each.person === true);
       expect(summarizeToolResult(each.tool, lost)).toContain(advice);
       expect(advice).toContain(repeatsNothing);
 
@@ -434,7 +444,7 @@ describe("the advice of a write whose answer was lost", () => {
 
       const lost = await given.run("arr_queue_resolve", args);
 
-      expectPerson(lost, intent);
+      expectPerson(lost, intent, "unexpected_response");
       expect(given.wire.writes).toHaveLength(1);
       expect((await queued(given, String(id))).id).toBe(id);
       const repeated = await given.run("arr_queue_resolve", args);
@@ -456,6 +466,7 @@ describe("the advice of a write whose answer was lost", () => {
 
       const lost = await given.run(each.tool, args);
 
+      expect(hintsOf(lost)[0]?.code).toBe("unavailable_application");
       expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
       expect(await shown(given)).toBe(false);
       await given.wire.arrive();
@@ -463,6 +474,41 @@ describe("the advice of a write whose answer was lost", () => {
       expect(given.wire.writes).toHaveLength(1);
     },
   );
+
+  it.each(
+    cases
+      .filter(({ application, variant }) => application === "lidarr" && variant !== undefined)
+      .map((each) => [nameOf(each), each] as const),
+  )("leaves %s to the operator where the metadata source failed", async (_name, each) => {
+    const given = await upstream("lidarr");
+    const args = await each.args(given);
+    given.wire.answer = () =>
+      given.wire.writes.length > 0
+        ? Promise.resolve(
+            jsonResponse(
+              { message: "Unable to communicate with LidarrAPI. example", description: "example" },
+              503,
+            ),
+          )
+        : undefined;
+
+    const lost = await given.run(each.tool, args);
+
+    expect(given.wire.writes).toHaveLength(1);
+    expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+    expect(hintsOf(lost)).not.toEqual([]);
+    for (const error of hintsOf(lost)) {
+      expect(error).toMatchObject({
+        code: "metadata_unavailable",
+        recoverable: false,
+        remediation:
+          "The application's metadata source failed, so the outcome is unknown: its operator has to check what the request did. While this server runs, repeating this call sends nothing.",
+      });
+    }
+    given.wire.answer = undefined;
+    expect(hintsOf(await given.run(each.tool, args))).toEqual(hintsOf(lost));
+    expect(given.wire.writes).toHaveLength(1);
+  });
 
   it("names only views the read tools publish", () => {
     const texts = operationDefinitions.flatMap(
@@ -485,7 +531,7 @@ describe("the advice of a write whose answer was lost", () => {
       ).toBe(advice.includes("view commands"));
     }
     expect(unknownOutcomeAdvice("arr_activity_change", "mark_history_failed")).toMatch(
-      / Otherwise someone has to check it in the application before it is marked failed again\.$/u,
+      / Unless such an event is certain, someone has to check in the application before it is marked failed again\.$/u,
     );
     for (const [intent, effect] of [
       ["remove_from_client_and_delete_data", "its data was deleted"],
@@ -505,10 +551,12 @@ describe("the advice of a write whose answer was lost", () => {
     for (const { tool, variant } of operationDefinitions) {
       if (tool === "arr_search_start") {
         expect(unknownOutcomeAdvice(tool, variant)).toContain("view history for recent grabs.");
+        // Not every search takes references, as one of a wanted list does not.
+        expect(unknownOutcomeAdvice(tool, variant)).not.toContain("reference");
       }
     }
     expect(unknownOutcomeAdvice("arr_import_execute", undefined)).toMatch(
-      /view history for recent imports\. .* History does not name the file: someone has to check the library folder for it\. /u,
+      /view history for recent imports\. .* History does not name the file; the library folder shows whether it is there\. /u,
     );
     expect(unknownOutcomeAdvice("arr_import_execute", undefined)).toMatch(
       / A new import starts from a new inspection, with any corrected mapping applied again\.$/u,
@@ -569,43 +617,48 @@ describe("the advice of a write whose answer was lost", () => {
 
 describe("an item that already matched, beside a failed write to its record", () => {
   it.each([
-    ["was lost", "vanished", undefined, "outcome_unknown"],
-    ["was refused", "answered", 400, "failed"],
-  ] as const)("keeps its own outcome where that write %s", async (_name, fate, status, state) => {
-    const given = await upstream();
-    const seasons = await library(given, {
-      view: "seasons",
-      series: (await series(given)).reference,
-    });
-    const items = [...seasons, ...seasons.slice(1)].map((row) => row.reference);
-    given.wire.fate = fate;
-    given.wire.answer = (_route, method) =>
-      method === "PUT" && status !== undefined
-        ? Promise.resolve(jsonResponse({ message: "refused" }, status))
-        : undefined;
+    ["was lost", "vanished", undefined, "outcome_unknown", "unavailable_application"],
+    ["was refused", "answered", 400, "failed", "upstream_rejection"],
+  ] as const)(
+    "keeps its own outcome where that write %s",
+    async (_name, fate, status, state, code) => {
+      const given = await upstream();
+      const seasons = await library(given, {
+        view: "seasons",
+        series: (await series(given)).reference,
+      });
+      const items = [...seasons, ...seasons.slice(1)].map((row) => row.reference);
+      given.wire.fate = fate;
+      if (status !== undefined) {
+        given.wire.answer = (_route, method) =>
+          method === "PUT"
+            ? Promise.resolve(jsonResponse({ message: "refused" }, status))
+            : undefined;
+      }
 
-    // The first season is monitored already, and the second is named twice.
-    const result = await given.run("arr_library_change", {
-      intent: "set_monitoring",
-      mode: "apply",
-      items: [
-        ...items,
-        (await library(given, { view: "seasons", series: (await series(given)).reference }))[1]
-          ?.reference,
-      ],
-      monitored: true,
-    });
+      // The first season is monitored already, and the second is named twice.
+      const result = await given.run("arr_library_change", {
+        intent: "set_monitoring",
+        mode: "apply",
+        items: [
+          ...items,
+          (await library(given, { view: "seasons", series: (await series(given)).reference }))[1]
+            ?.reference,
+        ],
+        monitored: true,
+      });
 
-    expect(onlyOutcome(result).items?.map((item) => item.status)).toEqual([
-      "ok",
-      "error",
-      "error",
-      "error",
-    ]);
-    expect(onlyOutcome(result).items?.[0]?.warnings).toEqual([
-      "this record already matched the requested state; nothing was sent for it",
-    ]);
-    expect(result.mutation?.receipt?.state).toBe(state);
-    expect(given.wire.writes).toHaveLength(1);
-  });
+      expect(onlyOutcome(result).items?.map((item) => item.error?.code)).toEqual([
+        undefined,
+        code,
+        code,
+        code,
+      ]);
+      expect(onlyOutcome(result).items?.[0]?.warnings).toEqual([
+        "this record already matched the requested state; nothing was sent for it",
+      ]);
+      expect(result.mutation?.receipt?.state).toBe(state);
+      expect(given.wire.writes).toHaveLength(1);
+    },
+  );
 });
