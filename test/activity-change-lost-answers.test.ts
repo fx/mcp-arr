@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { downloadIdentity } from "../src/adapters/activity/parse.js";
 import { describeApplication, type MediaApplication } from "../src/applications.js";
+import { toolErrorPolicy } from "../src/tools/errors.js";
 import { summarizeToolResult, type ToolResult } from "../src/tools/results.js";
 import { type RecordedRow, recordedPages } from "./support/activity.js";
 import { watchFailures } from "./support/injected-failures.js";
@@ -31,6 +32,8 @@ const checkFailure =
   "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Unless such an event is certain, someone has to check in the application before it is marked failed again.";
 const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
 const heldHint = `Nothing was sent for this selection, and the outcome of the earlier request is not known. ${lostHint}`;
+const eachFailure =
+  "Follow the remediation of each failed application or item. If that means calling again, name only what failed.";
 const inFlightHint = `Nothing was sent for this selection, and the outcome of the other call was not known yet when it ran. Once that other call has finished, ${checkFailure}`;
 
 /** One more record than a read asks for, so a page that is full is still cut short. */
@@ -809,7 +812,7 @@ describe("a mark-failed whose answer was lost", () => {
 
   // Lidarr takes one grab per call.
   it.each(["sonarr", "radarr"] as const)(
-    "says that nothing was sent where the rest failed validation on %s",
+    "sums up on %s what was held back beside another failure, whose record alone can be sent",
     async (application) => {
       const { context, held, markFailed, reference, requests } = await holding(
         application,
@@ -819,38 +822,56 @@ describe("a mark-failed whose answer was lost", () => {
         })),
         { loses: false },
       );
+      const { rows } = held;
       const [clearing, lost] = [await reference(1), await reference(2)];
       const invalid = await reference(3);
-      held.rows = held.rows.slice(0, 2);
+      held.rows = rows.slice(0, 2);
       const { historyFailures } = context.state;
       historyFailures.claim({ application, historyRecordId: 1 });
       historyFailures.settle({ application, historyRecordId: 2 }, true);
 
-      for (const [records, recoverable, remediation] of [
-        [[invalid, lost], false, heldHint],
-        [[invalid, lost, clearing], true, inFlightHint],
+      const isStale = `stale_reference [${invalid}] (${toolErrorPolicy("stale_reference").remediation})`;
+      const isLost = `conflict [${lost}] (${heldHint})`;
+      const isClearing = `conflict [${clearing}] (${inFlightHint})`;
+      const failedValidation = ", and the rest failed validation";
+      for (const [records, codes, hints, rest] of [
+        [[invalid, lost], ["stale_reference", "conflict"], [isStale, isLost], failedValidation],
+        [
+          [invalid, lost, clearing],
+          ["stale_reference", "conflict", "conflict"],
+          [isStale, isLost, isClearing],
+          failedValidation,
+        ],
+        [[lost, clearing], ["conflict", "conflict"], [isLost, isClearing], ""],
       ] as const) {
         const result = await markFailed(records);
 
         expect(summarizeToolResult("arr_activity_change", result)).toContain(
-          recoverable
-            ? `conflict [${lost}] (${heldHint}), conflict [${clearing}] (${inFlightHint})`
-            : `conflict (${heldHint})`,
+          `errors: ${hints.join(", ")}, conflict [${application}] (${eachFailure})`,
         );
         expect(result.mutation?.receipt?.state).toBe("failed");
         expect(onlyOutcome(result).error).toMatchObject({
           code: "conflict",
-          message: `${application}: nothing was sent: earlier requests hold back ${String(records.length - 1)} of ${String(records.length)} selected record(s), and the rest failed validation; the per-item outcomes say why each record failed`,
-          recoverable,
-          remediation,
+          message: `${application}: nothing was sent: earlier requests hold back ${String(records.length - (rest === "" ? 0 : 1))} of ${String(records.length)} selected record(s)${rest}; the per-item outcomes say why each record failed`,
+          recoverable: true,
+          remediation: eachFailure,
         });
-        expect(codesOf(result)).toEqual([
-          "stale_reference",
-          ...records.slice(1).map(() => "conflict"),
-        ]);
-        expect(onlyOutcome(result).items?.[1]).toMatchObject(heldBack);
+        expect(codesOf(result)).toEqual(codes);
+        expect(onlyOutcome(result).items?.[records.indexOf(lost)]).toMatchObject(heldBack);
       }
       expect(requests.sent).toBe(0);
+
+      // The stale record is listed again, and a fresh reference to it is sent.
+      held.rows = rows;
+      requests.log.length = 0;
+      const fresh = await reference(3);
+      const sent = await markFailed([fresh]);
+
+      expect(requests.log.filter((request) => !request.startsWith("GET "))).toEqual([
+        "POST history/failed/3",
+      ]);
+      expect(onlyOutcome(sent).items).toMatchObject([{ reference: fresh, status: "ok" }]);
+      expect(sent.mutation?.receipt?.state).toBe("succeeded");
     },
   );
 

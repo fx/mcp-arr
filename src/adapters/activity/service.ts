@@ -1,6 +1,6 @@
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamClient } from "../../http/client.js";
-import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
+import { createToolError, type ToolError, toolErrorForRoute } from "../../tools/errors.js";
 import { type Continuation, maxPageSize } from "../../tools/schemas/common.js";
 import { isMediaApplication } from "../library/model.js";
 import {
@@ -250,7 +250,7 @@ export async function runActivityQuery(
   try {
     result = await runView(application, client, window, request);
   } catch (error) {
-    return { status: "error", error: toolErrorForThrown(error, application) };
+    return { status: "error", error: toolErrorForRoute(error, application) };
   }
 
   if (result === undefined) {

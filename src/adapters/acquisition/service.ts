@@ -1,7 +1,7 @@
 import type { ApplicationId } from "../../applications.js";
 import type { UpstreamClient } from "../../http/client.js";
 import { type Clock, systemClock } from "../../state/clock.js";
-import { createToolError, type ToolError, toolErrorForThrown } from "../../tools/errors.js";
+import { createToolError, type ToolError, toolErrorForRoute } from "../../tools/errors.js";
 import { type Continuation, maxPageSize } from "../../tools/schemas/common.js";
 import {
   type AdapterPage,
@@ -161,7 +161,7 @@ export async function runReleaseSearch(
   try {
     result = await runTarget(client, window, request, options.clock ?? systemClock);
   } catch (error) {
-    return { status: "error", error: toolErrorForThrown(error, application) };
+    return { status: "error", error: toolErrorForRoute(error, application) };
   }
 
   // The next window advances by a whole page rather than by however many

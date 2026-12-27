@@ -3,6 +3,7 @@ import {
   type AlbumGroupRequest,
   type AlbumMemberRequest,
   heldKey,
+  importByHandRemediation,
   maxAlbumReleases,
   readHeldTracks,
   sourcePathRemediation,
@@ -103,6 +104,26 @@ function fail(
       application: invocation.application,
       remediation,
     }),
+  };
+}
+
+/** Refuses an album that no tool of this server can import. */
+function failByHand(
+  invocation: OperationInvocation,
+  code: "invalid_input" | "conflict",
+  message: string,
+): PreconditionRead {
+  return {
+    status: "blocked",
+    error: {
+      ...createToolError({
+        code,
+        message: `${invocation.application}: ${message}`,
+        application: invocation.application,
+        remediation: importByHandRemediation,
+      }),
+      recoverable: false,
+    },
   };
 }
 
@@ -266,7 +287,7 @@ export async function albumImportPreconditions(
   }
   const inspected = new Set(selected.flatMap((member) => member.retained.groupMembers));
   if (inspected.size > maxBulkItems) {
-    return fail(
+    return failByHand(
       invocation,
       "invalid_input",
       `this album has more than ${String(maxBulkItems)} files, more than one import can name; it cannot be imported through this tool, so import it from the application itself`,
@@ -338,7 +359,7 @@ export async function albumImportPreconditions(
     selected.flatMap((member) => member.retained.trackIds),
   );
   if (read.status === "too_many_releases") {
-    return fail(
+    return failByHand(
       invocation,
       "conflict",
       `this album has too many releases (more than ${String(maxAlbumReleases)}) to establish which files the import replaces; import it from the application itself`,

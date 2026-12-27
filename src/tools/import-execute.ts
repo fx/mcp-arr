@@ -466,12 +466,12 @@ export const importExecuteHandler: OperationHandler = async (invocation) => {
       },
     );
   } catch (error) {
-    const failure = toolErrorForThrown(error, context.application);
+    if (dispatched) {
+      throw error;
+    }
     // Finding the files again reads the instance, and a read that failed there
     // moved nothing, whatever its own error leaves open.
-    return dispatched
-      ? { status: "error", error: failure }
-      : { status: "ok", unattempted: failure };
+    return { status: "ok", unattempted: toolErrorForThrown(error, context.application) };
   }
   if (submission.status !== "ok") {
     // Nothing was sent: the recovery that failed happens before the command is
