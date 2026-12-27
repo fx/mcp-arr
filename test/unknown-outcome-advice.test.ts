@@ -93,6 +93,19 @@ async function upstream(application: MediaApplication = "sonarr") {
         const every = [...((await listed("episode")) as readonly Listed[]), ...records];
         return jsonResponse(every.find(({ id }) => id === Number(episode)));
       }
+      const wanted = /^(?:album|movie)\/(\d+)$/u.exec(route)?.[1];
+      const cutoff = application === "lidarr" && route === "wanted/cutoff";
+      if (!write && (wanted !== undefined || cutoff)) {
+        // The stand-in serves most wanted items as one page only, and records no
+        // album below the cutoff.
+        const page = (await (
+          await fetch(new URL(`${prefix}wanted/missing`, url), init)
+        ).json()) as { records: readonly Listed[] };
+        const found = page.records.find(({ id }) => id === Number(wanted));
+        if (cutoff || found !== undefined) {
+          return jsonResponse(found ?? page);
+        }
+      }
       if (!write) {
         const answer = await fetch(input, init);
         const sought = /^tvdb:(\d+)$/u.exec(url.searchParams.get("term") ?? "")?.[1];
@@ -191,6 +204,17 @@ const artist = async (given: Upstream) =>
   first(await library(given, { view: "artists" }), (row) => row.id === "17");
 const queued = async (given: Upstream, id: string) =>
   first(await activity(given, { view: "queue" }), (row) => row.id === id);
+/** A file as inspected now, with the mapping the caller corrected validated for it. */
+const correctedCandidate = async (given: Upstream) => {
+  const [validated, ...others] = await given.rows("arr_import_inspect", {
+    source: "candidate_reprocess",
+    candidate: (await importable(given)).reference,
+    mapping: { releaseGroup: "ExampleGroup" },
+  });
+  expect(others).toEqual([]);
+  expect((validated?.decision as { importable: boolean }).importable).toBe(true);
+  return first(validated === undefined ? [] : [validated]);
+};
 const importable = async (given: Upstream) =>
   first(
     await given.rows("arr_import_inspect", {
@@ -226,7 +250,7 @@ const search = (target: string, args: Case["args"], extra: Partial<Case> = {}): 
 /** The views a text names, each with the read tool named last before it. */
 function namedViews(advice: string) {
   let tool = "";
-  return [...advice.matchAll(/(arr_\w+)|\bview (\w+)/gu)].flatMap(([, named, view]) => {
+  return [...advice.matchAll(/(arr_\w+)|\b[Vv]iew (\w+)/gu)].flatMap(([, named, view]) => {
     tool = named ?? tool;
     return view === undefined ? [] : [{ tool, view }];
   });
@@ -251,30 +275,49 @@ const wanted = (target: "missing" | "cutoff_unmet", application: MediaApplicatio
       // The view the advice names for this application, and no other.
       const advice = unknownOutcomeAdvice("arr_search_start", target) ?? "";
       const view = new RegExp(`${name} in view (\\w+)`, "u").exec(advice)?.[1];
-      const listed = await library(given, { view });
-      // None of the recorded wanted albums can be read on its own.
-      const row =
-        application === "lidarr"
-          ? {
-              media: first(
-                await library(given, { view: "albums", artist: (await artist(given)).reference }),
-              ),
-            }
-          : first(listed);
-      return { target: single, mode: "apply", [field]: [(row.media as Row).reference] };
+      const media = (await library(given, { view })).map((row) => (row.media as Row).reference);
+      expect(media).not.toEqual([]);
+      return { target: single, mode: "apply", [field]: media };
     },
   });
 };
 
+/** Older than any request of these tests, and newer than any recorded row. */
+const testsBegan = Date.now();
+
+/** Whether a view the text names beside the queue shows this request's effect on a release. */
+async function namedElsewhere(given: Upstream, intent: string, id: string): Promise<boolean> {
+  const { title } = await queued(given, id);
+  expect(title).toBeTruthy();
+  const views = namedViews(unknownOutcomeAdvice("arr_queue_resolve", intent) ?? "");
+  const listed = await Promise.all(
+    views.filter(({ view }) => view !== "queue").map(({ view }) => activity(given, { view })),
+  );
+  return listed
+    .flat()
+    .some(
+      (row) =>
+        row.title === title &&
+        (row.eventType ?? "grabbed") === "grabbed" &&
+        Date.parse(String(row.date)) >= testsBegan,
+    );
+}
+
+const resolving = async (given: Upstream, intent: string, id: string, extra: Args) => ({
+  intent,
+  mode: "apply",
+  items: [(await queued(given, id)).reference],
+  ...extra,
+});
+
 const resolve = (intent: string, id: string, extra: Args = {}): Case => ({
   tool: "arr_queue_resolve",
   variant: intent,
-  args: async (given) => ({
-    intent,
-    mode: "apply",
-    items: [(await queued(given, id)).reference],
-    ...extra,
-  }),
+  args: (given) => resolving(given, intent, id, extra),
+  instead: async (given) => {
+    expect(await namedElsewhere(given, intent, id)).toBe(false);
+    return resolving(given, intent, id, extra);
+  },
   // A write that did land is settled by this server's own read of the queue.
   settled: true,
   shown: async (given) => !(await activity(given, { view: "queue" })).some((row) => row.id === id),
@@ -292,6 +335,30 @@ const change = (
   args: async (given) => ({ intent, mode: "apply", ...(await args(given)) }),
   ...(shown === undefined ? {} : { shown }),
 });
+
+const adding = async (given: Upstream, { reference }: Row) => {
+  const { rootFolder, qualityProfile } = await series(given);
+  return {
+    application: "sonarr",
+    lookup: reference,
+    rootFolder: named(rootFolder),
+    qualityProfile: named(qualityProfile),
+    monitor: "none",
+    searchOnAdd: false,
+  };
+};
+
+/** The title that was added, looked up by its metadata id in the form the text names. */
+async function lookedUpById(given: Upstream): Promise<Row> {
+  const { sonarr } = await candidate(given);
+  const form = /(\w+:)<id> for Sonarr/u.exec(
+    unknownOutcomeAdvice("arr_library_change", "add_media") ?? "",
+  )?.[1];
+  const term = `${String(form)}${String((sonarr as { tvdbId: number }).tvdbId)}`;
+  const found = await library(given, { view: "lookup", term });
+  expect(found).toHaveLength(1);
+  return first(found);
+}
 
 const cases: readonly Case[] = [
   search(
@@ -348,9 +415,7 @@ const cases: readonly Case[] = [
   resolve("remove_from_client_and_delete_data", "502"),
   resolve("blocklist_and_remove", "502", { replacementSearch: "suppress" }),
   resolve("change_category_mark_imported", "502"),
-  {
-    ...resolve("force_pending_grab", "503"),
-  },
+  resolve("force_pending_grab", "503"),
   resolve("remove_pending", "503"),
   resolve("blocklist_pending", "503"),
   {
@@ -369,33 +434,23 @@ const cases: readonly Case[] = [
     tool: "arr_import_execute",
     args: async (given) => ({
       mode: "apply",
-      candidates: [(await importable(given)).reference],
+      candidates: [(await correctedCandidate(given)).reference],
       importMode: "copy",
     }),
     shown: commandNamed("ManualImport"),
   },
-  change(
-    "add_media",
-    async (given) => {
-      const { rootFolder, qualityProfile } = await series(given);
-      return {
-        application: "sonarr",
-        lookup: (await candidate(given)).reference,
-        rootFolder: named(rootFolder),
-        qualityProfile: named(qualityProfile),
-        monitor: "none",
-        searchOnAdd: false,
-      };
-    },
-    async (given) => {
-      const { sonarr } = await candidate(given);
-      const term = `tvdb:${String((sonarr as { tvdbId: number }).tvdbId)}`;
-      expect(unknownOutcomeAdvice("arr_library_change", "add_media")).toContain("tvdb:<id>");
-      const [found, ...others] = await library(given, { view: "lookup", term });
-      expect(others).toEqual([]);
-      return found?.existing !== undefined;
-    },
-  ),
+  {
+    ...change(
+      "add_media",
+      async (given) => adding(given, await candidate(given)),
+      async (given) => (await lookedUpById(given)).existing !== undefined,
+    ),
+    instead: async (given) => ({
+      intent: "add_media",
+      mode: "apply",
+      ...(await adding(given, await lookedUpById(given))),
+    }),
+  },
   change(
     "set_monitoring",
     async (given) => {
@@ -404,6 +459,27 @@ const cases: readonly Case[] = [
     },
     async (given) => !monitored((await series(given)).monitoring),
   ),
+  {
+    ...change(
+      "set_monitoring",
+      async (given) => {
+        const { reference, monitoring } = await artist(given);
+        return { items: [reference], monitored: !monitored(monitoring) };
+      },
+      async (given) => !monitored((await artist(given)).monitoring),
+      "lidarr",
+    ),
+    instead: async (given) => {
+      expect(await commandNamed("MoveArtist")(given)).toBe(false);
+      const { reference, monitoring } = await artist(given);
+      return {
+        intent: "set_monitoring",
+        mode: "apply",
+        items: [reference],
+        monitored: !monitored(monitoring),
+      };
+    },
+  },
   change(
     "edit_media",
     async (given) => ({
@@ -435,11 +511,22 @@ const cases: readonly Case[] = [
     async (given) => ({ files: [first(await episodeFiles(given)).reference] }),
     async (given) => (await episodeFiles(given)).length < 2,
   ),
-  change(
-    "rename",
-    async (given) => ({ media: (await series(given)).reference }),
-    commandNamed("RenameFiles"),
-  ),
+  {
+    ...change(
+      "rename",
+      async (given) => ({ media: (await series(given)).reference }),
+      commandNamed("RenameFiles"),
+    ),
+    instead: async (given) => {
+      const planned = await given.run("arr_library_change", {
+        intent: "rename",
+        mode: "plan",
+        media: (await series(given)).reference,
+      });
+      expect(planned.mutation?.predictedEffects).not.toEqual([]);
+      return { mode: "apply", plan: planned.mutation?.plan };
+    },
+  },
   change(
     "move_media",
     async (given) => ({
@@ -514,6 +601,11 @@ describe("the advice of a write whose answer was lost", () => {
       const again = await given.run(each.tool, await (each.instead ?? each.args)(given));
       expect(given.wire.writes.length).toBeGreaterThan(sent);
       expect(again.mutation?.receipt?.state).toBe("succeeded");
+      if (each.tool === "arr_import_execute") {
+        expect(given.instance.commands.at(-1)?.body.files).toEqual([
+          expect.objectContaining({ releaseGroup: "ExampleGroup" }),
+        ]);
+      }
     },
   );
 
