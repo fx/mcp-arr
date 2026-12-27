@@ -264,6 +264,9 @@ No tool currently accepts a transient secret. The requirements governing one —
 - The server MUST create an in-memory apply record before sending a mutation upstream.
 - Apply records MUST distinguish applying, succeeded, failed, and outcome-unknown states.
 - Repeating the same process-local apply reference MUST return its existing record rather than blindly duplicate a non-idempotent mutation.
+- A call that fails before its first mutating request is sent MUST settle as failed, so the same call can be sent again.
+- A result that reports an unknown outcome MUST say what to check to learn what the write did. Unless the write is held back from every further call, it MUST also say that repeating the call sends nothing.
+- A call that overlaps the same call while that one is still being sent MUST send nothing, MUST NOT report the mutation as applied, and MUST say that its outcome is not known yet.
 - Outcome-unknown records SHOULD be reconciled against authoritative upstream queue, history, command, library, or configuration state.
 
 #### Scenario: Connection drops after upstream acceptance
@@ -271,6 +274,18 @@ No tool currently accepts a transient secret. The requirements governing one —
 - **GIVEN** an upstream request may have been accepted and the response is lost
 - **WHEN** the caller retries the same apply reference
 - **THEN** the server reconciles or reports outcome unknown instead of resending blindly
+
+#### Scenario: The answer to a series edit is lost
+
+- **GIVEN** a caller edits the series "Example Series" and the answer is lost
+- **WHEN** the result reports the outcome as unknown
+- **THEN** it tells the caller to read the series again, says that repeating the call sends nothing, and allows the edit through a new reference only where the series is unchanged
+
+#### Scenario: Two identical calls overlap
+
+- **GIVEN** a search for "Example Movie" is still being sent
+- **WHEN** the same call arrives a second time
+- **THEN** the second sends nothing and says that the outcome is not known yet, and repeating it once the first has finished returns what the first established
 
 ### Job Projection
 
@@ -352,3 +367,4 @@ None.
 | 2026-12-18 | `metadata_unavailable` error code added for a failing metadata service behind a reachable application | [0039-lidarr-library-and-activity-reads](../../changes/0039-lidarr-library-and-activity-reads.md) |
 | 2026-12-23 | One exception to schema parity: a `media` title's `id` is published as a plain string, its forms stated in the generated variant documentation | [0043-string-title-ids](../../changes/0043-string-title-ids.md) |
 | 2026-12-27 | A next step a result names required to be safe and able to change the outcome, or settle an unknown one, in the state reported; an outcome only the operator can change barred from being recoverable | [0045-advice-fits-the-reported-state](../../changes/0045-advice-fits-the-reported-state.md) |
+| 2026-12-27 | A failure before any mutating request settled as failed; an unknown outcome required to say what to check and that a repeat sends nothing; a call overlapping its own twin barred from reporting it as applied | [0046-unknown-write-outcomes](../../changes/0046-unknown-write-outcomes.md) |

@@ -80,8 +80,16 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 - `arr_activity_query` MUST support paged history and blocklist inspection with media and event filters.
 - `arr_activity_change` MUST support typed `mark_history_failed` and `remove_blocklist_record` intents.
 - Queue failure and history failure MUST remain distinct intents because they have different effects on active download-client state.
+- A grab whose `mark_history_failed` request is still being sent, or whose answer was lost and could not be reconciled, MUST NOT be marked failed again by this process, whichever reference or selection names it, and neither MUST another grab of the same download where the download is known. A second request could start a second replacement search.
+- A result about a grab held after a lost answer MUST name the history event that shows whether the request arrived, MUST say that otherwise it has to be marked failed in the application itself, and MUST NOT be recoverable.
 - Removing a blocklist record MUST be described as re-allowing a release and MUST NOT be described as deleting media or downloads.
 - Clearing all blocklist records MUST NOT be exposed through a generic command escape hatch.
+
+#### Scenario: Name a grab again after its answer was lost
+
+- **GIVEN** a caller marked a grab of "Example Movie" failed and the answer was lost
+- **WHEN** it reads the history again and marks the same grab failed through the new reference
+- **THEN** nothing is sent, and the error says to look for a newer failure of that download in the history, and otherwise to mark it failed in the application itself
 
 #### Scenario: Remove one blocklist record
 
@@ -159,3 +167,4 @@ None.
 | 2026-12-18 | Resolution of a download covering several records required to list every record it acts on, established from the whole download, and refused when that cannot be read within the bound | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
 | 2026-12-19 | Resolution of a queue item whose download spans several queue items refused until shared outcomes are defined; the listing requirement kept for marking such a download's history failed | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
 | 2026-12-19 | Marking a grab failed whose download holds more than that one grab refused until shared outcomes are defined, its grabs established from one complete read, and the one grab's album and artist disclosed | [0041-lidarr-acquisition-and-import](../../changes/0041-lidarr-acquisition-and-import.md) |
+| 2026-12-27 | A grab whose mark-failed request is unfinished or lost its answer held back, with the other grabs of its download, whichever reference names it | [0046-unknown-write-outcomes](../../changes/0046-unknown-write-outcomes.md) |
