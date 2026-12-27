@@ -635,6 +635,7 @@ describe("the advice of a write whose answer was lost", () => {
       ["remove_from_client_and_delete_data", "its data was deleted"],
       ["blocklist_and_remove", "its data was deleted"],
       ["change_category_mark_imported", "its category was changed"],
+      ["force_pending_grab", "its release arrived there"],
     ] as const) {
       expect(unknownOutcomeAdvice("arr_queue_resolve", intent)).toContain(
         `Whether or not the item is still listed, someone has to check in the download client whether ${effect}.`,
@@ -648,6 +649,19 @@ describe("the advice of a write whose answer was lost", () => {
     expect(unknownOutcomeAdvice("arr_import_execute", undefined)).toMatch(
       / A new import starts from a new inspection, with any corrected mapping applied again\.$/u,
     );
+  });
+
+  it("counts only entries newer than the request, wherever it reads history or the blocklist", () => {
+    for (const { tool, variant } of operationDefinitions) {
+      // Its evidence is a record that is gone, not an entry that was added.
+      if (variant === "remove_blocklist_record") {
+        continue;
+      }
+      const advice = unknownOutcomeAdvice(tool, variant) ?? "";
+      expect(advice.includes("newer than the request"), keyOf({ tool, variant })).toBe(
+        /view (history|blocklist)/iu.test(advice),
+      );
+    }
   });
 
   it("has every page read wherever it reads something from what is not listed", () => {

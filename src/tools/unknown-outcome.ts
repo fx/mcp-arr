@@ -14,12 +14,14 @@ import type { ProjectedToolName } from "./names.js";
 export const repeatSendsNothing = "Repeating this call sends nothing.";
 const repeat = repeatSendsNothing;
 const everyPage = "Read every page before taking something as not listed.";
+/** Said of history and the blocklist, which can hold older entries of the same release. */
+const newer = "Only an entry newer than the request counts.";
 /** The end of each text whose operation a new call may carry out again. */
 const newRequest = `${repeat} Make a new request only once it is clear that this one had no effect.`;
 
 const commandTarget = `A command names no target, so go by when it was queued or started. ${everyPage}`;
 
-const search = `The search may have started. Check arr_activity_query, view commands, for it and view history for what it grabbed. ${commandTarget} ${newRequest}`;
+const search = `The search may have started. Check arr_activity_query, view commands, for it and view history for what it grabbed. ${newer} ${commandTarget} ${newRequest}`;
 const wantedSearch = (list: "missing" | "cutoff_unmet") =>
   `${search} A new request names the wanted items by the references arr_library_query lists: Sonarr in view ${list}_episodes, Radarr in view ${list}_movies, Lidarr in view ${list}_albums.`;
 
@@ -33,7 +35,7 @@ const left = "An item no longer listed has left the queue, by this request or by
 const inClient = (effect: string) =>
   `Whether or not the item is still listed, someone has to check in the download client whether ${effect}.`;
 const dataDeleted = inClient("its data was deleted");
-const blocklisted = "View blocklist shows whether its release was blocklisted.";
+const blocklisted = `View blocklist shows whether its release was blocklisted. ${newer}`;
 
 const readRecords = "Read the records again with arr_library_query to see whether they changed.";
 // Every write of a Lidarr artist queues a move, also where nothing else changes.
@@ -71,7 +73,9 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
     remove_from_client_and_delete_data: queue(`${left} ${dataDeleted}`),
     blocklist_and_remove: queue(`${left} ${dataDeleted} ${blocklisted}`),
     change_category_mark_imported: queue(`${left} ${inClient("its category was changed")}`),
-    force_pending_grab: queue(`${left} View history shows whether its release was grabbed.`),
+    force_pending_grab: queue(
+      `${left} View history shows whether its release was grabbed. ${newer} ${inClient("its release arrived there")}`,
+    ),
     remove_pending: queue(left),
     blocklist_pending: queue(`${left} ${blocklisted}`),
   },
@@ -81,7 +85,7 @@ const advice: Readonly<Partial<Record<ProjectedToolName, Advice>>> = {
       "While it runs, this server does not mark it failed again. Check every page of arr_activity_query, view history, for a download_failed event of this release, or of another one from the same download, newer than the request, which shows that the download was marked failed. Otherwise someone has to check it in the application, and mark it failed there only once it is clear that the request had no effect.",
     remove_blocklist_record: `Read arr_activity_query, view blocklist, again. A record no longer listed is gone. ${everyPage} ${newRequest}`,
   },
-  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${commandTarget} ${newRequest} A new import starts from a new inspection, with any corrected mapping applied again.`,
+  arr_import_execute: `The import may have started. Check arr_activity_query, view commands, for it and view history for the imported files. ${newer} ${commandTarget} ${newRequest} A new import starts from a new inspection, with any corrected mapping applied again.`,
   arr_library_change: {
     add_media: `Look the title up again with arr_library_query, view lookup, by the metadata id it was added with: tvdb:<id> for Sonarr, tmdb:<id> for Radarr, or lidarr:<id> for Lidarr. A result that names an existing record is in the library. ${newRequest}`,
     set_monitoring: changedTitles,

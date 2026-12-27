@@ -56,7 +56,7 @@ One table holds the advice for each operation that writes. The dispatcher applie
 
 ### Non-Goals
 
-- Holding back a grab that was marked failed successfully.
+- Holding back a grab that was marked failed successfully, or whose failure the history shows after a lost answer.
 - Changing the shared hints of the error codes.
 - Changing the `media` toolset.
 
