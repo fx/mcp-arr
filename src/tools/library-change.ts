@@ -119,6 +119,7 @@ import type {
 import type { Effect, EffectSeverity, ItemOutcome } from "./results.js";
 import { maxBulkItems } from "./schemas/common.js";
 import { type LibraryChangeIntent, libraryChangeIntentSchema } from "./schemas/library.js";
+import { withUnknownOutcomeAdvice } from "./unknown-outcome.js";
 
 /**
  * The `arr_library_change` add, monitoring, and edit handlers.
@@ -3416,6 +3417,16 @@ function itemOutcome(
   };
 }
 
+/** The failure of a sent write whose effect is not known, with what to do about it. */
+function unknownOutcome(failure: ToolError, intent: LibraryChangeContext["intent"]): ToolError {
+  return withUnknownOutcomeAdvice(failure, "arr_library_change", intent);
+}
+
+/** The failure of a sent write, which only some codes show to have had no effect. */
+function sentFailure(failure: ToolError, intent: LibraryChangeContext["intent"]): ToolError {
+  return toolErrorProvesNoEffect(failure.code) ? failure : unknownOutcome(failure, intent);
+}
+
 interface AppliedItems {
   readonly outcomes: readonly ItemOutcome[];
   /**
@@ -3531,7 +3542,7 @@ async function sendItems(
       await writeResource(invocation.adapter.client, write.path, write.payload);
       accepted += 1;
     } catch (error) {
-      const failure = toolErrorForThrown(error, application);
+      const failure = sentFailure(toolErrorForThrown(error, application), context.intent);
       failures.set(write.path, failure);
       if (unresolved === undefined && !toolErrorProvesNoEffect(failure.code)) {
         unresolved = failure;
@@ -3550,15 +3561,18 @@ async function sendItems(
           (item) => item.status === "ok" && item.changed && item.resourcePath === write.path,
         );
         if (named.some((item) => item.status === "ok" && !reread.has(item.id))) {
-          unresolved ??= conflict(
-            invocation,
-            "the application answered the change, but a re-read shows some of it not in effect, so what it did is not known",
+          unresolved ??= unknownOutcome(
+            conflict(
+              invocation,
+              "the application answered the change, but a re-read shows some of it not in effect, so what it did is not known",
+            ),
+            context.intent,
           );
         }
       } catch (error) {
         // The write was answered, so whatever the re-read failed with, what it
         // did is not known: the receipt stays open to reconciliation.
-        const failure = toolErrorForThrown(error, application);
+        const failure = unknownOutcome(toolErrorForThrown(error, application), context.intent);
         failures.set(write.path, failure);
         unresolved ??= failure;
       }
@@ -3577,9 +3591,12 @@ async function sendItems(
     if (reread !== undefined && item.changed && !reread.has(item.id)) {
       return itemOutcome(
         item.reference,
-        conflict(
-          invocation,
-          "the application answered the change, but a re-read shows this record unchanged",
+        unknownOutcome(
+          conflict(
+            invocation,
+            "the application answered the change, but a re-read shows this record unchanged",
+          ),
+          context.intent,
         ),
         [],
       );
@@ -3640,7 +3657,7 @@ async function applyRequests(
       const failure =
         context.intent === "delete_file" && isUpstreamError(error) && error.status === 409
           ? conflict(invocation, "the instance refused to delete this file, and it was not deleted")
-          : toolErrorForThrown(error, application);
+          : sentFailure(toolErrorForThrown(error, application), context.intent);
       failures.set(request.path, failure);
       if (toolErrorProvesNoEffect(failure.code)) {
         if (deletion !== undefined) invocation.titleWrite?.cancelDeletion(deletion);

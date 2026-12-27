@@ -36,6 +36,7 @@ import {
 } from "./operations.js";
 import {
   type ApplicationOutcome,
+  type ApplyRecordState,
   applicationOutcome,
   buildToolResult,
   type Effect,
@@ -46,6 +47,7 @@ import {
   type ToolResult,
 } from "./results.js";
 import { isReferenceProperty, type ReferenceKind } from "./schemas/common.js";
+import { withUnknownOutcomeAdvice } from "./unknown-outcome.js";
 
 /**
  * Everything a tool handler is allowed to reach. All three dependencies are
@@ -457,6 +459,18 @@ async function runPlan(
   );
 }
 
+/** What a repeat is told, by what is known of the mutation it repeats. */
+function replayNote(state: ApplyRecordState): string {
+  switch (state) {
+    case "succeeded":
+      return "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again";
+    case "applying":
+      return "this exact mutation is still being sent by another call, so its outcome is not known yet; nothing was sent again";
+    default:
+      return "this exact mutation was already sent by this server and its outcome is not known; its existing receipt is returned and nothing was sent again";
+  }
+}
+
 /**
  * Answers a repeat from the receipt an identical apply already produced.
  *
@@ -465,6 +479,9 @@ async function runPlan(
  * the very state its plan was validated against, so checking the plan first
  * would answer `stale_plan` and bury the outcome-unknown receipt — the only
  * record this server holds of a request upstream may have accepted.
+ *
+ * A record still `applying` belongs to another call that has not ended. Nothing
+ * is known of it yet, and it can still fail, so it is no success either.
  */
 function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun {
   return runFor(
@@ -473,14 +490,21 @@ function replayReceipt(options: RunOptions, existing: ApplyRecord): OperationRun
       // A record whose outcome was never established is not a success to report
       // as one: the caller has to reconcile it, and a cheerful `ok` would
       // suggest there is nothing left to do.
-      status: existing.state === "outcome_unknown" ? "error" : "ok",
-      warnings: [
-        "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
-      ],
+      status: existing.state === "succeeded" ? "ok" : "error",
+      warnings: [replayNote(existing.state)],
       // Replayed rather than recomputed: a bulk mutation that partly failed
       // must repeat as the partial result it was, not as a clean success.
       items: existing.items,
-      error: existing.error,
+      error:
+        existing.state === "applying"
+          ? createToolError({
+              code: "conflict",
+              message: `${options.application}: another call is still sending this exact mutation`,
+              application: options.application,
+              remediation:
+                "Wait for the other call to finish, then repeat this call to read its outcome.",
+            })
+          : existing.error,
     }),
     {
       requestedEffects: [],
@@ -653,13 +677,18 @@ async function validateAndApply(
     ...invocation,
     validated: preconditions.validated,
   });
+  // Applied before the receipt settles, so a repeat is told the same.
+  const advised = (error: ToolError) =>
+    withUnknownOutcomeAdvice(error, options.operation.tool, options.operation.variant);
   if (outcome.status === "error") {
-    if (toolErrorProvesNoEffect(outcome.error.code)) invocation.titleWrite?.cancelAdd();
+    const noEffect = toolErrorProvesNoEffect(outcome.error.code);
+    if (noEffect) invocation.titleWrite?.cancelAdd();
+    const error = noEffect ? outcome.error : advised(outcome.error);
     const settled = options.context.state.applies.settle(
       attempt.record.reference,
-      settlementFor(outcome.error),
+      settlementFor(error),
     );
-    return runFor(errorOutcome(options.application, outcome.error, outcome.items), {
+    return runFor(errorOutcome(options.application, error, outcome.items), {
       requestedEffects: [],
       predictedEffects: [],
       receipt: { reference: attempt.record.reference, state: settled?.state ?? "failed" },
@@ -669,11 +698,12 @@ async function validateAndApply(
   // A handler that ran but could not establish what its request did settles as
   // outcome-unknown, never as a success. Reporting the mutation as succeeded
   // would both mislead the caller and close the record to reconciliation.
+  const outcomeUnknown = outcome.outcomeUnknown && advised(outcome.outcomeUnknown);
   const settled = options.context.state.applies.settle(
     attempt.record.reference,
-    settlementForOutcome(outcome),
+    settlementForOutcome(outcomeUnknown === undefined ? outcome : { ...outcome, outcomeUnknown }),
   );
-  const failure = outcome.outcomeUnknown ?? outcome.unattempted;
+  const failure = outcomeUnknown ?? outcome.unattempted;
 
   return runFor(
     applicationOutcome({

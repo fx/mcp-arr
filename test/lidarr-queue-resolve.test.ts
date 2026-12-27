@@ -884,7 +884,7 @@ describe("Lidarr downloads of several albums", () => {
       reference,
       status: "error",
       warnings: [
-        "this item was already applied by this server; its existing receipt is repeated and nothing was sent again",
+        "this item is still being sent by another call, so its outcome is not known yet; nothing was sent again",
       ],
       error: {
         code: "conflict",

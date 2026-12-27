@@ -3,6 +3,7 @@ import {
   createToolError,
   toolErrorForThrown,
   toolErrorForUpstreamFailure,
+  toolErrorPolicy,
 } from "../src/tools/errors.js";
 import {
   applicationOutcome,
@@ -222,6 +223,36 @@ describe("tool result envelope", () => {
 
     expect(summarizeToolResult("arr_queue_resolve", result)).toBe(
       "arr_queue_resolve: partial; sonarr ok (2 item(s) failed); errors: stale_reference (Repeat the query that produced the reference and use the fresh one.), partial_failure (Inspect the per-application and per-item outcomes and retry only the failures.)",
+    );
+  });
+
+  it("names one code twice where its hints differ", () => {
+    const failed = (reference: string, remediation?: string): ItemOutcome => ({
+      reference,
+      status: "error",
+      warnings: [],
+      error: createToolError({
+        code: "timeout",
+        message: "the request timed out",
+        ...(remediation === undefined ? {} : { remediation }),
+      }),
+    });
+    const result = buildToolResult({
+      applications: [
+        applicationOutcome({
+          application: "sonarr",
+          status: "ok",
+          items: [
+            failed("med_00000001"),
+            failed("med_00000002", "Read the records again."),
+            failed("med_00000003", "Read the records again."),
+          ],
+        }),
+      ],
+    });
+
+    expect(summarizeToolResult("arr_library_change", result)).toBe(
+      `arr_library_change: partial; sonarr ok (3 item(s) failed); errors: timeout (${toolErrorPolicy("timeout").remediation}), timeout (Read the records again.), partial_failure (Inspect the per-application and per-item outcomes and retry only the failures.)`,
     );
   });
 

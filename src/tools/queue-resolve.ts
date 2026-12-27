@@ -52,6 +52,7 @@ import {
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
 import { type QueueResolveIntentInput, queueResolveIntentSchema } from "./schemas/activity.js";
+import { withUnknownOutcomeAdvice } from "./unknown-outcome.js";
 
 /**
  * The `arr_queue_resolve` plan, apply, and reconciliation behavior.
@@ -1075,13 +1076,14 @@ async function reconcileLostItem(
   // Both remaining verdicts land here, including `failed`; the reason this
   // function reads that one more conservatively than the ladder writes it is
   // above, and is stated once so the two cannot drift apart.
-  const outcome = itemOutcome(item.reference, lost, [
+  const error = withUnknownOutcomeAdvice(lost, "arr_queue_resolve", context.intent);
+  const outcome = itemOutcome(item.reference, error, [
     "the answer to this request was lost and upstream state could not establish what it did",
   ]);
   return {
     outcome,
-    settlement: { status: "outcome_unknown", error: lost, items: [outcome] },
-    unresolved: lost,
+    settlement: { status: "outcome_unknown", error, items: [outcome] },
+    unresolved: error,
   };
 }
 
@@ -1137,8 +1139,24 @@ function perItemClaim(
   };
 }
 
-const replayedNote =
-  "this item was already applied by this server; its existing receipt is repeated and nothing was sent again";
+/** What a repeated item is told, by what is known of the mutation it repeats. */
+function replayedNote(state: ApplyRecord["state"]): string {
+  switch (state) {
+    case "succeeded":
+      return "this item was already applied by this server; its existing receipt is repeated and nothing was sent again";
+    case "applying":
+      return "this item is still being sent by another call, so its outcome is not known yet; nothing was sent again";
+    default:
+      return "this item was already sent by this server and its outcome is not known; its existing receipt is repeated and nothing was sent again";
+  }
+}
+
+/** Whether a failed outcome repeats an earlier receipt rather than an answer to this call. */
+function isReplayed(outcome: ItemOutcome): boolean {
+  return (["applying", "outcome_unknown"] as const).some((state) =>
+    outcome.warnings.includes(replayedNote(state)),
+  );
+}
 
 /**
  * How a replayed per-item receipt is reported, and whether it holds the call
@@ -1170,7 +1188,7 @@ function replayedItemOutcome(
   record: ApplyRecord,
 ): { outcome: ItemOutcome; unresolved?: ToolError | undefined } {
   const retained = record.items?.[0];
-  const replayWarnings = [...(retained?.warnings ?? []), replayedNote];
+  const replayWarnings = [...(retained?.warnings ?? []), replayedNote(record.state)];
 
   if (record.state === "succeeded") {
     return { outcome: itemOutcome(reference, undefined, replayWarnings) };
@@ -1183,6 +1201,10 @@ function replayedItemOutcome(
       code: "conflict",
       message: `${record.application}: another apply of this exact queue item is still in flight, so its outcome is not established`,
       application: record.application,
+      // This call keeps this error in its own receipt, so a repeat of it never
+      // learns how the other one ended; the queue does.
+      remediation:
+        "Wait for the other call to finish, then read arr_activity_query, view queue, again: an item no longer listed was resolved. Repeating this call sends nothing.",
     });
   return {
     outcome: itemOutcome(reference, error, replayWarnings),
@@ -1654,7 +1676,7 @@ export function createQueueReconciliationReader(
       (filtered ? (record.items ?? []) : []).flatMap((outcome) =>
         outcome.error !== undefined &&
         toolErrorProvesNoEffect(outcome.error.code) &&
-        !outcome.warnings.includes(replayedNote)
+        !isReplayed(outcome)
           ? [outcome.reference]
           : [],
       ),
