@@ -287,8 +287,8 @@ function downloadEffects(
 }
 
 /**
- * The selected references, each once, or the refusal of a selection that names
- * one row by two different references.
+ * The selected references, or the refusal of a selection that names one row by
+ * two different references.
  *
  * A reference repeated is acted on once, under the call's own receipt, as a
  * selection of it alone would be. Two different references to one row — minted
@@ -309,7 +309,7 @@ function distinctReferences(
       }[];
     }
   | { readonly blocked: ToolError } {
-  const selected = [...new Set(intent.items)].map((reference) => ({
+  const selected = intent.items.map((reference) => ({
     reference,
     resolved: resolveQueueReference(invocation.state.references, reference, application, {
       requireKind: queueIntentItemKind(intent.intent),
@@ -650,7 +650,14 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
       ),
     );
   }
-  const intent = parsed.data;
+  const intent = { ...parsed.data, items: [...new Set(parsed.data.items)] };
+  const repeats = parsed.data.items.length - intent.items.length;
+  const repeated =
+    repeats === 0
+      ? []
+      : [
+          `${String(repeats)} repeated queue reference(s) were named once each; an item is not resolved twice by naming it twice`,
+        ];
 
   // Probed here because the compiled flags are gated on the instance's own
   // version and the invocation does not carry the one the dispatcher already
@@ -713,7 +720,6 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
   const compiled = items.filter(
     (item): item is { status: "ok" } & ValidatedItem => item.status === "ok",
   );
-  const unresolvable = items.length - compiled.length;
   const context: QueueResolveContext = {
     kind: contextKind,
     intent: intent.intent,
@@ -735,11 +741,7 @@ export const queueResolvePreconditions: PreconditionReader = async (invocation) 
       ...(compiled.length === 0
         ? []
         : [`${String(compiled.length)} queue item(s) will be resolved, each independently`]),
-      ...(unresolvable === 0
-        ? []
-        : [
-            `${String(unresolvable)} selected queue item(s) cannot be resolved; see the per-item outcomes`,
-          ]),
+      ...repeated,
       ...(compiled[0]?.transition.warnings ?? []),
     ],
     ...("replacementSearch" in intent ? { replacementSearch: intent.replacementSearch } : {}),
@@ -1253,6 +1255,13 @@ function settlementForItem(error: ToolError | undefined, outcome: ItemOutcome): 
     : { status: "outcome_unknown", error, items: [outcome] };
 }
 
+/** The warning about selected items that failed validation, if any did. */
+function unresolvableWarnings(count: number): readonly string[] {
+  return count === 0
+    ? []
+    : [`${String(count)} selected queue item(s) cannot be resolved; see the per-item outcomes`];
+}
+
 /**
  * Plans and applies queue transitions.
  *
@@ -1285,7 +1294,7 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
         // would send nothing, and predicting the effects anyway would overstate
         // what the plan is going to do.
         predictedEffects: compiled === 0 ? [] : context.effects,
-        warnings: context.warnings,
+        warnings: [...unresolvableWarnings(context.items.length - compiled), ...context.warnings],
       },
       items: context.items.map((item) =>
         item.status === "error"
@@ -1309,6 +1318,10 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
   // keeps it from being sent twice, and only a call that settles `failed` reads
   // that claim again when it is repeated.
   const { inFlight } = applied;
+  // An item that failed validation may still have been answered from its receipt.
+  const failed = context.items.filter(
+    (item, index) => item.status === "error" && applied.outcomes[index]?.error === item.error,
+  ).length;
   const unattempted =
     applied.dispatched > 0
       ? undefined
@@ -1346,7 +1359,7 @@ export const queueResolveHandler: OperationHandler = async (invocation) => {
     status: "ok",
     items: applied.outcomes,
     effects: context.effects,
-    warnings: context.warnings,
+    warnings: [...unresolvableWarnings(failed), ...context.warnings],
     ...(outcomeUnknown === undefined ? {} : { outcomeUnknown }),
     ...(unattempted === undefined ? {} : { unattempted }),
   };

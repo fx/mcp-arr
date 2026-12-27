@@ -267,6 +267,45 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501", "DELETE queue/501"]);
   });
 
+  it("resolves an item named twice by one reference once", async () => {
+    const given = await upstream();
+    const { items, ...rest } = await ignoring(given, "502");
+
+    const result = await given.run("arr_queue_resolve", { ...rest, items: [...items, ...items] });
+
+    expect(itemsOf(result)).toMatchObject([{ status: "ok", warnings: [] }]);
+    expect(result.mutation?.receipt?.state).toBe("succeeded");
+    expect(onlyOutcome(result).warnings).toContain(
+      "1 repeated queue reference(s) were named once each; an item is not resolved twice by naming it twice",
+    );
+    await given.run("arr_queue_resolve", { ...rest, items });
+    expect(given.wire.writes).toEqual(["DELETE queue/502"]);
+  });
+
+  it("counts as failed only items no receipt answers", async () => {
+    const given = await upstream();
+    const alone = await ignoring(given, "502");
+    const [other, pending] = [await ignoring(given, "501"), await ignoring(given, "503")];
+    await given.run("arr_queue_resolve", alone);
+    const failed = expect.stringContaining("cannot be resolved");
+
+    const both = await given.run("arr_queue_resolve", {
+      ...alone,
+      items: [...alone.items, ...other.items],
+    });
+    expect(itemsOf(both).map((item) => item.status)).toEqual(["ok", "ok"]);
+    expect(onlyOutcome(both).warnings).not.toContainEqual(failed);
+
+    const mixed = await given.run("arr_queue_resolve", {
+      ...alone,
+      items: [...alone.items, ...pending.items],
+    });
+    expect(codesOf(mixed)).toEqual([undefined, "invalid_input"]);
+    expect(onlyOutcome(mixed).warnings).toContain(
+      "1 selected queue item(s) cannot be resolved; see the per-item outcomes",
+    );
+  });
+
   it("settles failed where one item could not be read and the other was refused", async () => {
     const given = await upstream();
     const both = await ignoring(given, "502", "501");
