@@ -950,7 +950,7 @@ const unknownFix = {
 };
 const unreachable = {
   code: "unavailable_application",
-  message: "the source of TV series could not be reached",
+  message: "the source of TV series is unavailable",
   ...unknownFix,
 };
 

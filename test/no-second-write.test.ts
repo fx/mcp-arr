@@ -4,6 +4,7 @@ import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import {
   type Fate,
   importable,
+  library,
   queued,
   series,
   type Upstream,
@@ -491,6 +492,28 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     expect(given.wire.writes).toHaveLength(3);
   });
 
+  it("sends only the item whose read was answered 503 when a new call names it alone", async () => {
+    const given = await upstream();
+    const both = await ignoring(given, "502", "501");
+    let reads = 0;
+    given.wire.answer = (route) => {
+      if (!route.startsWith("queue/details")) return undefined;
+      reads += 1;
+      return reads === 2 ? Promise.resolve(jsonResponse({}, 503)) : undefined;
+    };
+
+    const mixed = await given.run("arr_queue_resolve", both);
+
+    expect(codesOf(mixed)).toEqual([undefined, "unavailable_application"]);
+    expect(given.wire.writes).toEqual(["DELETE queue/502"]);
+
+    given.wire.answer = undefined;
+    const alone = await given.run("arr_queue_resolve", { ...both, items: both.items.slice(1) });
+    expect(alone.mutation?.receipt?.state).toBe("succeeded");
+    expect(codesOf(alone)).toEqual([undefined]);
+    expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+  });
+
   it("stays unknown where it sent nothing but names an item whose outcome is unknown", async () => {
     const given = await upstream();
     const alone = await ignoring(given, "502");
@@ -556,6 +579,45 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       { status: "ok" },
     ]);
     expect(given.wire.writes).toHaveLength(2);
+  });
+});
+
+describe("a library change of which one record's read was answered 503", () => {
+  it("sends only that record when a new call names it alone", async () => {
+    const given = await upstream();
+    const listed = async () =>
+      (await library(given, { view: "series", detail: "full" })).map((row) => ({
+        id: String(row.id),
+        reference: row.reference,
+        monitored: (row.monitoring as { monitored: boolean }).monitored,
+      }));
+    const [one, other] = (await listed()).filter(({ monitored }) => monitored);
+    if (one === undefined || other === undefined) throw new Error("Expected two monitored series");
+    const args = { intent: "set_monitoring", mode: "apply", monitored: false };
+    given.wire.answer = (route, method) =>
+      method === "GET" && route === `series/${other.id}`
+        ? Promise.resolve(jsonResponse({}, 503))
+        : undefined;
+
+    const mixed = await given.run("arr_library_change", {
+      ...args,
+      items: [one.reference, other.reference],
+    });
+
+    expect(onlyOutcome(mixed).items?.map((item) => item.error?.code)).toEqual([
+      undefined,
+      "unavailable_application",
+    ]);
+    expect(given.wire.writes).toEqual([`PUT series/${one.id}`]);
+
+    given.wire.answer = undefined;
+    const alone = await given.run("arr_library_change", { ...args, items: [other.reference] });
+    expect(alone.mutation?.receipt?.state).toBe("succeeded");
+    expect(given.wire.writes).toEqual([`PUT series/${one.id}`, `PUT series/${other.id}`]);
+    const after = await listed();
+    for (const { id } of [one, other]) {
+      expect(after.find((row) => row.id === id)?.monitored).toBe(false);
+    }
   });
 });
 

@@ -570,6 +570,49 @@ describe("the advice of a write whose answer was lost", () => {
     },
   );
 
+  it.each(cases.map((each) => [nameOf(each), each] as const))(
+    "holds for %s that was answered 503, which does not show whether it arrived",
+    async (_name, each) => {
+      const given = await upstream(each.application);
+      const args = await each.args(given);
+      given.wire.answer = (route, method) =>
+        method === "GET" || route === "manualimport"
+          ? undefined
+          : Promise.resolve(jsonResponse({ message: "example" }, 503));
+
+      const unknown = await given.run(each.tool, args);
+
+      expect(unknown.mutation?.receipt?.state).toBe("outcome_unknown");
+      // Listed as for a write that got no answer, since it may have been carried out.
+      const twin = await upstream(each.application);
+      const twinArgs = await each.args(twin);
+      twin.wire.fate = "vanished";
+      const lost = await twin.run(each.tool, twinArgs);
+      const effects = unknown.mutation?.requestedEffects.map(({ summary }) => summary);
+      expect(effects).toEqual(lost.mutation?.requestedEffects.map(({ summary }) => summary));
+      if (onlyOutcome(unknown).items !== undefined) {
+        expect(effects).not.toEqual([]);
+      }
+      const sent = given.wire.writes.length;
+      expect(sent).toBeGreaterThan(0);
+      const { remediation } = toolErrorPolicy("unexpected_response");
+      expect(hintsOf(unknown)).not.toEqual([]);
+      for (const error of hintsOf(unknown)) {
+        expect(error).toMatchObject({
+          code: "unexpected_response",
+          remediation: `${remediation} ${unknownOutcomeAdvice(each.tool, each.variant)}`,
+          recoverable: false,
+        });
+      }
+
+      given.wire.answer = undefined;
+      const repeated = await given.run(each.tool, args);
+      expect(given.wire.writes).toHaveLength(sent);
+      expect(repeated.mutation?.receipt).toEqual(unknown.mutation?.receipt);
+      expect(hintsOf(repeated)).toEqual(hintsOf(unknown));
+    },
+  );
+
   it.each([401, 403])(
     "sends an accepted change to the operator where the read after it answers %d",
     async (status) => {

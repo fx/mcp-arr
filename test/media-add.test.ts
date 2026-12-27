@@ -658,7 +658,7 @@ describe("media_add", () => {
       const { result, content } = await add({ kind: "movie", id: newMovie }, movieDefaults);
 
       expect(result.isError).toBe(true);
-      expect(content.errors.map((error) => error.code)).toEqual(["unexpected_response"]);
+      expect(content.errors.map((error) => error.code)).toEqual(["unavailable_application"]);
       expect(instances.writes()).toEqual([]);
     });
   });

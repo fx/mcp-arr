@@ -166,6 +166,7 @@ This parity is about the argument schema only. Cross-property correlations discl
   - Where it was a write whose outcome is unknown, the error MUST NOT be recoverable, and its remediation MUST send the caller to the operator and MUST NOT advise a retry or a lookup.
   - In a `media_fix` result in which the outcome of a write the same call sent is unknown, or a `media_add` result in which the outcome of an album's monitoring change is unknown, the advice for that write MUST govern this error as well, as [Fix](../media-toolset/#fix) and [Add](../media-toolset/#add) state, instead of the rule for a read.
 - A response with the same status that the application's description does not identify as a metadata-service failure MUST keep the code it would otherwise have, so no other failure is reported as `metadata_unavailable`.
+- Any other answer of 502, 503, or 504 MUST be classified as an unavailable application where it answers a `GET` request, and otherwise as an unexpected response, since the request may still have been carried out; each tool's own result contract decides how it reports that failure.
 - A failure that only the operator can correct, because the deployment's configuration does not determine a choice the call needs, MUST be reported as `deployment_configuration`, and its remediation MUST say that the operator has to act and name what to change: the environment variable, or the setting on the instance.
 - Where the server knows that another form of the same call can go ahead without that choice, the remediation MUST also name that form, and the error MUST be recoverable. In every other case a `deployment_configuration` error MUST NOT be recoverable.
 - Recoverable tool errors MUST include a safe remediation hint.
@@ -383,3 +384,4 @@ None.
 | 2026-12-27 | An error that only sums up several failures points to their own remediations, says that a new call names only what failed, and is recoverable only where one of them is; the text summary then names what each hint belongs to | [Tasks](../../tasks.md) |
 | 2026-12-27 | An apply's requested effects required to leave out a change to an item it sent nothing for, or whose request was refused without effect | [Tasks](../../tasks.md) |
 | 2026-12-27 | A repeat that a receipt answers required to send no request to the application, the version check included | [Tasks](../../tasks.md) |
+| 2026-12-27 | An answer of 502, 503, or 504 to a `GET` request classified as an unavailable application instead of an unexpected response | [Tasks](../../tasks.md) |

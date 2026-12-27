@@ -149,9 +149,10 @@ const unusable = ["unexpected_response", "answered in a way this server cannot u
 
 /** Every way a create can fail without proving that it did nothing. */
 const failures = [
-  ["no answer", lost, "unavailable_application", "could not be reached"],
+  ["no answer", lost, "unavailable_application", "is unavailable"],
   ["no answer in time", late, "timeout", "did not answer in time"],
   ["a server failure", answered({ message: "failed" }, 500), ...unusable],
+  ["a gateway failure", answered({ message: "failed" }, 503), ...unusable],
   ["an answer that is not JSON", async () => new Response("done", { status: 201 }), ...unusable],
   ["an answer without a record", answered({ accepted: true }, 201), ...unusable],
   ["an empty answer", async () => new Response(null, { status: 201 }), ...unusable],
@@ -209,7 +210,7 @@ describe("a create whose outcome is unknown and whose title is not found", () =>
 
       const unanswered = {
         code: "unavailable_application",
-        message: `${source} could not be reached`,
+        message: `${source} is unavailable`,
         ...unknownAdd,
       };
       expect((await add()).content.errors).toEqual([unanswered]);

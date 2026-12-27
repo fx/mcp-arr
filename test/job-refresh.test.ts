@@ -257,7 +257,7 @@ describe("readCommandRecord", () => {
     if (refresh.status !== "unreachable") {
       throw new Error("Expected an unreachable instance");
     }
-    expect(refresh.failure.kind).toBe("unexpected-response");
+    expect(refresh.failure.kind).toBe("unavailable");
     expect(refresh.failure.message).toContain("sonarr");
     expect(refresh.failure.message).not.toContain(testApiKeys.sonarr);
   });

@@ -203,7 +203,7 @@ describe("media_remove", () => {
       expect(content.errors).toEqual([
         {
           code: "unavailable_application",
-          message: `the source of ${kind === "movie" ? "movies" : "TV series"} could not be reached`,
+          message: `the source of ${kind === "movie" ? "movies" : "TV series"} is unavailable`,
           recoverable: false,
           remediation:
             "What this removal did is unknown. Do not repeat it: ask this server's operator to check what it did.",

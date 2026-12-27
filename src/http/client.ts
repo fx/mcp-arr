@@ -427,7 +427,9 @@ export function createUpstreamClient(options: UpstreamClientOptions): UpstreamCl
         }
         const metadataFailed = await isMetadataFailure(response, options.metadataFailure);
         throw new UpstreamError(
-          metadataFailed ? "metadata-unavailable" : upstreamErrorKindForStatus(response.status),
+          metadataFailed
+            ? "metadata-unavailable"
+            : upstreamErrorKindForStatus(response.status, method),
           { application, operation: path, status: response.status, timeoutMs },
         );
       }
