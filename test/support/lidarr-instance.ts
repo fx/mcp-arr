@@ -670,12 +670,7 @@ export async function startLidarrInstance(): Promise<LidarrInstance> {
           // A client that left while the hook ran gets no answer.
           if (!response.destroyed) {
             installed.remaining -= 1;
-            try {
-              installed.served();
-            } catch (error) {
-              // Thrown here it would leave the request unanswered, so close() reports it.
-              hookFailures.push(error);
-            }
+            installed.served();
           }
           const { delayMs = 0, status, body: answer } = installed.failure;
           setTimeout(() => send(response, status, answer), delayMs);
