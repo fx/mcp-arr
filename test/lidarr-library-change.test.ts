@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAlbumTitles } from "../src/adapters/library/titles.js";
 import type { MediaDefaults } from "../src/config/environment.js";
 import { UpstreamError } from "../src/http/errors.js";
+import { createManualClock } from "../src/state/clock.js";
 import { folderTarget } from "../src/state/download-claims.js";
+import { referenceLifetimes } from "../src/state/references.js";
 import {
   addingParents,
   type TitleLocks,
   titleLockKey,
   withTitleWrite,
 } from "../src/state/title-locks.js";
+import { createWorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
 import { addTitle } from "../src/tools/media/add.js";
@@ -2690,7 +2693,7 @@ describe("the Lidarr plan-and-apply matrix", () => {
 
     expect(first.mutation?.receipt?.reference).toBe(second.mutation?.receipt?.reference);
     expect(outcome(second).warnings).toContain(
-      "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+      "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again",
     );
     expect(sent("PUT", `artist/${recordedArtist}`)).toHaveLength(1);
   });
@@ -3621,7 +3624,7 @@ describe("one writer per artist", () => {
     expect(
       results.map((result) =>
         outcome(result).warnings.includes(
-          "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+          "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again",
         ),
       ),
     ).toEqual([false, true]);
@@ -4419,6 +4422,106 @@ describe("adding an album under an artist the library holds", () => {
     });
     expect((await change({ ...args, mode: "plan" })).status).toBe("ok");
   });
+});
+
+describe("adding an artist the library already holds", () => {
+  it("names the edit, which is refused until the initial add has finished", async () => {
+    const id = String(heldArtist().foreignArtistId);
+    await editAlbumCandidate(newAlbum, (row) => ({ ...row, artist: { ...heldArtist() } }));
+    const args = await addArgs(id, "artist");
+    lidarr.rearm(Number(recordedArtist));
+    const before = lidarr.requests.length;
+
+    const refused = await change(args);
+
+    expect(outcome(refused).error).toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("already in this library"),
+      recoverable: true,
+      remediation:
+        "Read the record from arr_library_query. Once the application has finished adding it, call arr_library_change with intent edit_media on its reference.",
+    });
+    const edit = {
+      intent: "edit_media",
+      mode: "apply",
+      items: [(await artistRecord()).reference],
+      changes: { monitorNewItems: "new" },
+    };
+    expect(heldArtist().monitorNewItems).not.toBe("new");
+    const pending = await change(edit);
+    expect(errorCode(pending)).toBe("conflict");
+    expect(outcome(pending).error?.message).toContain("still applying");
+    expect(writesSince(before)).toEqual([]);
+
+    lidarr.settle(Number(recordedArtist));
+    expect((await change(edit)).mutation?.receipt?.state).toBe("succeeded");
+    expect(heldArtist().monitorNewItems).toBe("new");
+  });
+});
+
+describe("a plan whose recorded reference expired", () => {
+  const searchTool = findToolDefinition("arr_search_start") as ToolDefinition;
+  const activityTool = findToolDefinition("arr_activity_query") as ToolDefinition;
+  const search = (args: Record<string, unknown>) =>
+    call(searchTool, { target: "lidarr_artist", ...args });
+
+  it.each(["not sent", "refused", "lost"] as const)(
+    "starts one search by following its hint where an earlier call was %s",
+    async (earlier) => {
+      const clock = createManualClock();
+      context = createTestToolContext({
+        environment: lidarrInstanceEnvironment(lidarr),
+        state: createWorkflowState({ clock }),
+      });
+      lidarr.replaceCommands([]);
+      const artist = (await artistRecord()).reference;
+      clock.advance(referenceLifetimes.media - referenceLifetimes.plan + 1);
+      const plan = (await search({ mode: "plan", artist })).mutation?.plan;
+      if (earlier === "refused") {
+        lidarr.fail({ method: "POST", route: "command", status: 429, body: {}, times: 1 });
+        const refused = await search({ mode: "apply", artist });
+        expect(errorCode(refused)).toBe("rate_limit");
+        expect(refused.mutation?.receipt?.state).toBe("failed");
+      }
+      if (earlier === "lost") {
+        lidarr.loseWriteAnswers(true);
+        const lost = await search({ mode: "apply", artist });
+        expect(errorCode(lost)).toBe("unavailable_application");
+        expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+        expect(outcome(lost).error?.remediation).toContain(
+          "Check arr_activity_query, view commands",
+        );
+        lidarr.loseWriteAnswers(false);
+      }
+      clock.advance(referenceLifetimes.plan - 1);
+
+      const expired = await call(searchTool, { mode: "apply", plan });
+
+      expect(expired.errors).toMatchObject([
+        {
+          code: "stale_reference",
+          recoverable: true,
+          remediation:
+            "If no earlier call made this change, because it was never sent or was refused, repeat all the queries that produced the plan's references, then make and apply a new plan with the fresh ones. Where the outcome of an earlier call is unknown, do the checks its result names first.",
+        },
+      ]);
+      expect(sent("POST", "command")).toHaveLength(earlier === "not sent" ? 0 : 1);
+      const activity = await call(activityTool, { view: "commands", applications: ["lidarr"] });
+      const { items } = outcome(activity).data as { items: { name: string }[] };
+      const started = items.some(({ name }) => name === "ArtistSearch");
+      expect(started).toBe(earlier === "lost");
+      if (!started) {
+        const fresh = (await artistRecord()).reference;
+        const renewed = (await search({ mode: "plan", artist: fresh })).mutation?.plan;
+        const applied = await call(searchTool, { mode: "apply", plan: renewed });
+        expect(applied.mutation?.receipt?.state).toBe("succeeded");
+      }
+      const accepted = lidarr.writes.filter(({ route }) => route === "command");
+      expect(accepted.map(({ body }) => body)).toEqual([
+        { name: "ArtistSearch", artistId: Number(recordedArtist) },
+      ]);
+    },
+  );
 });
 
 describe("adding a second album under an artist an earlier album add created", () => {
@@ -6185,7 +6288,7 @@ describe("the Lidarr add plan-and-apply matrix", () => {
 
     expect(first.mutation?.receipt?.reference).toBe(second.mutation?.receipt?.reference);
     expect(outcome(second).warnings).toContain(
-      "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+      "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again",
     );
     expect(sent("POST", "album")).toHaveLength(1);
   });

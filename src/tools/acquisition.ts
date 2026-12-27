@@ -598,21 +598,30 @@ function releaseBinding(release: SelectedRelease): string {
   );
 }
 
-/** Why a selected release is not sent: another grab of it, or this selection's own. */
-type SelectionHold = ReleaseGrabHold | "duplicate";
+/** Why a selected release is not sent: another grab of it, or the reference this selection uses. */
+type SelectionHold = ReleaseGrabHold | { readonly duplicateOf: string };
 
-const holdReasons: Readonly<Record<SelectionHold, string>> = {
+const holdReasons: Readonly<Record<ReleaseGrabHold, string>> = {
   lost: "the answer to an earlier grab of this release was lost, so it may already have been grabbed",
   in_flight: "another grab of this release was still being sent",
-  duplicate: "this selection already names this release through another reference",
 };
 
+function describeHold(hold: SelectionHold): { readonly reason: string; readonly advice: string } {
+  return typeof hold === "string"
+    ? { reason: holdReasons[hold], advice: heldGrabRemediation }
+    : {
+        reason: `this selection uses ${hold.duplicateOf} for this release`,
+        advice: `Go by the outcome of ${hold.duplicateOf}, which this call uses for the release, and do not also grab this one.`,
+      };
+}
+
 function heldError(application: ApplicationId, hold: SelectionHold): ToolError {
+  const { reason, advice } = describeHold(hold);
   return createToolError({
     code: "conflict",
-    message: `${application}: ${holdReasons[hold]}; nothing was sent for ${hold === "duplicate" ? "this one" : "it"}`,
+    message: `${application}: ${reason}; nothing was sent for ${typeof hold === "string" ? "it" : "this one"}`,
     application,
-    remediation: heldGrabRemediation,
+    remediation: advice,
   });
 }
 
@@ -647,12 +656,13 @@ function selectionHolds(
   releases: readonly SelectedRelease[],
 ): ReadonlyMap<string, SelectionHold> {
   const holds = new Map<string, SelectionHold>();
-  const sending = new Set<string>();
+  const sending = new Map<string, string>();
   for (const release of releases) {
     const key = releaseKey(release.identity);
-    const hold = sending.has(key) ? "duplicate" : holdOf(invocation, release);
+    const duplicateOf = sending.get(key);
+    const hold = duplicateOf === undefined ? holdOf(invocation, release) : { duplicateOf };
     if (hold === undefined) {
-      sending.add(key);
+      sending.set(key, release.reference);
     } else {
       holds.set(release.reference, hold);
     }
@@ -694,7 +704,9 @@ export const releaseGrabPreconditions: PreconditionReader = (invocation) => {
       },
       {
         key: "releases-held-back",
-        value: [...holds].map(([reference, hold]) => `${reference}|${hold}`).sort(),
+        value: [...holds]
+          .map(([reference, hold]) => `${reference}|${describeHold(hold).reason}`)
+          .sort(),
       },
     ],
   });
@@ -772,10 +784,10 @@ export const releaseGrabHandler: OperationHandler = async (invocation) => {
           .map((release) => grabEffect(application, release)),
         warnings: [
           "a release reference expires before the instance's own search cache does; apply this plan before it does or repeat the search",
-          ...[...holds].map(
-            ([reference, hold]) =>
-              `release ${reference} would not be sent: ${holdReasons[hold]}. ${heldGrabRemediation}`,
-          ),
+          ...[...holds].map(([reference, hold]) => {
+            const { reason, advice } = describeHold(hold);
+            return `release ${reference} would not be sent: ${reason}. ${advice}`;
+          }),
         ],
       },
     };

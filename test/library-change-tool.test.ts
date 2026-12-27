@@ -862,8 +862,28 @@ describe("arr_library_change add_media", () => {
 
     expect(applied.status).toBe("error");
     expect(errorCodes(applied)).toContain("conflict");
-    expect(outcomeFor(applied, "sonarr").error?.message).toContain("already in this library");
+    expect(outcomeFor(applied, "sonarr").error).toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("already in this library"),
+      recoverable: true,
+      remediation:
+        "Read the record from arr_library_query. Once the application has finished adding it, call arr_library_change with intent edit_media on its reference.",
+    });
     expect(writes("sonarr")).toEqual([]);
+
+    const held = seriesByTitle(await seriesRecords(), "Example Series");
+    expect(held.sonarr.seriesType).toBe("standard");
+    const edited = await change({
+      intent: "edit_media",
+      mode: "apply",
+      items: [held.reference],
+      changes: { seriesType: "anime" },
+    });
+    expect(edited.mutation?.receipt?.state).toBe("succeeded");
+    expect(outcomeFor(edited, "sonarr").items).toMatchObject([
+      { reference: held.reference, status: "ok" },
+    ]);
+    expect(writes("sonarr")).toMatchObject([{ body: { seriesType: "anime" } }]);
   });
 
   it("refuses a configuration reference of the wrong kind before reading anything", async () => {
@@ -1327,7 +1347,7 @@ describe("arr_library_change set_monitoring", () => {
     expect(first.mutation?.receipt).toMatchObject({ state: "succeeded" });
     expect(second.mutation?.receipt?.reference).toBe(first.mutation?.receipt?.reference);
     expect(outcomeFor(second, "sonarr").warnings).toEqual([
-      expect.stringContaining("already applied by this server"),
+      expect.stringContaining("already settled as succeeded"),
     ]);
     expect(writes("sonarr")).toHaveLength(1);
   });

@@ -236,7 +236,7 @@ describe("arr_library_change over stdio", () => {
         applied.structured.mutation?.receipt?.reference,
       );
       expect(outcomeFor(repeated, "sonarr")?.warnings).toEqual([
-        expect.stringContaining("already applied by this server"),
+        expect.stringContaining("already settled as succeeded"),
       ]);
       expect(sonarr.writes).toHaveLength(1);
 

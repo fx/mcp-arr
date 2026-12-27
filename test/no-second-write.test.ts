@@ -624,7 +624,7 @@ describe("a call whose twin applies while it is still being validated", () => {
     expect(applied.mutation?.receipt?.state).toBe("succeeded");
     expect(onlyOutcome(late)).toMatchObject({
       status: "ok",
-      warnings: [expect.stringContaining("already applied")],
+      warnings: [expect.stringContaining("already settled as succeeded")],
     });
     expect(late.mutation?.receipt).toEqual(applied.mutation?.receipt);
     expect(given.wire.writes).toEqual(["POST command"]);

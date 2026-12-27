@@ -270,7 +270,7 @@ function expectEnded(
         warnings:
           step === "replay"
             ? [
-                "this exact mutation was already applied by this server; its existing receipt is returned and nothing was sent again",
+                "this exact request already settled as succeeded in an earlier call; its receipt is returned and nothing was sent again",
               ]
             : refused
               ? []

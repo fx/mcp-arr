@@ -16,6 +16,7 @@ two needs its own change document before it is implemented.
 
 ## Completed
 
+- [x] Make smaller `arr` notes and hints fit what they report — a repeated `route_to_manual_import`, a release named twice in one grab, a lost write that a later read settled, an add of a title already held, a plan whose reference expired, and what to verify before a restart. The rules are in [Tool Contracts](specs/tool-contracts/index.md#error-contract).
 - [x] List only the effects an apply requested — a library, queue, history, blocklist, or grab apply also listed effects for items it sent nothing for or that were refused. They are now left out, and an album import that sent nothing no longer says a repeated candidate "is imported once"; the rule is in [Tool Contracts](specs/tool-contracts/index.md#plan-and-apply).
 - [x] Report a missing route as an unexpected response — in the `arr` tools, a 404 to the version check, a list or lookup read, a library add, or the command of a search, rename, move, or Sonarr or Radarr import was reported as `stale_reference` and advised repeating a query. It is now `unexpected_response`, and those adds and commands still settle their receipt as `failed`.
 - [x] Answer a repeat while the application is down — a repeated apply reported the application as unreachable instead of the recorded outcome. `src/tools/dispatch.ts` now looks for the receipt before the version check; the rule is in [Tool Contracts](specs/tool-contracts/index.md#mutation-receipts-and-retry).
