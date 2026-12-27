@@ -30,6 +30,7 @@ import type { HistoryFailure, HistoryFailureHold } from "../state/history-failur
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { resolveBlocklistReference, resolveHistoryReference } from "./activity-references.js";
 import {
+  createSummaryError,
   createToolError,
   type ToolError,
   toolErrorForRoute,
@@ -225,11 +226,15 @@ function recordOrError<TRecord>(
     default:
       return {
         ok: false,
-        error: createToolError({
-          code: "conflict",
-          message: `${application}: that ${subject} is further back than this server will page for; act on it through the instance directly`,
-          application,
-        }),
+        error: {
+          ...createToolError({
+            code: "conflict",
+            message: `${application}: that ${subject} is further back than this server will page for; act on it through the instance directly`,
+            application,
+            remediation: "Someone has to make this change in the application itself.",
+          }),
+          recoverable: false,
+        },
       };
   }
 }
@@ -527,18 +532,35 @@ async function readDownload(
       "the read of this record's download answered a record of another download or event, so what failing it acts on is not established; nothing was sent",
     );
   }
-  const [only, ...rest] = grabs.records.map(grabOf);
-  if (only?.historyRecordId !== own.historyRecordId || rest.length > 0) {
+  const read = grabs.records
+    .map(grabOf)
+    .find((candidate) => candidate.historyRecordId === own.historyRecordId);
+  if (read === undefined) {
     return refuse(
-      `this record's download names ${grabs.records.length} grab(s), not this one alone, so failing it acts on more than this grab; mark it failed in Lidarr directly`,
+      "the read of this record's download did not hold this grab, so what failing it acts on is not established; nothing was sent",
     );
   }
-  if (only.albumId !== own.albumId || only.mediaId !== own.mediaId) {
+  if (read.albumId !== own.albumId || read.mediaId !== own.mediaId) {
     return refuse(
       "this grab names another album or artist in the read of its download than it did when it was read, so what failing it acts on is not established; nothing was sent",
     );
   }
-  return { ok: true, grab: only };
+  if (grabs.records.length > 1) {
+    return {
+      ok: false,
+      error: {
+        ...createToolError({
+          code: "conflict",
+          message: `${invocation.application}: this record's download names ${grabs.records.length} grabs, not this one alone, so failing it acts on more than this grab; nothing was sent`,
+          application: invocation.application,
+          remediation:
+            "Someone has to decide in Lidarr whether to mark the whole download failed, since that covers every grab of it.",
+        }),
+        recoverable: false,
+      },
+    };
+  }
+  return { ok: true, grab: read };
 }
 
 function grabOf(record: HistoryRecord): DownloadGrab {
@@ -955,25 +977,21 @@ async function applyEach<TItem extends { readonly reference: string }>(
   }
 
   const provenNoEffect = outcomes.length > 0 && succeeded === 0 && unproven === 0;
-  // Where a call sent nothing and holds are part of why, one of them says what
-  // to do. A call can be repeated for any that clears by itself, so that one
-  // goes first.
-  const first =
-    dispatched === 0 ? (holds.find((error) => error.recoverable) ?? holds[0]) : undefined;
+  // One reason that holds back every record is the answer; anything else is
+  // summed up, so that no failure hides what helps for another.
+  const [first] = holds;
   const hold =
-    first === undefined || holds.length === outcomes.length
+    holds.length === outcomes.length &&
+    holds.every((error) => error.remediation === first?.remediation)
       ? first
-      : {
-          ...first,
-          message: `${application}: nothing was sent: earlier requests hold back ${holds.length} of ${outcomes.length} selected record(s), and the rest failed validation; the per-item outcomes say why each record failed`,
-        };
+      : undefined;
   return {
     outcomes,
     withheld,
     unresolved,
     provenNoEffect,
     ...(provenNoEffect
-      ? { noEffect: hold ?? describeNoEffect(application, dispatched, outcomes.length) }
+      ? { noEffect: hold ?? describeNoEffect(application, dispatched, holds.length, outcomes) }
       : {}),
   };
 }
@@ -985,22 +1003,29 @@ async function applyEach<TItem extends { readonly reference: string }>(
  * was sent, or the instance refused every write that was. Both are safe to
  * retry, which is why they settle the same way — but saying which one happened
  * is the difference between a receipt a caller can reason about and one that
- * merely asserts.
+ * merely asserts. Whether a retry can help is for the items' own errors to say.
  */
 function describeNoEffect(
   application: MediaApplication,
   dispatched: number,
-  total: number,
+  held: number,
+  outcomes: readonly ItemOutcome[],
 ): ToolError {
+  const total = outcomes.length;
   const detail =
-    dispatched === 0
-      ? `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`
-      : `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`;
-  return createToolError({
-    code: "conflict",
-    message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
-    application,
-  });
+    dispatched > 0
+      ? `nothing was applied: ${dispatched} write(s) were sent, and the instance refused every one`
+      : held > 0
+        ? `nothing was sent: earlier requests hold back ${held} of ${total} selected record(s)${held < total ? ", and the rest failed validation" : ""}`
+        : `no upstream request was sent: all ${total} selected record(s) failed validation before one could be`;
+  return createSummaryError(
+    {
+      code: "conflict",
+      message: `${application}: ${detail}; the per-item outcomes say why each record failed`,
+      application,
+    },
+    outcomes.map((outcome) => outcome.error),
+  );
 }
 
 function planFor(context: ActivityChangeContext): {
