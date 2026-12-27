@@ -44,7 +44,7 @@ One table holds the advice for each operation that writes. The dispatcher applie
   - **Why:** The caller can check the rest itself. That only the folder shows what is left on disk is said as a fact, since the library decides whether a new request is needed.
 - **Decision:** Leave a queue item that is still listed to a person.
   - **Why:** An item can stay listed after the request worked, so nothing the caller can read makes a second request safe.
-- **Decision:** Name an error code twice in a summary where its hints differ.
+- **Decision:** Name an error code twice in a summary where its hints differ, each with its items.
   - **Why:** A failed read's "retry once" could hide what to check for a lost write beside it.
 
 ### Non-Goals

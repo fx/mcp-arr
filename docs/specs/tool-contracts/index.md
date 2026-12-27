@@ -169,7 +169,7 @@ This parity is about the argument schema only. Cross-property correlations discl
 - A failure that only the operator can correct, because the deployment's configuration does not determine a choice the call needs, MUST be reported as `deployment_configuration`, and its remediation MUST say that the operator has to act and name what to change: the environment variable, or the setting on the instance.
 - Where the server knows that another form of the same call can go ahead without that choice, the remediation MUST also name that form, and the error MUST be recoverable. In every other case a `deployment_configuration` error MUST NOT be recoverable.
 - Recoverable tool errors MUST include a safe remediation hint.
-- An error result's text summary MUST carry the stable error code and the remediation hint, because a caller may see only the summary when a call reports failure.
+- An error result's text summary MUST carry the stable error code and the remediation hint, because a caller may see only the summary when a call reports failure. Where errors of one code carry different hints, the summary MUST name the items each hint belongs to, or the application where it belongs to no item.
 - A text summary MUST NOT describe an outcome more favorably than the structured result it accompanies.
 - Raw upstream bodies, headers, URLs containing credentials, stack traces, and API keys MUST NOT be returned.
 - An error's remediation MUST describe an action available to the caller that made the request, so a failure no caller-supplied value caused MUST NOT be reported as a stale reference or a stale plan.

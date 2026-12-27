@@ -832,7 +832,9 @@ describe("a mark-failed whose answer was lost", () => {
         const result = await markFailed(records);
 
         expect(summarizeToolResult("arr_activity_change", result)).toContain(
-          `conflict (${heldHint})`,
+          recoverable
+            ? `conflict [${lost}] (${heldHint}), conflict [${clearing}] (${inFlightHint})`
+            : `conflict (${heldHint})`,
         );
         expect(result.mutation?.receipt?.state).toBe("failed");
         expect(onlyOutcome(result).error).toMatchObject({

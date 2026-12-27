@@ -252,7 +252,9 @@ describe("a queue item an earlier call sent, named again beside another", () => 
     // Told from the receipt after that call has ended, so in the past tense.
     expect(itemsOf(replayed)).toEqual(itemsOf(overlapped));
     for (const result of [overlapped, replayed]) {
-      expect(summarizeToolResult("arr_queue_resolve", result)).toContain(`conflict (${inFlight}`);
+      expect(summarizeToolResult("arr_queue_resolve", result)).toContain(
+        `conflict [${alone.items[0]}] (${inFlight}), conflict [sonarr] (${inFlight} While this server runs, repeating this call sends nothing.)`,
+      );
     }
     expect(JSON.stringify(itemsOf(replayed))).not.toMatch(/\bis still\b|\bWait for\b/u);
     const read = await given.run("arr_queue_resolve", alone);
