@@ -145,7 +145,7 @@ function conflict(invocation: OperationInvocation, message: string): ToolError {
 
 /** What to look for after another request to mark a grab's download failed. */
 const checkFailure =
-  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Where there is none, or the history gives no downloadIdentity, someone has to check in the application before it is marked failed again.";
+  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Unless such an event is certain, someone has to check in the application before it is marked failed again.";
 
 /**
  * Why a grab is not marked failed now: an earlier request to fail it, or its
@@ -939,12 +939,18 @@ async function applyEach<TItem extends { readonly reference: string }>(
   }
 
   const provenNoEffect = outcomes.length > 0 && succeeded === 0 && unproven === 0;
-  // Where holds are all that stopped the call, one of them says what to do. A
-  // call can be repeated for any that clears by itself, so that one goes first.
+  // Where a call sent nothing and holds are part of why, one of them says what
+  // to do. A call can be repeated for any that clears by itself, so that one
+  // goes first.
+  const first =
+    dispatched === 0 ? (holds.find((error) => error.recoverable) ?? holds[0]) : undefined;
   const hold =
-    holds.length === outcomes.length
-      ? (holds.find((error) => error.recoverable) ?? holds[0])
-      : undefined;
+    first === undefined || holds.length === outcomes.length
+      ? first
+      : {
+          ...first,
+          message: `${application}: nothing was sent: earlier requests hold back ${holds.length} of ${outcomes.length} selected record(s), and the rest failed validation; the per-item outcomes say why each record failed`,
+        };
   return {
     outcomes,
     unresolved,

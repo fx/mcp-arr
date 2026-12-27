@@ -28,7 +28,7 @@ import { createTestToolContext } from "./support/tool-context.js";
 const applications = ["sonarr", "radarr", "lidarr"] as const;
 
 const checkFailure =
-  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Where there is none, or the history gives no downloadIdentity, someone has to check in the application before it is marked failed again.";
+  "read every page of arr_activity_query, view history, for a download_failed event newer than the request, with the same downloadIdentity as this grab. It shows that the download was marked failed, not by which request. Unless such an event is certain, someone has to check in the application before it is marked failed again.";
 const lostHint = `This server does not mark it failed again while it runs. To learn whether it was, ${checkFailure}`;
 const inFlightHint = `Once that other call has finished, ${checkFailure}`;
 
@@ -752,6 +752,48 @@ describe("a mark-failed whose answer was lost", () => {
       const other = await markFailed(both.slice(1));
       expect(other.mutation?.receipt?.state).toBe("succeeded");
       expect(requests.sent).toBe(3);
+    },
+  );
+
+  // Lidarr takes one grab per call.
+  it.each(["sonarr", "radarr"] as const)(
+    "says that nothing was sent where the rest failed validation on %s",
+    async (application) => {
+      const { context, held, markFailed, reference, requests } = await holding(
+        application,
+        [1, 2, 3].map((id) => ({
+          ...event(application, id, "grabbed"),
+          downloadId: `example-download-${String(id)}`,
+        })),
+        { loses: false },
+      );
+      const [clearing, lost] = [await reference(1), await reference(2)];
+      const invalid = await reference(3);
+      held.rows = held.rows.slice(0, 2);
+      const { historyFailures } = context.state;
+      historyFailures.claim({ application, historyRecordId: 1 });
+      historyFailures.settle({ application, historyRecordId: 2 }, true);
+
+      for (const [records, recoverable, remediation] of [
+        [[invalid, lost], false, lostHint],
+        [[invalid, lost, clearing], true, inFlightHint],
+      ] as const) {
+        const result = await markFailed(records);
+
+        expect(result.mutation?.receipt?.state).toBe("failed");
+        expect(onlyOutcome(result).error).toMatchObject({
+          code: "conflict",
+          message: `${application}: nothing was sent: earlier requests hold back ${String(records.length - 1)} of ${String(records.length)} selected record(s), and the rest failed validation; the per-item outcomes say why each record failed`,
+          recoverable,
+          remediation,
+        });
+        expect(codesOf(result)).toEqual([
+          "stale_reference",
+          ...records.slice(1).map(() => "conflict"),
+        ]);
+        expect(onlyOutcome(result).items?.[1]).toMatchObject(heldBack);
+      }
+      expect(requests.sent).toBe(0);
     },
   );
 
