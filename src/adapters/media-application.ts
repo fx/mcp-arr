@@ -463,14 +463,14 @@ export interface MediaApplicationProfile {
    */
   readonly metadataFailure: MetadataFailure;
   /**
-   * The lookup the application answers from its own library for a title it
-   * holds, before it asks its metadata service, so it works while that service
-   * is failing. `undefined` where every lookup asks the service first.
+   * The title lookup the application answers from its own library for a title
+   * it holds, before it asks its metadata service, so it works while that
+   * service is failing. `undefined` where every title lookup asks it first.
    */
   readonly libraryLookup: LibraryLookup | undefined;
 }
 
-/** A lookup that needs no metadata service, as a hint names it. */
+/** A title lookup that needs no metadata service, as a hint names it. */
 export interface LibraryLookup {
   /** The application, as a sentence names it. */
   readonly applicationName: string;

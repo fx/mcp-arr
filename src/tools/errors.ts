@@ -155,7 +155,7 @@ export function toolErrorPolicy(code: ToolErrorCode): ToolErrorPolicy {
 
 /**
  * The hint an error of this code carries where its handler wrote none: the
- * code's own, and for a failing metadata service also the lookup the
+ * code's own, and for a failing metadata service also the title lookup the
  * application still answers without it, where it has one.
  */
 export function defaultRemediation(code: ToolErrorCode, application?: ApplicationId): string {
