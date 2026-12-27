@@ -1170,7 +1170,7 @@ describe("Lidarr album reprocessing", () => {
     const target = stub(byDownload({ "example-download-1": [row(1)] }));
     const [candidate] = (await inspectDownload(target, 501)).candidates;
     const artist = await libraryReference(target.context, { view: "artists" }, artistId);
-    const album = await libraryReference(target.context, { view: "albums", artist }, albumId);
+    const releaseGroup = "EXAMPLEGRP1";
     const before = target.requests.length;
     const correct = async (mapping: Record<string, unknown>) =>
       onlyOutcome(
@@ -1181,26 +1181,29 @@ describe("Lidarr album reprocessing", () => {
         }),
       );
 
-    const others = "Leave out mapping.episodes and mapping.languages.";
-    for (const [mapping, remediation] of [
-      [
-        { tracks: [artist] },
-        "Leave out mapping.tracks; correct mapping.album or mapping.releaseOf instead.",
-      ],
-      [{ episodes: [artist] }, others],
-      [{ languages: ["English"] }, others],
+    for (const [field, value] of [
+      ["tracks", [artist]],
+      ["episodes", [artist]],
+      ["languages", ["English"]],
     ] as const) {
-      expect((await correct({ ...mapping, album })).error).toMatchObject({
+      // Alone, leaving it out would leave no correction.
+      expect((await correct({ [field]: value })).error, field).toMatchObject({
+        code: "unsupported_capability",
+        recoverable: false,
+        remediation: `This application does not take mapping.${field}.`,
+      });
+      expect((await correct({ [field]: value, releaseGroup })).error, field).toMatchObject({
         code: "invalid_input",
         recoverable: true,
-        remediation,
+        remediation: `Leave out mapping.${field}.`,
       });
     }
     expect(sentSince(target, before)).toEqual([]);
 
-    expect((await correct({ album })).status).toBe("ok");
-    expect((await correct({ releaseOf: candidate?.reference })).status).toBe("ok");
-    expect(target.reprocessed).toHaveLength(2);
+    expect((await correct({ releaseGroup })).status).toBe("ok");
+    expect(target.reprocessed.map((rows) => rows.map((sent) => sent.releaseGroup))).toEqual([
+      [releaseGroup],
+    ]);
   });
 
   it("refuses a release named by a candidate of another album, before any request", async () => {
@@ -1297,20 +1300,27 @@ describe("Lidarr album reprocessing", () => {
     }
   });
 
-  it("refuses, sending nothing, an album group too large to reprocess as one", async () => {
+  it("refuses, sending nothing, an album group too large to reprocess as one, whatever it is corrected to", async () => {
     const files = Array.from({ length: maxAlbumGroupMembers + 1 }, (_, index) => row(index + 1));
     const target = stub(byDownload({ "example-download-1": files }));
     const [candidate] = (await inspectDownload(target, 501)).candidates;
     const before = target.requests.length;
 
-    const outcome = onlyOutcome(
-      await call(inspect, target.context, {
-        source: "candidate_reprocess",
-        candidate: candidate?.reference,
-        mapping: { releaseGroup: "EXAMPLEGRP1" },
-      }),
-    );
-    expect(outcome.error?.code).toBe("invalid_input");
+    // A field the application does not take is not named: leaving it out would not help.
+    for (const extra of [{}, { languages: ["English"] }]) {
+      const outcome = onlyOutcome(
+        await call(inspect, target.context, {
+          source: "candidate_reprocess",
+          candidate: candidate?.reference,
+          mapping: { releaseGroup: "EXAMPLEGRP1", ...extra },
+        }),
+      );
+      expect(outcome.error).toMatchObject({
+        code: "invalid_input",
+        recoverable: false,
+        remediation: "This server cannot reprocess that candidate, whatever mapping names.",
+      });
+    }
     expect(sentSince(target, before)).toEqual([]);
   });
 

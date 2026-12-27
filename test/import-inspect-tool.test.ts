@@ -325,33 +325,39 @@ describe("correcting a candidate's media through the tools", () => {
     const series = await seriesReference(correctedSeriesId);
     const sent = instance.reprocessed.length;
 
-    for (const mapping of [
-      { album: series },
-      { releaseOf: candidate.reference },
-      { tracks: [series] },
-    ]) {
-      const result = await run(inspectTool, {
+    const reprocess = (mapping: Record<string, unknown>) =>
+      run(inspectTool, {
         source: "candidate_reprocess",
         candidate: candidate.reference,
         mapping,
         applications: ["sonarr"],
       });
-      expect(sonarrOf(result).error, JSON.stringify(mapping)).toMatchObject({
+    for (const [field, value] of [
+      ["album", series],
+      ["releaseOf", candidate.reference],
+      ["tracks", [series]],
+    ] as const) {
+      // Alone, leaving it out would leave no correction.
+      expect(sonarrOf(await reprocess({ [field]: value })).error, field).toMatchObject({
+        code: "unsupported_capability",
+        recoverable: false,
+        remediation: `This application does not take mapping.${field}.`,
+      });
+      expect(
+        sonarrOf(await reprocess({ [field]: value, media: series })).error,
+        field,
+      ).toMatchObject({
         code: "invalid_input",
         recoverable: true,
-        remediation: "Leave out mapping.album, mapping.releaseOf and mapping.tracks.",
+        remediation: `Leave out mapping.${field}.`,
       });
     }
     expect(instance.reprocessed).toHaveLength(sent);
 
-    const advised = await run(inspectTool, {
-      source: "candidate_reprocess",
-      candidate: candidate.reference,
-      mapping: { media: series },
-      applications: ["sonarr"],
-    });
-    expect(candidatesOf(advised)).toHaveLength(1);
-    expect(instance.reprocessed.at(-1)?.seriesId).toBe(correctedSeriesId);
+    expect(candidatesOf(await reprocess({ media: series }))).toHaveLength(1);
+    expect(instance.reprocessed.slice(sent).map((element) => element.seriesId)).toEqual([
+      correctedSeriesId,
+    ]);
   });
 
   it("publishes the instance's own refusal rather than an importable candidate", async () => {

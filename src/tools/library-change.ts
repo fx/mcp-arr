@@ -410,11 +410,16 @@ function refusedAlbum(invocation: OperationInvocation): ToolError {
   );
 }
 
-function unsupported(invocation: OperationInvocation, message: string): ToolError {
+function unsupported(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "unsupported_capability",
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
+    remediation,
   });
 }
 
@@ -975,13 +980,19 @@ async function readAddPreconditions(
       invalid(
         invocation,
         `this application supports the monitor selections: ${monitorSelections[application].join(", ")}`,
-        "Set monitor to one of the selections the message names.",
+        `Set monitor to one of these: ${monitorSelections[application].join(", ")}.`,
       ),
     );
   }
-  const options = checkTitleOptions(invocation, profile, intent);
-  if (options !== undefined) {
-    return blocked(options);
+  const foreign = foreignTitleOptions(profile, intent);
+  if (foreign.length > 0) {
+    return blocked(
+      invalid(
+        invocation,
+        `this application does not model ${foreign.join(" or ")}`,
+        `Leave out ${foreign.join(" and ")}.`,
+      ),
+    );
   }
   if (profile.metadataProfiles && intent.metadataProfile === undefined) {
     return blocked(invalid(invocation, "metadataProfile is required for this application"));
@@ -994,10 +1005,10 @@ async function readAddPreconditions(
   const { kind, metadataId } = identity.value;
   if (lookupApplications[kind] !== application) {
     return blocked(
-      invalid(
+      unsupported(
         invocation,
         "that lookup result belongs to another application",
-        "Set lookup to a result that arr_library_query, view lookup, returned for this application.",
+        "This application cannot add that title.",
       ),
     );
   }
@@ -1278,38 +1289,27 @@ const monitorableKinds: readonly MediaRecordKind[] = [
 ];
 
 /**
- * Checks the edits only some applications model: a metadata profile and
- * new-item monitoring. Naming either for an application without it is refused
- * rather than sent, because the write replaces a whole resource and would tell
- * the application something about itself that is not true of it.
+ * The named options only some applications model, which this one does not: a
+ * metadata profile and new-item monitoring. Naming either is refused rather
+ * than sent, because the write replaces a whole resource and would tell the
+ * application something about itself that is not true of it.
  */
-function checkTitleOptions(
-  invocation: OperationInvocation,
+function foreignTitleOptions(
   profile: MediaApplicationProfile,
-  changes: {
+  options: {
     readonly metadataProfile?: string | undefined;
     readonly monitorNewItems?: string | undefined;
   },
-  parent: "" | "changes." = "",
-): ToolError | undefined {
-  if (changes.metadataProfile !== undefined && !profile.metadataProfiles) {
-    return invalid(
-      invocation,
-      "this application has no metadata profiles",
-      `Leave out ${parent}metadataProfile.`,
-    );
-  }
-  if (
-    changes.monitorNewItems !== undefined &&
-    !profile.newItemMonitorSelections.some((selection) => selection === changes.monitorNewItems)
-  ) {
-    return invalid(
-      invocation,
-      "this application does not model monitorNewItems",
-      `Leave out ${parent}monitorNewItems.`,
-    );
-  }
-  return undefined;
+): readonly string[] {
+  return [
+    ...(options.metadataProfile !== undefined && !profile.metadataProfiles
+      ? ["metadataProfile"]
+      : []),
+    ...(options.monitorNewItems !== undefined &&
+    !profile.newItemMonitorSelections.some((selection) => selection === options.monitorNewItems)
+      ? ["monitorNewItems"]
+      : []),
+  ];
 }
 
 /**
@@ -1503,25 +1503,27 @@ function checkItemKind(
   application: MediaApplication,
   allowed: readonly MediaRecordKind[],
   kind: ResolvedMediaKind,
-  property: "items" | "media",
 ): Resolved<MediaRecordKind> {
+  // No other record is offered: one of an accepted kind would be another
+  // target, such as the whole series a refused season belongs to.
+  const served = allowed.filter((own) => recordApplications[own] === application).join(", ");
   if (!isRecordKind(kind) || !allowed.includes(kind)) {
     return {
       ok: false,
-      error: invalid(
+      error: unsupported(
         invocation,
-        `this intent accepts ${allowed.join(", ")} records, not a ${kind.replaceAll("_", " ")}`,
-        `Name in ${property} only records of the kinds the message lists.`,
+        `this intent accepts ${served} records, not a ${kind.replaceAll("_", " ")}`,
+        `This intent cannot act on that record. For this application it accepts only these kinds: ${served}.`,
       ),
     };
   }
   if (recordApplications[kind] !== application) {
     return {
       ok: false,
-      error: invalid(
+      error: unsupported(
         invocation,
         `this application has no ${kind} records`,
-        `Name in ${property} only records of this application.`,
+        "This application cannot act on that record.",
       ),
     };
   }
@@ -1550,6 +1552,35 @@ function foreignEditFields(
   return Object.entries(editFieldApplications)
     .filter(([field, owner]) => changes[field] !== undefined && owner !== application)
     .map(([field]) => field);
+}
+
+/**
+ * Refuses an edit naming fields the application does not model. Leaving them
+ * out is advised only where the call then still asks for an edit.
+ */
+function checkEditFields(
+  invocation: OperationInvocation,
+  application: MediaApplication,
+  changes: Extract<LibraryChangeIntent, { intent: "edit_media" }>["changes"],
+): ToolError | undefined {
+  const foreign = [
+    ...foreignEditFields(application, changes),
+    ...foreignTitleOptions(mediaApplicationProfiles[application], changes),
+  ];
+  if (foreign.length === 0) {
+    return undefined;
+  }
+  const { tags, ...others } = changes;
+  const editsMore =
+    (tags?.add ?? []).length + (tags?.remove ?? []).length > 0 ||
+    Object.entries(others).some(
+      ([field, value]) => value !== undefined && !foreign.includes(field),
+    );
+  const message = `this application does not model ${foreign.join(" or ")}`;
+  const paths = foreign.map((field) => `changes.${field}`).join(" and ");
+  return editsMore
+    ? invalid(invocation, message, `Leave out ${paths}.`)
+    : unsupported(invocation, message, `This application cannot edit ${paths}.`);
 }
 
 interface ItemChanges {
@@ -1623,7 +1654,6 @@ async function readItems(
       application,
       intent === "edit_media" ? editableKinds : monitorableKinds,
       identity.value.kind,
-      "items",
     );
     if (!checked.ok) {
       items.push({ status: "error", reference, error: checked.error });
@@ -1870,19 +1900,9 @@ async function readItemPreconditions(
 ): Promise<PreconditionRead> {
   const profile = mediaApplicationProfiles[application];
   if (intent.intent === "edit_media") {
-    const foreign = foreignEditFields(application, intent.changes);
-    if (foreign.length > 0) {
-      return blocked(
-        invalid(
-          invocation,
-          `this application does not model ${foreign.join(" or ")}`,
-          "Leave the settings the message names out of changes.",
-        ),
-      );
-    }
-    const options = checkTitleOptions(invocation, profile, intent.changes, "changes.");
-    if (options !== undefined) {
-      return blocked(options);
+    const refused = checkEditFields(invocation, application, intent.changes);
+    if (refused !== undefined) {
+      return blocked(refused);
     }
   }
 
@@ -2179,13 +2199,7 @@ async function readDeletePreconditions(
       items.push({ reference, error: identity.error, observation: unreadable(identity.error) });
       continue;
     }
-    const checked = checkItemKind(
-      invocation,
-      application,
-      deletableKinds,
-      identity.value.kind,
-      "items",
-    );
+    const checked = checkItemKind(invocation, application, deletableKinds, identity.value.kind);
     if (!checked.ok) {
       items.push({ reference, error: checked.error, observation: unreadable(checked.error) });
       continue;
@@ -2608,10 +2622,10 @@ function resolveFileIdentity(
   if (fileApplications[kind] !== application) {
     return {
       ok: false,
-      error: invalid(
+      error: unsupported(
         invocation,
         `this application has no ${kind.replaceAll("_", " ")} records`,
-        "Name in files only files of this application.",
+        "This application cannot act on that file.",
       ),
     };
   }
@@ -3035,13 +3049,7 @@ async function readRenamePreconditions(
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const checked = checkItemKind(
-    invocation,
-    application,
-    renamableKinds,
-    identity.value.kind,
-    "media",
-  );
+  const checked = checkItemKind(invocation, application, renamableKinds, identity.value.kind);
   if (!checked.ok) {
     return blocked(checked.error);
   }
@@ -3173,13 +3181,7 @@ async function readMovePreconditions(
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const checked = checkItemKind(
-    invocation,
-    application,
-    movableKinds,
-    identity.value.kind,
-    "media",
-  );
+  const checked = checkItemKind(invocation, application, movableKinds, identity.value.kind);
   if (!checked.ok) {
     return blocked(checked.error);
   }
@@ -3360,7 +3362,7 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
     async (reference: string): Promise<string | undefined> => {
       const identity = resolveMediaIdentity(invocation, reference, "items");
       const checked = identity.ok
-        ? checkItemKind(invocation, application.value, kinds, identity.value.kind, "items")
+        ? checkItemKind(invocation, application.value, kinds, identity.value.kind)
         : undefined;
       if (!identity.ok || checked === undefined || !checked.ok) {
         return undefined;
