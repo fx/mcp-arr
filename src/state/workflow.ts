@@ -2,6 +2,7 @@ import { type ApplyRecordStore, createApplyRecordStore } from "./apply-records.j
 import { type Clock, systemClock } from "./clock.js";
 import { createDownloadClaims, type DownloadClaims } from "./download-claims.js";
 import { createDownloadWrites, type DownloadWrites } from "./download-writes.js";
+import { createHistoryFailures, type HistoryFailures } from "./history-failures.js";
 import { createJobStore, type JobStore } from "./jobs.js";
 import { createPlanStore, type PlanStore } from "./plans.js";
 import { createReferenceStore, type ReferenceStore } from "./references.js";
@@ -36,6 +37,8 @@ export interface WorkflowState {
   readonly downloadWrites: DownloadWrites;
   /** Shared by every grab, so one knows what another is sending or has lost. */
   readonly releaseGrabs: ReleaseGrabs;
+  /** Shared by every mark-failed, for the same reason. */
+  readonly historyFailures: HistoryFailures;
   readonly titleLocks: TitleLocks;
 }
 
@@ -67,6 +70,7 @@ export function createWorkflowState(options: WorkflowStateOptions = {}): Workflo
     downloadClaims: createDownloadClaims(),
     downloadWrites: createDownloadWrites(),
     releaseGrabs: createReleaseGrabs(),
+    historyFailures: createHistoryFailures(),
     titleLocks: createTitleLocks(),
   };
 }
