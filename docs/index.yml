@@ -359,3 +359,11 @@ changes:
     spec: tool-contracts
     status: complete
     depends_on: []
+
+  - id: "0046"
+    name: no-second-write
+    path: changes/0046-no-second-write.md
+    description: Hold back a mark-failed that is under way or lost an answer its call could not settle, settle an import that sent nothing as failed, and report an overlapping call as not known yet
+    spec: tool-contracts
+    status: complete
+    depends_on: ["0045"]
