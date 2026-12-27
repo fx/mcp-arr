@@ -57,7 +57,7 @@ export const fixReasons = {
   alreadyFixing: claimReasons.held,
   tooManyFixes: claimReasons.full,
   noLongerStuck: "It is no longer stuck.",
-  noLongerQueued: "It is no longer in the queue.",
+  noLongerQueued: "Its source answered that it is no longer in the queue.",
   notReplaceable: "It cannot be replaced by this server.",
   requestFailed: "The change could not be made because a request failed.",
   importUncertain: "Its import may have started, but no usable answer came back.",
@@ -246,9 +246,10 @@ async function startImport(scope: FixScope, key: string, plan: ConfirmedImport):
  * release. A whole-download replacement without a direct reply can
  * outlive the queue row, so the claim lasts for this process.
  *
- * A 404 is reported as the entry having left the queue, which is no error. The
- * claim is still kept for {@link refreshPending} to release, because the
- * download's files can be in use after its entry is gone.
+ * A 404 is reported as the source's answer that the entry is no longer in the
+ * queue, which is no error. The claim is still kept for {@link refreshPending}
+ * to release, because the download's files can be in use after its entry is
+ * gone.
  */
 async function replace(
   scope: FixScope,

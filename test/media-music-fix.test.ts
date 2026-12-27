@@ -697,7 +697,7 @@ describe("media_fix for an album", () => {
     const result = await fix();
 
     expect(outcomes(result)).toEqual([
-      { action: "none", reason: "It is no longer in the queue." },
+      { action: "none", reason: "Its source answered that it is no longer in the queue." },
       { action: "replaced" },
     ]);
     expect(result).toMatchObject({ remaining: 0, warnings: [], errors: [] });
@@ -766,9 +766,13 @@ describe("media_fix for an album", () => {
     staged.queue = [...(held === undefined ? [] : staged.queue), queueRow(501)];
     instance.fail({ method: "DELETE", route: "queue/501", status: 404, body: {}, times: 1 });
 
-    const { errors } = await fix();
+    const result = await fix();
 
-    expect(errors).toMatchObject(advice);
+    expect(outcomes(result)).toEqual([
+      ...(held === undefined ? [] : [{ action: "none", reason: fixReasons.alreadyFixing }]),
+      { action: "none", reason: fixReasons.noLongerQueued },
+    ]);
+    expect(result.errors).toMatchObject(advice);
     expect(deletionsSent().at(-1)).toBe("queue/501");
   });
 

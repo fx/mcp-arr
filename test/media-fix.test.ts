@@ -486,7 +486,7 @@ describe("media_fix replacing a download", () => {
   });
 
   it.each([
-    [404, "It is no longer in the queue.", []],
+    [404, "Its source answered that it is no longer in the queue.", []],
     [500, fixReasons.replaceUncertain, ["unexpected_response"]],
   ])(
     "tells a download that left the queue before its replacement arrived from a failure (HTTP %i)",
