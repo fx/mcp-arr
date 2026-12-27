@@ -8,6 +8,7 @@ import {
   readHeldTracks,
   sourcePathRemediation,
   submitAlbumImport,
+  unlistedRelease,
   unstatedTracks,
   validateAlbumImport,
 } from "../adapters/import/albums.js";
@@ -372,6 +373,9 @@ export async function albumImportPreconditions(
       "this application files this album under another artist than the one these candidates are mapped to",
       "Reprocess a candidate with arr_import_inspect, naming an artist and an album of that artist in mapping.media and mapping.album. Then import the candidates that returns.",
     );
+  }
+  if (read.status === "unlisted_release") {
+    return fail(invocation, "stale_reference", unlistedRelease);
   }
   if (read.status !== "ok") {
     return {

@@ -343,6 +343,9 @@ export type AlbumValidation =
 export const unstatedTracks =
   "this application's answers do not establish which tracks of this album hold a file, so there is no evidence which files the import replaces";
 
+export const unlistedRelease =
+  "this application does not list the release these files are mapped to for their album; inspect it again";
+
 export const sourcePathRemediation =
   "Select each file once, rename ambiguous source paths and scan again, or import the files manually.";
 
@@ -500,6 +503,9 @@ async function heldTracksChanged(
         status: "refused",
         error: operatorConflict({ application }, "tracks", unstatedTracks),
       };
+    }
+    if (held.status === "unlisted_release") {
+      return refusal(application, "stale_reference", unlistedRelease);
     }
     if (held.status !== "ok" || heldKey(held.reading) !== group.held) {
       return refusal(
@@ -939,9 +945,17 @@ export type HeldTracksReading =
   | { readonly status: "ok"; readonly reading: HeldTracks }
   /**
    * `unstated`: an answer leaves out what the reading rests on. `other_artist`:
-   * the album is not one of the artist the import names.
+   * the album is not one of the artist the import names. `unlisted_release`:
+   * the album does not list the release the import names.
    */
-  | { readonly status: "unstated" | "unknown" | "too_many_releases" | "other_artist" };
+  | {
+      readonly status:
+        | "unstated"
+        | "unknown"
+        | "too_many_releases"
+        | "other_artist"
+        | "unlisted_release";
+    };
 
 /**
  * The tracks of one album the library already holds a file for, each with the
@@ -1002,12 +1016,11 @@ export async function readHeldTracks(
   }
   const selected = listed.filter((release) => release.monitored === true);
   const [current] = selected;
-  if (
-    current === undefined ||
-    selected.length !== 1 ||
-    !listed.some((release) => release.id === releaseId)
-  ) {
+  if (current === undefined || selected.length !== 1) {
     return { status: "unknown" };
+  }
+  if (!listed.some((release) => release.id === releaseId)) {
+    return { status: "unlisted_release" };
   }
   const held = new Map<number, number>();
   const switched: number[] = [];

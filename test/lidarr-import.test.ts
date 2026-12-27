@@ -4578,6 +4578,34 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
+  it.each([
+    ["the validation", 1],
+    ["the last read before the command", 2],
+  ] as const)(
+    "asks for another inspection when the album does not list the mapped release at %s",
+    async (_case, reprocess) => {
+      const options: { -readonly [Key in keyof StubOptions]: StubOptions[Key] } = {
+        selectedRelease: 106,
+        answer: () => {
+          if (target.reprocessed.length === reprocess) {
+            options.releases = [106];
+          }
+          return undefined;
+        },
+      };
+      const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, options);
+      const scanned = await inspectDownload(target, 501);
+      const before = target.requests.length;
+
+      const { error } = onlyOutcome(await importAll(target, references(scanned)));
+      expect(target.reprocessed).toHaveLength(reprocess);
+      expect(lastSince(target, before)).toBe(`GET album/${String(albumId)}`);
+      expect(error).toMatchObject({ code: "stale_reference", recoverable: true });
+      expect(error?.message).toContain("does not list the release");
+      expect(target.commands).toEqual([]);
+    },
+  );
+
   it("discloses a track of any release the album lists that a replaced file backs", async () => {
     const target = stub(byDownload({ "example-download-1": [row(1), row(2)] }), undefined, {
       releases: [105, 106, 107],
