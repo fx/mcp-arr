@@ -354,12 +354,30 @@ describe("media_status for an album", () => {
     const fixed = await fixTitle(context(), request);
     expect(fixed.downloads?.map((download) => download.reason)).toEqual([
       fixReasons.alreadyFixing,
-      fixReasons.tooManyFixes,
-      fixReasons.tooManyFixes,
+      downloadReasons.fixesUnanswered,
+      downloadReasons.fixesUnanswered,
     ]);
     expect(remedies(reported)).toEqual(
       fixed.downloads?.map(({ reason }) => ({ state: "stuck", remedy: "none", reason })),
     );
+    const unanswered = {
+      code: "conflict",
+      recoverable: false,
+      remediation:
+        "An unanswered replacement or queue deletion holds its download and blocks album imports until this server restarts. Ask the operator to verify that no outstanding replacement or queue deletion can still delete files and all imports have finished before restarting.",
+    };
+    expect(fixed.errors).toEqual([
+      {
+        ...unanswered,
+        message:
+          "An unanswered replacement or queue deletion holds its download and blocks album imports.",
+      },
+      {
+        ...unanswered,
+        message: "All write slots for this application are held by unresolved requests.",
+      },
+    ]);
+    expect(reported.warnings).toEqual([unanswered.remediation]);
     expect(claims.size).toBe(1);
     expect(writes()).toEqual(["DELETE queue/501"]);
   });

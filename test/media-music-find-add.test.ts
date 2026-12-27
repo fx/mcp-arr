@@ -365,7 +365,15 @@ describe("adding an album", () => {
       ]);
       const before = lidarr.requests.length;
       const refused = await add("album", otherNewAlbum);
-      expect(codes(refused), status).toEqual(["conflict"]);
+      expect(refused.errors, status).toEqual([
+        {
+          code: "conflict",
+          message: "the source of albums reported a conflicting change",
+          recoverable: true,
+          remediation:
+            "An earlier change may not have finished. Retry later; if it persists, ask this server's operator to check it.",
+        },
+      ]);
       expect(writesSince(before), status).toEqual([]);
     }
 

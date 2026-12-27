@@ -29,6 +29,7 @@ Related behavior:
 - When a `media` tool fails in a way it does not report itself, or produces a result its own schema refuses, a tool that changes nothing MUST advise retrying and be recoverable. Any other tool MUST NOT be recoverable, and MUST say that the outcome is unknown, not to repeat the call, and to ask the operator to check what it did.
 - When a source refuses a request, the `upstream_rejection` error MUST send the caller to the operator and MUST NOT be recoverable, because the same call sends the same request again. The one exception is a `media_find` lookup, whose error MUST say to search with different text.
 - When the metadata service fails a read, the remediation MUST say to retry later, and MUST name `media_status`, which can still check a title by its id if the library holds it. A `media_find` by a name instead follows [Find](#find).
+- When a call is stopped because an earlier change may not have finished, the error MUST say to retry later and, if that persists, to ask the operator to check it. Where only a restart ends the hold, it MUST name the operator instead and MUST NOT be recoverable.
 - A `media` tool MUST NOT accept a plan reference, a mode, or any other two-step confirmation input; every call acts on its own and its result MUST state what it did.
 
 #### Scenario: List the media toolset
@@ -310,6 +311,9 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - `media_fix` MUST re-read each download immediately before acting on it, and MUST decide its remedy from that reading rather than from any earlier status result.
 - The result MUST carry, for each download the call considered, its title and `episodes` label exactly as [Status](#status) reports them, and either the action taken, `replaced` or `import_started`, or `none` with a one-sentence reason, and MUST carry how many stuck downloads it left for a later call; a title with nothing stuck MUST produce an empty list.
 - While one call in this process is acting on a download, or has started an import for it that has not been seen to finish, no other `media_fix` call MUST act on that download; a call that meets such a download MUST report it `none` with a reason saying it is already being fixed.
+- When no more fixes can start, the reason MUST say to try again later if a slot can free itself, and MUST name the operator if only a restart frees one.
+- A download whose file paths are ambiguous MUST be reported `none` with a reason saying that a person has to import its files.
+- An artist id the library does not hold MUST fail with `conflict` and a remediation to find the title again and make sure it is the intended one, and to add it with `media_add` only if it is not in the library, because the artist may have been merged into another. Any other title that is not in the library MUST fail with `conflict` and a remediation pointing to `media_add`.
 - Calling `media_fix` again, sequentially or concurrently, MUST NOT repeat an action on a download already replaced or whose import was started and has not been seen to finish.
 
 #### Scenario: Replace a failed download
@@ -374,6 +378,7 @@ A caller asks for a resolution, never for a quality profile. The server turns on
 - Removing a title that is not in the library, including one another call removed in the meantime, MUST succeed with the outcome `not_in_library` and change nothing.
 - The result MUST carry the title, exactly one outcome, `removed` or `not_in_library`, and whether files were deleted, except that a `removed` result of a call with `delete_files: true`, for a kind whose declaration says its application deletes a title's files only after answering the request that removes it, as Lidarr does for an artist, MUST NOT report files deleted, and MUST instead warn that their deletion was requested and is carried out by the application, unconfirmed. A call without `delete_files: true` reports no files deleted and no such warning, and a `not_in_library` result requests no deletion and claims none.
 - When the answer to an artist removal that deletes files is lost and the artist cannot be confirmed gone, the error MUST NOT be recoverable, and its remediation MUST keep the warning to wait for folder deletion to finish before re-adding the artist or reusing the folder, MUST send the caller to the operator to verify completion and check the library, and MUST NOT advise a repeat.
+- An artist id that was merged into another MUST fail with `conflict` and a remediation to find the title again, make sure it is the intended one, and use the id that returns.
 
 #### Scenario: Remove and keep the files
 
@@ -501,3 +506,4 @@ The `arr` toolset's plan and apply exist so a caller can inspect effects before 
 | 2026-12-27 | After a search whose answer was lost, `media_search_again` says not to search again and sends the caller to the operator, and is not recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | A `media_add` that fails only for want of a quality profile names the same add with the resolutions that would find one, or without a `resolution`, and is then recoverable | [Tasks](../../tasks.md) |
 | 2026-12-27 | A request its source refuses sends the caller of a `media` tool to the operator, or, for a `media_find` lookup, to other text, and a failing metadata service's error names what can still be read | [Tasks](../../tasks.md) |
+| 2026-12-27 | A `media` call that an earlier unfinished change, a merged artist id, ambiguous file paths, or full slots kept from acting names a step that can help, or the operator | [Tasks](../../tasks.md) |

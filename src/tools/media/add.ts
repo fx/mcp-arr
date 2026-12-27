@@ -48,6 +48,7 @@ import {
   type MediaError,
   mediaError,
   mediaErrorFor,
+  stillRunningError,
 } from "./errors.js";
 import { type KindProfile, profileForKind, type TitleKind } from "./kinds.js";
 import { kindAdapter } from "./probe.js";
@@ -966,12 +967,11 @@ export async function settledTitle(
   if (title.id <= 0 || typeof stored !== "string" || !stored.trim()) {
     return { error: mediaError(kind, "unexpected_response") };
   }
-  if (
-    title.id !== id ||
-    hasPendingAddOptions(title) ||
-    canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)
-  ) {
+  if (title.id !== id || canonicalMetadataId(stored) !== canonicalMetadataId(metadataId)) {
     return { error: mediaError(kind, "conflict") };
+  }
+  if (hasPendingAddOptions(title)) {
+    return { error: stillRunningError(kind) };
   }
   return {
     resource: title,
