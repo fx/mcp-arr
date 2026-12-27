@@ -769,7 +769,7 @@ describe("queue resolution apply mode", () => {
 
     expect(outcomeOf(repeated).items?.map((item) => item.status)).toEqual(["ok", "ok"]);
     expect(repeated.mutation?.receipt?.state).toBe("succeeded");
-    expect(deletes()).toEqual([]);
+    expect(instance.requests.filter(({ method }) => method !== "GET")).toEqual([]);
   });
 
   it("grabs a pending release through its own route", async () => {

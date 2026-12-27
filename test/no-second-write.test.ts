@@ -560,6 +560,28 @@ describe("a queue item an earlier call sent, named again beside another", () => 
       expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
     });
 
+    it("stays unknown where the answer to an earlier write of a third item was lost", async () => {
+      const given = await upstream();
+      const [resolved, lost, pending] = [
+        await ignoring(given, "502"),
+        await ignoring(given, "501"),
+        await ignoring(given, "503"),
+      ];
+      await given.run("arr_queue_resolve", resolved);
+      given.wire.fate = "vanished";
+      await given.run("arr_queue_resolve", lost);
+      given.wire.fate = "answered";
+
+      const result = await given.run("arr_queue_resolve", {
+        ...resolved,
+        items: [...resolved.items, ...lost.items, ...pending.items],
+      });
+
+      expect(codesOf(result)).toEqual([undefined, "unavailable_application", "invalid_input"]);
+      expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(given.wire.writes).toEqual(["DELETE queue/502", "DELETE queue/501"]);
+    });
+
     it("stays unknown where a third item is still in progress in another call", async () => {
       const given = await upstream();
       const [resolved, running, pending] = [

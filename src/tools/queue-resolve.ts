@@ -803,7 +803,7 @@ interface AppliedItems {
   readonly unresolved?: ToolError | undefined;
   /** The error of an item still in progress in another call, which this one left alone. */
   readonly inFlight?: ToolError | undefined;
-  /** Whether this call went on to send any item's request, refused or not. */
+  /** Whether this call started any item's request, refused or not. */
   readonly sent: boolean;
 }
 
@@ -818,12 +818,12 @@ async function sendTransition(
   invocation: OperationInvocation,
   item: ValidatedItem,
   write: DownloadWrite,
-): Promise<{ error?: ToolError; warnings: readonly string[] }> {
+): Promise<{ error?: ToolError; warnings: readonly string[]; started: boolean }> {
   const { client } = invocation.adapter;
   const { transition } = item;
   const action = transition.action;
   if (action.kind === "inspect") {
-    return { warnings: [manualImportNote] };
+    return { warnings: [manualImportNote], started: false };
   }
 
   const { clock, downloadClaims: claims, downloadWrites } = invocation.state;
@@ -850,6 +850,7 @@ async function sendTransition(
           ...reservation?.error,
         },
         warnings: [],
+        started: false,
       };
     }
     owner = reservation.owner;
@@ -866,7 +867,7 @@ async function sendTransition(
       await client.post(action.path, {}, action.query);
     }
     if (owner !== undefined) claims.release(owner);
-    return { warnings: [] };
+    return { warnings: [], started: true };
   } catch (error) {
     const failure = toolErrorForThrown(error, application);
     if (toolErrorProvesNoEffect(failure.code)) {
@@ -891,13 +892,14 @@ async function sendTransition(
           return {
             error: { ...failure, ...unansweredReplacement },
             warnings: [unansweredReplacement.remediation],
+            started: true,
           };
         }
       } else {
         claims.release(owner);
       }
     }
-    return { error: failure, warnings: [] };
+    return { error: failure, warnings: [], started: true };
   }
 }
 
@@ -917,7 +919,7 @@ async function applyItems(
   const outcomes: ItemOutcome[] = [];
   let unresolved: ToolError | undefined;
   let inFlight: ToolError | undefined;
-  let attempted = false;
+  let started = false;
   const { applies, downloadWrites } = invocation.state;
   const replay = (reference: string, record: ApplyRecord) => {
     const replayed = replayedItemOutcome(reference, record);
@@ -980,8 +982,8 @@ async function applyItems(
       });
     }
 
-    attempted ||= item.transition.action.kind === "upstream";
     const sent = await sendTransition(invocation, item, write);
+    started ||= sent.started;
 
     // A failure the instance demonstrably refused is that item's error and
     // nothing more. One that does not prove the request was ignored leaves the
@@ -1007,7 +1009,7 @@ async function applyItems(
     outcomes.push(outcome);
   }
 
-  return { outcomes, unresolved, inFlight, sent: attempted };
+  return { outcomes, unresolved, inFlight, sent: started };
 }
 
 /**

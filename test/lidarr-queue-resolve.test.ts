@@ -1,12 +1,20 @@
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { withheldTextMarker } from "../src/http/secrets.js";
+import { createManualClock } from "../src/state/clock.js";
+import { referenceLifetimes } from "../src/state/references.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition, type ToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
-import { type OperationDefinition, operationDefinitions } from "../src/tools/operations.js";
+import { reserveQueueRemoval } from "../src/tools/media/downloads.js";
+import {
+  type OperationDefinition,
+  type OperationInvocation,
+  operationDefinitions,
+} from "../src/tools/operations.js";
 import {
   createQueueReconciliationReader,
   queueResolveHandler,
+  queueResolvePreconditions,
   reconciliationTargetsFor,
 } from "../src/tools/queue-resolve.js";
 import type { ToolResult } from "../src/tools/results.js";
@@ -855,6 +863,70 @@ describe("Lidarr downloads of several albums", () => {
     const repeated = await call(queueResolve, context, both);
     expect(onlyOutcome(repeated).items?.map((item) => item.status)).toEqual(["ok", "ok"]);
     expect(repeated.mutation?.receipt?.state).toBe("succeeded");
+    expect(queueWrites(lidarr)).toEqual(["queue/501", "queue/502"]);
+  });
+
+  it("sends a download another write held once a call that sent nothing runs again", async () => {
+    const clock = createManualClock();
+    const state = createWorkflowState({ clock });
+    let elapses = 0;
+    let handed: OperationInvocation | undefined;
+    const watched = operationDefinitions.map((operation) =>
+      operation.tool === "arr_queue_resolve"
+        ? {
+            ...operation,
+            readPreconditions: (invocation: OperationInvocation) => {
+              clock.advance(elapses);
+              return queueResolvePreconditions(invocation);
+            },
+            handler: (invocation: OperationInvocation) => {
+              handed = invocation;
+              return queueResolveHandler(invocation);
+            },
+          }
+        : operation,
+    );
+    const { context, lidarr } = await stub(
+      () => [row(501, 7, 32, "example-download-9"), row(502, 9, 41, "example-download-10")],
+      {},
+      watched,
+      state,
+    );
+    const first = await queueReference(context, 501);
+    const alone = {
+      intent: "remove_from_client_and_delete_data",
+      mode: "apply",
+      items: [first],
+    };
+    await call(queueResolve, context, alone);
+    clock.advance(1);
+    const second = await queueReference(context, 502);
+    const held = reserveQueueRemoval(state.downloadClaims, "lidarr", 502, "example-digest");
+    if (!held.ok) {
+      throw new Error("Expected the source to be free");
+    }
+
+    // Two live references are refused whole, so the first expires as the call runs.
+    elapses = referenceLifetimes.queue - 1;
+    const failed = await call(queueResolve, context, { ...alone, items: [first, second] });
+    expect(onlyOutcome(failed).items).toMatchObject([
+      { status: "ok", warnings: [expect.stringContaining("already applied")] },
+      {
+        status: "error",
+        error: {
+          code: "conflict",
+          message: "lidarr: the download source could not be reserved, so nothing was sent",
+        },
+      },
+    ]);
+    expect(failed.mutation?.receipt?.state).toBe("failed");
+    expect(failed.mutation?.requestedEffects).toEqual([]);
+    expect(queueWrites(lidarr)).toEqual(["queue/501"]);
+
+    // The expired reference stops a new call, so what the handler was given runs again.
+    state.downloadClaims.release(held.owner);
+    const repeated = await queueResolveHandler(handed as OperationInvocation);
+    expect(repeated).toMatchObject({ status: "ok", items: [{ status: "ok" }, { status: "ok" }] });
     expect(queueWrites(lidarr)).toEqual(["queue/501", "queue/502"]);
   });
 
