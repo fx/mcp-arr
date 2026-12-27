@@ -5,6 +5,7 @@ import {
   heldKey,
   importByHandRemediation,
   maxAlbumReleases,
+  otherArtist,
   readHeldTracks,
   sourcePathRemediation,
   submitAlbumImport,
@@ -367,12 +368,7 @@ export async function albumImportPreconditions(
     );
   }
   if (read.status === "other_artist") {
-    return fail(
-      invocation,
-      "conflict",
-      "this application files this album under another artist than the one these candidates are mapped to",
-      "Reprocess a candidate with arr_import_inspect, naming an artist and an album of that artist in mapping.media and mapping.album. Then import the candidates that returns.",
-    );
+    return fail(invocation, "conflict", otherArtist.message, otherArtist.remediation);
   }
   if (read.status === "unlisted_release") {
     return fail(invocation, "stale_reference", unlistedRelease);

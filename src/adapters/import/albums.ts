@@ -343,6 +343,13 @@ export type AlbumValidation =
 export const unstatedTracks =
   "this application's answers do not establish which tracks of this album hold a file, so there is no evidence which files the import replaces";
 
+export const otherArtist = {
+  message:
+    "this application files this album under another artist than the one these candidates are mapped to",
+  remediation:
+    "Reprocess a candidate with arr_import_inspect, naming an artist and an album of that artist in mapping.media and mapping.album. Then import the candidates that returns.",
+} as const;
+
 export const unlistedRelease =
   "this application does not list the release these files are mapped to for their album; inspect it again";
 
@@ -503,6 +510,9 @@ async function heldTracksChanged(
         status: "refused",
         error: operatorConflict({ application }, "tracks", unstatedTracks),
       };
+    }
+    if (held.status === "other_artist") {
+      return refusal(application, "conflict", otherArtist.message, otherArtist.remediation);
     }
     if (held.status === "unlisted_release") {
       return refusal(application, "stale_reference", unlistedRelease);
@@ -1055,7 +1065,7 @@ export async function readHeldTracks(
     // would also mean the track walk above was no longer complete.
     const after = await readReleases();
     if (after === undefined) {
-      return { status: "unknown" };
+      return { status: "other_artist" };
     }
     if (after === null || after.some((release) => typeof release.monitored !== "boolean")) {
       return { status: "unstated" };

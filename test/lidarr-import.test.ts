@@ -4791,6 +4791,33 @@ describe("Lidarr album import", () => {
     expect(target.commands).toEqual([]);
   });
 
+  it("sends an album refiled before the command back to its mapping", async () => {
+    let filed = artistId;
+    const target = stub(byDownload({ "example-download-1": [row(1)] }), undefined, {
+      albumIdentity: () => ({ artistId: filed }),
+      answer: () => {
+        if (target.reprocessed.length === 2) {
+          filed = 18;
+        }
+        return undefined;
+      },
+    });
+    const scanned = await inspectDownload(target, 501);
+    const before = target.requests.length;
+
+    const { error } = onlyOutcome(await importAll(target, references(scanned)));
+    expect(target.reprocessed).toHaveLength(2);
+    expect(lastSince(target, before)).toBe(`GET album/${String(albumId)}`);
+    expect(error).toMatchObject({
+      code: "conflict",
+      recoverable: true,
+      remediation:
+        "Reprocess a candidate with arr_import_inspect, naming an artist and an album of that artist in mapping.media and mapping.album. Then import the candidates that returns.",
+    });
+    expect(error?.message).toContain("under another artist");
+    expect(target.commands).toEqual([]);
+  });
+
   it.each(["track", "file", "selection", "releases"] as const)(
     "sends an album to the operator when the last read before the command leaves out its %s",
     async (omitted) => {
