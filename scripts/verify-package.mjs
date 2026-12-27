@@ -85,6 +85,7 @@ const allowedFiles = [
   "dist/state/clock.js",
   "dist/state/download-claims.js",
   "dist/state/download-writes.js",
+  "dist/state/history-failures.js",
   "dist/state/jobs.js",
   "dist/state/plans.js",
   "dist/state/references.js",
@@ -148,6 +149,7 @@ const allowedFiles = [
   "dist/tools/schemas/projection.js",
   "dist/tools/schemas/publish-results.js",
   "dist/tools/schemas/publish.js",
+  "dist/tools/unknown-outcome.js",
   "package.json",
 ].sort();
 const strictNpmEnvironment = {

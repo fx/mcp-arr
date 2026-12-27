@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { describeApplication, type MediaApplication } from "../src/applications.js";
+import { unknownOutcomeAdvice } from "../src/tools/unknown-outcome.js";
 import { type RecordedRow, recordedPages } from "./support/activity.js";
 import {
   type FixtureInstance,
@@ -9,6 +10,7 @@ import {
 } from "./support/instance-server.js";
 import { jsonResponse } from "./support/library.js";
 import {
+  activity,
   activityChange,
   call,
   onlyOutcome,
@@ -69,12 +71,21 @@ interface Upstream extends FixtureInstanceOptions {
   readonly loses?: (route: string) => boolean;
   /** Whether a write is refused, with nothing done. */
   readonly refuses?: () => boolean;
+  /** What a request waits for before it is sent, if anything. */
+  readonly waits?: (method: string, route: string) => Promise<void> | undefined;
   /** Answers a read in place of the instance. */
   readonly read?: (route: string, query: URLSearchParams, sent: number) => unknown;
 }
 
 async function upstream(application: MediaApplication, options: Upstream = {}) {
-  const { applies = () => true, loses = () => true, refuses, read, ...instanceOptions } = options;
+  const {
+    applies = () => true,
+    loses = () => true,
+    refuses,
+    waits,
+    read,
+    ...instanceOptions
+  } = options;
   const instance = await startFixtureInstance(application, instanceOptions);
   started.push(instance);
   const prefix = `${describeApplication(application).apiBasePath}/`;
@@ -85,6 +96,7 @@ async function upstream(application: MediaApplication, options: Upstream = {}) {
       const url = new URL(input);
       const route = url.pathname.replace(prefix, "");
       requests.log.push(`${init.method} ${route}${url.search}`);
+      await waits?.(init.method ?? "GET", route);
       if (init.method === "GET") {
         const answer = read?.(route, url.searchParams, requests.sent);
         if (answer === undefined) {
@@ -412,18 +424,13 @@ describe("a mark-failed whose answer was lost", () => {
     });
 
     it("stays unknown after an earlier write to the download, whose failure it could be", async () => {
-      let reaches = false;
-      const { markFailed, reference, requests } = await one(application, {
-        applies: () => reaches,
-      });
-      const first = await markFailed([await reference(1)]);
-      expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
-      reaches = true;
+      const { context, markFailed, reference, requests } = await one(application);
+      context.state.downloadWrites.record({ application });
       const before = requests.log.length;
 
       const result = await markFailed([await reference(1)]);
 
-      expect(requests.sent).toBe(2);
+      expect(requests.sent).toBe(1);
       expect(result.mutation?.receipt?.state).toBe("outcome_unknown");
       // Nothing it could read would settle it, so its failures are not read.
       expect(requests.log.slice(before)).not.toContain(failuresRead);
@@ -452,13 +459,171 @@ describe("a mark-failed whose answer was lost", () => {
         refuses: () => refuses,
       });
       const records = [await reference(1)];
+      const fresh = [await reference(1)];
       expect((await markFailed(records)).mutation?.receipt?.state).toBe("failed");
+      expect((await markFailed(fresh)).mutation?.receipt?.state).toBe("failed");
+      expect(requests.sent).toBe(2);
       refuses = false;
 
       expect((await markFailed(records)).mutation?.receipt?.state).toBe("succeeded");
       expect(requests.log.slice(-3)).toEqual(evidence);
     });
+
+    /** Loses the answer of marking grab 1 failed, with nothing after it to settle it. */
+    const losing = (rows: readonly RecordedRow[], options: Upstream = {}) =>
+      holding(application, rows, { applies: () => false, ...options });
+    const heldBack = {
+      status: "error",
+      error: {
+        code: "conflict",
+        message: expect.stringContaining("nothing was sent for it"),
+        recoverable: false,
+        remediation: unknownOutcomeAdvice("arr_activity_change", "mark_history_failed"),
+      },
+    };
+
+    it.each([
+      ["a new reference to it", 1, {}],
+      // Lidarr refuses to fail a download that several grabs name.
+      ...(application === "lidarr" ? [] : [["another grab of its download", 2, {}] as const]),
+      ["a new reference to it, where it names no download", 1, { downloadId: undefined }],
+    ] as const)("is not sent again for %s", async (_name, id, change) => {
+      const { context, markFailed, reference, requests } = await losing(
+        (id === 1 ? [1] : [1, 2]).map((row) => ({
+          ...event(application, row, "grabbed"),
+          ...change,
+        })),
+      );
+      const planned = await markFailed([await reference(id)], "plan");
+      const first = await markFailed([await reference(1)]);
+      expect(first.mutation?.receipt?.state).toBe("outcome_unknown");
+      expect(onlyOutcome(first).error).toMatchObject({
+        recoverable: false,
+        remediation: heldBack.error.remediation,
+      });
+
+      const result = await markFailed([await reference(id)]);
+
+      expect(onlyOutcome(result).items).toMatchObject([heldBack]);
+      expect(result.mutation?.receipt?.state).toBe("failed");
+      const older = await call(activityChange, context, {
+        mode: "apply",
+        plan: planned.mutation?.plan,
+      });
+      expect(older.status).toBe("error");
+      expect(requests.sent).toBe(1);
+    });
+
+    it("shows the failure its advice looks for once the request did arrive", async () => {
+      const { context, markFailed, reference } = await one(application, {
+        read: (_route, query, sent) =>
+          query.get("eventType") === "4" && sent > 0
+            ? jsonResponse({ message: "busy" }, 500)
+            : undefined,
+      });
+      const lost = await markFailed([await reference(1)]);
+      expect(lost.mutation?.receipt?.state).toBe("outcome_unknown");
+
+      const read = await call(activity, context, {
+        view: "history",
+        applications: [application],
+      });
+
+      expect(JSON.stringify(read.applications)).toContain("download_failed");
+    });
+
+    it.each([
+      ["was validated before it", "GET", 1],
+      ["comes while it is sent", "POST", 0],
+    ] as const)("holds back an overlapping call that %s", async (_name, method, early) => {
+      const gate = { open: () => {}, reached: () => {} };
+      const opened = new Promise<void>((resolve) => {
+        gate.open = resolve;
+      });
+      const reached = new Promise<void>((resolve) => {
+        gate.reached = resolve;
+      });
+      let armed = false;
+      let waiting = 0;
+      const { context, markFailed, reference, requests } = await one(application, {
+        loses: () => false,
+        waits: (sent, route) => {
+          const relevant =
+            method === "POST"
+              ? route === "history/failed/1"
+              : route === "history" && sent === "GET";
+          if (!armed || !relevant) {
+            return undefined;
+          }
+          waiting += 1;
+          if (waiting > early) {
+            gate.reached();
+          }
+          return opened;
+        },
+      });
+      const records = [[await reference(1)], [await reference(1)]];
+      armed = true;
+      const calls = [markFailed(records[0] ?? [])];
+      if (method === "GET") {
+        calls.push(markFailed(records[1] ?? []));
+      }
+      await reached;
+      armed = false;
+      if (method === "POST") {
+        calls.push(markFailed(records[1] ?? []));
+        await calls[1];
+      }
+      gate.open();
+
+      const results = await Promise.all(calls);
+
+      expect(requests.sent).toBe(1);
+      expect(results.map((result) => result.mutation?.receipt?.state).sort()).toEqual([
+        "failed",
+        "succeeded",
+      ]);
+      const held = results.find((result) => result.mutation?.receipt?.state === "failed");
+      expect(held && onlyOutcome(held).items?.[0]?.error).toMatchObject({
+        code: "conflict",
+        recoverable: true,
+        remediation: expect.stringMatching(
+          /^Wait for the other call to finish, then read arr_activity_query, view history,/,
+        ),
+      });
+      const read = await call(activity, context, {
+        view: "history",
+        applications: [application],
+      });
+      expect(JSON.stringify(read.applications)).toContain("download_failed");
+    });
   });
+
+  // Lidarr takes one grab per call.
+  it.each(["sonarr", "radarr"] as const)(
+    "holds back only the lost grab of an earlier call on %s",
+    async (application) => {
+      const { markFailed, reference, requests } = await holding(
+        application,
+        [
+          event(application, 1, "grabbed"),
+          { ...event(application, 2, "grabbed"), downloadId: "another-download" },
+        ],
+        { applies: () => false, loses: (route) => route === "history/failed/1" },
+      );
+      const both = [await reference(1), await reference(2)];
+      const first = await markFailed(both);
+      expect(onlyOutcome(first).items?.map((item) => item.status)).toEqual(["error", "ok"]);
+
+      const lost = await markFailed(both.slice(0, 1));
+      expect(onlyOutcome(lost).items?.[0]?.error?.recoverable).toBe(false);
+      expect(requests.sent).toBe(2);
+
+      const other = await markFailed(both.slice(1));
+      expect(other.mutation?.receipt?.state).toBe("succeeded");
+      expect(requests.sent).toBe(3);
+    },
+  );
 
   const second = "POST history/failed/2";
   // Lidarr takes one grab per call.

@@ -26,6 +26,7 @@ import type { BlocklistRecord, HistoryRecord } from "../adapters/activity/model.
 import { verbatimDownloadIdentity } from "../adapters/activity/parse.js";
 import type { MediaApplication } from "../adapters/library/model.js";
 import { isMediaApplication } from "../adapters/library/model.js";
+import type { HistoryFailure, HistoryFailureHold } from "../state/history-failures.js";
 import type { PreconditionRead, ReadSetObservation } from "../state/plans.js";
 import { resolveBlocklistReference, resolveHistoryReference } from "./activity-references.js";
 import {
@@ -37,6 +38,7 @@ import {
 import type { OperationHandler, OperationInvocation, PreconditionReader } from "./operations.js";
 import type { Effect, ItemOutcome } from "./results.js";
 import { type ActivityChangeIntent, activityChangeIntentSchema } from "./schemas/activity.js";
+import { withUnknownOutcomeAdvice } from "./unknown-outcome.js";
 
 /**
  * The `arr_activity_change` handlers.
@@ -132,6 +134,37 @@ function conflict(invocation: OperationInvocation, message: string): ToolError {
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
   });
+}
+
+/**
+ * Why a grab is not marked failed now: an earlier request to fail it, or its
+ * download, is unfinished or lost its answer, and a second one could start a
+ * second replacement search.
+ */
+function heldError(application: MediaApplication, hold: HistoryFailureHold): ToolError {
+  return hold === "lost"
+    ? lostFailure(
+        createToolError({
+          code: "conflict",
+          message: `${application}: the answer to an earlier request to mark this grab's download failed was lost, so it may already be failed; nothing was sent for it`,
+          application,
+        }),
+      )
+    : createToolError({
+        code: "conflict",
+        message: `${application}: another call is marking this grab's download failed; nothing was sent for it`,
+        application,
+        remediation:
+          "Wait for the other call to finish, then read arr_activity_query, view history, to see whether the download was marked failed.",
+      });
+}
+
+/** A lost mark-failed is held back from then on, so only the application can repeat it. */
+function lostFailure(error: ToolError): ToolError {
+  return {
+    ...withUnknownOutcomeAdvice(error, "arr_activity_change", "mark_history_failed"),
+    recoverable: false,
+  };
 }
 
 function unsupported(invocation: OperationInvocation, message: string): ToolError {
@@ -341,6 +374,11 @@ async function readHistoryPreconditions(
       }
       downloadGrab = extent.grab;
     }
+    const hold = invocation.state.historyFailures.heldBy(failureOf(application, record.record));
+    if (hold !== undefined) {
+      items.push({ status: "error", reference, error: heldError(application, hold) });
+      continue;
+    }
     items.push({
       status: "ok",
       reference,
@@ -472,6 +510,15 @@ async function readDownload(
     );
   }
   return { ok: true, grab: only };
+}
+
+/** The write that marks a record failed, by what tells it from another. */
+function failureOf(application: MediaApplication, record: HistoryRecord): HistoryFailure {
+  return {
+    application,
+    historyRecordId: record.context.historyRecordId,
+    downloadIdentity: record.downloadIdentity,
+  };
 }
 
 function grabOf(record: HistoryRecord): DownloadGrab {
@@ -715,7 +762,7 @@ async function applyItems(
   const application = context.application;
   const profile = profileFor(application);
   const client = invocation.adapter.client;
-  const writes = invocation.state.downloadWrites;
+  const { downloadWrites: writes, historyFailures } = invocation.state;
 
   // Narrowed once, here, rather than per item. The context is discriminated by
   // its intent, so branching at the top gives each loop below correctly typed
@@ -727,6 +774,7 @@ async function applyItems(
         const { context, downloadIdentity } = item.record;
         const { downloadId } = item;
         const write = { application, mediaId: context.mediaId, downloadIdentity };
+        const failure = failureOf(application, item.record);
         // The write does not depend on this read: without it, a lost answer
         // only stays unknown. It is not made where another write to the
         // download already rules that out.
@@ -735,6 +783,18 @@ async function applyItems(
             ? await readDownloadFailures(client, profile, downloadId).catch(() => undefined)
             : undefined;
         return {
+          // Asked and claimed in one step, right before the request, so no
+          // other call can send it in between.
+          claim: () => {
+            const hold = historyFailures.heldBy(failure);
+            if (hold !== undefined) {
+              return heldError(application, hold);
+            }
+            historyFailures.claim(failure);
+            return undefined;
+          },
+          settle: (lost) => historyFailures.settle(failure, lost),
+          lost: lostFailure,
           send: async () => {
             writes.record(write);
             try {
@@ -759,6 +819,8 @@ async function applyItems(
     : applyEach(context.items, application, async (item) => {
         const { blocklistRecordId } = item.record.context;
         return {
+          lost: (error) =>
+            withUnknownOutcomeAdvice(error, "arr_activity_change", "remove_blocklist_record"),
           send: () => removeBlocklistRecord(client, blocklistRecordId),
           reconcile: () => reconcileBlocklistRemoval(client, profile, blocklistRecordId),
         };
@@ -767,6 +829,12 @@ async function applyItems(
 
 /** One write, prepared right before it is sent, and how its lost answer is settled. */
 interface PreparedWrite {
+  /** Claims the write right before it is sent, or answers why it may not be. */
+  readonly claim?: () => ToolError | undefined;
+  /** Ends the claim, by whether the write's outcome stayed unknown. */
+  readonly settle?: (lost: boolean) => void;
+  /** The failure of this write once its outcome is known to be unknown. */
+  readonly lost: (failure: ToolError) => ToolError;
   readonly send: () => Promise<void>;
   readonly reconcile: () => Promise<Reconciliation>;
 }
@@ -802,7 +870,13 @@ async function applyEach<TItem extends { readonly reference: string }>(
     }
 
     const write = await prepare(item);
+    const held = write.claim?.();
+    if (held !== undefined) {
+      outcomes.push(itemOutcome(item.reference, held));
+      continue;
+    }
     dispatched += 1;
+    let lost = false;
     try {
       await write.send();
       succeeded += 1;
@@ -828,9 +902,13 @@ async function applyEach<TItem extends { readonly reference: string }>(
         );
         continue;
       }
-      outcomes.push(itemOutcome(item.reference, failure));
+      lost = true;
+      const unknown = write.lost(failure);
+      outcomes.push(itemOutcome(item.reference, unknown));
       unproven += 1;
-      unresolved ??= failure;
+      unresolved ??= unknown;
+    } finally {
+      write.settle?.(lost);
     }
   }
 
