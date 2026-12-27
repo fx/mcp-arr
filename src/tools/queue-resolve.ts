@@ -479,22 +479,15 @@ async function readFromQueue(
           "the download this queue item belongs to could not be identified, so what resolving it acts on is not established",
         );
       }
-      if ((ofDownload.get(identity) ?? 0) > 1) {
-        // Routing to manual import has a supported next step of its own.
-        const routed = intent.intent === "route_to_manual_import";
+      const several = (ofDownload.get(identity) ?? 0) > 1;
+      if (several && intent.intent !== "route_to_manual_import") {
         const error = createToolError({
           code: "conflict",
-          message: `${application}: ${
-            routed
-              ? "this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference"
-              : "this download spans several queue items (albums or artists); resolve it in Lidarr directly"
-          }`,
+          message: `${application}: this download spans several queue items (albums or artists); resolve it in Lidarr directly`,
           application,
-          remediation: routed
-            ? "Inspect this download with arr_import_inspect, source queue_item, using the same queue reference."
-            : "Someone has to resolve this download in Lidarr itself.",
+          remediation: "Someone has to resolve this download in Lidarr itself.",
         });
-        return { status: "error", reference, error: { ...error, recoverable: routed } };
+        return { status: "error", reference, error: { ...error, recoverable: false } };
       }
       // Only the row acted on has its state read and checked.
       let current: QueueItem;
@@ -504,6 +497,20 @@ async function readFromQueue(
         return { status: "error", reference, error: toolErrorForThrown(error, application) };
       }
       const compiled = compileItem(application, version, intent, reference, current);
+      // The inspection is named only where the row alone could be routed to it.
+      if (several && compiled.status === "ok") {
+        return {
+          status: "error",
+          reference,
+          error: createToolError({
+            code: "conflict",
+            message: `${application}: this download spans several queue items (albums or artists); inspect it with arr_import_inspect using the same queue reference`,
+            application,
+            remediation:
+              "Inspect this download with arr_import_inspect, source queue_item, using the same queue reference.",
+          }),
+        };
+      }
       return compiled.status === "ok" && compiled.transition.action.kind === "upstream"
         ? { ...compiled, download: [current] }
         : compiled;

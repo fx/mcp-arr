@@ -373,9 +373,10 @@ describe("Lidarr downloads of several albums", () => {
   });
 
   it("points a download of several rows routed to manual import at the inspection, not at Lidarr", async () => {
+    const finished = { status: "completed", trackedDownloadState: "importFailed" };
     const { context, lidarr } = await stub(() => [
-      row(501, 7, 32, "example-download-9"),
-      row(502, 9, 41, "example-download-9"),
+      { ...row(501, 7, 32, "example-download-9"), ...finished },
+      { ...row(502, 9, 41, "example-download-9"), ...finished },
     ]);
     const reference = await queueReference(context, 501);
 
@@ -388,7 +389,35 @@ describe("Lidarr downloads of several albums", () => {
     expect(error?.code).toBe("conflict");
     expect(error?.message).toContain("arr_import_inspect");
     expect(error?.message).not.toContain("in Lidarr directly");
+    expect(error?.remediation).toContain("arr_import_inspect");
+    expect(error?.recoverable).toBe(true);
     expect(queueWrites(lidarr)).toEqual([]);
+  });
+
+  it("names no inspection for an unfinished download of several rows, as for one of one row", async () => {
+    const unfinished = { status: "downloading", trackedDownloadState: "downloading" };
+    const rows = [
+      { ...row(501, 7, 32, "example-download-9"), ...unfinished },
+      { ...row(502, 9, 41, "example-download-9"), ...unfinished },
+    ];
+    const errors = [];
+    for (const queued of [rows, rows.slice(0, 1)]) {
+      const { context, lidarr } = await stub(() => queued);
+      const reference = await queueReference(context, 501);
+
+      const applied = await call(queueResolve, context, {
+        intent: "route_to_manual_import",
+        mode: "apply",
+        items: [reference],
+      });
+      const error = onlyOutcome(applied).items?.[0]?.error;
+      expect(error?.code).toBe("conflict");
+      expect(error?.message).toContain("has not finished");
+      expect(error?.remediation).not.toContain("arr_import_inspect");
+      expect(queueWrites(lidarr)).toEqual([]);
+      errors.push(error);
+    }
+    expect(errors[0]).toEqual(errors[1]);
   });
 
   it("routes a download to manual import, sending nothing", async () => {

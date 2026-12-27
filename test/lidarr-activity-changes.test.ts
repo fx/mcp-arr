@@ -191,33 +191,45 @@ describe("marking a Lidarr grab failed", () => {
     expect(lidarr.failedHistory).toEqual([]);
   });
 
-  it("does not leave a grab to a person because the read of its download missed it", async () => {
-    const records = await recordedHistory();
-    let missed = 0;
-    const { lidarr, context } = await lidarrContext({
-      historyRows: (query) => {
-        if (!query.has("downloadId")) {
-          return records;
-        }
-        missed += 1;
-        return [];
-      },
-    });
-    const reference = await referenceOf(context, "history", grab);
+  it.each([
+    ["holds no grab", [], "did not hold this grab"],
+    ["holds two other grabs", [{ id: 9001 }, { id: 9002, albumId: 64 }], "did not hold this grab"],
+    [
+      "files it under another album, beside another grab",
+      [{ albumId: 64 }, { id: 9001 }],
+      "names another album or artist",
+    ],
+  ])(
+    "leaves no grab to a person where the read of its download %s",
+    async (_case, held, message) => {
+      const records = await recordedHistory();
+      const own = records.find((record) => record.id === grab) ?? {};
+      let served = 0;
+      const { lidarr, context } = await lidarrContext({
+        historyRows: (query) => {
+          if (!query.has("downloadId")) {
+            return records;
+          }
+          served += 1;
+          return held.map((fields) => ({ ...own, ...fields }));
+        },
+      });
+      const reference = await referenceOf(context, "history", grab);
 
-    const result = await call(activityChange, context, {
-      intent: "mark_history_failed",
-      mode: "apply",
-      records: [reference],
-    });
-    const item = onlyOutcome(result).items?.[0];
-    expect(missed).toBeGreaterThan(0);
-    expect(item?.error?.code).toBe("conflict");
-    expect(item?.error?.message).toContain("did not hold this grab");
-    expect(item?.error?.message).not.toContain("in Lidarr directly");
-    expect(item?.error?.recoverable).toBe(true);
-    expect(lidarr.failedHistory).toEqual([]);
-  });
+      const result = await call(activityChange, context, {
+        intent: "mark_history_failed",
+        mode: "apply",
+        records: [reference],
+      });
+      const item = onlyOutcome(result).items?.[0];
+      expect(served).toBeGreaterThan(0);
+      expect(item?.error?.code).toBe("conflict");
+      expect(item?.error?.message).toContain(message);
+      expect(item?.error?.message).not.toContain("in Lidarr directly");
+      expect(item?.error?.recoverable).toBe(true);
+      expect(lidarr.failedHistory).toEqual([]);
+    },
+  );
 
   it.each([
     ["history", "mark_history_failed", "history record"],

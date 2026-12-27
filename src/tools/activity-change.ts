@@ -530,8 +530,20 @@ async function readDownload(
       "the read of this record's download answered a record of another download or event, so what failing it acts on is not established; nothing was sent",
     );
   }
-  const [only, ...rest] = grabs.records.map(grabOf);
-  if (rest.length > 0) {
+  const read = grabs.records
+    .map(grabOf)
+    .find((candidate) => candidate.historyRecordId === own.historyRecordId);
+  if (read === undefined) {
+    return refuse(
+      "the read of this record's download did not hold this grab, so what failing it acts on is not established; nothing was sent",
+    );
+  }
+  if (read.albumId !== own.albumId || read.mediaId !== own.mediaId) {
+    return refuse(
+      "this grab names another album or artist in the read of its download than it did when it was read, so what failing it acts on is not established; nothing was sent",
+    );
+  }
+  if (grabs.records.length > 1) {
     return {
       ok: false,
       error: {
@@ -545,17 +557,7 @@ async function readDownload(
       },
     };
   }
-  if (only?.historyRecordId !== own.historyRecordId) {
-    return refuse(
-      "the read of this record's download did not hold this grab, so what failing it acts on is not established; nothing was sent",
-    );
-  }
-  if (only.albumId !== own.albumId || only.mediaId !== own.mediaId) {
-    return refuse(
-      "this grab names another album or artist in the read of its download than it did when it was read, so what failing it acts on is not established; nothing was sent",
-    );
-  }
-  return { ok: true, grab: only };
+  return { ok: true, grab: read };
 }
 
 function grabOf(record: HistoryRecord): DownloadGrab {
