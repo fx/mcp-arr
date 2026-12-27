@@ -181,19 +181,20 @@ describe("artist removal", () => {
     },
   );
 
-  it("warns about folder reuse in the remediation and summary after an unresolved timeout", async () => {
+  it("sends an unresolved timeout to the operator and warns about folder reuse", async () => {
     const client = context.registry.adapter("lidarr")?.client;
     if (!client) throw new Error("Expected the artist source");
     client.delete = async (path) => {
       throw new UpstreamError("timeout", { application: "lidarr", operation: path });
     };
     const result = await removeArtist(context, artist, true);
-    expect(result.errors).toMatchObject([{ code: "timeout" }]);
-    const advice = result.errors[0]?.remediation;
-    expect(advice).toMatch(
-      /background.*Wait for folder deletion.*re-adding this artist or reusing the folder/u,
-    );
-    expect(advice).not.toContain("Retry once");
+    expect(result.errors).toMatchObject([{ code: "timeout", recoverable: false }]);
+    const advice =
+      "File deletion may be running in the background. Wait for folder deletion to finish before " +
+      "re-adding this artist or reusing the folder. Otherwise, new files there could be deleted. " +
+      "Ask this server's operator to verify that the deletion completed and to check the library.";
+    expect(result.errors[0]?.remediation).toBe(advice);
+    expect(result.warnings[0]).toMatch(/re-adding this artist or reusing the folder/u);
     expect(definition?.summarize(result)).toContain(advice);
   });
 

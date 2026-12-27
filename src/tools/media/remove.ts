@@ -170,8 +170,12 @@ async function deleteTitle(
   if (failure && (await checkGone(adapter, named, record.id)).outcome !== "not_in_library") {
     if (!unconfirmed) return failed(failure, named);
     const warning = `File deletion may be running in the background. ${wait}`;
-    const remediation = `${warning} Ask the operator to verify completion and check the library before retrying.`;
-    return { ...named, errors: [{ ...failure, remediation }], warnings: [warning] };
+    const remediation = `${warning} Ask this server's operator to verify that the deletion completed and to check the library.`;
+    return {
+      ...named,
+      errors: [{ ...failure, recoverable: false, remediation }],
+      warnings: [warning],
+    };
   }
   return {
     ...named,
