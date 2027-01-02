@@ -2376,7 +2376,7 @@ describe("arr_library_change rename", () => {
     expect(writes("sonarr")).toEqual([]);
   });
 
-  it("refuses to move a season or to monitor a lookup result, naming neither's series", async () => {
+  it("refuses to move a season, naming no series, or to monitor a lookup result", async () => {
     const series = seriesByTitle(await seriesRecords(), "Example Series");
     const seasons = await view({
       view: "seasons",
@@ -2400,7 +2400,12 @@ describe("arr_library_change rename", () => {
       items: [(await lookupCandidate("sonarr", "Example New Series")).reference],
       monitored: true,
     });
-    expectRefusal(monitored, wrongKind("series, season, episode"));
+    expectRefusal(
+      monitored,
+      unavailable(
+        "This is the lookup result's own reference. In a new call, pass that result's existing.reference instead. If it has no existing, add the title first with arr_library_change, intent add_media, then look it up again by its metadata id (tvdb:<id>) and pass the existing.reference of that result.",
+      ),
+    );
     expect(writes("sonarr")).toEqual([]);
   });
 });

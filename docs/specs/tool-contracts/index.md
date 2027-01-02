@@ -179,6 +179,9 @@ This parity is about the argument schema only. Cross-property correlations discl
 - Waiting and retrying later is valid advice where the condition can clear by itself.
 - Where only the operator can change the outcome, whatever the error code, the result MUST say so, and an error that reports it MUST NOT be recoverable.
 - In the `arr` toolset, an error that only sums up the failures of several applications or items MUST point to their own remediations, MUST say that a new call names only what failed, and MUST be recoverable only where at least one of them is.
+- In the `arr` toolset, the refusal of a media reference that names the wrong kind of thing MUST carry a remediation that fits the reference:
+  - Where it is a metadata lookup result's own reference and a record of that lookup's kind is accepted, the remediation MUST say so and name that result's `existing.reference` instead. For a result without `existing` it MUST say to add the title first and look it up again by its metadata id, or, for an intent that only deletes, renames, or moves, that there is nothing to change.
+  - Otherwise it MUST NOT name `existing.reference`. It MUST name what is accepted: the `arr_library_query` view that returns the required record, the kinds the `arr_library_change` intent accepts, or what an activity filter takes.
 - Where an upstream failure is attributable to a request this server composed, rather than to a value the caller supplied or to a condition with its own stable code, it MUST be reported as an unexpected response.
 
 #### Scenario: A request the server composed is refused
@@ -210,6 +213,12 @@ This parity is about the argument schema only. Cross-property correlations discl
 - **GIVEN** a release reference has expired
 - **WHEN** the caller attempts to grab it
 - **THEN** the tool returns `stale_reference` and directs the caller to repeat release search
+
+#### Scenario: Pass a lookup result's own reference as a library record
+
+- **GIVEN** the library holds the series "Example Series", and a caller looked it up with `arr_library_query`
+- **WHEN** the caller asks for its seasons with the lookup result's own `reference`
+- **THEN** the call is refused as `invalid_input` without a request for the series, and its remediation says to pass the result's `existing.reference`, which the same call then accepts
 
 #### Scenario: Repeating the call would only replay its receipt
 
@@ -272,6 +281,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 - Every reference MUST be bound to its application, object kind, creation state, and expiration.
 - References MUST NOT expose API keys or canonical filesystem paths.
 - A reference from a previous process lifetime MUST be rejected.
+- The descriptions of `arr_library_query` and `arr_release_search` MUST say how long a library reference works, that a restart of the server ends it too, and that the query is then to be repeated.
 
 #### Scenario: Cross-kind reference misuse
 
@@ -401,3 +411,4 @@ None.
 | 2026-12-27 | An apply that reports no per-item outcomes also required to list the effects of a change whose outcome it reports as unknown, and none where its receipt settles as failed | [Tasks](../../tasks.md) |
 | 2026-12-27 | A queue call that sent nothing settled as failed where an item failed beside one an earlier call resolved or one it only routed to an import, unless an earlier write is unresolved or an item is still in progress in another call | [Tasks](../../tasks.md) |
 | 2026-12-27 | The remediation of a `metadata_unavailable` read names no title lookup where the application has none that works without its metadata service | [Tasks](../../tasks.md) |
+| 2027-01-02 | The refusal of a media reference of the wrong kind names what is accepted instead, for a lookup result's own reference its `existing.reference`; two tool descriptions state how long a library reference works | [Tasks](../../tasks.md) |

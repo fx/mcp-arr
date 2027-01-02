@@ -11,7 +11,7 @@ import type {
   ImportCandidate,
   ImportContextRow,
 } from "../adapters/import/model.js";
-import type { MediaApplication, MediaKind } from "../adapters/library/model.js";
+import type { MediaApplication, MediaRecordKind } from "../adapters/library/model.js";
 import { isMediaApplication } from "../adapters/library/model.js";
 import { decodePageCursor, encodePageCursor, queryDigest } from "../adapters/library/paging.js";
 import { present } from "../adapters/library/parse.js";
@@ -25,6 +25,7 @@ import {
   resolveCandidateReference,
 } from "./import-references.js";
 import { resolveUpstreamId } from "./library.js";
+import { wrongKindAdvice } from "./media-reference-advice.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
 import { importInspectInputSchema } from "./schemas/acquisition.js";
 import type { Continuation } from "./schemas/common.js";
@@ -228,7 +229,7 @@ function publishAlbums(
 function mediaIdOf(
   invocation: OperationInvocation,
   token: string,
-  kind?: MediaKind,
+  kind?: MediaRecordKind,
 ): Resolved<number> {
   const resolution = invocation.state.references.resolve(token, "media");
   if (!resolution.ok) {
@@ -244,13 +245,23 @@ function mediaIdOf(
   if (entry.payload.kind !== "domain") {
     return { ok: false, error: invalid(invocation, "media does not name a library record") };
   }
+  // Before the identifier is read: a lookup result's may be no number, and the
+  // kind is what the caller has to change.
+  const given = entry.payload.snapshot.detail?.kind;
+  if (kind !== undefined && given !== kind) {
+    return {
+      ok: false,
+      error: invalid(
+        invocation,
+        `media must name a record of kind ${kind}`,
+        wrongKindAdvice(kind, given),
+      ),
+    };
+  }
   const upstreamId = entry.payload.snapshot.upstreamId;
   const id = /^\d+$/u.test(upstreamId) ? Number(upstreamId) : Number.NaN;
   if (!Number.isSafeInteger(id)) {
     return { ok: false, error: invalid(invocation, "media does not name a single record") };
-  }
-  if (kind !== undefined && entry.payload.snapshot.detail?.kind !== kind) {
-    return { ok: false, error: invalid(invocation, `media must name a record of kind ${kind}`) };
   }
   return { ok: true, value: id };
 }

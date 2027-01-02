@@ -21,6 +21,7 @@ import {
   resolveQueueReference,
 } from "./activity-references.js";
 import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
+import { recordOfLookup, wrongKindAdvice } from "./media-reference-advice.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
 import { type ActivityQueryInput, activityQueryInputSchema } from "./schemas/activity.js";
 import type {
@@ -48,11 +49,16 @@ type Resolved<TValue> =
   | { readonly ok: true; readonly value: TValue }
   | { readonly ok: false; readonly error: ToolError };
 
-function invalid(invocation: OperationInvocation, message: string): ToolError {
+function invalid(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "invalid_input",
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
+    remediation,
   });
 }
 
@@ -350,12 +356,14 @@ function mediaFilterKind(invocation: OperationInvocation): MediaRecordKind | und
  * The shared dispatcher already rejected a forged, expired, previous-lifetime,
  * or wrong-kind reference before any instance was probed. What is left is what
  * only this tool knows: that the reference names the kind of record this
- * application's activity rows are actually associated with.
+ * application's activity rows are actually associated with. `advice` replaces
+ * the hint for one that does not, where the filter takes something else.
  */
 function resolveMediaId(
   invocation: OperationInvocation,
   token: string,
   expected: MediaRecordKind | undefined = mediaFilterKind(invocation),
+  advice?: string,
 ): Resolved<number> {
   if (expected === undefined) {
     return {
@@ -376,8 +384,16 @@ function resolveMediaId(
   if (!entry.applications.includes(invocation.application)) {
     return { ok: false, error: invalid(invocation, "media names a different application") };
   }
-  if (entry.payload.kind !== "domain" || entry.payload.snapshot.detail?.kind !== expected) {
-    return { ok: false, error: invalid(invocation, `media must name a ${expected} record`) };
+  const given = entry.payload.kind === "domain" ? entry.payload.snapshot.detail?.kind : undefined;
+  if (entry.payload.kind !== "domain" || given !== expected) {
+    return {
+      ok: false,
+      error: invalid(
+        invocation,
+        `media must name a ${expected} record`,
+        advice ?? wrongKindAdvice(expected, given),
+      ),
+    };
   }
 
   // Matched before it is converted, because `Number` answers several strings
@@ -394,13 +410,14 @@ function resolveMediaId(
 function resolveMediaIds(
   invocation: OperationInvocation,
   tokens: readonly string[] | undefined,
+  advice?: string,
 ): Resolved<readonly number[] | undefined> {
   if (tokens === undefined) {
     return { ok: true, value: undefined };
   }
   const ids: number[] = [];
   for (const token of tokens) {
-    const resolved = resolveMediaId(invocation, token);
+    const resolved = resolveMediaId(invocation, token, undefined, advice);
     if (!resolved.ok) {
       return resolved;
     }
@@ -410,37 +427,37 @@ function resolveMediaIds(
 }
 
 /**
- * The one album a history filter names, on an application whose history can
- * be narrowed to one record of the level below its own.
+ * The record kind a history filter names an album by, on an application whose
+ * history can be narrowed to one record of the level below its own.
  *
  * Lidarr's paged history takes one album as well as artists, so a filter of
  * exactly one album reference is read as that album; anything else is read as
  * the records the application's rows are filed under, as on every other
- * application. `undefined` means the filter is not an album's.
+ * application. An album's lookup result counts as naming it, so its refusal
+ * says what the album's own filter takes. `undefined` means no album is named.
  */
-function resolveHistoryAlbum(
+function historyAlbumKind(
   invocation: OperationInvocation,
   tokens: readonly string[] | undefined,
-): Resolved<number> | undefined {
+): MediaRecordKind | undefined {
   const application = invocation.application;
-  if (tokens?.length !== 1 || !isMediaApplication(application)) {
+  if (!isMediaApplication(application)) {
     return undefined;
   }
   const history = mediaApplicationProfiles[application].activity.history;
-  const album = levelOf(mediaApplicationProfiles[application], "album");
-  const [token] = tokens;
-  if (!history.paged || album === undefined || token === undefined) {
+  const album = levelOf(mediaApplicationProfiles[application], "album")?.kind;
+  if (!history.paged || album === undefined) {
     return undefined;
   }
-  const resolution = invocation.state.references.resolve(token, "media");
-  if (
-    !resolution.ok ||
-    resolution.entry.payload.kind !== "domain" ||
-    resolution.entry.payload.snapshot.detail?.kind !== album.kind
-  ) {
-    return undefined;
-  }
-  return resolveMediaId(invocation, token, album.kind);
+  const named = tokens?.some((token) => {
+    const resolution = invocation.state.references.resolve(token, "media");
+    if (!resolution.ok || resolution.entry.payload.kind !== "domain") {
+      return false;
+    }
+    const kind = resolution.entry.payload.snapshot.detail?.kind;
+    return kind === album || recordOfLookup(kind) === album;
+  });
+  return named === true ? album : undefined;
 }
 
 /**
@@ -493,8 +510,10 @@ function buildRequest(
         : { ok: false, error: queue.error };
     }
     case "history": {
-      const album = resolveHistoryAlbum(invocation, input.media);
-      if (album !== undefined) {
+      const albumKind = historyAlbumKind(invocation, input.media);
+      const [only, ...others] = input.media ?? [];
+      if (albumKind !== undefined && only !== undefined && others.length === 0) {
+        const album = resolveMediaId(invocation, only, albumKind);
         return album.ok
           ? {
               ok: true,
@@ -508,7 +527,13 @@ function buildRequest(
             }
           : album;
       }
-      const ids = resolveMediaIds(invocation, input.media);
+      const ids = resolveMediaIds(
+        invocation,
+        input.media,
+        albumKind === undefined
+          ? undefined
+          : `This filter takes the library references of ${mediaFilterKind(invocation)}s, or of exactly one ${albumKind} alone. Ask for an ${albumKind} in a call of its own.`,
+      );
       return ids.ok
         ? {
             ok: true,
@@ -523,7 +548,17 @@ function buildRequest(
         : ids;
     }
     case "blocklist": {
-      const ids = resolveMediaIds(invocation, input.media);
+      // No reference of any kind is taken where the route offers no filter.
+      const filtered =
+        isMediaApplication(invocation.application) &&
+        mediaApplicationProfiles[invocation.application].activity.blocklistMediaFilter;
+      const ids = resolveMediaIds(
+        invocation,
+        input.media,
+        filtered
+          ? undefined
+          : "Leave out media: this application's blocklist cannot be filtered by it.",
+      );
       return ids.ok
         ? {
             ok: true,

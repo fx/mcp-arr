@@ -20,6 +20,7 @@ import { type LibraryViewData, runLibraryQuery } from "../adapters/library/servi
 import { assertNever } from "../adapters/media-application.js";
 import type { ReferenceStore } from "../state/references.js";
 import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
+import { wrongKindAdvice } from "./media-reference-advice.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
 import { type LibraryQueryInput, libraryQueryInputSchema } from "./schemas/library.js";
 import type {
@@ -48,11 +49,16 @@ export type Resolved<TValue> =
   | { readonly ok: true; readonly value: TValue }
   | { readonly ok: false; readonly error: ToolError };
 
-function invalid(invocation: OperationInvocation, message: string): ToolError {
+function invalid(
+  invocation: OperationInvocation,
+  message: string,
+  remediation?: string,
+): ToolError {
   return createToolError({
     code: "invalid_input",
     message: `${invocation.application}: ${message}`,
     application: invocation.application,
+    remediation,
   });
 }
 
@@ -706,15 +712,14 @@ function publishViewData(data: LibraryViewData, mint: ReferenceMinter): LibraryV
 export function resolveUpstreamId(
   invocation: OperationInvocation,
   token: string,
-  expected: MediaKind,
+  expected: MediaRecordKind,
   property: string,
 ): Resolved<number> {
-  const kind = referenceKindFor(expected);
-  const resolution = invocation.state.references.resolve(token, kind);
+  const resolution = invocation.state.references.resolve(token, "media");
   if (!resolution.ok) {
     return {
       ok: false,
-      error: toolErrorForReferenceFailure(resolution.reason, kind, invocation.application),
+      error: toolErrorForReferenceFailure(resolution.reason, "media", invocation.application),
     };
   }
 
@@ -722,8 +727,16 @@ export function resolveUpstreamId(
   if (!entry.applications.includes(invocation.application)) {
     return { ok: false, error: invalid(invocation, `${property} names a different application`) };
   }
-  if (entry.payload.kind !== "domain" || entry.payload.snapshot.detail?.kind !== expected) {
-    return { ok: false, error: invalid(invocation, `${property} must name a ${expected} record`) };
+  const given = entry.payload.kind === "domain" ? entry.payload.snapshot.detail?.kind : undefined;
+  if (entry.payload.kind !== "domain" || given !== expected) {
+    return {
+      ok: false,
+      error: invalid(
+        invocation,
+        `${property} must name a ${expected} record`,
+        wrongKindAdvice(expected, given),
+      ),
+    };
   }
 
   // Matched before it is converted, because `Number` answers several strings
@@ -748,7 +761,7 @@ export function resolveUpstreamId(
 export function resolveUpstreamIds(
   invocation: OperationInvocation,
   tokens: readonly string[],
-  expected: MediaKind,
+  expected: MediaRecordKind,
   property: string,
 ): Resolved<readonly number[]> {
   const ids: number[] = [];
@@ -766,7 +779,7 @@ export function resolveUpstreamIds(
 function resolveOptionalUpstreamIds(
   invocation: OperationInvocation,
   tokens: readonly string[] | undefined,
-  expected: MediaKind,
+  expected: MediaRecordKind,
   property: string,
 ): Resolved<readonly number[] | undefined> {
   return tokens === undefined

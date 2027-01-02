@@ -84,6 +84,7 @@ import {
   mediaApplicationProfiles,
   modelsSeasons,
 } from "../adapters/media-application.js";
+import type { ApplicationId } from "../applications.js";
 import type { UpstreamBody, UpstreamClient } from "../http/client.js";
 import { isUpstreamError, UpstreamError } from "../http/errors.js";
 import { type ConfiguredKeyCheck, withheldMarker } from "../http/secrets.js";
@@ -109,6 +110,7 @@ import {
 } from "./media/downloads.js";
 import { type MediaError, mediaError } from "./media/errors.js";
 import { kindProfiles } from "./media/kinds.js";
+import { lookupAdvice } from "./media-reference-advice.js";
 import type {
   ClaimReader,
   OperationHandler,
@@ -494,6 +496,7 @@ function resolveMediaIdentity(
   invocation: OperationInvocation,
   token: string,
   property: string,
+  intent: RecordIntent,
 ): Resolved<MediaIdentity> {
   const entry = resolveMediaEntry(invocation, token, property);
   if (!entry.ok) {
@@ -501,7 +504,14 @@ function resolveMediaIdentity(
   }
   const { kind, upstreamId } = entry.value;
   if (!isResolvableKind(kind)) {
-    return { ok: false, error: invalid(invocation, `${property} does not name a library record`) };
+    return {
+      ok: false,
+      error: invalid(
+        invocation,
+        `${property} does not name a library record`,
+        refusedKindAdvice(invocation.application, intent, kind),
+      ),
+    };
   }
 
   if (kind === "season") {
@@ -563,6 +573,53 @@ function resolveLookupIdentity(
   return Number.isSafeInteger(id)
     ? { ok: true, value: { kind, metadataId: id } }
     : { ok: false, error: invalid(invocation, "lookup does not name a single record") };
+}
+
+/** The intents that act on records the library already holds. */
+type RecordIntent = Extract<
+  LibraryChangeIntent["intent"],
+  "set_monitoring" | "edit_media" | "delete_media" | "rename" | "move_media"
+>;
+
+/** The record kinds each of those intents can act on, whichever application has them. */
+const acceptedKinds: Readonly<Record<RecordIntent, readonly MediaRecordKind[]>> = {
+  set_monitoring: ["series", "season", "episode", "movie", "collection", "artist", "album"],
+  edit_media: ["series", "movie", "collection", "artist"],
+  /**
+   * The records a deletion may remove.
+   *
+   * A season and an episode are parts of a series rather than resources of their
+   * own, and a collection is a grouping Radarr keeps for movies it does not own
+   * outright, so none of them is something a delete could remove without deciding
+   * on the caller's behalf what else went with it. A Lidarr album is a resource
+   * of its own with its own deletion, and what it leaves behind — the album
+   * returning at its artist's next refresh unless excluded — is disclosed.
+   */
+  delete_media: ["series", "movie", "artist", "album"],
+  /** The records whose files an instance will propose a rename for. */
+  rename: ["series", "season", "movie", "artist", "album"],
+  /** The records that own a folder of their own, and so can be moved. */
+  move_media: ["series", "movie"],
+};
+
+/**
+ * The advice for a reference whose kind this intent does not act on: the
+ * library record of a lookup result where the intent accepts that, and
+ * otherwise the kinds it accepts. No other record is offered: one of an
+ * accepted kind would be another target, such as the whole series a refused
+ * season belongs to.
+ */
+function refusedKindAdvice(application: ApplicationId, intent: RecordIntent, kind: string): string {
+  const served = servedKinds(application, intent);
+  return (
+    lookupAdvice(served, kind, intent === "set_monitoring" || intent === "edit_media") ??
+    `This intent cannot act on that record. For this application it accepts only these kinds: ${served.join(", ")}.`
+  );
+}
+
+/** The record kinds an intent accepts that this application has. */
+function servedKinds(application: ApplicationId, intent: RecordIntent): readonly MediaRecordKind[] {
+  return acceptedKinds[intent].filter((kind) => recordApplications[kind] === application);
 }
 
 const resolvableKinds: readonly string[] = [
@@ -1280,18 +1337,6 @@ function addEffects(
 /* set_monitoring and edit_media                                               */
 /* -------------------------------------------------------------------------- */
 
-const editableKinds: readonly MediaRecordKind[] = ["series", "movie", "collection", "artist"];
-
-const monitorableKinds: readonly MediaRecordKind[] = [
-  "series",
-  "season",
-  "episode",
-  "movie",
-  "collection",
-  "artist",
-  "album",
-];
-
 /**
  * The named options only some applications model, which this one does not: a
  * metadata profile and new-item monitoring. Naming either is refused rather
@@ -1505,19 +1550,16 @@ function monitoredFlag(resource: UpstreamResource): boolean | undefined {
 function checkItemKind(
   invocation: OperationInvocation,
   application: MediaApplication,
-  allowed: readonly MediaRecordKind[],
+  intent: RecordIntent,
   kind: ResolvedMediaKind,
 ): Resolved<MediaRecordKind> {
-  // No other record is offered: one of an accepted kind would be another
-  // target, such as the whole series a refused season belongs to.
-  const served = allowed.filter((own) => recordApplications[own] === application).join(", ");
-  if (!isRecordKind(kind) || !allowed.includes(kind)) {
+  if (!isRecordKind(kind) || !acceptedKinds[intent].includes(kind)) {
     return {
       ok: false,
       error: unsupported(
         invocation,
-        `this intent accepts ${served} records, not a ${kind.replaceAll("_", " ")}`,
-        `This intent cannot act on that record. For this application it accepts only these kinds: ${served}.`,
+        `this intent accepts ${servedKinds(application, intent).join(", ")} records, not a ${kind.replaceAll("_", " ")}`,
+        refusedKindAdvice(application, intent, kind),
       ),
     };
   }
@@ -1623,12 +1665,11 @@ function resolveItem(
   intent: "set_monitoring" | "edit_media",
   reference: string,
 ): Resolved<SelectedRecord> {
-  const identity = resolveMediaIdentity(invocation, reference, "items");
+  const identity = resolveMediaIdentity(invocation, reference, "items", intent);
   if (!identity.ok) {
     return identity;
   }
-  const kinds = intent === "edit_media" ? editableKinds : monitorableKinds;
-  const checked = checkItemKind(invocation, application, kinds, identity.value.kind);
+  const checked = checkItemKind(invocation, application, intent, identity.value.kind);
   return checked.ok
     ? { ok: true, value: { identity: identity.value, kind: checked.value } }
     : checked;
@@ -2143,18 +2184,6 @@ function describeEffects(
 /* delete_media                                                                */
 /* -------------------------------------------------------------------------- */
 
-/**
- * The records a deletion may remove.
- *
- * A season and an episode are parts of a series rather than resources of their
- * own, and a collection is a grouping Radarr keeps for movies it does not own
- * outright, so none of them is something a delete could remove without deciding
- * on the caller's behalf what else went with it. A Lidarr album is a resource
- * of its own with its own deletion, and what it leaves behind — the album
- * returning at its artist's next refresh unless excluded — is disclosed.
- */
-const deletableKinds: readonly MediaRecordKind[] = ["series", "movie", "artist", "album"];
-
 /** Use the claimed artist, even if an album lookup would name another. */
 function fileDeletionFor(
   guard: SettledGuard,
@@ -2229,12 +2258,12 @@ async function readDeletePreconditions(
   const guard = settledGuard(invocation, application, false);
 
   for (const reference of intent.items) {
-    const identity = resolveMediaIdentity(invocation, reference, "items");
+    const identity = resolveMediaIdentity(invocation, reference, "items", "delete_media");
     if (!identity.ok) {
       items.push({ reference, error: identity.error, observation: unreadable(identity.error) });
       continue;
     }
-    const checked = checkItemKind(invocation, application, deletableKinds, identity.value.kind);
+    const checked = checkItemKind(invocation, application, "delete_media", identity.value.kind);
     if (!checked.ok) {
       items.push({ reference, error: checked.error, observation: unreadable(checked.error) });
       continue;
@@ -3013,12 +3042,6 @@ function fileChangeEffects(
 /* rename and move_media                                                       */
 /* -------------------------------------------------------------------------- */
 
-/** The records whose files an instance will propose a rename for. */
-const renamableKinds: readonly MediaRecordKind[] = ["series", "season", "movie", "artist", "album"];
-
-/** The records that own a folder of their own, and so can be moved. */
-const movableKinds: readonly MediaRecordKind[] = ["series", "movie"];
-
 /**
  * The most files one rename may cover.
  *
@@ -3083,11 +3106,11 @@ async function readRenamePreconditions(
   application: MediaApplication,
   intent: Extract<LibraryChangeIntent, { intent: "rename" }>,
 ): Promise<PreconditionRead> {
-  const identity = resolveMediaIdentity(invocation, intent.media, "media");
+  const identity = resolveMediaIdentity(invocation, intent.media, "media", intent.intent);
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const checked = checkItemKind(invocation, application, renamableKinds, identity.value.kind);
+  const checked = checkItemKind(invocation, application, "rename", identity.value.kind);
   if (!checked.ok) {
     return blocked(checked.error);
   }
@@ -3131,7 +3154,7 @@ async function readRenamePreconditions(
         ? undefined
         : modelsSeasons(profile)
           ? "season"
-          : profile.children.find((level) => renamableKinds.includes(level.kind))?.kind;
+          : profile.children.find((level) => acceptedKinds.rename.includes(level.kind))?.kind;
     return blocked(
       invalid(
         invocation,
@@ -3215,11 +3238,11 @@ async function readMovePreconditions(
   application: MediaApplication,
   intent: Extract<LibraryChangeIntent, { intent: "move_media" }>,
 ): Promise<PreconditionRead> {
-  const identity = resolveMediaIdentity(invocation, intent.media, "media");
+  const identity = resolveMediaIdentity(invocation, intent.media, "media", intent.intent);
   if (!identity.ok) {
     return blocked(identity.error);
   }
-  const checked = checkItemKind(invocation, application, movableKinds, identity.value.kind);
+  const checked = checkItemKind(invocation, application, "move_media", identity.value.kind);
   if (!checked.ok) {
     return blocked(checked.error);
   }
@@ -3396,11 +3419,11 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
   // The kinds the intent accepts, as its precondition read checks them, so an
   // item it refuses by its kind claims nothing.
   const recordClaim =
-    (kinds: readonly MediaRecordKind[]) =>
+    (wanted: RecordIntent) =>
     async (reference: string): Promise<string | undefined> => {
-      const identity = resolveMediaIdentity(invocation, reference, "items");
+      const identity = resolveMediaIdentity(invocation, reference, "items", wanted);
       const checked = identity.ok
-        ? checkItemKind(invocation, application.value, kinds, identity.value.kind)
+        ? checkItemKind(invocation, application.value, wanted, identity.value.kind)
         : undefined;
       if (!identity.ok || checked === undefined || !checked.ok) {
         return undefined;
@@ -3427,13 +3450,13 @@ export const libraryChangeClaims: ClaimReader = async (invocation) => {
 
   switch (intent.value.intent) {
     case "set_monitoring":
-      return claimsInBatches(intent.value.items, recordClaim(monitorableKinds));
+      return claimsInBatches(intent.value.items, recordClaim("set_monitoring"));
     case "edit_media":
-      return claimsInBatches(intent.value.items, recordClaim(editableKinds));
+      return claimsInBatches(intent.value.items, recordClaim("edit_media"));
     case "delete_media":
-      return claimsInBatches(intent.value.items, recordClaim(deletableKinds));
+      return claimsInBatches(intent.value.items, recordClaim("delete_media"));
     case "rename":
-      return claimsInBatches([intent.value.media], recordClaim(renamableKinds));
+      return claimsInBatches([intent.value.media], recordClaim("rename"));
     case "delete_file":
       return claimsInBatches(intent.value.files, fileClaim);
     case "add_media":
