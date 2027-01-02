@@ -1,6 +1,7 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { z } from "zod";
 import { type ApplicationId, applicationIds } from "../applications.js";
+import { referenceLifetimes } from "../state/references.js";
 import { capabilitySummary, reportCapabilities } from "./capabilities.js";
 import { dispatchOperation, type ToolContext } from "./dispatch.js";
 import { type ToolName, toolNames } from "./names.js";
@@ -63,6 +64,8 @@ export interface ToolDefinition {
   readonly summary?: ToolSummary;
   handle(context: ToolContext, input: unknown): Promise<ToolResult<unknown>>;
 }
+
+const mediaReferenceMinutes = referenceLifetimes.media / 60_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -220,7 +223,9 @@ export const toolDefinitions: readonly ToolDefinition[] = [
     description:
       "Read normalized Sonarr and Radarr library state through typed views: series, seasons, " +
       "episodes, movies, collections, media files, missing and cutoff-unmet media, calendar " +
-      "entries, and metadata lookup. Results are bounded and a lookup never adds anything.",
+      "entries, and metadata lookup. Results are bounded and a lookup never adds anything. " +
+      `Library references stop working after ${mediaReferenceMinutes} minutes and when this server ` +
+      "restarts; then read the records again, parents first.",
     inputSchema: libraryQueryInputSchema,
     outputSchema: libraryQueryOutputSchema,
     annotations: readOnly,
@@ -246,7 +251,9 @@ export const toolDefinitions: readonly ToolDefinition[] = [
     description:
       "Run an interactive release search for a Sonarr episode or season, a Radarr movie, or " +
       "across Prowlarr indexers. Results carry opaque release references instead of protected " +
-      "download URLs and report per-indexer completeness.",
+      "download URLs and report per-indexer completeness. The library references it takes stop " +
+      `working after ${mediaReferenceMinutes} minutes and when this server restarts; then read ` +
+      "the records again with arr_library_query, parents first.",
     inputSchema: releaseSearchInputSchema,
     outputSchema: releaseSearchOutputSchema,
     annotations: readOnlyOpenWorld,

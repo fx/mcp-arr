@@ -112,6 +112,7 @@ const allowedFiles = [
   "dist/tools/jobs.js",
   "dist/tools/library-change.js",
   "dist/tools/library.js",
+  "dist/tools/media-reference-advice.js",
   "dist/tools/media/add.js",
   "dist/tools/media/context.js",
   "dist/tools/media/definitions.js",
