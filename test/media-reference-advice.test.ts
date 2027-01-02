@@ -642,29 +642,35 @@ describe("a correction of a Lidarr import candidate", () => {
       field: "media",
       lookup: "artist_lookup",
       message: "lidarr: media must name a artist record",
-      mapped: { artistId: 17, albumId: 32 },
     },
     {
       field: "album",
       lookup: "album_lookup",
       message: "lidarr: album must name a album record",
-      mapped: { artistId: 7, albumId: 63 },
     },
   ] as const)(
     "mapping.$field: refuses a lookup result's own reference, and takes its existing.reference",
-    async ({ field, lookup, message, mapped }) => {
-      // The recorded files are mapped to album 32 of artist 7, so a corrected
-      // id shows.
+    async ({ field, lookup, message }) => {
+      // The recorded files are mapped to album 32 of artist 7. Each case moves
+      // them to album 63, which the library holds under artist 17.
       const files = await fixtureBody<readonly Args[]>("lidarr", "manualimport");
       lidarr.answerRead("manualimport", () => files);
       lidarr.answerReprocess((sent) =>
-        sent.map((element) => ({
-          ...files.find((file) => file.path === element.path),
-          artist: { id: element.artistId },
-          album: { id: element.albumId },
-        })),
+        sent.map((element) => {
+          const album = lidarr.albums().find(({ id }) => id === element.albumId);
+          return {
+            ...files.find((file) => file.path === element.path),
+            artist: lidarr.artists().find(({ id }) => id === element.artistId),
+            album,
+            albumReleaseId: (album?.releases as readonly Args[] | undefined)?.[0]?.id,
+            tracks: [],
+          };
+        }),
       );
       const artist = (await view("lidarr", { view: "artists" })).find((item) => item.id === "17");
+      const album = (await view("lidarr", { view: "albums", artist: artist?.reference })).find(
+        (item) => item.id === "63",
+      );
       const scanned = await call("lidarr", "arr_import_inspect", {
         source: "library_context",
         media: artist?.reference,
@@ -675,7 +681,7 @@ describe("a correction of a Lidarr import candidate", () => {
       const reprocess = (reference: string) => ({
         source: "candidate_reprocess",
         candidate: candidate?.reference,
-        mapping: { [field]: reference },
+        mapping: { media: artist?.reference, album: album?.reference, [field]: reference },
       });
 
       await expectRefused("lidarr", "arr_import_inspect", reprocess(result.reference), {
@@ -700,10 +706,33 @@ describe("a correction of a Lidarr import candidate", () => {
         { method: "POST", route: "manualimport" },
       ]);
       const rows = sent[0]?.body as readonly Args[];
-      expect(rows.length).toBeGreaterThan(0);
+      expect(rows).toHaveLength(11);
       expect(rows.map(({ path, artistId, albumId }) => ({ path, artistId, albumId }))).toEqual(
-        files.map(({ path }) => ({ path, ...mapped })),
+        files.map(({ path }) => ({ path, artistId: 17, albumId: 63 })),
       );
+
+      const { candidates, albums } = corrected.data as {
+        candidates: readonly Item[];
+        albums: readonly Args[];
+      };
+      const mapped = {
+        media: expect.objectContaining({ kind: "artist", id: "17" }),
+        album: expect.objectContaining({ kind: "album", id: "63" }),
+      };
+      expect(candidates).toHaveLength(11);
+      for (const published of candidates) {
+        expect(published).toMatchObject(mapped);
+      }
+      expect(albums).toEqual([
+        {
+          ...mapped,
+          releases: ["193"],
+          mixed: false,
+          members: 11,
+          candidates: candidates.map(({ reference }) => reference),
+          context: [],
+        },
+      ]);
     },
   );
 });
