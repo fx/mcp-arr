@@ -43,9 +43,10 @@ export function recordOfLookup(kind: unknown): MediaRecordKind | undefined {
 
 /**
  * The advice for a lookup result's own reference, where a record it can be is
- * accepted; `undefined` for any other kind. A call that only acts on what the
- * library already holds is not advised to add the title first, but to look in
- * the library: a lookup marks a held title only for the spelling it matched.
+ * accepted; `undefined` for any other kind. A lookup marks a held title only
+ * for the spelling it matched, so a result without `existing` is first looked
+ * for in the library. `addFirst` goes on to the title the library lacks, for a
+ * call that can use one just added.
  */
 export function lookupAdvice(
   accepted: readonly MediaRecordKind[],
@@ -59,10 +60,10 @@ export function lookupAdvice(
   if (!accepted.includes(record)) {
     return undefined;
   }
-  const absent = addFirst
-    ? `add the title first with arr_library_change, intent add_media, then look it up again by its metadata id (${term("<id>")}) and pass the existing.reference of that result.`
-    : `look for the title in arr_library_query, view ${recordViews[record].view}; if it is not listed there either, there is nothing to change.${parentAdvice(record)}`;
-  return `This is the lookup result's own reference. In a new call, pass that result's existing.reference instead. If it has no existing, ${absent}`;
+  const add = addFirst
+    ? `; if the library does not hold it, add it first with arr_library_change, intent add_media, then look it up again by its metadata id (${term("<id>")}) and pass the existing.reference of that result`
+    : "";
+  return `This is the lookup result's own reference. In a new call, pass that result's existing.reference instead. If it has no existing, look for the title in arr_library_query, view ${recordViews[record].view}${add}.${parentAdvice(record)}`;
 }
 
 /**

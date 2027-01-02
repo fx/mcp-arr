@@ -269,10 +269,10 @@ describe("built stdio tool surface", () => {
     // The library query returns file references as well, under the same words.
     expect(referenceLifetimes.media_file).toBe(referenceLifetimes.media);
     expect(description("arr_library_query")).toContain(
-      `Library references stop working after ${minutes} minutes and when this server restarts; then repeat the query.`,
+      `Library references stop working after ${minutes} minutes and when this server restarts; then read the records again, parents first.`,
     );
     expect(description("arr_release_search")).toContain(
-      `The library references it takes stop working after ${minutes} minutes and when this server restarts; then repeat the arr_library_query call that returned them.`,
+      `The library references it takes stop working after ${minutes} minutes and when this server restarts; then read the records again with arr_library_query, parents first.`,
     );
   });
 

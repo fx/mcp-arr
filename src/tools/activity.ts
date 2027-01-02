@@ -532,7 +532,7 @@ function buildRequest(
         input.media,
         albumKind === undefined
           ? undefined
-          : `This filter takes the library references of ${mediaFilterKind(invocation)}s, or of exactly one ${albumKind} alone. Ask for an ${albumKind} in a call of its own.`,
+          : `This filter takes the library references of ${mediaFilterKind(invocation)}s, or of exactly one ${albumKind} alone. Ask for an ${albumKind} in a call of its own. For a lookup result, pass its existing.reference, not its own.`,
       );
       return ids.ok
         ? {

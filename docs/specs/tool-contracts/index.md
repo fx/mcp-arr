@@ -180,8 +180,8 @@ This parity is about the argument schema only. Cross-property correlations discl
 - Where only the operator can change the outcome, whatever the error code, the result MUST say so, and an error that reports it MUST NOT be recoverable.
 - In the `arr` toolset, an error that only sums up the failures of several applications or items MUST point to their own remediations, MUST say that a new call names only what failed, and MUST be recoverable only where at least one of them is.
 - In the `arr` toolset, the refusal of a media reference that names the wrong kind of thing MUST carry a remediation that fits the reference:
-  - Where it is a metadata lookup result's own reference and a record of that lookup's kind is accepted, the remediation MUST say so and name that result's `existing.reference` instead. For a result without `existing` it MUST say to add the title first and look it up again by its metadata id, or, for an intent that only deletes, renames, or moves, name the `arr_library_query` view to look for the title in and say that there is nothing to change where the title is not listed there.
-  - Otherwise it MUST NOT name `existing.reference`. It MUST name what is accepted: the `arr_library_query` view that returns the required record, the kinds the `arr_library_change` intent accepts, or what an activity filter takes.
+  - Where it is a metadata lookup result's own reference and a record of that lookup's kind is accepted, the remediation MUST say so and name that result's `existing.reference` instead. For a result without `existing`, which does not show that the library lacks the title, it MUST name the `arr_library_query` view to look for the title in and, except for an intent that only deletes, renames, or moves, say to add the title first where the library does not hold it and then look it up again by its metadata id.
+  - Otherwise it MUST NOT send the caller to the `existing.reference` of a result whose record would not be accepted. It MUST name what is accepted: the `arr_library_query` view that returns the required record, the kinds the `arr_library_change` intent accepts, or what an activity filter takes.
 - Where an upstream failure is attributable to a request this server composed, rather than to a value the caller supplied or to a condition with its own stable code, it MUST be reported as an unexpected response.
 
 #### Scenario: A request the server composed is refused
@@ -281,7 +281,7 @@ No tool currently accepts a transient secret. The requirements governing one —
 - Every reference MUST be bound to its application, object kind, creation state, and expiration.
 - References MUST NOT expose API keys or canonical filesystem paths.
 - A reference from a previous process lifetime MUST be rejected.
-- The descriptions of `arr_library_query` and `arr_release_search` MUST say how long a library reference works, that a restart of the server ends it too, and that the query is then to be repeated.
+- The descriptions of `arr_library_query` and `arr_release_search` MUST say how long a library reference works, that a restart of the server ends it too, and that the records are then to be read again, parents first.
 
 #### Scenario: Cross-kind reference misuse
 

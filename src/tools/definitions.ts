@@ -225,7 +225,7 @@ export const toolDefinitions: readonly ToolDefinition[] = [
       "episodes, movies, collections, media files, missing and cutoff-unmet media, calendar " +
       "entries, and metadata lookup. Results are bounded and a lookup never adds anything. " +
       `Library references stop working after ${mediaReferenceMinutes} minutes and when this server ` +
-      "restarts; then repeat the query.",
+      "restarts; then read the records again, parents first.",
     inputSchema: libraryQueryInputSchema,
     outputSchema: libraryQueryOutputSchema,
     annotations: readOnly,
@@ -252,8 +252,8 @@ export const toolDefinitions: readonly ToolDefinition[] = [
       "Run an interactive release search for a Sonarr episode or season, a Radarr movie, or " +
       "across Prowlarr indexers. Results carry opaque release references instead of protected " +
       "download URLs and report per-indexer completeness. The library references it takes stop " +
-      `working after ${mediaReferenceMinutes} minutes and when this server restarts; then repeat ` +
-      "the arr_library_query call that returned them.",
+      `working after ${mediaReferenceMinutes} minutes and when this server restarts; then read ` +
+      "the records again with arr_library_query, parents first.",
     inputSchema: releaseSearchInputSchema,
     outputSchema: releaseSearchOutputSchema,
     annotations: readOnlyOpenWorld,

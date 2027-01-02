@@ -2403,7 +2403,7 @@ describe("arr_library_change rename", () => {
     expectRefusal(
       monitored,
       unavailable(
-        "This is the lookup result's own reference. In a new call, pass that result's existing.reference instead. If it has no existing, add the title first with arr_library_change, intent add_media, then look it up again by its metadata id (tvdb:<id>) and pass the existing.reference of that result.",
+        "This is the lookup result's own reference. In a new call, pass that result's existing.reference instead. If it has no existing, look for the title in arr_library_query, view series; if the library does not hold it, add it first with arr_library_change, intent add_media, then look it up again by its metadata id (tvdb:<id>) and pass the existing.reference of that result.",
       ),
     );
     expect(writes("sonarr")).toEqual([]);
