@@ -1,5 +1,6 @@
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
+import { referenceLifetimes } from "../src/state/references.js";
 import { findToolDefinition } from "../src/tools/definitions.js";
 import { type ToolName, toolNames } from "../src/tools/names.js";
 import { isImplementedOperation, operationDefinitions } from "../src/tools/operations.js";
@@ -258,6 +259,21 @@ describe("built stdio tool surface", () => {
     const { bytes } = await publishedTools();
 
     expect(bytes, `tools/list is ${bytes} bytes`).toBeLessThanOrEqual(listingByteCeiling);
+  });
+
+  it("says how long a library reference works where one is returned or searched with", async () => {
+    const { tools } = await publishedTools();
+    const description = (name: string) => tools.find((tool) => tool.name === name)?.description;
+    const minutes = String(referenceLifetimes.media / 60_000);
+
+    // The library query returns file references as well, under the same words.
+    expect(referenceLifetimes.media_file).toBe(referenceLifetimes.media);
+    expect(description("arr_library_query")).toContain(
+      `Library references stop working after ${minutes} minutes and when this server restarts; then repeat the query.`,
+    );
+    expect(description("arr_release_search")).toContain(
+      `The library references it takes stop working after ${minutes} minutes and when this server restarts; then repeat the arr_library_query call that returned them.`,
+    );
   });
 
   it("declares no string length bound in any published input schema", async () => {
