@@ -345,6 +345,8 @@ interface Site {
   readonly rows?: (item: Item) => string | undefined;
   /** What the plan of a call in plan mode predicts. */
   readonly effects?: readonly Args[];
+  /** The one command the same call sends in apply mode. */
+  readonly command?: Args;
 }
 
 /** One place for each way a tool reads a media reference that names a record. */
@@ -389,6 +391,7 @@ const sites: readonly Site[] = [
         summary: "run SeriesSearch for 1 selected item(s), which may grab and download releases",
       },
     ],
+    command: { name: "SeriesSearch", seriesId: 12 },
   },
   {
     name: "arr_activity_query queue",
@@ -494,7 +497,7 @@ const sites: readonly Site[] = [
 describe("a lookup result's own reference where a library record is required", () => {
   it.each(sites)(
     "$name: refuses it, and takes the result's existing.reference",
-    async ({ lookup, tool, args, message, route, query, rows, effects }) => {
+    async ({ lookup, tool, args, message, route, query, rows, effects, command }) => {
       const { application, held, recordId } = titles[lookup];
       const result = await lookUp(lookup, held);
 
@@ -507,6 +510,16 @@ describe("a lookup result's own reference where a library record is required", (
       const corrected = args(existingOf(result, recordId));
       if (effects !== undefined) {
         await expectPlanned(application, tool, corrected, route, effects);
+        const before = requests(application).length;
+        const applied = await call(application, tool, { ...corrected, mode: "apply" });
+        expect(errorsOf(applied)).toEqual([]);
+        expect(applied.status).toBe("ok");
+        const sent = requests(application)
+          .slice(before)
+          .filter((request) => request.method !== "GET");
+        expect(sent.map(({ method, route, body }) => ({ method, route, body }))).toEqual([
+          { method: "POST", route: "command", body: command },
+        ]);
         return;
       }
       const items = await expectAccepted(application, tool, corrected, route, query);
@@ -621,6 +634,78 @@ describe("a lookup result's own reference where a library record is required", (
     });
     expect(lidarr.writes).toEqual([]);
   });
+});
+
+describe("a correction of a Lidarr import candidate", () => {
+  it.each([
+    {
+      field: "media",
+      lookup: "artist_lookup",
+      message: "lidarr: media must name a artist record",
+      mapped: { artistId: 17, albumId: 32 },
+    },
+    {
+      field: "album",
+      lookup: "album_lookup",
+      message: "lidarr: album must name a album record",
+      mapped: { artistId: 7, albumId: 63 },
+    },
+  ] as const)(
+    "mapping.$field: refuses a lookup result's own reference, and takes its existing.reference",
+    async ({ field, lookup, message, mapped }) => {
+      // The recorded files are mapped to album 32 of artist 7, so a corrected
+      // id shows.
+      const files = await fixtureBody<readonly Args[]>("lidarr", "manualimport");
+      lidarr.answerRead("manualimport", () => files);
+      lidarr.answerReprocess((sent) =>
+        sent.map((element) => ({
+          ...files.find((file) => file.path === element.path),
+          artist: { id: element.artistId },
+          album: { id: element.albumId },
+        })),
+      );
+      const artist = (await view("lidarr", { view: "artists" })).find((item) => item.id === "17");
+      const scanned = await call("lidarr", "arr_import_inspect", {
+        source: "library_context",
+        media: artist?.reference,
+      });
+      expect(errorsOf(scanned)).toEqual([]);
+      const [candidate] = (scanned.data as { candidates: readonly Item[] }).candidates;
+      const result = await lookUp(lookup, titles[lookup].held);
+      const reprocess = (reference: string) => ({
+        source: "candidate_reprocess",
+        candidate: candidate?.reference,
+        mapping: { [field]: reference },
+      });
+
+      await expectRefused("lidarr", "arr_import_inspect", reprocess(result.reference), {
+        code: "invalid_input",
+        recoverable: true,
+        message,
+        remediation: addAdvice[lookup],
+      });
+
+      const before = requests("lidarr").length;
+      const corrected = await call(
+        "lidarr",
+        "arr_import_inspect",
+        reprocess(existingOf(result, titles[lookup].recordId)),
+      );
+      expect(errorsOf(corrected)).toEqual([]);
+      expect(corrected.status).toBe("ok");
+      const sent = requests("lidarr")
+        .slice(before)
+        .filter((request) => request.method !== "GET");
+      expect(sent.map(({ method, route }) => ({ method, route }))).toEqual([
+        { method: "POST", route: "manualimport" },
+      ]);
+      const rows = sent[0]?.body as readonly Args[];
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.map(({ path, artistId, albumId }) => ({ path, artistId, albumId }))).toEqual(
+        files.map(({ path }) => ({ path, ...mapped })),
+      );
+    },
+  );
 });
 
 describe("a record of another kind", () => {
