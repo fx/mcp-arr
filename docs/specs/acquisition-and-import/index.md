@@ -91,7 +91,7 @@ Shared tool behavior is owned by [Tool Contracts](../tool-contracts/).
 ### Candidate Reprocessing
 
 - `arr_import_inspect` MUST support reprocessing explicit mapping corrections through the upstream manual-import validation endpoint.
-- A media correction MUST name a record of the kind the application imports to — a Sonarr series, a Radarr movie, or a Lidarr artist — and an episode correction MUST name episodes. A media reference of any other kind in either MUST be refused before any request for a record or a scan is sent, and, unless the call is refused for another reason first, with the remediation the [Error Contract](../tool-contracts/#error-contract) requires.
+- A media correction MUST name a record of the kind the application imports to — a Sonarr series, a Radarr movie, or a Lidarr artist — and an episode correction, which only a Sonarr candidate takes, MUST name episodes. A media reference of any other kind in either MUST be refused before any request for a record or a scan is sent, and, unless the call is refused for another reason first, with the remediation the [Error Contract](../tool-contracts/#error-contract) requires.
 - Reprocessing MUST return new candidate references bound to the corrected mapping and current rejection set.
 - Reprocessing MUST NOT be reported as completed import.
 - Candidates with blocking rejections MUST NOT be eligible for execution.
@@ -219,4 +219,4 @@ None.
 | 2026-12-25 | An identifier that crosses the length limit of a scan's rejection or label hidden whole | [Tasks](../../tasks.md) |
 | 2026-12-27 | An import whose last scan before the command fails settled as failed rather than unknown | [0046-no-second-write](../../changes/0046-no-second-write.md) |
 | 2026-12-27 | A search option or correction the application does not take refused as invalid input that names the argument to change, where the call can go ahead without it, rather than as unsupported | [Tasks](../../tasks.md) |
-| 2027-01-02 | A media reference of the wrong kind in a Sonarr or Radarr library scan, media correction, or episode correction refused before the record or scan is requested | [Tasks](../../tasks.md) |
+| 2027-01-02 | A media reference of the wrong kind in a library scan or media correction of Sonarr or Radarr, or in an episode correction of Sonarr, refused before the record or scan is requested | [Tasks](../../tasks.md) |

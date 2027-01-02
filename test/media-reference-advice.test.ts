@@ -361,6 +361,61 @@ async function configurationOf(
   return reference;
 }
 
+type MediaLookup = "series_lookup" | "movie_lookup";
+
+/** The lookup result of a held title, which the metadata source does not mark as held. */
+async function lookUpUnmarked(lookup: MediaLookup): Promise<Item> {
+  const { kind, held, recordId } = titles[lookup];
+  const application = lookup === "series_lookup" ? "sonarr" : "radarr";
+  const record = media.catalog(application).find((entry) => String(entry.id) === recordId);
+  const { id, ...unmarked } = record ?? {};
+  expect(id).toBe(Number(recordId));
+  // The stand-in reads the record from the same list, so it is served apart.
+  media.serve(application, `${kind}/${recordId}`, record);
+  media.serve(application, `${kind}/lookup`, [unmarked]);
+  const result = await lookUp(lookup, held);
+  expect(result.existing).toBeUndefined();
+  return result;
+}
+
+/**
+ * The ids the stand-ins give what they create: they number it from 501 and from
+ * 90,001, and an album's new artist takes the first of those.
+ */
+const createdIds: Readonly<Record<LookupKind, string>> = {
+  series_lookup: "501",
+  movie_lookup: "501",
+  artist_lookup: "90001",
+  album_lookup: "90002",
+};
+
+/** Adds a title the library lacks, and returns the reference a new lookup gives for the record. */
+async function addedReference(lookup: LookupKind, reference: string): Promise<string> {
+  const { application, unheld } = titles[lookup];
+  if (application !== "lidarr") {
+    // Monitored, so that a plan has monitoring to stop, and with a folder to scan.
+    media.answerCreatesWith(application, {
+      monitored: true,
+      path: "/media/example/current/Example Added Title",
+    });
+  }
+  const added = await call(application, "arr_library_change", {
+    intent: "add_media",
+    mode: "apply",
+    application,
+    lookup: reference,
+    rootFolder: await configurationOf(application, "root_folders"),
+    qualityProfile: await configurationOf(application, "quality_profiles"),
+    ...(application === "lidarr"
+      ? { metadataProfile: await configurationOf(application, "metadata_profiles") }
+      : {}),
+    monitor: "all",
+    searchOnAdd: false,
+  });
+  expect(errorsOf(added)).toEqual([]);
+  return existingOf(await lookUp(lookup, unheld), createdIds[lookup]);
+}
+
 interface Site {
   readonly name: string;
   readonly lookup: LookupKind;
@@ -576,79 +631,73 @@ describe("a lookup result's own reference where a library record is required", (
     },
   );
 
-  const afterAdd: readonly (readonly [LookupKind, ToolName, (reference: string) => Args])[] = [
+  const afterAdd: readonly (readonly [
+    lookup: LookupKind,
+    tool: ToolName,
+    args: (reference: string) => Args,
+    route: string,
+    query: Args,
+  ])[] = [
     [
       "series_lookup",
       "arr_library_query",
       (series) => ({ view: "seasons", series, applications: ["sonarr"] }),
+      "series/501",
+      {},
+    ],
+    [
+      "series_lookup",
+      "arr_import_inspect",
+      (series) => ({ source: "library_context", media: series }),
+      "manualimport",
+      { seriesId: "501" },
     ],
     [
       "movie_lookup",
       "arr_library_change",
       (movie) => ({ intent: "set_monitoring", mode: "plan", items: [movie], monitored: false }),
+      "movie/501",
+      {},
+    ],
+    [
+      "movie_lookup",
+      "arr_import_inspect",
+      (movie) => ({ source: "library_context", media: movie }),
+      "manualimport",
+      { movieId: "501" },
     ],
     [
       "artist_lookup",
       "arr_library_query",
       (artist) => ({ view: "albums", artist, applications: ["lidarr"] }),
+      "album",
+      { artistId: "90001" },
     ],
     [
       "album_lookup",
       "arr_library_query",
       (album) => ({ view: "tracks", album, applications: ["lidarr"] }),
+      "track",
+      { albumId: "90002" },
     ],
   ];
 
   it.each(afterAdd)(
-    "%s of a title the library does not hold: is taken once the title is added and looked up by its id",
-    async (lookup, tool, args) => {
+    "%s of a title the library does not hold, for %s: is taken once the title is added and looked up by its id",
+    async (lookup, tool, args, route, query) => {
       const { application, unheld } = titles[lookup];
       const result = await lookUp(lookup, unheld);
       expect(result.existing).toBeUndefined();
       await expectRefused(application, tool, args(result.reference), {
-        // The Radarr case ends on a change, which refuses by another code.
+        // The Radarr change refuses by another code.
         ...(tool === "arr_library_change"
           ? { code: "unsupported_capability", recoverable: false }
           : { code: "invalid_input", recoverable: true }),
         remediation: addAdvice[lookup],
       });
 
-      // Held as monitored, so that the plan below has monitoring to stop.
-      media.answerCreatesWith("radarr", { monitored: true });
-      const added = await call(application, "arr_library_change", {
-        intent: "add_media",
-        mode: "apply",
-        application,
-        lookup: result.reference,
-        rootFolder: await configurationOf(application, "root_folders"),
-        qualityProfile: await configurationOf(application, "quality_profiles"),
-        ...(application === "lidarr"
-          ? { metadataProfile: await configurationOf(application, "metadata_profiles") }
-          : {}),
-        monitor: "all",
-        searchOnAdd: false,
-      });
-      expect(errorsOf(added)).toEqual([]);
-
-      const again = await lookUp(lookup, unheld);
-      // The stand-ins number what they create from 501 and from 90,001; an
-      // album's new artist takes the first of those.
-      const id = { sonarr: "501", radarr: "501", lidarr: "90001" }[application];
-      const recordId = lookup === "album_lookup" ? "90002" : id;
-      const route = {
-        series_lookup: `series/${recordId}`,
-        movie_lookup: `movie/${recordId}`,
-        artist_lookup: "album",
-        album_lookup: "track",
-      }[lookup];
-      const query = {
-        series_lookup: {},
-        movie_lookup: {},
-        artist_lookup: { artistId: recordId },
-        album_lookup: { albumId: recordId },
-      }[lookup];
-      const corrected = args(existingOf(again, recordId));
-      if (lookup === "movie_lookup") {
+      const corrected = args(await addedReference(lookup, result.reference));
+      if (tool === "arr_library_change") {
         await expectPlanned(application, tool, corrected, route, [
           {
             application: "radarr",
@@ -925,6 +974,38 @@ describe("a correction of a Sonarr or Radarr import candidate", () => {
     },
   );
 
+  const unmarked = [
+    { title: "held", lookup: "series_lookup", name: "series", sent: { seriesId: 12 } },
+    { title: "unheld", lookup: "series_lookup", name: "series", sent: { seriesId: 501 } },
+    { title: "held", lookup: "movie_lookup", name: "movies", sent: { movieId: 8 } },
+    { title: "unheld", lookup: "movie_lookup", name: "movies", sent: { movieId: 501 } },
+  ] as const;
+
+  it.each(unmarked)(
+    "$lookup without existing, of a title $title: refuses it as the media, and sends the record the advice leads to",
+    async ({ title, lookup, name, sent }) => {
+      const application = lookup === "series_lookup" ? "sonarr" : "radarr";
+      const listed = (await view(application, { view: name })).find(
+        (item) => item.id === titles[lookup].recordId,
+      );
+      const candidate = await mismatched(application, listed?.reference ?? "");
+      const result =
+        title === "held"
+          ? await lookUpUnmarked(lookup)
+          : await lookUp(lookup, titles[lookup].unheld);
+      expect(result.existing).toBeUndefined();
+      await expectRefused(
+        application,
+        "arr_import_inspect",
+        { source: "candidate_reprocess", candidate, mapping: { media: result.reference } },
+        { code: "invalid_input", recoverable: true, remediation: addAdvice[lookup] },
+      );
+      const media =
+        title === "held" ? listed?.reference : await addedReference(lookup, result.reference);
+      await expectCorrected(application, candidate, { media }, sent);
+    },
+  );
+
   it("takes the series and the episode an activity row names", async () => {
     const { held } = await referencesOf("sonarr");
     const candidate = await mismatched("sonarr", held);
@@ -970,6 +1051,32 @@ describe("a scan of a Sonarr or Radarr library folder", () => {
         "manualimport",
         query,
       );
+    },
+  );
+
+  it.each([
+    { application: "sonarr", lookup: "series_lookup", name: "series", query: { seriesId: "12" } },
+    { application: "radarr", lookup: "movie_lookup", name: "movies", query: { movieId: "8" } },
+  ] as const)(
+    "$application: refuses the lookup result of a held title without existing, and takes the reference of the $name view",
+    async ({ application, lookup, name, query }) => {
+      const result = await lookUpUnmarked(lookup);
+      await expectRefused(application, "arr_import_inspect", folder(result.reference), {
+        code: "invalid_input",
+        recoverable: true,
+        remediation: addAdvice[lookup],
+      });
+      const listed = (await view(application, { view: name })).find(
+        (item) => item.id === titles[lookup].recordId,
+      );
+      await expectAccepted(
+        application,
+        "arr_import_inspect",
+        folder(listed?.reference),
+        "manualimport",
+        query,
+      );
+      expect(media.writes()).toEqual([]);
     },
   );
 
