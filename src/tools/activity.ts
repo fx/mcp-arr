@@ -21,7 +21,7 @@ import {
   resolveQueueReference,
 } from "./activity-references.js";
 import { createToolError, type ToolError, toolErrorForReferenceFailure } from "./errors.js";
-import { recordOfLookup, wrongKindAdvice } from "./media-reference-advice.js";
+import { lookupAdvice, recordOfLookup, wrongKindAdvice } from "./media-reference-advice.js";
 import type { OperationHandler, OperationInvocation } from "./operations.js";
 import { type ActivityQueryInput, activityQueryInputSchema } from "./schemas/activity.js";
 import type {
@@ -356,14 +356,15 @@ function mediaFilterKind(invocation: OperationInvocation): MediaRecordKind | und
  * The shared dispatcher already rejected a forged, expired, previous-lifetime,
  * or wrong-kind reference before any instance was probed. What is left is what
  * only this tool knows: that the reference names the kind of record this
- * application's activity rows are actually associated with. `advice` replaces
- * the hint for one that does not, where the filter takes something else.
+ * application's activity rows are actually associated with. `advice` gives
+ * the hint for one that does not, by the kind it names, where the filter takes
+ * something else.
  */
 function resolveMediaId(
   invocation: OperationInvocation,
   token: string,
   expected: MediaRecordKind | undefined = mediaFilterKind(invocation),
-  advice?: string,
+  advice?: (given: unknown) => string,
 ): Resolved<number> {
   if (expected === undefined) {
     return {
@@ -391,7 +392,7 @@ function resolveMediaId(
       error: invalid(
         invocation,
         `media must name a ${expected} record`,
-        advice ?? wrongKindAdvice(expected, given),
+        advice === undefined ? wrongKindAdvice(expected, given) : advice(given),
       ),
     };
   }
@@ -410,7 +411,7 @@ function resolveMediaId(
 function resolveMediaIds(
   invocation: OperationInvocation,
   tokens: readonly string[] | undefined,
-  advice?: string,
+  advice?: (given: unknown) => string,
 ): Resolved<readonly number[] | undefined> {
   if (tokens === undefined) {
     return { ok: true, value: undefined };
@@ -532,7 +533,12 @@ function buildRequest(
         input.media,
         albumKind === undefined
           ? undefined
-          : `This filter takes the library references of ${mediaFilterKind(invocation)}s, or of exactly one ${albumKind} alone. Ask for an ${albumKind} in a call of its own. For a lookup result, pass its existing.reference, not its own.`,
+          : (given) => {
+              const artistKind = mediaFilterKind(invocation);
+              const accepted = [artistKind, albumKind].filter((kind) => kind !== undefined);
+              const lookup = lookupAdvice(accepted, given, true);
+              return `This filter takes the library references of ${artistKind}s, or of exactly one ${albumKind} alone. Ask for an ${albumKind} in a call of its own.${lookup === undefined ? "" : ` ${lookup}`}`;
+            },
       );
       return ids.ok
         ? {
@@ -557,7 +563,7 @@ function buildRequest(
         input.media,
         filtered
           ? undefined
-          : "Leave out media: this application's blocklist cannot be filtered by it.",
+          : () => "Leave out media: this application's blocklist cannot be filtered by it.",
       );
       return ids.ok
         ? {

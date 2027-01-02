@@ -90,7 +90,7 @@ const addAdvice: Readonly<Record<LookupKind, string>> = {
 const accepts = (kinds: string) =>
   `This intent cannot act on that record. For this application it accepts only these kinds: ${kinds}.`;
 const artistsOrOneAlbum =
-  "This filter takes the library references of artists, or of exactly one album alone. Ask for an album in a call of its own. For a lookup result, pass its existing.reference, not its own.";
+  "This filter takes the library references of artists, or of exactly one album alone. Ask for an album in a call of its own.";
 
 /**
  * The write routes the media stand-in does not serve, answered over its own
@@ -191,7 +191,8 @@ afterEach(async () => {
   await lidarr.close();
 });
 
-async function call(application: Application, tool: ToolName, args: Args) {
+/** One call, its plan or receipt, and the one application's outcome. */
+async function run(application: Application, tool: ToolName, args: Args) {
   const definition = findToolDefinition(tool);
   const parsed = definition?.inputSchema.safeParse(args);
   if (definition === undefined || parsed?.success !== true) {
@@ -203,7 +204,11 @@ async function call(application: Application, tool: ToolName, args: Args) {
   if (outcome === undefined || rest.length > 0) {
     throw new Error("Expected exactly one outcome");
   }
-  return outcome;
+  return { outcome, mutation: result.mutation };
+}
+
+async function call(application: Application, tool: ToolName, args: Args) {
+  return (await run(application, tool, args)).outcome;
 }
 
 interface Item {
@@ -292,6 +297,25 @@ async function expectAccepted(
   return (outcome.data as { items?: readonly Item[] } | undefined)?.items ?? [];
 }
 
+/** The call records a plan with exactly these effects, having read this record. */
+async function expectPlanned(
+  application: Application,
+  tool: ToolName,
+  args: Args,
+  route: string,
+  effects: readonly Args[],
+): Promise<void> {
+  expect(args.mode).toBe("plan");
+  const before = requests(application).length;
+  const { outcome, mutation } = await run(application, tool, args);
+  expect(errorsOf(outcome)).toEqual([]);
+  expect(mutation?.plan).toMatch(/^pln_/u);
+  expect(mutation?.predictedEffects).toEqual(effects);
+  const sent = requests(application).slice(before);
+  expect(sent).toContainEqual(expect.objectContaining({ route }));
+  expect(sent.filter((request) => request.method !== "GET")).toEqual([]);
+}
+
 async function configurationOf(
   application: Application,
   domain: "root_folders" | "quality_profiles" | "metadata_profiles",
@@ -319,6 +343,8 @@ interface Site {
   readonly query?: Args;
   /** Where this server filters the answer itself: the title each row names. */
   readonly rows?: (item: Item) => string | undefined;
+  /** What the plan of a call in plan mode predicts. */
+  readonly effects?: readonly Args[];
 }
 
 /** One place for each way a tool reads a media reference that names a record. */
@@ -356,6 +382,13 @@ const sites: readonly Site[] = [
     args: (series) => ({ target: "sonarr_series", mode: "plan", series }),
     message: "sonarr: series must name a series record",
     route: "series/12",
+    effects: [
+      {
+        application: "sonarr",
+        severity: "consequential",
+        summary: "run SeriesSearch for 1 selected item(s), which may grab and download releases",
+      },
+    ],
   },
   {
     name: "arr_activity_query queue",
@@ -461,7 +494,7 @@ const sites: readonly Site[] = [
 describe("a lookup result's own reference where a library record is required", () => {
   it.each(sites)(
     "$name: refuses it, and takes the result's existing.reference",
-    async ({ lookup, tool, args, message, route, query, rows }) => {
+    async ({ lookup, tool, args, message, route, query, rows, effects }) => {
       const { application, held, recordId } = titles[lookup];
       const result = await lookUp(lookup, held);
 
@@ -471,13 +504,12 @@ describe("a lookup result's own reference where a library record is required", (
         message,
         remediation: addAdvice[lookup],
       });
-      const items = await expectAccepted(
-        application,
-        tool,
-        args(existingOf(result, recordId)),
-        route,
-        query,
-      );
+      const corrected = args(existingOf(result, recordId));
+      if (effects !== undefined) {
+        await expectPlanned(application, tool, corrected, route, effects);
+        return;
+      }
+      const items = await expectAccepted(application, tool, corrected, route, query);
       if (rows !== undefined) {
         expect([...new Set(items.map(rows))]).toEqual([recordId]);
       }
@@ -521,6 +553,8 @@ describe("a lookup result's own reference where a library record is required", (
         remediation: addAdvice[lookup],
       });
 
+      // Held as monitored, so that the plan below has monitoring to stop.
+      media.answerCreatesWith("radarr", { monitored: true });
       const added = await call(application, "arr_library_change", {
         intent: "add_media",
         mode: "apply",
@@ -553,7 +587,18 @@ describe("a lookup result's own reference where a library record is required", (
         artist_lookup: { artistId: recordId },
         album_lookup: { albumId: recordId },
       }[lookup];
-      await expectAccepted(application, tool, args(existingOf(again, recordId)), route, query);
+      const corrected = args(existingOf(again, recordId));
+      if (lookup === "movie_lookup") {
+        await expectPlanned(application, tool, corrected, route, [
+          {
+            application: "radarr",
+            severity: "consequential",
+            summary: "stop monitoring 1 record(s)",
+          },
+        ]);
+      } else {
+        await expectAccepted(application, tool, corrected, route, query);
+      }
     },
   );
 
@@ -743,11 +788,19 @@ describe("a record of another kind", () => {
 
 describe("a Lidarr activity filter that names an album", () => {
   it.each([
-    ["an album between artists", ["artist", "album"]],
-    ["two albums", ["album", "album"]],
-    ["an album's lookup result after an artist", ["artist", "albumLookup"]],
-    ["an artist's lookup result before an album", ["artistLookup", "album"]],
-  ] as const)("says what the history filter takes for %s", async (_name, selected) => {
+    ["an album beside an artist", ["artist", "album"], artistsOrOneAlbum],
+    ["two albums", ["album", "album"], artistsOrOneAlbum],
+    [
+      "an album's lookup result after an artist",
+      ["artist", "albumLookup"],
+      `${artistsOrOneAlbum} ${addAdvice.album_lookup}`,
+    ],
+    [
+      "an artist's lookup result before an album",
+      ["artistLookup", "album"],
+      `${artistsOrOneAlbum} ${addAdvice.artist_lookup}`,
+    ],
+  ] as const)("says what the history filter takes for %s", async (_name, selected, remediation) => {
     const artistLookup = await lookUp("artist_lookup", titles.artist_lookup.held);
     const albumLookup = await lookUp("album_lookup", titles.album_lookup.held);
     const references = {
@@ -766,7 +819,7 @@ describe("a Lidarr activity filter that names an album", () => {
       code: "invalid_input",
       recoverable: true,
       message: "lidarr: media must name a artist record",
-      remediation: artistsOrOneAlbum,
+      remediation,
     });
     // Each reference corrected as the hint says: a lookup result's for its
     // existing one, and every album asked for alone.
@@ -786,6 +839,50 @@ describe("a Lidarr activity filter that names an album", () => {
       );
     }
   });
+
+  it.each(["artist_lookup", "album_lookup"] as const)(
+    "%s without existing in a mixed filter: the view it names gives the reference a history of its own takes",
+    async (lookup) => {
+      const artist = (await view("lidarr", { view: "artists" })).find((item) => item.id === "17");
+      const album = (await view("lidarr", { view: "albums", artist: artist?.reference })).find(
+        (item) => item.id === "63",
+      );
+      const { kind, held, recordId } = titles[lookup];
+      const records = lookup === "artist_lookup" ? lidarr.artists() : lidarr.albums();
+      const { id, ...unmarked } = records.find((record) => String(record.id) === recordId) ?? {};
+      expect(id).toBe(Number(recordId));
+      lidarr.answerRead(`${kind}/lookup`, () => [unmarked]);
+      const result = await lookUp(lookup, held);
+      expect(result.existing).toBeUndefined();
+      const [beside, listed, query] =
+        lookup === "artist_lookup"
+          ? [album, artist, { artistIds: "17" }]
+          : [artist, album, { albumId: "63" }];
+      const history = (...references: readonly (string | undefined)[]) => ({
+        view: "history",
+        media: references,
+        applications: ["lidarr"],
+      });
+
+      await expectRefused(
+        "lidarr",
+        "arr_activity_query",
+        history(result.reference, beside?.reference),
+        {
+          code: "invalid_input",
+          recoverable: true,
+          remediation: `${artistsOrOneAlbum} ${addAdvice[lookup]}`,
+        },
+      );
+      await expectAccepted(
+        "lidarr",
+        "arr_activity_query",
+        history(listed?.reference),
+        "history",
+        query,
+      );
+    },
+  );
 
   it("keeps the artist advice for several references that name no album", async () => {
     const other = (await view("lidarr", { view: "artists" })).find((item) => item.id === "5");
@@ -854,6 +951,62 @@ describe("arr_library_change with a lookup result's own reference", () => {
         };
     }
   }
+
+  const effect = (application: Application, severity: string, summary: string) => ({
+    application,
+    severity,
+    summary,
+  });
+  const unmonitored = "stop monitoring 1 record(s)";
+  const removed = "remove 1 record(s) from the library";
+  const artistUpdate = [
+    effect("lidarr", "consequential", unmonitored),
+    effect(
+      "lidarr",
+      "consequential",
+      "queue the application's move job for 1 artist record(s), as it does on every artist update; this change does not ask it to move any file",
+    ),
+  ];
+  /** What the plan of each intent predicts for the title held. */
+  const planned: Readonly<Record<LookupKind, Partial<Record<Intent, readonly Args[]>>>> = {
+    series_lookup: {
+      set_monitoring: [effect("sonarr", "consequential", unmonitored)],
+      edit_media: [effect("sonarr", "consequential", unmonitored)],
+      delete_media: [effect("sonarr", "destructive", removed)],
+      rename: [effect("sonarr", "destructive", "rename 2 file(s) of “Example Series” on disk")],
+      move_media: [
+        effect(
+          "sonarr",
+          "destructive",
+          "move the files of “Example Series” to the selected root folder",
+        ),
+      ],
+    },
+    movie_lookup: {
+      set_monitoring: [effect("radarr", "consequential", unmonitored)],
+      edit_media: [effect("radarr", "consequential", unmonitored)],
+      delete_media: [effect("radarr", "destructive", removed)],
+      rename: [effect("radarr", "destructive", "rename 1 file(s) of “Example Movie” on disk")],
+      move_media: [
+        effect(
+          "radarr",
+          "destructive",
+          "move the files of “Example Movie” to the selected root folder",
+        ),
+      ],
+    },
+    artist_lookup: {
+      set_monitoring: artistUpdate,
+      edit_media: artistUpdate,
+      delete_media: [effect("lidarr", "destructive", removed)],
+      rename: [effect("lidarr", "destructive", "rename 1 file(s) of “Example Title 35” on disk")],
+    },
+    album_lookup: {
+      set_monitoring: [effect("lidarr", "consequential", unmonitored)],
+      delete_media: [effect("lidarr", "destructive", removed)],
+      rename: [effect("lidarr", "destructive", "rename 1 file(s) of “Example Title 1” on disk")],
+    },
+  };
 
   const deletion = { deleteFiles: "false", addImportListExclusion: "false" };
   /** The one write each intent sends for the title held, which starts out monitored. */
@@ -956,17 +1109,19 @@ describe("arr_library_change with a lookup result's own reference", () => {
         );
       }
       const existing = existingOf(result, recordId);
-      await expectAccepted(
+      const expected = writes[lookup][intent];
+      const effects = planned[lookup][intent];
+      if (expected === undefined || effects === undefined) {
+        throw new Error(`Nothing expected for ${lookup} ${intent}`);
+      }
+      await expectPlanned(
         application,
         "arr_library_change",
         await argsOf(intent, "plan", existing, application),
         `${kind}/${recordId}`,
+        effects,
       );
 
-      const expected = writes[lookup][intent];
-      if (expected === undefined) {
-        throw new Error(`No write expected for ${lookup} ${intent}`);
-      }
       const before = requests(application).length;
       const applied = await call(
         application,
@@ -1008,11 +1163,12 @@ describe("arr_library_change with a lookup result's own reference", () => {
           : (await view("lidarr", { view: "albums", artist: artist?.reference })).find(
               (item) => item.id === recordId,
             );
-      await expectAccepted(
+      await expectPlanned(
         "lidarr",
         "arr_library_change",
         await argsOf("delete_media", "plan", listed?.reference ?? "", "lidarr"),
         `${kind}/${recordId}`,
+        [effect("lidarr", "destructive", removed)],
       );
     },
   );
