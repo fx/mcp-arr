@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1](https://github.com/fx/mcp-arr/compare/v0.5.0...v0.5.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **tools:** refuse a wrong-kind media reference in import inspect ([#195](https://github.com/fx/mcp-arr/issues/195)) ([40b2d0e](https://github.com/fx/mcp-arr/commit/40b2d0e94abf662607a9d15acf6a15829e107202))
+* **tools:** say which reference to pass for a refused one ([#193](https://github.com/fx/mcp-arr/issues/193)) ([1f2e6f4](https://github.com/fx/mcp-arr/commit/1f2e6f4b12932b37fd11d7b7ec896be799d7d339))
+
 ## [0.5.0](https://github.com/fx/mcp-arr/compare/v0.4.0...v0.5.0) (2026-12-27)
 
 
