@@ -375,11 +375,13 @@ export function toolErrorForRoute(error: unknown, application: ApplicationId): T
 /**
  * Explains why a process-local reference did not resolve.
  *
- * Every reason maps onto one of two codes, because every reason has one of two
- * remedies: repeat the query that produced the reference, or create a new plan.
- * The messages differ so a caller learns whether its reference is simply gone,
- * belongs to a previous process lifetime, or was never one this server issued —
- * without any of those distinctions becoming a new code to branch on.
+ * Every reason maps onto one of two codes: one for a plan, whose remedy is to
+ * create a new one, and one for every other kind. There the remedy is to repeat
+ * the query that produced the reference, except for a reference of the wrong
+ * kind: a fresh one of that kind is refused as well, so the hint names the kind
+ * to pass. The messages differ so a caller learns whether its reference is simply
+ * gone, belongs to a previous process lifetime, or was never one this server
+ * issued — without any of those distinctions becoming a new code to branch on.
  *
  * A write produces a job reference, so `toolErrorForJobReference` in
  * `jobs.ts` replaces the hint for that kind.
@@ -390,6 +392,7 @@ export function toolErrorForReferenceFailure(
   application?: ApplicationId,
 ): ToolError {
   const noun = kind.replaceAll("_", " ");
+  const article = /^[aeiou]/u.test(noun) ? "an" : "a";
   const describe = (): string => {
     switch (reason) {
       case "malformed":
@@ -411,6 +414,10 @@ export function toolErrorForReferenceFailure(
     code: kind === "plan" ? "stale_plan" : "stale_reference",
     message: describe(),
     application,
+    remediation:
+      reason === "wrong_kind" && kind !== "plan"
+        ? `Pass ${article} ${noun} reference instead. A new reference of the kind given here is refused as well.`
+        : undefined,
   });
 }
 
