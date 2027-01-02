@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { UpstreamError, upstreamErrorKinds } from "../src/http/errors.js";
+import { referenceFailureReasons } from "../src/state/references.js";
 import {
   createToolError,
   isRecoverableToolErrorCode,
   toolErrorCodeForUpstreamKind,
   toolErrorCodes,
+  toolErrorForReferenceFailure,
   toolErrorForThrown,
   toolErrorForUpstreamFailure,
   toolErrorPolicy,
   toolErrorProvesNoEffect,
   toolErrorSchema,
 } from "../src/tools/errors.js";
+import { type ReferenceKind, referenceKinds } from "../src/tools/schemas/common.js";
 
 const apiKey = "sonarr-secret-key";
 
@@ -176,5 +179,59 @@ describe("tool error contract", () => {
     const normalized = toolErrorForThrown({ secret: apiKey });
     expect(normalized.message).toBe("the request failed unexpectedly");
     expect(JSON.stringify(normalized)).not.toContain(apiKey);
+  });
+});
+
+describe("a reference that does not resolve", () => {
+  const named: Readonly<Record<Exclude<ReferenceKind, "plan">, string>> = {
+    media: "a media reference",
+    media_file: "a media file reference",
+    queue: "a queue reference",
+    release: "a release reference",
+    import_candidate: "an import candidate reference",
+    history: "a history reference",
+    blocklist: "a blocklist reference",
+    configuration: "a configuration reference",
+    apply: "an apply reference",
+    job: "a job reference",
+  };
+  const repeatQuery = "Repeat the query that produced the reference and use the fresh one.";
+  const newPlan = "Create a new plan for the same intent and apply that plan reference.";
+
+  it.each(Object.entries(named) as [ReferenceKind, string][])(
+    "of another kind than %s: asks for that kind, not for a fresh reference",
+    (kind, noun) => {
+      expect(toolErrorForReferenceFailure("wrong_kind", kind, "sonarr")).toEqual({
+        code: "stale_reference",
+        message: `that reference is not a ${kind.replaceAll("_", " ")} reference`,
+        application: "sonarr",
+        recoverable: true,
+        remediation: `Pass ${noun} instead. A new reference of the kind given here is refused as well.`,
+      });
+    },
+  );
+
+  it("keeps the hint to make a new plan for every reason", () => {
+    for (const reason of referenceFailureReasons) {
+      expect(toolErrorForReferenceFailure(reason, "plan"), reason).toMatchObject({
+        code: "stale_plan",
+        recoverable: true,
+        remediation: newPlan,
+      });
+    }
+  });
+
+  it("keeps the hint to repeat the query for every other reason", () => {
+    const others = referenceFailureReasons.filter((reason) => reason !== "wrong_kind");
+    expect(others).toEqual(["malformed", "foreign_lifetime", "unknown", "expired"]);
+    for (const reason of others) {
+      for (const kind of referenceKinds.filter((candidate) => candidate !== "plan")) {
+        expect(toolErrorForReferenceFailure(reason, kind), `${reason} ${kind}`).toMatchObject({
+          code: "stale_reference",
+          recoverable: true,
+          remediation: repeatQuery,
+        });
+      }
+    }
   });
 });

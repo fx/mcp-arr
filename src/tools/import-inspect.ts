@@ -225,11 +225,11 @@ function publishAlbums(
   }));
 }
 
-/** The upstream id a media reference names, held to one record kind where `kind` is given. */
+/** The upstream id a media reference names, held to one record kind. */
 function mediaIdOf(
   invocation: OperationInvocation,
   token: string,
-  kind?: MediaRecordKind,
+  kind: MediaRecordKind,
 ): Resolved<number> {
   const resolution = invocation.state.references.resolve(token, "media");
   if (!resolution.ok) {
@@ -248,7 +248,7 @@ function mediaIdOf(
   // Before the identifier is read: a lookup result's may be no number, and the
   // kind is what the caller has to change.
   const given = entry.payload.snapshot.detail?.kind;
-  if (kind !== undefined && given !== kind) {
+  if (given !== kind) {
     return {
       ok: false,
       error: invalid(
@@ -387,23 +387,16 @@ async function scan(
       window,
     );
   } else {
-    // An application that imports by album is handed album and track
-    // references as readily as artist ones, and an album's number read as an
-    // artist's would scan an unrelated artist's folder, so its library context
-    // must name the record kind itself, and has no season to narrow it to.
-    // Sonarr and Radarr keep the checks they were specified with.
-    const byAlbum = importsByAlbum(application);
-    if (byAlbum && input.seasonNumber !== undefined) {
+    // An application that imports by album has no season to narrow a scan to.
+    if (importsByAlbum(application) && input.seasonNumber !== undefined) {
       return {
         status: "error",
         error: invalid(invocation, "this application has no seasons to narrow a scan to"),
       };
     }
-    const media = mediaIdOf(
-      invocation,
-      token,
-      byAlbum ? mediaApplicationProfiles[application].record.kind : undefined,
-    );
+    // Another kind's number, an episode's or a lookup result's, would name an
+    // unrelated title's folder here.
+    const media = mediaIdOf(invocation, token, mediaApplicationProfiles[application].record.kind);
     if (!media.ok) {
       return { status: "error", error: media.error };
     }
@@ -510,13 +503,17 @@ async function reprocess(
   if (refused !== undefined) {
     return { status: "error", error: refused };
   }
-  const mediaId = mapping.media === undefined ? undefined : mediaIdOf(invocation, mapping.media);
+  const record = mediaApplicationProfiles[application].record.kind;
+  const mediaId =
+    mapping.media === undefined
+      ? undefined
+      : resolveUpstreamId(invocation, mapping.media, record, "media");
   if (mediaId !== undefined && !mediaId.ok) {
     return { status: "error", error: mediaId.error };
   }
   const episodeIds: number[] = [];
   for (const token of mapping.episodes ?? []) {
-    const episode = mediaIdOf(invocation, token);
+    const episode = resolveUpstreamId(invocation, token, "episode", "episodes");
     if (!episode.ok) {
       return { status: "error", error: episode.error };
     }

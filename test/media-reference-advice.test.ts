@@ -4,7 +4,7 @@ import type { FetchLike } from "../src/http/client.js";
 import { createWorkflowState, type WorkflowState } from "../src/state/workflow.js";
 import { findToolDefinition } from "../src/tools/definitions.js";
 import type { ToolContext } from "../src/tools/dispatch.js";
-import type { ToolError } from "../src/tools/errors.js";
+import { type ToolError, toolErrorForReferenceFailure } from "../src/tools/errors.js";
 import { wrongKindAdvice } from "../src/tools/media-reference-advice.js";
 import type { ToolName } from "../src/tools/names.js";
 import { libraryQueryInputSchema } from "../src/tools/schemas/library.js";
@@ -15,6 +15,7 @@ import {
   lidarrInstanceEnvironment,
   startLidarrInstance,
 } from "./support/lidarr-instance.js";
+import { reprocessAnswer } from "./support/manual-import.js";
 import { createMediaInstances, type MediaInstances } from "./support/media.js";
 import { createTestToolContext, sampleReferences } from "./support/tool-context.js";
 
@@ -87,6 +88,12 @@ const addAdvice: Readonly<Record<LookupKind, string>> = {
   artist_lookup: addFirst("artists", "lidarr:<id>"),
   album_lookup: addFirst("albums", "lidarr:<id>") + artistNeeded,
 };
+const viewAdvice = (name: string, parent?: string) =>
+  `Pass a record's reference from arr_library_query, view ${name}.${
+    parent === undefined
+      ? ""
+      : ` That view needs the ${parent}'s library reference, not a lookup result's.`
+  }`;
 const accepts = (kinds: string) =>
   `This intent cannot act on that record. For this application it accepts only these kinds: ${kinds}.`;
 const artistsOrOneAlbum =
@@ -111,6 +118,11 @@ function withWrites(instances: MediaInstances): FetchLike {
     if (sent.method === "DELETE" && record) {
       return new Response(null, { status: 200 });
     }
+    if (sent.method === "POST" && sent.route === "manualimport") {
+      const rows = JSON.parse(String(init.body)) as readonly Args[];
+      reprocessed.push(rows);
+      return jsonResponse(rows.map((row) => reprocessAnswer(row)));
+    }
     if (sent.method === "POST" && sent.route === "command") {
       return jsonResponse({ ...sent.body, id: 9_001, status: "queued" }, 201);
     }
@@ -130,12 +142,15 @@ function pageOf(field: "seriesId" | "artistId", page: { records: readonly Args[]
 let media: MediaInstances;
 let lidarr: LidarrInstance;
 let state: WorkflowState;
+/** What each Sonarr or Radarr reprocess sent: a list, which the stand-in does not record. */
+let reprocessed: (readonly Args[])[];
 let contexts: Readonly<Record<Application, ToolContext>>;
 
 beforeEach(async () => {
   media = await createMediaInstances();
   lidarr = await startLidarrInstance();
   state = createWorkflowState();
+  reprocessed = [];
   const mediaApplications = createTestToolContext({ fetch: withWrites(media), state });
   contexts = {
     sonarr: mediaApplications,
@@ -162,8 +177,12 @@ beforeEach(async () => {
   media.serve("radarr", "collection", await fixtureBody("radarr", "collection"));
   media.serve("radarr", "rename", await fixtureBody("radarr", "rename"));
   media.serve("sonarr", "rename", await fixtureBody("sonarr", "rename"));
-  // A second root folder, so that a move to it is one.
+  media.serve("radarr", "queue", await activityFixture("radarr", "queue"));
   for (const application of ["sonarr", "radarr"] as const) {
+    for (const route of ["manualimport", "qualitydefinition", "language"]) {
+      media.serve(application, route, await fixtureBody(application, route));
+    }
+    // A second root folder, so that a move to it is one.
     media.serve(application, "rootfolder", [
       { id: 2, path: "/media/example/archive", accessible: true, freeSpace: 1_000_000_000 },
       { id: 1, path: "/media/example/current", accessible: true, freeSpace: 1_000_000_000 },
@@ -217,8 +236,11 @@ interface Item {
   readonly id?: string;
   readonly existing?: { readonly reference: string; readonly id: string };
   readonly rootFolder?: { readonly reference: string };
+  readonly sonarr?: { readonly tvdbId?: unknown };
+  readonly radarr?: { readonly tmdbId?: unknown };
   readonly lidarr?: { readonly kind?: string };
-  readonly media?: { readonly id: string };
+  readonly media?: { readonly id: string; readonly reference: string };
+  readonly episode?: { readonly id: string; readonly reference: string };
 }
 
 async function view(application: Application, args: Args): Promise<readonly Item[]> {
@@ -228,6 +250,15 @@ async function view(application: Application, args: Args): Promise<readonly Item
   });
   expect(outcome.error).toBeUndefined();
   return (outcome.data as { items: readonly Item[] }).items;
+}
+
+/** The reference a library view gives now for one record, where the advice says to look. */
+async function listedReference(application: Application, args: Args, id: string): Promise<string> {
+  const item = (await view(application, args)).find((candidate) => candidate.id === id);
+  if (item === undefined) {
+    throw new Error(`No record ${id} in view ${String(args.view)} of ${application}`);
+  }
+  return item.reference;
 }
 
 async function lookUp(kind: LookupKind, term: string): Promise<Item> {
@@ -243,6 +274,15 @@ async function lookUp(kind: LookupKind, term: string): Promise<Item> {
 function existingOf(item: Item, id: string): string {
   expect(item.existing?.id).toBe(id);
   return item.existing?.reference ?? "";
+}
+
+async function queueOf(application: Application): Promise<readonly Item[]> {
+  const outcome = await call(application, "arr_activity_query", {
+    view: "queue",
+    applications: [application],
+  });
+  expect(outcome.error).toBeUndefined();
+  return (outcome.data as { items: readonly Item[] }).items;
 }
 
 interface Sent {
@@ -273,11 +313,11 @@ async function expectRefused(
 ): Promise<void> {
   const before = requests(application).length;
   const errors = errorsOf(await call(application, tool, args));
+  expect(requests(application).slice(before)).toEqual([]);
   expect(errors).not.toEqual([]);
   for (const error of errors) {
     expect(error).toMatchObject(expected);
   }
-  expect(requests(application).slice(before)).toEqual([]);
 }
 
 /** The call goes ahead and asks the application for this record. */
@@ -330,6 +370,73 @@ async function configurationOf(
     throw new Error(`No ${domain} on ${application}`);
   }
   return reference;
+}
+
+type MediaLookup = "series_lookup" | "movie_lookup";
+
+/** The lookup result of a held title, which the metadata source does not mark as held. */
+async function lookUpUnmarked(lookup: MediaLookup): Promise<Item> {
+  const { kind, held, recordId } = titles[lookup];
+  const application = lookup === "series_lookup" ? "sonarr" : "radarr";
+  const record = media.catalog(application).find((entry) => String(entry.id) === recordId);
+  const { id, ...unmarked } = record ?? {};
+  expect(id).toBe(Number(recordId));
+  // The stand-in reads the record from the same list, so it is served apart.
+  media.serve(application, `${kind}/${recordId}`, record);
+  media.serve(application, `${kind}/lookup`, [unmarked]);
+  const result = await lookUp(lookup, held);
+  expect(result.existing).toBeUndefined();
+  return result;
+}
+
+/**
+ * The ids the stand-ins give what they create: they number it from 501 and from
+ * 90,001, and an album's new artist takes the first of those.
+ */
+const createdIds: Readonly<Record<LookupKind, string>> = {
+  series_lookup: "501",
+  movie_lookup: "501",
+  artist_lookup: "90001",
+  album_lookup: "90002",
+};
+
+/**
+ * Adds a title the library lacks, and returns the reference a new lookup gives
+ * for the record. A Sonarr or Radarr title is first looked for in the library, as
+ * the advice says.
+ */
+async function addedReference(lookup: LookupKind, reference: string): Promise<string> {
+  const { application, held, unheld } = titles[lookup];
+  if (application !== "lidarr") {
+    const listed = await view(application, {
+      view: application === "sonarr" ? "series" : "movies",
+    });
+    const terms = listed.map(({ sonarr, radarr }) =>
+      sonarr === undefined ? `tmdb:${radarr?.tmdbId}` : `tvdb:${sonarr.tvdbId}`,
+    );
+    expect(terms).toContain(held);
+    expect(terms).not.toContain(unheld);
+    // Monitored, so that a plan has monitoring to stop, and with a folder to scan.
+    media.answerCreatesWith(application, {
+      monitored: true,
+      path: "/media/example/current/Example Added Title",
+    });
+  }
+  const added = await call(application, "arr_library_change", {
+    intent: "add_media",
+    mode: "apply",
+    application,
+    lookup: reference,
+    rootFolder: await configurationOf(application, "root_folders"),
+    qualityProfile: await configurationOf(application, "quality_profiles"),
+    ...(application === "lidarr"
+      ? { metadataProfile: await configurationOf(application, "metadata_profiles") }
+      : {}),
+    monitor: "all",
+    searchOnAdd: false,
+  });
+  expect(errorsOf(added)).toEqual([]);
+  return existingOf(await lookUp(lookup, unheld), createdIds[lookup]);
 }
 
 interface Site {
@@ -439,6 +546,24 @@ const sites: readonly Site[] = [
     query: { movieId: "8" },
   },
   {
+    name: "arr_import_inspect of a series folder",
+    lookup: "series_lookup",
+    tool: "arr_import_inspect",
+    args: (series) => ({ source: "library_context", media: series }),
+    message: "sonarr: media must name a record of kind series",
+    route: "manualimport",
+    query: { seriesId: "12" },
+  },
+  {
+    name: "arr_import_inspect of a movie folder",
+    lookup: "movie_lookup",
+    tool: "arr_import_inspect",
+    args: (movie) => ({ source: "library_context", media: movie }),
+    message: "radarr: media must name a record of kind movie",
+    route: "manualimport",
+    query: { movieId: "8" },
+  },
+  {
     name: "arr_library_query albums",
     lookup: "artist_lookup",
     tool: "arr_library_query",
@@ -457,7 +582,7 @@ const sites: readonly Site[] = [
     query: { artistIds: "17" },
   },
   {
-    name: "arr_import_inspect of a library folder",
+    name: "arr_import_inspect of an artist folder",
     lookup: "artist_lookup",
     tool: "arr_import_inspect",
     args: (artist) => ({ source: "library_context", media: artist }),
@@ -529,79 +654,73 @@ describe("a lookup result's own reference where a library record is required", (
     },
   );
 
-  const afterAdd: readonly (readonly [LookupKind, ToolName, (reference: string) => Args])[] = [
+  const afterAdd: readonly (readonly [
+    lookup: LookupKind,
+    tool: ToolName,
+    args: (reference: string) => Args,
+    route: string,
+    query: Args,
+  ])[] = [
     [
       "series_lookup",
       "arr_library_query",
       (series) => ({ view: "seasons", series, applications: ["sonarr"] }),
+      "series/501",
+      {},
+    ],
+    [
+      "series_lookup",
+      "arr_import_inspect",
+      (series) => ({ source: "library_context", media: series }),
+      "manualimport",
+      { seriesId: "501" },
     ],
     [
       "movie_lookup",
       "arr_library_change",
       (movie) => ({ intent: "set_monitoring", mode: "plan", items: [movie], monitored: false }),
+      "movie/501",
+      {},
+    ],
+    [
+      "movie_lookup",
+      "arr_import_inspect",
+      (movie) => ({ source: "library_context", media: movie }),
+      "manualimport",
+      { movieId: "501" },
     ],
     [
       "artist_lookup",
       "arr_library_query",
       (artist) => ({ view: "albums", artist, applications: ["lidarr"] }),
+      "album",
+      { artistId: "90001" },
     ],
     [
       "album_lookup",
       "arr_library_query",
       (album) => ({ view: "tracks", album, applications: ["lidarr"] }),
+      "track",
+      { albumId: "90002" },
     ],
   ];
 
   it.each(afterAdd)(
-    "%s of a title the library does not hold: is taken once the title is added and looked up by its id",
-    async (lookup, tool, args) => {
+    "%s of a title the library does not hold, for %s: is taken once the title is added and looked up by its id",
+    async (lookup, tool, args, route, query) => {
       const { application, unheld } = titles[lookup];
       const result = await lookUp(lookup, unheld);
       expect(result.existing).toBeUndefined();
       await expectRefused(application, tool, args(result.reference), {
-        // The Radarr case ends on a change, which refuses by another code.
+        // The Radarr change refuses by another code.
         ...(tool === "arr_library_change"
           ? { code: "unsupported_capability", recoverable: false }
           : { code: "invalid_input", recoverable: true }),
         remediation: addAdvice[lookup],
       });
 
-      // Held as monitored, so that the plan below has monitoring to stop.
-      media.answerCreatesWith("radarr", { monitored: true });
-      const added = await call(application, "arr_library_change", {
-        intent: "add_media",
-        mode: "apply",
-        application,
-        lookup: result.reference,
-        rootFolder: await configurationOf(application, "root_folders"),
-        qualityProfile: await configurationOf(application, "quality_profiles"),
-        ...(application === "lidarr"
-          ? { metadataProfile: await configurationOf(application, "metadata_profiles") }
-          : {}),
-        monitor: "all",
-        searchOnAdd: false,
-      });
-      expect(errorsOf(added)).toEqual([]);
-
-      const again = await lookUp(lookup, unheld);
-      // The stand-ins number what they create from 501 and from 90,001; an
-      // album's new artist takes the first of those.
-      const id = { sonarr: "501", radarr: "501", lidarr: "90001" }[application];
-      const recordId = lookup === "album_lookup" ? "90002" : id;
-      const route = {
-        series_lookup: `series/${recordId}`,
-        movie_lookup: `movie/${recordId}`,
-        artist_lookup: "album",
-        album_lookup: "track",
-      }[lookup];
-      const query = {
-        series_lookup: {},
-        movie_lookup: {},
-        artist_lookup: { artistId: recordId },
-        album_lookup: { albumId: recordId },
-      }[lookup];
-      const corrected = args(existingOf(again, recordId));
-      if (lookup === "movie_lookup") {
+      const corrected = args(await addedReference(lookup, result.reference));
+      if (tool === "arr_library_change") {
         await expectPlanned(application, tool, corrected, route, [
           {
             application: "radarr",
@@ -737,14 +856,341 @@ describe("a correction of a Lidarr import candidate", () => {
   );
 });
 
-describe("a record of another kind", () => {
-  const viewAdvice = (name: string, parent?: string) =>
-    `Pass a record's reference from arr_library_query, view ${name}.${
-      parent === undefined
-        ? ""
-        : ` That view needs the ${parent}'s library reference, not a lookup result's.`
-    }`;
+describe("a correction of a Sonarr or Radarr import candidate", () => {
+  /** The references a correction may name, each of or under the title held. */
+  async function referencesOf(application: "sonarr" | "radarr") {
+    const lookup = application === "sonarr" ? "series_lookup" : "movie_lookup";
+    const result = await lookUp(lookup, titles[lookup].held);
+    const shared = {
+      lookup: result.reference,
+      held: existingOf(result, titles[lookup].recordId),
+    };
+    if (application === "radarr") {
+      const [collection] = await view("radarr", { view: "collections" });
+      return { ...shared, collection: collection?.reference };
+    }
+    return { ...shared, pilot: await episodeReference("1001") };
+  }
 
+  /** The reference of an episode, from the view of the series the series view gives. */
+  async function episodeReference(id: string) {
+    const series = await listedReference("sonarr", { view: "series" }, "12");
+    return listedReference("sonarr", { view: "episodes", series }, id);
+  }
+
+  /** A file of the title's folder, which the application matched to another title. */
+  async function mismatched(application: "sonarr" | "radarr", folder: string) {
+    const rows = await fixtureBody<readonly Args[]>(application, "manualimport");
+    const wrong =
+      application === "sonarr"
+        ? { series: { id: 13, title: "Example Anime" }, episodes: [{ id: 1002 }] }
+        : { movie: { id: 9, title: "Example Awaited Movie" } };
+    media.serve(application, "manualimport", [{ ...rows[0], ...wrong }]);
+    const scanned = await call(application, "arr_import_inspect", {
+      source: "library_context",
+      media: folder,
+    });
+    expect(errorsOf(scanned)).toEqual([]);
+    const { candidates } = scanned.data as { candidates: readonly Item[] };
+    expect(candidates).toHaveLength(1);
+    return candidates[0]?.reference;
+  }
+
+  /** The correction goes ahead, and the one file is sent mapped to exactly these records. */
+  async function expectCorrected(
+    application: "sonarr" | "radarr",
+    candidate: string | undefined,
+    mapping: Args,
+    expected: Args,
+  ): Promise<void> {
+    const outcome = await call(application, "arr_import_inspect", {
+      source: "candidate_reprocess",
+      candidate,
+      mapping,
+    });
+    expect(errorsOf(outcome)).toEqual([]);
+    expect(outcome.status).toBe("ok");
+    expect(reprocessed).toHaveLength(1);
+    expect(
+      reprocessed[0]?.map(({ seriesId, episodeIds, movieId }) => ({
+        seriesId,
+        episodeIds,
+        movieId,
+      })),
+    ).toEqual([expected]);
+  }
+
+  type References = Readonly<Record<string, string | undefined>>;
+  const corrections: readonly {
+    readonly name: string;
+    readonly application: "sonarr" | "radarr";
+    readonly wrong: (references: References) => Args;
+    /** Runs after the refusal, so that a view it reads is the one the caller is sent to. */
+    readonly right: (references: References) => Args | Promise<Args>;
+    readonly message: string;
+    readonly remediation: string;
+    readonly sent: Args;
+  }[] = [
+    {
+      name: "a series lookup result as the series",
+      application: "sonarr",
+      wrong: ({ lookup }) => ({ media: lookup }),
+      right: ({ held }) => ({ media: held }),
+      message: "sonarr: media must name a series record",
+      remediation: addAdvice.series_lookup,
+      sent: { seriesId: 12 },
+    },
+    {
+      name: "an episode as the series",
+      application: "sonarr",
+      wrong: ({ pilot }) => ({ media: pilot, episodes: [pilot] }),
+      right: async ({ pilot }) => ({
+        media: await listedReference("sonarr", { view: "series" }, "12"),
+        episodes: [pilot],
+      }),
+      message: "sonarr: media must name a series record",
+      remediation: viewAdvice("series"),
+      sent: { seriesId: 12, episodeIds: [1001] },
+    },
+    {
+      name: "a series as the episode",
+      application: "sonarr",
+      wrong: ({ held }) => ({ media: held, episodes: [held] }),
+      right: async ({ held }) => ({ media: held, episodes: [await episodeReference("1001")] }),
+      message: "sonarr: episodes must name a episode record",
+      remediation: viewAdvice("episodes", "series"),
+      sent: { seriesId: 12, episodeIds: [1001] },
+    },
+    {
+      name: "a series lookup result after an episode",
+      application: "sonarr",
+      wrong: ({ held, pilot, lookup }) => ({ media: held, episodes: [pilot, lookup] }),
+      right: async ({ held, pilot }) => ({
+        media: held,
+        episodes: [pilot, await episodeReference("1003")],
+      }),
+      message: "sonarr: episodes must name a episode record",
+      remediation: viewAdvice("episodes", "series"),
+      sent: { seriesId: 12, episodeIds: [1001, 1003] },
+    },
+    {
+      name: "a movie lookup result as the movie",
+      application: "radarr",
+      wrong: ({ lookup }) => ({ media: lookup }),
+      right: ({ held }) => ({ media: held }),
+      message: "radarr: media must name a movie record",
+      remediation: addAdvice.movie_lookup,
+      sent: { movieId: 8 },
+    },
+    {
+      name: "a collection as the movie",
+      application: "radarr",
+      wrong: ({ collection }) => ({ media: collection }),
+      right: async () => ({ media: await listedReference("radarr", { view: "movies" }, "8") }),
+      message: "radarr: media must name a movie record",
+      remediation: viewAdvice("movies"),
+      sent: { movieId: 8 },
+    },
+  ];
+
+  it.each(corrections)(
+    "$application: refuses $name, and sends the record the advice leads to",
+    async ({ application, wrong, right, message, remediation, sent }) => {
+      const references = await referencesOf(application);
+      const candidate = await mismatched(application, references.held);
+      await expectRefused(
+        application,
+        "arr_import_inspect",
+        { source: "candidate_reprocess", candidate, mapping: wrong(references) },
+        { code: "invalid_input", recoverable: true, message, remediation },
+      );
+      await expectCorrected(application, candidate, await right(references), sent);
+    },
+  );
+
+  const unmarked = [
+    { title: "held", lookup: "series_lookup", name: "series", sent: { seriesId: 12 } },
+    { title: "unheld", lookup: "series_lookup", name: "series", sent: { seriesId: 501 } },
+    { title: "held", lookup: "movie_lookup", name: "movies", sent: { movieId: 8 } },
+    { title: "unheld", lookup: "movie_lookup", name: "movies", sent: { movieId: 501 } },
+  ] as const;
+
+  it.each(unmarked)(
+    "$lookup without existing, of a title $title: refuses it as the media, and sends the record the advice leads to",
+    async ({ title, lookup, name, sent }) => {
+      const application = lookup === "series_lookup" ? "sonarr" : "radarr";
+      const held = () => listedReference(application, { view: name }, titles[lookup].recordId);
+      const candidate = await mismatched(application, await held());
+      const result =
+        title === "held"
+          ? await lookUpUnmarked(lookup)
+          : await lookUp(lookup, titles[lookup].unheld);
+      expect(result.existing).toBeUndefined();
+      await expectRefused(
+        application,
+        "arr_import_inspect",
+        { source: "candidate_reprocess", candidate, mapping: { media: result.reference } },
+        { code: "invalid_input", recoverable: true, remediation: addAdvice[lookup] },
+      );
+      const media =
+        title === "held" ? await held() : await addedReference(lookup, result.reference);
+      await expectCorrected(application, candidate, { media }, sent);
+    },
+  );
+
+  it("takes the series and the episode an activity row names", async () => {
+    const { held } = await referencesOf("sonarr");
+    const candidate = await mismatched("sonarr", held);
+    const row = (await queueOf("sonarr")).find((item) => item.episode?.id === "1001");
+    await expectCorrected(
+      "sonarr",
+      candidate,
+      { media: row?.media?.reference, episodes: [row?.episode?.reference] },
+      { seriesId: 12, episodeIds: [1001] },
+    );
+  });
+});
+
+describe("a scan of a Sonarr or Radarr library folder", () => {
+  const folder = (reference?: string, seasonNumber?: number) => ({
+    source: "library_context",
+    media: reference,
+    ...(seasonNumber === undefined ? {} : { seasonNumber }),
+  });
+
+  it.each([
+    { application: "sonarr", kind: "season", name: "series", id: "12", query: { seriesId: "12" } },
+    { application: "sonarr", kind: "episode", name: "series", id: "12", query: { seriesId: "12" } },
+    { application: "radarr", kind: "collection", name: "movies", id: "8", query: { movieId: "8" } },
+  ] as const)(
+    "$application: refuses a $kind, and takes the reference of the view it names",
+    async ({ application, kind, name, id, query }) => {
+      const [other] = await view(application, {
+        view: `${kind}s`,
+        ...(kind === "collection"
+          ? {}
+          : { series: await listedReference(application, { view: name }, id) }),
+      });
+      await expectRefused(application, "arr_import_inspect", folder(other?.reference), {
+        code: "invalid_input",
+        recoverable: true,
+        message: `${application}: media must name a record of kind ${application === "sonarr" ? "series" : "movie"}`,
+        remediation: viewAdvice(name),
+      });
+      await expectAccepted(
+        application,
+        "arr_import_inspect",
+        folder(await listedReference(application, { view: name }, id)),
+        "manualimport",
+        query,
+      );
+    },
+  );
+
+  it.each([
+    { application: "sonarr", lookup: "series_lookup", name: "series", query: { seriesId: "12" } },
+    { application: "radarr", lookup: "movie_lookup", name: "movies", query: { movieId: "8" } },
+  ] as const)(
+    "$application: refuses the lookup result of a held title without existing, and takes the reference of the $name view",
+    async ({ application, lookup, name, query }) => {
+      const result = await lookUpUnmarked(lookup);
+      await expectRefused(application, "arr_import_inspect", folder(result.reference), {
+        code: "invalid_input",
+        recoverable: true,
+        remediation: addAdvice[lookup],
+      });
+      await expectAccepted(
+        application,
+        "arr_import_inspect",
+        folder(await listedReference(application, { view: name }, titles[lookup].recordId)),
+        "manualimport",
+        query,
+      );
+      expect(media.writes()).toEqual([]);
+    },
+  );
+
+  it.each([
+    { application: "sonarr", id: "12", query: { seriesId: "12" } },
+    { application: "radarr", id: "8", query: { movieId: "8" } },
+  ] as const)(
+    "$application: takes the title an activity row names",
+    async ({ application, id, query }) => {
+      const row = (await queueOf(application)).find((item) => item.media?.id === id);
+      await expectAccepted(
+        application,
+        "arr_import_inspect",
+        folder(row?.media?.reference),
+        "manualimport",
+        query,
+      );
+    },
+  );
+
+  it("narrows the scan of a series to one season", async () => {
+    const [series] = await view("sonarr", { view: "series" });
+    await expectAccepted(
+      "sonarr",
+      "arr_import_inspect",
+      folder(series?.reference, 2),
+      "manualimport",
+      { seriesId: "12", seasonNumber: "2" },
+    );
+  });
+});
+
+describe("a media reference where a file reference is required", () => {
+  it.each([
+    {
+      application: "sonarr",
+      records: "series",
+      recordId: "12",
+      files: "episode_files",
+      under: "series",
+      route: "episodefile",
+      id: "2001",
+    },
+    {
+      application: "radarr",
+      records: "movies",
+      recordId: "8",
+      files: "movie_files",
+      under: "movie",
+      route: "moviefile",
+      id: "501",
+    },
+  ] as const)(
+    "$application: is refused with a hint to pass a file's, which the $files view gives",
+    async ({ application, records, recordId, files, under, route, id }) => {
+      const recorded = await fixtureBody<readonly Args[]>(application, route);
+      media.serve(application, route, recorded);
+      for (const entry of recorded) {
+        media.serve(application, `${route}/${String(entry.id)}`, entry);
+      }
+      const record = () => listedReference(application, { view: records }, recordId);
+      const refused = state.references.resolve(await record(), "media_file");
+      expect(refused).toEqual({ ok: false, reason: "wrong_kind", kind: "media_file" });
+      expect(toolErrorForReferenceFailure("wrong_kind", "media_file", application)).toMatchObject({
+        code: "stale_reference",
+        recoverable: true,
+        remediation:
+          "Pass a media file reference instead. A new reference of the kind given here is refused as well.",
+      });
+
+      // A new reference of the kind given is refused as well.
+      const again = await record();
+      expect(state.references.resolve(again, "media_file")).toEqual(refused);
+
+      const file = await listedReference(application, { view: files, [under]: again }, id);
+      const deletion = { intent: "delete_file", mode: "plan", files: [file] };
+      await expectPlanned(application, "arr_library_change", deletion, `${route}/${id}`, [
+        { application, severity: "destructive", summary: "delete 1 file(s) from disk" },
+      ]);
+    },
+  );
+});
+
+describe("a record of another kind", () => {
   const recordViews: readonly (readonly [
     kind: MediaRecordKind,
     view: string,
