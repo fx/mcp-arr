@@ -28,6 +28,14 @@ const recordViews: Readonly<
   track: { view: "tracks", under: "album" },
 };
 
+/** What the view of this record kind is read under, as a sentence to follow its name. */
+function parentAdvice(kind: MediaRecordKind): string {
+  const { under } = recordViews[kind];
+  return under === undefined
+    ? ""
+    : ` That view needs the ${under}'s library reference, not a lookup result's.`;
+}
+
 /** The record a lookup result of this kind can be, or `undefined` for any other kind. */
 export function recordOfLookup(kind: unknown): MediaRecordKind | undefined {
   return isMediaLookupKind(kind) ? lookupProfiles[kind].record : undefined;
@@ -36,19 +44,24 @@ export function recordOfLookup(kind: unknown): MediaRecordKind | undefined {
 /**
  * The advice for a lookup result's own reference, where a record it can be is
  * accepted; `undefined` for any other kind. A call that only acts on what the
- * library already holds is not advised to add the title first.
+ * library already holds is not advised to add the title first, but to look in
+ * the library: a lookup marks a held title only for the spelling it matched.
  */
 export function lookupAdvice(
   accepted: readonly MediaRecordKind[],
   given: unknown,
   addFirst: boolean,
 ): string | undefined {
-  if (!isMediaLookupKind(given) || !accepted.includes(lookupProfiles[given].record)) {
+  if (!isMediaLookupKind(given)) {
+    return undefined;
+  }
+  const { record, term } = lookupProfiles[given];
+  if (!accepted.includes(record)) {
     return undefined;
   }
   const absent = addFirst
-    ? `add the title first with arr_library_change, intent add_media, then look it up again by its metadata id (${lookupProfiles[given].term("<id>")}) and pass the existing.reference of that result.`
-    : "the title is not in the library, so there is nothing to change.";
+    ? `add the title first with arr_library_change, intent add_media, then look it up again by its metadata id (${term("<id>")}) and pass the existing.reference of that result.`
+    : `look for the title in arr_library_query, view ${recordViews[record].view}; if it is not listed there either, there is nothing to change.${parentAdvice(record)}`;
   return `This is the lookup result's own reference. In a new call, pass that result's existing.reference instead. If it has no existing, ${absent}`;
 }
 
@@ -60,13 +73,8 @@ export function wrongKindAdvice(required: MediaRecordKind, given: unknown): stri
   if (typeof given !== "string") {
     return undefined;
   }
-  const { view, under } = recordViews[required];
   return (
     lookupAdvice([required], given, true) ??
-    `Pass a record's reference from arr_library_query, view ${view}.${
-      under === undefined
-        ? ""
-        : ` That view needs the ${under}'s library reference, not a lookup result's.`
-    }`
+    `Pass a record's reference from arr_library_query, view ${recordViews[required].view}.${parentAdvice(required)}`
   );
 }

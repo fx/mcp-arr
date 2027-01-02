@@ -73,7 +73,12 @@ const passExisting =
   "This is the lookup result's own reference. In a new call, pass that result's existing.reference instead. ";
 const addFirst = (term: string) =>
   `${passExisting}If it has no existing, add the title first with arr_library_change, intent add_media, then look it up again by its metadata id (${term}) and pass the existing.reference of that result.`;
-const nothingToChange = `${passExisting}If it has no existing, the title is not in the library, so there is nothing to change.`;
+const lookInLibrary: Readonly<Record<LookupKind, string>> = {
+  series_lookup: `${passExisting}If it has no existing, look for the title in arr_library_query, view series; if it is not listed there either, there is nothing to change.`,
+  movie_lookup: `${passExisting}If it has no existing, look for the title in arr_library_query, view movies; if it is not listed there either, there is nothing to change.`,
+  artist_lookup: `${passExisting}If it has no existing, look for the title in arr_library_query, view artists; if it is not listed there either, there is nothing to change.`,
+  album_lookup: `${passExisting}If it has no existing, look for the title in arr_library_query, view albums; if it is not listed there either, there is nothing to change. That view needs the artist's library reference, not a lookup result's.`,
+};
 const addAdvice: Readonly<Record<LookupKind, string>> = {
   series_lookup: addFirst("tvdb:<id>"),
   movie_lookup: addFirst("tmdb:<id>"),
@@ -758,7 +763,7 @@ describe("arr_library_change with a lookup result's own reference", () => {
       const advice =
         intent === "set_monitoring" || intent === "edit_media"
           ? addAdvice[lookup]
-          : nothingToChange;
+          : lookInLibrary[lookup];
       for (const mode of ["plan", "apply"]) {
         await expectRefused(
           application,
@@ -776,6 +781,40 @@ describe("arr_library_change with a lookup result's own reference", () => {
         application,
         "arr_library_change",
         await argsOf(intent, "plan", existingOf(result, recordId), application),
+        `${kind}/${recordId}`,
+      );
+    },
+  );
+
+  it.each(["artist_lookup", "album_lookup"] as const)(
+    "%s of a held title the lookup does not mark: the view it names gives the reference delete_media takes",
+    async (lookup) => {
+      const { held, recordId, kind } = titles[lookup];
+      const records = lookup === "artist_lookup" ? lidarr.artists() : lidarr.albums();
+      const { id, ...unmarked } = records.find((record) => String(record.id) === recordId) ?? {};
+      expect(id).toBe(Number(recordId));
+      lidarr.answerRead(`${kind}/lookup`, () => [unmarked]);
+      const result = await lookUp(lookup, held);
+      expect(result.existing).toBeUndefined();
+
+      await expectRefused(
+        "lidarr",
+        "arr_library_change",
+        await argsOf("delete_media", "plan", result.reference, "lidarr"),
+        { code: "invalid_input", recoverable: true, remediation: lookInLibrary[lookup] },
+      );
+
+      const artist = (await view("lidarr", { view: "artists" })).find((item) => item.id === "17");
+      const listed =
+        lookup === "artist_lookup"
+          ? artist
+          : (await view("lidarr", { view: "albums", artist: artist?.reference })).find(
+              (item) => item.id === recordId,
+            );
+      await expectAccepted(
+        "lidarr",
+        "arr_library_change",
+        await argsOf("delete_media", "plan", listed?.reference ?? "", "lidarr"),
         `${kind}/${recordId}`,
       );
     },
